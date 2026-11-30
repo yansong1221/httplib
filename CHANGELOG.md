@@ -86,6 +86,11 @@ tag；以下变更相对仓库初始状态累积。
 
 ### 变更
 
+- **新增 `router::set_exception_handler`**：路由 handler 抛出的异常不再只能回默认 500，
+  可注册同步或协程处理器，按异常类型自定义状态码与响应体；aspect 与 pre/post-routing
+  阶段的异常仍由框架兜底 500。
+- **`response` 新增 `keep_alive()` / `keep_alive(bool)`**：handler 可读取或设置连接是否复用；
+  设置会同步写入 `Connection` 头，框架据此决定响应后是否关闭连接。
 - **公共 API 不再暴露 Boost.Beast 类型**（`880f686`），Beast 别名移入私有
   `lib/beast_alias.hpp`。
 - **Body 子系统重构**：`body_state` 取代原 `any_body::value_type`，按 `Content-Type` 选择

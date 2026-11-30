@@ -441,7 +441,7 @@ namespace httplib::server::detail
                 // 终止块 / Content-Length 都无法补齐。必须把下游连接标脏，由 session 在
                 // handler 返回后关闭；否则复用它会让客户端把下一条响应当成这条 body 的
                 // 延续，造成跨连接协议错乱。
-                get_impl(resp).keep_alive(false);
+                resp.keep_alive(false);
                 co_return;
             }
             auto more = !upstream_response_.is_body_done();

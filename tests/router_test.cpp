@@ -845,3 +845,221 @@ TEST_CASE("Router: wildcard requires at least one segment", "[router]")
             co_return;
         });
 }
+
+TEST_CASE("Router: exception handler customizes the error response", "[router]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/boom",
+                [](httplib::server::request&, httplib::server::response&) -> void
+                { throw std::invalid_argument("bad id"); });
+            server.router().set_exception_handler(
+                [](httplib::server::request&, httplib::server::response& resp, std::exception_ptr eptr) -> void
+                {
+                    try
+                    {
+                        std::rethrow_exception(eptr);
+                    }
+                    catch (std::invalid_argument const& e)
+                    {
+                        set_text(resp, std::string("bad: ") + e.what(), httplib::status::bad_request);
+                    }
+                });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/boom"));
+            REQUIRE(resp.result() == httplib::status::bad_request);
+            REQUIRE(as_string(resp) == "bad: bad id");
+            co_return;
+        });
+}
+
+TEST_CASE("Router: exception handler may be a coroutine", "[router]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/boom",
+                [](httplib::server::request&, httplib::server::response&) -> void
+                { throw std::runtime_error("boom"); });
+            server.router().set_exception_handler(
+                [](httplib::server::request&,
+                   httplib::server::response& resp,
+                   std::exception_ptr) -> net::awaitable<void>
+                {
+                    set_text(resp, "handled-async", httplib::status::service_unavailable);
+                    co_return;
+                });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/boom"));
+            REQUIRE(resp.result() == httplib::status::service_unavailable);
+            REQUIRE(as_string(resp) == "handled-async");
+            co_return;
+        });
+}
+
+TEST_CASE("Router: post-routing failures bypass the exception handler", "[router]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/ok",
+                [](httplib::server::request&, httplib::server::response& resp) { set_text(resp, "ok"); });
+            server.router().set_post_routing_handler([](httplib::server::request&, httplib::server::response&) -> void
+                                                     { throw std::runtime_error("post boom"); });
+            server.router().set_exception_handler(
+                [](httplib::server::request&, httplib::server::response& resp, std::exception_ptr)
+                { set_text(resp, "post-handled", httplib::status::service_unavailable); });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            // 异常处理器只接管 handler 那一层，post-routing 的异常由框架兜底回 500。
+            auto resp = UNWRAP(co_await client.async_get("/ok"));
+            REQUIRE(resp.result() == httplib::status::internal_server_error);
+            co_return;
+        });
+}
+
+TEST_CASE("Router: unhandled exception still returns 500", "[router]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/boom",
+                [](httplib::server::request&, httplib::server::response&) -> void
+                { throw std::runtime_error("boom"); });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/boom"));
+            REQUIRE(resp.result() == httplib::status::internal_server_error);
+            co_return;
+        });
+}
+
+TEST_CASE("Router: throwing exception handler falls back to 500", "[router]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/boom",
+                [](httplib::server::request&, httplib::server::response&) -> void
+                { throw std::runtime_error("handler boom"); });
+            server.router().set_exception_handler(
+                [](httplib::server::request&, httplib::server::response& resp, std::exception_ptr)
+                {
+                    set_text(resp, "partial", httplib::status::bad_request);
+                    throw std::runtime_error("handler-of-handler boom");
+                });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/boom"));
+            REQUIRE(resp.result() == httplib::status::internal_server_error);
+            co_return;
+        });
+}
+
+namespace
+{
+    struct status_probe
+    {
+        bool* ran;
+        int* status;
+
+        bool
+        after(httplib::server::request&, httplib::server::response& resp)
+        {
+            *ran = true;
+            *status = static_cast<int>(resp.result_int());
+            return true;
+        }
+    };
+
+    struct header_probe
+    {
+        bool
+        after(httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set("X-After", "ran");
+            return true;
+        }
+    };
+} // namespace
+
+TEST_CASE("Router: after aspect runs when the handler throws", "[router]")
+{
+    bool ran = false;
+    int status = 0;
+    run(
+        [&](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/boom",
+                [](httplib::server::request&, httplib::server::response&) -> void { throw std::runtime_error("boom"); },
+                status_probe { &ran, &status });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/boom"));
+            REQUIRE(resp.result() == httplib::status::internal_server_error);
+            co_return;
+        });
+    REQUIRE(ran);
+    REQUIRE(status == static_cast<int>(httplib::status::internal_server_error));
+}
+
+TEST_CASE("Router: after aspect sees the exception handler response", "[router]")
+{
+    bool ran = false;
+    int status = 0;
+    run(
+        [&](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/boom",
+                [](httplib::server::request&, httplib::server::response&) -> void { throw std::runtime_error("boom"); },
+                status_probe { &ran, &status });
+            server.router().set_exception_handler(
+                [](httplib::server::request&, httplib::server::response& resp, std::exception_ptr)
+                { set_text(resp, "forbidden", httplib::status::forbidden); });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/boom"));
+            REQUIRE(resp.result() == httplib::status::forbidden);
+            REQUIRE(as_string(resp) == "forbidden");
+            co_return;
+        });
+    REQUIRE(ran);
+    REQUIRE(status == static_cast<int>(httplib::status::forbidden));
+}
+
+TEST_CASE("Router: global after runs when the handler throws", "[router]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().use(header_probe {});
+            server.router().template set_http_handler<httplib::method::get>(
+                "/boom",
+                [](httplib::server::request&, httplib::server::response&) -> void
+                { throw std::runtime_error("boom"); });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/boom"));
+            REQUIRE(resp.result() == httplib::status::internal_server_error);
+            REQUIRE(resp["X-After"] == "ran");
+            co_return;
+        });
+}

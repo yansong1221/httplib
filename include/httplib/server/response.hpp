@@ -17,7 +17,7 @@ namespace httplib::server
 {
 
     /// \brief 单个 HTTP 响应。
-    /// @par 线程安全
+    /// \par 线程安全
     /// 非线程安全。response 及其 writer（stream_writer / sse_writer / ndjson_writer）
     /// 只能在处理该请求的连接 strand 上访问。需要跨线程写入时，调用方必须自行
     /// post/dispatch 回该 strand，不能并发调用。socket I/O 内部会投递到连接 strand，
@@ -25,43 +25,90 @@ namespace httplib::server
     class HTTPLIB_API response
     {
       public:
+        /// \brief 销毁响应对象。
         ~response();
 
-        // impl_ 改为 shared_ptr 后编译器会隐式生成拷贝；response 原本因 unique_ptr
-        // 成员而不可拷贝，这里保持同一语义。
         response(response const&) = delete;
         response& operator=(response const&) = delete;
 
-        /// 全部响应头。返回的是「借用」视图：写入直接落到本响应上，拷贝它仍指向同一集合。
-        /// 遍历用 all()，按名字查用 operator[]/at/count/values。
+        /// \brief 全部响应头。返回的是「借用」视图：写入直接落到本响应上，拷贝它仍指向同一集合。
+        /// 遍历用 \c all()，按名字查用 \c operator[] / \c at / \c count / \c values。
+        /// \returns 响应头的借用视图。
         httplib::headers base();
         httplib::headers base() const;
 
+        /// \brief 按名字查找响应头。
+        /// \param name 头名字。
+        /// \returns 头值；不存在时返回空视图。
         std::string_view operator[](httplib::field name) const;
         std::string_view operator[](std::string_view name) const;
+
+        /// \brief 按名字查找响应头；不存在时抛出异常。
+        /// \param name 头名字。
+        /// \returns 头值。
+        /// \throws std::out_of_range 头不存在时。
         std::string_view at(httplib::field name) const;
         std::string_view at(std::string_view name) const;
 
+        /// \brief 设置响应头；同名头会被覆盖为单个值。
+        /// \param name 头名字。
+        /// \param value 头值。
         void set(httplib::field name, std::string_view value);
         void set(std::string_view name, std::string_view value);
 
+        /// \brief 追加一个同名响应头，保留已有值。
+        /// \param name 头名字。
+        /// \param value 头值。
         void insert(httplib::field name, std::string_view value);
         void insert(std::string_view name, std::string_view value);
 
+        /// \brief 是否存在指定响应头。
+        /// \param name 头名字。
+        /// \returns 存在时返回 \c true。
         bool has(httplib::field name) const;
         bool has(std::string_view name) const;
+
+        /// \brief 删除指定响应头（连同全部同名项）。
+        /// \param name 头名字。
         void erase(httplib::field name);
         void erase(std::string_view name);
-        /// 该响应头出现的次数（1 = 无重复头）。
+
+        /// \brief 指定响应头出现的次数（1 = 无重复头）。
+        /// \param name 头名字。
         std::size_t count(httplib::field name) const;
         std::size_t count(std::string_view name) const;
 
+        /// \brief 当前响应状态码。
         httplib::status result() const;
+
+        /// \brief 当前响应状态码的整数值。
         unsigned result_int() const;
 
+        /// \brief 当前响应是否会在本次请求结束后保持连接（默认继承请求的协商结果）。
+        bool keep_alive() const;
+
+        /// \brief 设置本次请求结束后是否保持连接。
+        /// \param value \c true 保持连接；\c false 在本次响应写完后关闭连接。
+        ///
+        /// 框架据此决定是否关闭连接，并同步写入/移除 \c Connection 头：HTTP/1.1 关闭
+        /// 连接时写 \c close，HTTP/1.0 保持连接时写 \c keep-alive。
+        ///
+        /// \note 应在写响应头之前调用；连接是否真的复用还会受请求体是否读完等因素
+        /// 影响（框架会强制关闭未读完的请求）。
+        void keep_alive(bool value);
+
+        /// \brief 设置为空响应体，并写入 \c Content-Length: 0。
+        /// \param status 状态码。
         void set_empty_content(httplib::status status);
+
+        /// \brief 设置内置 HTML 错误页作为响应体。
+        /// \param status 状态码。
         void set_error_content(httplib::status status);
 
+        /// \brief 设置字符串响应体与 \c Content-Type。
+        /// \param data 响应体。
+        /// \param content_type MIME 类型，例如 \c "text/plain"。
+        /// \param status 状态码，默认 \c 200。
         void
         set_string_content(std::string_view data,
                            std::string_view content_type,
@@ -73,18 +120,37 @@ namespace httplib::server
                                 std::string_view content_type,
                                 httplib::status status = httplib::status::ok);
 
+        /// \brief 设置 JSON 响应体，\c Content-Type 为 \c application/json。
+        /// \param data JSON 值。
+        /// \param status 状态码，默认 \c 200。
         void set_json_content(boost::json::value const& data, httplib::status status = httplib::status::ok);
         void set_json_content(boost::json::value&& data, httplib::status status = httplib::status::ok);
+
+        /// \brief 以文件内容作为响应体，自动处理 \c Range、\c ETag 与 \c Last-Modified。
+        /// \param path 文件路径。
+        /// \param req_header 用于条件请求与 Range 的请求头，通常传 \c req.base()。
         void set_file_content(fs::path const& path, httplib::headers const& req_header = {});
+
+        /// \brief 设置 multipart/form-data 响应体。
+        /// \param data 表单字段；\c file_path 指向的文件不会被删除。
         void set_form_data_content(std::vector<httplib::form_data::field>&& data);
 
+        /// \brief 设置重定向响应：写入 \c Location 头并清空响应体。
+        /// \param url 目标 URL。
+        /// \param status 状态码，默认 \c 301。
         void set_redirect(std::string_view url, httplib::status status = httplib::status::moved_permanently);
 
+        /// \brief 创建 SSE 写端，用于 \c text/event-stream 流式推送。
+        /// \returns 独占所有权的 writer，只能在 response 存活期内使用。
         std::unique_ptr<server::sse_writer> create_sse_writer();
+
+        /// \brief 创建 NDJSON 写端，逐行输出 JSON 对象。
+        /// \returns 独占所有权的 writer，只能在 response 存活期内使用。
         std::unique_ptr<server::ndjson_writer> create_ndjson_writer();
 
-        /// 低层流式写响应：write_header 后逐段 write_body（可配合 Content-Encoding 压缩）。
-        /// \note 返回共享所有权。writer 只弱持有本 response：response 销毁后（handler 已
+        /// \brief 低层流式写响应：write_header 后逐段 write_body（可配合 Content-Encoding 压缩）。
+        /// \returns 共享所有权的 writer；只弱持有本 response。
+        /// \note writer 只弱持有本 response：response 销毁后（handler 已
         /// 返回、或把 writer 留给后台任务时），writer 上所有写操作返回
         /// \c net::error::operation_aborted。写操作必须在 response 存活期内完成。
         std::shared_ptr<server::stream_writer> create_stream_writer();

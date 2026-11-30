@@ -207,6 +207,17 @@ router.set_post_routing_handler([](server::request&, server::response& resp) {
 router.set_http_not_found_handler([](server::request& req, server::response& resp) {
     resp.set_string_content("Not found", "text/plain", httplib::status::not_found);
 });
+
+// 自定义异常响应：路由 handler 抛出的异常会进来。
+// 未注册时框架记录日志并回 500；这里按异常类型映射状态码。
+router.set_exception_handler([](server::request&, server::response& resp,
+                                std::exception_ptr eptr) {
+    try {
+        std::rethrow_exception(eptr);
+    } catch (const std::invalid_argument& e) {
+        resp.set_string_content(e.what(), "text/plain", httplib::status::bad_request);
+    }
+});
 ```
 
 路径匹配先按原始 `/` 分段，再逐段百分号解码：`/a%2Fb` 是一个路径段，

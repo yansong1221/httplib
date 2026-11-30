@@ -146,15 +146,12 @@ namespace httplib::server
                 }
             }
 
-            // handler 正常返回（或 before 短路）才执行 after；抛异常时跳过，交给外层设 500
-            if (!eptr)
+            // handler 抛异常且未被异常处理器接管时，全局 after 仍然执行，随后再向上抛出。
+            for (auto& after : global_after_)
             {
-                for (auto& after : global_after_)
+                if (!co_await after(req, resp))
                 {
-                    if (!co_await after(req, resp))
-                    {
-                        break;
-                    }
+                    break;
                 }
             }
 
@@ -276,6 +273,29 @@ namespace httplib::server
     router_impl::set_not_found_handler_impl(coro_http_handler_type&& handler)
     {
         not_found_handler_ = wrap_global(std::move(handler));
+    }
+
+    void
+    router_impl::set_exception_handler_impl(coro_exception_handler_type&& handler)
+    {
+        exception_handler_ = std::move(handler);
+    }
+
+    net::awaitable<bool>
+    router_impl::handle_exception(request& req, response& resp, std::exception_ptr eptr)
+    {
+        // 无论是否注册了用户处理器，都先收口成 500 并关闭 keep-alive：
+        // after aspect 与之后上行的异常都能看到一个确定的错误响应。
+        resp.keep_alive(false);
+        resp.set_error_content(httplib::status::internal_server_error);
+
+        if (!exception_handler_)
+        {
+            co_return false;
+        }
+
+        co_await exception_handler_(req, resp, eptr);
+        co_return true;
     }
 
     void
@@ -473,6 +493,7 @@ namespace httplib::server
         root_ = std::make_unique<Node>();
         post_routing_handler_ = nullptr;
         not_found_handler_ = nullptr;
+        exception_handler_ = nullptr;
         global_before_.clear();
         global_after_.clear();
     }

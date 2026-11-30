@@ -165,7 +165,8 @@ namespace httplib::server
             // 需要共享不可拷贝的有状态实例时用 std::ref(instance) 显式借用。
             auto aspects = std::make_tuple(helper::own_aspect(std::forward<Aspects>(asps))...);
 
-            return [coro_handler = std::move(coro_handler),
+            return [this,
+                    coro_handler = std::move(coro_handler),
                     aspects = std::move(aspects)](request& req, response& resp) mutable -> net::awaitable<void>
             {
                 bool ok = true;
@@ -188,15 +189,29 @@ namespace httplib::server
                     }
                 }
 
-                // handler 正常返回（或 before 短路）才执行 after；抛异常时跳过，交给外层设 500
-                if (!eptr)
+                // 异常先收口成响应（默认 500 或用户注册的处理器），再执行 after，
+                // 这样 after 看到的是最终状态码与响应体。
+                if (eptr)
                 {
-                    ok = true;
-                    co_await std::apply(
-                        [&](auto&... aspect) -> net::awaitable<void>
-                        { ((co_await helper::do_after(helper::unwrap_aspect(*aspect), req, resp, ok)), ...); },
-                        aspects);
+                    try
+                    {
+                        if (co_await handle_exception(req, resp, eptr))
+                        {
+                            eptr = nullptr;
+                        }
+                    }
+                    catch (...)
+                    {
+                        eptr = std::current_exception();
+                    }
                 }
+
+                // after 不因 handler 或异常处理器抛错而跳过。
+                ok = true;
+                co_await std::apply(
+                    [&](auto&... aspect) -> net::awaitable<void>
+                    { ((co_await helper::do_after(helper::unwrap_aspect(*aspect), req, resp, ok)), ...); },
+                    aspects);
 
                 if (eptr)
                 {
@@ -206,7 +221,26 @@ namespace httplib::server
         }
         else
         {
-            return coro_handler;
+            return [this, coro_handler = std::move(coro_handler)](request& req,
+                                                                  response& resp) mutable -> net::awaitable<void>
+            {
+                std::exception_ptr eptr;
+                try
+                {
+                    co_await coro_handler(req, resp);
+                }
+                catch (...)
+                {
+                    eptr = std::current_exception();
+                }
+
+                // 用户注册了异常处理器就交由此处收尾；否则保持原行为，异常上行到
+                // session 统一回 500。
+                if (eptr && !co_await handle_exception(req, resp, eptr))
+                {
+                    std::rethrow_exception(eptr);
+                }
+            };
         }
     }
 
@@ -255,6 +289,13 @@ namespace httplib::server
     router::set_http_not_found_handler(Func&& handler, Aspects&&... asps)
     {
         set_not_found_handler_impl(make_coro_http_handler(std::forward<Func>(handler), std::forward<Aspects>(asps)...));
+    }
+
+    template <typename Func>
+    void
+    router::set_exception_handler(Func&& handler)
+    {
+        set_exception_handler_impl(util::make_coro_handler(std::forward<Func>(handler)));
     }
 
     template <typename OpenFunc, typename MessageFunc, typename CloseFunc, typename... Aspects>

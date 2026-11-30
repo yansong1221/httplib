@@ -798,15 +798,17 @@ TEST_CASE("Response: keep-alive close response", "[response]")
                 "/close-conn",
                 [](httplib::server::request&, httplib::server::response& resp)
                 {
-                    resp.set(httplib::field::connection, "close");
-                    resp.set_string_content("closing"sv, "text/plain"sv);
+                    resp.set_string_content(resp.keep_alive() ? std::string_view("before-true")
+                                                              : std::string_view("before-false"),
+                                            "text/plain"sv);
+                    resp.keep_alive(false);
                 });
         },
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/close-conn"));
             REQUIRE(resp.result() == httplib::status::ok);
-            REQUIRE(resp.as_string() == "closing");
+            REQUIRE(resp.as_string() == "before-true");
             REQUIRE(resp[httplib::field::connection] == "close");
             co_return;
         });

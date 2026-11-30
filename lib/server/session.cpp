@@ -308,7 +308,7 @@ namespace httplib::server
                         case method::trace:
                             break;
                         default:
-                            get_impl(resp).keep_alive(false);
+                            resp.keep_alive(false);
                             break;
                     }
                     if (!match.allows.empty())
@@ -363,7 +363,7 @@ namespace httplib::server
 
                 if (!req.is_body_done())
                 {
-                    get_impl(resp).keep_alive(false);
+                    resp.keep_alive(false);
                 }
             }
             catch (std::exception const& e)
@@ -373,7 +373,7 @@ namespace httplib::server
                                                   req.target(),
                                                   log_endp_format,
                                                   e.what());
-                get_impl(resp).keep_alive(false);
+                resp.keep_alive(false);
                 resp.set_error_content(status::internal_server_error);
             }
             catch (...)
@@ -382,7 +382,7 @@ namespace httplib::server
                                                   req.method_string(),
                                                   req.target(),
                                                   log_endp_format);
-                get_impl(resp).keep_alive(false);
+                resp.keep_alive(false);
                 resp.set_error_content(status::internal_server_error);
             }
 
@@ -393,7 +393,7 @@ namespace httplib::server
                 {
                     co_return std::make_unique<http_proxy_task>(std::move(stream_), std::move(req), server_impl_);
                 }
-                get_impl(resp).keep_alive(false);
+                resp.keep_alive(false);
             }
 
             if (!co_await async_write(req, resp))
@@ -412,7 +412,7 @@ namespace httplib::server
                                               handler_ms.count(),
                                               total_ms.count());
 
-            if (!get_impl(resp).keep_alive())
+            if (!resp.keep_alive())
             {
                 co_await stream_.async_close();
                 co_return nullptr;

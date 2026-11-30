@@ -207,6 +207,17 @@ router.set_post_routing_handler([](server::request&, server::response& resp) {
 router.set_http_not_found_handler([](server::request& req, server::response& resp) {
     resp.set_string_content("Not found", "text/plain", httplib::status::not_found);
 });
+
+// Custom error response: catches exceptions thrown by the route handler.
+// Without it the framework logs and returns 500.
+router.set_exception_handler([](server::request&, server::response& resp,
+                                std::exception_ptr eptr) {
+    try {
+        std::rethrow_exception(eptr);
+    } catch (const std::invalid_argument& e) {
+        resp.set_string_content(e.what(), "text/plain", httplib::status::bad_request);
+    }
+});
 ```
 
 Routing splits the raw path on `/` first, then percent-decodes each segment:

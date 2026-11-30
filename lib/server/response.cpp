@@ -128,6 +128,18 @@ namespace httplib::server
         return impl_->base().result_int();
     }
 
+    bool
+    response::keep_alive() const
+    {
+        return impl_->keep_alive();
+    }
+
+    void
+    response::keep_alive(bool value)
+    {
+        impl_->keep_alive(value);
+    }
+
     void
     response::set_empty_content(httplib::status status)
     {

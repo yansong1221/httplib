@@ -5,6 +5,7 @@
 #include "httplib/server/websocket_conn.hpp"
 #include "httplib/util/type_traits.h"
 #include <algorithm>
+#include <exception>
 #include <filesystem>
 #include <functional>
 #include <list>
@@ -26,7 +27,8 @@ namespace httplib::server
      *       set_lazy_http_handler "set_lazy_http_handler()"
      *     - @ref set_ws_handler "set_ws_handler()"
      *     - @ref set_http_not_found_handler "set_http_not_found_handler()" /
-     *       @ref set_post_routing_handler "set_post_routing_handler()"
+     *       @ref set_post_routing_handler "set_post_routing_handler()" /
+     *       @ref set_exception_handler "set_exception_handler()"
      *     - @ref set_static_mount_point "set_static_mount_point()" /
      *       @ref set_connect_handler "set_connect_handler()"
      *
@@ -74,6 +76,30 @@ namespace httplib::server
         template <typename Func, typename... Aspects>
         void set_http_not_found_handler(Func&& handler, Aspects&&... asps);
 
+        /**
+         * @brief 注册路由 handler 抛出异常时的兜底处理器。
+         *
+         * handler 形如 `void(request&, response&, std::exception_ptr)`，也可以是
+         * 返回 `net::awaitable<void>` 的协程。它在路由 handler（含 lazy、静态挂载、
+         * 404 处理器）抛出异常后被调用；框架会先把响应置为 500 并关闭 keep-alive，
+         * 处理器可自由覆盖状态码与响应体。
+         *
+         * 需要区分异常类型时可 `std::rethrow_exception(eptr)` 后再捕获。若该处理器
+         * 自身再次抛出，异常照旧上行，最终由框架记录日志并回 500。
+         *
+         * 异常会在 route aspect 的 `after()` 之前收口，因此 `after()` 在异常路径上
+         * 仍会执行，并看到 500 或本处理器设置的最终状态。aspect 的 `before()` /
+         * `after()` 自身、pre/post-routing 阶段抛出的异常不经过这里，仍由框架直接
+         * 回 500。未注册时行为不变：记录日志并回 500。
+         *
+         * 仅对 HTTP 请求生效，WebSocket 不走这条管线。
+         *
+         * @note 与其它注册接口一样属于配置阶段，必须在 @ref http_server::run
+         *       "run()" 之前调用。
+         */
+        template <typename Func>
+        void set_exception_handler(Func&& handler);
+
         template <typename OpenFunc, typename MessageFunc, typename CloseFunc, typename... Aspects>
         void set_ws_handler(std::string_view key,
                             OpenFunc&& open_handler,
@@ -110,17 +136,24 @@ namespace httplib::server
 
       protected:
         using coro_http_handler_type = std::function<net::awaitable<void>(request& req, response& resp)>;
+        using coro_exception_handler_type
+            = std::function<net::awaitable<void>(request& req, response& resp, std::exception_ptr eptr)>;
         using coro_mw_handler_type = std::function<net::awaitable<bool>(request& req, response& resp)>;
         using http_handler_type = std::function<void(request& req, response& resp)>;
 
         template <typename Func, typename... Aspects>
         coro_http_handler_type make_coro_http_handler(Func&& handler, Aspects&&... asps);
 
+        /// handler 抛出异常时执行用户注册的兜底处理器；返回 false 表示未注册，
+        /// 调用方应继续向上抛出异常（由 session 回默认 500）。
+        virtual net::awaitable<bool> handle_exception(request& req, response& resp, std::exception_ptr eptr) = 0;
+
         virtual void set_http_handler_impl(httplib::method method,
                                            std::string_view key,
                                            coro_http_handler_type&& handler)
             = 0;
         virtual void set_not_found_handler_impl(coro_http_handler_type&& handler) = 0;
+        virtual void set_exception_handler_impl(coro_exception_handler_type&& handler) = 0;
         virtual void set_ws_handler_impl(std::string_view key,
                                          websocket_conn::coro_open_handler_type&& open_handler,
                                          websocket_conn::coro_message_handler_type&& message_handler,

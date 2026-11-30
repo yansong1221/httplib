@@ -70,6 +70,8 @@ namespace httplib::server
       protected:
         void set_http_handler_impl(method m, std::string_view key, coro_http_handler_type&& handler) override;
         void set_not_found_handler_impl(coro_http_handler_type&& handler) override;
+        void set_exception_handler_impl(coro_exception_handler_type&& handler) override;
+        net::awaitable<bool> handle_exception(request& req, response& resp, std::exception_ptr eptr) override;
         void set_ws_handler_impl(std::string_view path,
                                  websocket_conn::coro_open_handler_type&& open_handler,
                                  websocket_conn::coro_message_handler_type&& message_handler,
@@ -87,6 +89,7 @@ namespace httplib::server
         // httplib::server::router 的线程安全说明。
         coro_http_handler_type post_routing_handler_;
         coro_http_handler_type not_found_handler_;
+        coro_exception_handler_type exception_handler_;
 
         std::vector<coro_mw_handler_type> global_before_;
         std::vector<coro_mw_handler_type> global_after_;
