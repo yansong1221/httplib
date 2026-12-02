@@ -417,7 +417,7 @@ namespace httplib::client
         finish_io();
         begin_io();
 
-        if (!is_open())
+        if (!is_open() || !co_await async_is_alive())
         {
             co_await async_close();
 
