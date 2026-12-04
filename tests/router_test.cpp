@@ -109,6 +109,21 @@ TEST_CASE("Router: regex pattern with catastrophic backtracking shape is rejecte
     pool.join();
 }
 
+TEST_CASE("Router: regex segment without a parameter name is rejected", "[router]")
+{
+    net::thread_pool pool { 1 };
+    httplib::server::http_server server(pool.get_executor());
+    auto noop = [](httplib::server::request&, httplib::server::response&) {};
+
+    REQUIRE_THROWS_AS(server.router().set_http_handler<httplib::method::get>(R"(/regex/{\d+})", noop),
+                      std::invalid_argument);
+    REQUIRE_THROWS_AS(server.router().set_http_handler<httplib::method::get>(R"(/regex/{:\d+})", noop),
+                      std::invalid_argument);
+    REQUIRE_NOTHROW(server.router().set_http_handler<httplib::method::get>(R"(/regex/{id:\d+})", noop));
+
+    pool.join();
+}
+
 TEST_CASE("Router: safe regex patterns are still accepted", "[router]")
 {
     net::thread_pool pool { 1 };

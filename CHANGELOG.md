@@ -94,6 +94,9 @@ tag；以下变更相对仓库初始状态累积。
   已注册 handler 上，限流/CORS/审计覆盖不到 404/405。现删除注册期 `wrap_global`，
   由 `router_impl::dispatch` 在请求级统一执行全局切面、路由处理器、not-found /
   post-routing handler；`post_routing_handler` 明确为最后一个全局钩子，在 `global_after` 之后执行。
+- **正则路由段缺参数名**：`{\d+}` / `{:\d+}` 此前会静默把整个正则（或空串）当参数名，
+  命中后在 `path_param` 里产生畸形键。现在注册期即抛 `std::invalid_argument`，要求
+  `{name:pattern}` 格式。
 
 ### 变更
 

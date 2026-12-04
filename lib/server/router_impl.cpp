@@ -169,6 +169,11 @@ namespace httplib::server
 
             std::string_view inside = seg.substr(1, seg.size() - 2);
             size_t pos = inside.find(':');
+            if (pos == std::string_view::npos || pos == 0)
+            {
+                throw std::invalid_argument("httplib: regex route segment requires a parameter name: "
+                                            + std::string(seg));
+            }
             auto key = inside.substr(pos + 1);
 
             if (key.size() > detail::regex_pattern_max)
