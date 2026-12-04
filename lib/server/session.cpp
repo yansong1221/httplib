@@ -311,55 +311,48 @@ namespace httplib::server
                             resp.keep_alive(false);
                             break;
                     }
-                    if (!match.allows.empty())
+                }
+                else if (req.method() != method::connect)
+                {
+                    if (beast::iequals(req[field::expect], "100-continue"))
                     {
-                        resp.set(field::allow, boost::join(match.allows, ","));
-                        resp.set_error_content(httplib::status::method_not_allowed);
+                        auto cont_resp = response::impl::create(get_impl(req).get().version(), true, self);
+                        cont_resp.set_empty_content(status::continue_);
+                        if (!co_await async_write(req, cont_resp))
+                        {
+                            co_return nullptr;
+                        }
                     }
-                    else
+
+                    // make_request 已把 header_parser 归入 lazy 读取栈：
+                    // 非 lazy 路由立即全量读入并物化（等同 read_body），
+                    // lazy 路由则留给处理函数按需流式读取。
+                    if (!match.lazy)
                     {
-                        resp.set_error_content(httplib::status::not_found);
+                        boost::system::error_code ec = co_await req.read_body();
+                        if (ec)
+                        {
+                            server_impl_->get_logger()->trace("read http body failed: {}", ec.message());
+                            co_return nullptr;
+                        }
                     }
+                }
+
+                // 全局切面、路由处理器（或 404/405）、not-found / post-routing handler
+                // 统一由 dispatch 收口，未命中路由也走同一条管线。
+                h_start = std::chrono::steady_clock::now();
+                co_await _router.dispatch(match, req, resp);
+                handler_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()
+                                                                                   - h_start);
+
+                if (!match.node)
+                {
                     server_impl_->get_logger()->debug("{} {} {} {} not matched",
                                                       req.method_string(),
                                                       req.target(),
                                                       resp.result_int(),
                                                       log_endp_format);
                 }
-                else
-                {
-                    if (req.method() != method::connect)
-                    {
-                        if (beast::iequals(req[field::expect], "100-continue"))
-                        {
-                            auto cont_resp = response::impl::create(get_impl(req).get().version(), true, self);
-                            cont_resp.set_empty_content(status::continue_);
-                            if (!co_await async_write(req, cont_resp))
-                            {
-                                co_return nullptr;
-                            }
-                        }
-
-                        // make_request 已把 header_parser 归入 lazy 读取栈：
-                        // 非 lazy 路由立即全量读入并物化（等同 read_body），
-                        // lazy 路由则留给处理函数按需流式读取。
-                        if (!match.lazy)
-                        {
-                            boost::system::error_code ec = co_await req.read_body();
-                            if (ec)
-                            {
-                                server_impl_->get_logger()->trace("read http body failed: {}", ec.message());
-                                co_return nullptr;
-                            }
-                        }
-                    }
-
-                    h_start = std::chrono::steady_clock::now();
-                    co_await _router.process_routing(match, req, resp);
-                    handler_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()
-                                                                                       - h_start);
-                }
-                co_await _router.post_routing(req, resp);
 
                 if (!req.is_body_done())
                 {

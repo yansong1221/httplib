@@ -573,9 +573,9 @@ router.set_http_handler<method::get>("/api/a", handler_a);
 router.set_http_handler<method::get>("/api/b", handler_b);
 ```
 
-执行顺序：`global_before -> route_before -> handler -> route_after -> global_after`。
+执行顺序：`global_before -> route_before -> handler -> route_after -> global_after -> post_routing`。
 
-`set_post_routing_handler()` 是另一个独立钩子，对每个请求在路由处理器（及其 `after` aspect）之后运行。
+`set_post_routing_handler()` 是最后一个全局钩子，对每个请求在 `global_after` 之后运行；未命中路由（404/405）也适用。
 
 ### 自定义中间件
 

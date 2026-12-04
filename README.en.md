@@ -554,9 +554,9 @@ router.set_http_handler<method::get>("/api/a", handler_a);
 router.set_http_handler<method::get>("/api/b", handler_b);
 ```
 
-Execution order: `global_before -> route_before -> handler -> route_after -> global_after`.
+Execution order: `global_before -> route_before -> handler -> route_after -> global_after -> post_routing`.
 
-`set_post_routing_handler()` is a separate hook that runs after the route handler (and after its `after` aspects) for every request.
+`set_post_routing_handler()` is the last global hook, running after `global_after` for every request, including unmatched routes (404/405).
 
 ### Custom Middleware
 

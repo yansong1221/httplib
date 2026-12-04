@@ -105,6 +105,149 @@ TEST_CASE("Global middleware: execution order with route middleware", "[middlewa
         });
 }
 
+TEST_CASE("Global middleware: runs on 404", "[middleware]")
+{
+    struct counting_mw
+    {
+        std::shared_ptr<std::vector<std::string>> events;
+        bool
+        before(httplib::server::request&, httplib::server::response&)
+        {
+            events->push_back("before");
+            return true;
+        }
+        bool
+        after(httplib::server::request&, httplib::server::response&)
+        {
+            events->push_back("after");
+            return true;
+        }
+    };
+
+    auto events = std::make_shared<std::vector<std::string>>();
+    run(
+        [&](auto& server)
+        { server.router().use(counting_mw { events }); },
+        [&](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/missing"));
+            REQUIRE(resp.result() == httplib::status::not_found);
+            REQUIRE(*events == std::vector<std::string> { "before", "after" });
+            co_return;
+        });
+}
+
+TEST_CASE("Global middleware: runs on 405", "[middleware]")
+{
+    struct counting_mw
+    {
+        std::shared_ptr<std::vector<std::string>> events;
+        bool
+        before(httplib::server::request&, httplib::server::response&)
+        {
+            events->push_back("before");
+            return true;
+        }
+        bool
+        after(httplib::server::request&, httplib::server::response&)
+        {
+            events->push_back("after");
+            return true;
+        }
+    };
+
+    auto events = std::make_shared<std::vector<std::string>>();
+    run(
+        [&](auto& server)
+        {
+            server.router().use(counting_mw { events });
+            server.router().template set_http_handler<httplib::method::get>(
+                "/ok",
+                [](httplib::server::request&, httplib::server::response& resp)
+                { resp.set_string_content("ok"sv, "text/plain"sv); });
+        },
+        [&](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_post("/ok", std::string_view("x"), "text/plain"sv));
+            REQUIRE(resp.result() == httplib::status::method_not_allowed);
+            REQUIRE(*events == std::vector<std::string> { "before", "after" });
+            co_return;
+        });
+}
+
+TEST_CASE("Global middleware: short-circuit on 404 still runs after", "[middleware]")
+{
+    struct rejecting_mw
+    {
+        std::shared_ptr<std::vector<std::string>> events;
+        bool
+        before(httplib::server::request&, httplib::server::response& resp)
+        {
+            events->push_back("before");
+            resp.set_string_content("blocked"sv, "text/plain"sv, httplib::status::unauthorized);
+            return false;
+        }
+        bool
+        after(httplib::server::request&, httplib::server::response&)
+        {
+            events->push_back("after");
+            return true;
+        }
+    };
+
+    auto events = std::make_shared<std::vector<std::string>>();
+    run(
+        [&](auto& server)
+        { server.router().use(rejecting_mw { events }); },
+        [&](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/missing"));
+            REQUIRE(resp.result() == httplib::status::unauthorized);
+            REQUIRE(*events == std::vector<std::string> { "before", "after" });
+            co_return;
+        });
+}
+
+TEST_CASE("Global middleware: not-found handler runs aspects once", "[middleware]")
+{
+    struct counting_mw
+    {
+        std::shared_ptr<std::vector<std::string>> events;
+        bool
+        before(httplib::server::request&, httplib::server::response&)
+        {
+            events->push_back("before");
+            return true;
+        }
+        bool
+        after(httplib::server::request&, httplib::server::response&)
+        {
+            events->push_back("after");
+            return true;
+        }
+    };
+
+    auto events = std::make_shared<std::vector<std::string>>();
+    run(
+        [&](auto& server)
+        {
+            server.router().use(counting_mw { events });
+            server.router().set_http_not_found_handler(
+                [events](httplib::server::request&, httplib::server::response& resp)
+                {
+                    events->push_back("handler");
+                    resp.set_string_content("custom"sv, "text/plain"sv, httplib::status::not_found);
+                });
+        },
+        [&](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/missing"));
+            REQUIRE(resp.result() == httplib::status::not_found);
+            REQUIRE(*events == std::vector<std::string> { "before", "handler", "after" });
+            co_return;
+        });
+}
+
 TEST_CASE("Global middleware: applies to all routes", "[middleware]")
 {
     mw::basic_auth_middleware auth([](std::string_view u, std::string_view p)

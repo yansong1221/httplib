@@ -115,51 +115,7 @@ namespace httplib::server
     {
         auto segments = detail::split_path_segments(key);
         auto node = insert(root_.get(), segments, 0);
-        node->handlers[m] = http_handler_entry { wrap_global(std::move(handler)), false };
-    }
-
-    router::router::coro_http_handler_type
-    router_impl::wrap_global(coro_http_handler_type&& handler) const
-    {
-        return [handler = std::move(handler), this](request& req, response& resp) -> net::awaitable<void>
-        {
-            bool ok = true;
-            for (auto& before : global_before_)
-            {
-                if (!co_await before(req, resp))
-                {
-                    ok = false;
-                    break;
-                }
-            }
-
-            std::exception_ptr eptr;
-            if (ok)
-            {
-                try
-                {
-                    co_await handler(req, resp);
-                }
-                catch (...)
-                {
-                    eptr = std::current_exception();
-                }
-            }
-
-            // handler 抛异常且未被异常处理器接管时，全局 after 仍然执行，随后再向上抛出。
-            for (auto& after : global_after_)
-            {
-                if (!co_await after(req, resp))
-                {
-                    break;
-                }
-            }
-
-            if (eptr)
-            {
-                std::rethrow_exception(eptr);
-            }
-        };
+        node->handlers[m] = http_handler_entry { std::move(handler), false };
     }
 
     router_impl::Node*
@@ -244,21 +200,82 @@ namespace httplib::server
         return insert(iter->second.get(), segments, index + 1);
     }
 
-    // ---------------- 匹配路由 ----------------
+    // ---------------- 请求级派发 ----------------
     net::awaitable<void>
-    router_impl::process_routing(route_match const& match, request& req, response& resp) const
+    router_impl::dispatch(route_match const& match, request& req, response& resp) const
     {
-        if (!match.node)
+        bool ok = true;
+        for (auto& before : global_before_)
         {
-            co_return;
+            if (!co_await before(req, resp))
+            {
+                ok = false;
+                break;
+            }
         }
 
-        get_impl(req).set_path_param(util::string_map<std::string>(match.params));
-
-        auto iter = match.node->handlers.find(req.method());
-        if (iter != match.node->handlers.end())
+        std::exception_ptr eptr;
+        if (ok)
         {
-            co_await iter->second.handler(req, resp);
+            try
+            {
+                if (match.node)
+                {
+                    get_impl(req).set_path_param(util::string_map<std::string>(match.params));
+                    auto iter = match.node->handlers.find(req.method());
+                    if (iter != match.node->handlers.end())
+                    {
+                        co_await iter->second.handler(req, resp);
+                    }
+                }
+                else
+                {
+                    if (!match.allows.empty())
+                    {
+                        resp.set(field::allow, boost::join(match.allows, ","));
+                        resp.set_error_content(httplib::status::method_not_allowed);
+                    }
+                    else
+                    {
+                        resp.set_error_content(httplib::status::not_found);
+                        if (not_found_handler_)
+                        {
+                            co_await not_found_handler_(req, resp);
+                        }
+                    }
+                }
+            }
+            catch (...)
+            {
+                eptr = std::current_exception();
+            }
+        }
+
+        // 短路与异常都不跳过 after，语义与原先的 wrap_global 一致。
+        for (auto& after : global_after_)
+        {
+            if (!co_await after(req, resp))
+            {
+                break;
+            }
+        }
+
+        // post-routing 是最后一个全局钩子。它的异常同样绕过 exception handler。
+        if (post_routing_handler_ && !get_impl(resp).header_sent())
+        {
+            try
+            {
+                co_await post_routing_handler_(req, resp);
+            }
+            catch (...)
+            {
+                eptr = std::current_exception();
+            }
+        }
+
+        if (eptr)
+        {
+            std::rethrow_exception(eptr);
         }
     }
 
@@ -272,7 +289,7 @@ namespace httplib::server
     void
     router_impl::set_not_found_handler_impl(coro_http_handler_type&& handler)
     {
-        not_found_handler_ = wrap_global(std::move(handler));
+        not_found_handler_ = std::move(handler);
     }
 
     void
@@ -466,27 +483,6 @@ namespace httplib::server
         return nullptr;
     }
 
-    net::awaitable<void>
-    router_impl::post_routing(request& req, response& resp) const
-    {
-        if (get_impl(resp).header_sent())
-        {
-            co_return;
-        }
-
-        if (not_found_handler_ && get_impl(resp).base().result() == http::status::not_found)
-        {
-            co_await not_found_handler_(req, resp);
-        }
-
-        if (post_routing_handler_)
-        {
-            co_await post_routing_handler_(req, resp);
-        }
-
-        co_return;
-    }
-
     void
     router_impl::reset()
     {
@@ -508,7 +504,7 @@ namespace httplib::server
     {
         auto segments = detail::split_path_segments(key);
         auto node = insert(root_.get(), segments, 0);
-        node->handlers[m] = http_handler_entry { wrap_global(std::move(handler)), true };
+        node->handlers[m] = http_handler_entry { std::move(handler), true };
     }
 
 } // namespace httplib::server
