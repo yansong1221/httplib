@@ -74,23 +74,44 @@ namespace httplib
          * \details 对空闲连接用 MSG_PEEK 试读 1 字节：返回 0 表示对端已关闭，
          * 返回 would_block 表示无数据但连接仍在。TLS 下同样能检测 TCP 层断开，
          * 但检测不到仅发送了 close_notify 而未关闭 TCP 的对端。
+         * 探测用 non_blocking 模式完成，返回前恢复 socket 原有模式。
          */
         bool
         is_peer_alive(boost::system::error_code& ec)
         {
             auto& sock = socket();
-            sock.non_blocking(true, ec);
-            if (ec)
+            boost::system::error_code local_ec;
+            bool was_non_blocking = false;
+            try
             {
+                was_non_blocking = sock.non_blocking();
+            }
+            catch (boost::system::system_error const& e)
+            {
+                ec = e.code();
+                return false;
+            }
+
+            sock.non_blocking(true, local_ec);
+            if (local_ec)
+            {
+                ec = local_ec;
                 return false;
             }
 
             char c;
-            auto n = sock.receive(net::buffer(&c, 1), net::socket_base::message_peek, ec);
-            if (ec)
+            auto n = sock.receive(net::buffer(&c, 1), net::socket_base::message_peek, local_ec);
+            auto const peek_ec = local_ec;
+
+            boost::system::error_code restore_ec;
+            sock.non_blocking(was_non_blocking, restore_ec);
+
+            if (peek_ec)
             {
-                return ec == net::error::would_block || ec == net::error::try_again;
+                ec = peek_ec;
+                return peek_ec == net::error::would_block || peek_ec == net::error::try_again;
             }
+            ec = restore_ec;
             return n > 0;
         }
 
@@ -139,7 +160,12 @@ namespace httplib
         close(boost::system::error_code& ec)
         {
             socket().shutdown(net::socket_base::shutdown_type::shutdown_send, ec);
-            socket().close(ec);
+            boost::system::error_code close_ec;
+            socket().close(close_ec);
+            if (!ec)
+            {
+                ec = close_ec;
+            }
         }
 
         /**

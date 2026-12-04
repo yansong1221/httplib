@@ -97,6 +97,9 @@ tag；以下变更相对仓库初始状态累积。
 - **正则路由段缺参数名**：`{\d+}` / `{:\d+}` 此前会静默把整个正则（或空串）当参数名，
   命中后在 `path_param` 里产生畸形键。现在注册期即抛 `std::invalid_argument`，要求
   `{name:pattern}` 格式。
+- **`http_stream::is_peer_alive` 泄漏 non_blocking 状态**：探测后 socket 永久保持非阻塞，
+  后续同步 I/O 会得到 `would_block`，且该状态随连接池复用跨请求泄漏。现在探测前读回原值，
+  用局部 `ec` 完成 peek 并立即恢复；`close()` 也不再让 `close()` 的错误覆盖 `shutdown()` 的错误。
 
 ### 变更
 
