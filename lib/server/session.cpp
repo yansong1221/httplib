@@ -431,7 +431,13 @@ namespace httplib::server
     net::awaitable<bool>
     session::http_task::async_write(request const& req, response& resp)
     {
-        if (get_impl(resp).header_sent())
+        auto& impl = get_impl(resp);
+        if (get_impl(resp).stream_incomplete())
+        {
+            resp.keep_alive(false);
+        }
+
+        if (impl.header_sent())
         {
             co_return true;
         }

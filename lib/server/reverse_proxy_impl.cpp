@@ -427,6 +427,18 @@ namespace httplib::server::detail
     reverse_proxy_context::relay_response(response& resp)
     {
         boost::system::error_code ec;
+        auto writer = resp.create_stream_writer();
+        if (upstream_response_.is_body_done())
+        {
+            // 上游本来就没有 body（204/304/CL:0）：relay 头已上线，直接写空收尾
+            // 驱动 serializer 到 done，否则 session 会当成流式未收尾而关连接。
+            co_await writer->write_body(net::const_buffer {}, false, ec);
+            if (ec)
+            {
+                logger_->trace("[proxy] finish empty response body failed: {}", ec.message());
+            }
+            co_return;
+        }
         while (!upstream_response_.is_body_done())
         {
             auto bytes = co_await upstream_response_.read_some_raw(net::buffer(relay_buf_), ec);
@@ -438,9 +450,8 @@ namespace httplib::server::detail
                     lease_->failure(ec);
                 }
                 // 上游 body 中途失败：下游已收到响应头（多半还有 body 前缀），chunked
-                // 终止块 / Content-Length 都无法补齐。必须把下游连接标脏，由 session 在
-                // handler 返回后关闭；否则复用它会让客户端把下一条响应当成这条 body 的
-                // 延续，造成跨连接协议错乱。
+                // 终止块 / Content-Length 都无法补齐。这里显式标脏表达意图；session 的
+                // 流式未收尾兜底也会覆盖本路径，避免复用连接造成跨响应协议错乱。
                 resp.keep_alive(false);
                 co_return;
             }
@@ -449,7 +460,6 @@ namespace httplib::server::detail
             {
                 co_await interceptor_->on_upstream_response_body(net::buffer(relay_buf_, bytes), more);
             }
-            auto writer = resp.create_stream_writer();
 
             co_await writer->write_body(net::buffer(relay_buf_, bytes), more, ec);
             if (ec)

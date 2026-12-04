@@ -13,6 +13,9 @@ namespace httplib::server
     /// handler 协程内 co_await 完成）。response 销毁后，所有写操作返回
     /// \c net::error::operation_aborted；不支持把 writer 交给 handler 返回后才运行
     /// 的后台任务继续写。
+    /// \note 调用 \ref write_header 后必须以 \c more == false 写出最后一块（即使为空），
+    /// 让 chunked 终止块 / Content-Length 正常收尾；否则 session 会在 handler 返回时
+    /// 把连接标脏并关闭，不再复用。
     /// \par 线程安全
     /// 非线程安全。只能在处理该请求的连接 strand 上调用；需要跨线程写入时，调用方
     /// 必须自行 post/dispatch 回该 strand，不能并发调用 write_header / write_body。

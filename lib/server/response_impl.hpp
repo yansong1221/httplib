@@ -212,6 +212,14 @@ namespace httplib::server
             return *this;
         }
 
+        /// 内部接口：流式响应是否已写头但尚未收尾（serializer 未到 done）。
+        /// 非流式响应与尚未写头的流式响应都由框架统一收口，不算未完成。
+        bool
+        stream_incomplete() const
+        {
+            return stream_writer_ && header_sent() && !body_done();
+        }
+
         static response
         create(unsigned int version, bool keep_alive, std::shared_ptr<session::http_task> task)
         {

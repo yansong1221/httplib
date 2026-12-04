@@ -83,6 +83,13 @@ tag；以下变更相对仓库初始状态累积。
   短于 `Content-Length` 的连接会被继续复用，客户端把下一条响应当成本响应 body 的延续。
   现在该路径显式置 `keep_alive(false)`，由 session 关闭下游连接（上游连接由 response
   析构时的未读完校验关闭）。
+- **流式响应未收尾导致跨请求协议错乱**：handler 写出响应头后正常返回却未用
+  `more=false` 收尾（SSE / NDJSON / 用户 `stream_writer` 均可能）时，连接此前仍被复用，
+  客户端把下一条响应头当作上一条 body 的延续。现由内部接口 `response::impl::stream_incomplete()`
+  收口判断（复用 serializer 完成态与已有的 `stream_writer_`，零新增状态成员，不新增公共 API），
+  `session::http_task::async_write` 与反代统一调用它决定是否标脏。`body_done()` 保持
+  纯 serializer 完成态；反代在转发前先用上游 `is_body_done()` 判断是否无 body
+  （204/304/CL:0），无 body 时直接写空收尾块驱动 serializer 到 done。
 
 ### 变更
 

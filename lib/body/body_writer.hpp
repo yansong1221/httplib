@@ -331,6 +331,15 @@ namespace httplib::detail
             return header_sent_;
         }
 
+        /// 序列化器是否已驱动到消息结束。整消息写完、或流式最后一块 \c more == false
+        /// 成功后为真；流式只写头 / 只写 \c more == true 片段时为假。HEAD 的
+        /// headers_only 写会停在 header_done，由调用方排除。
+        bool
+        body_done() const
+        {
+            return sr_ && sr_->is_done();
+        }
+
         // ---- 整消息写 ----
 
         /// 整消息写。`headers_only` 为真时只写 header：一个 body 字节都不写，连 chunked 的

@@ -152,7 +152,18 @@ SSE/NDJSON、用户 stream_writer 所有流式路径共同缺口。
 **建议**：body_writer/session 增加 `mark_broken()`：`begin_stream` 后任何中途提前退出
 （错误、协程异常、上游失败） ⇒ `keep_alive(false)`；session 在 `async_write` 后补
 「流式响应未自然收尾 ⇒ 强关连接」检查（如 `writer().streaming() && !writer().done()`）。
-反代路径已按此显式标脏；SSE/NDJSON 与用户 `stream_writer` 的通用 `mark_broken()` 仍待补。
+反代路径已按此显式标脏。
+>
+> **✅ 已修复（2026-12）**：不新增状态成员，也不新增公共 API。`response::impl::stream_incomplete()`
+> 内部复用 `body_writer::body_done()`（现有 serializer 的 `is_done()`）与已有的
+> `stream_writer_` 收口「流式是否已写头但尚未收尾」；`session::http_task::async_write`
+> 只调 `get_impl(resp).stream_incomplete()`，不再各自拼判断。覆盖 SSE/NDJSON 与用户 `stream_writer`
+> 正常返回却未写结束块的路径；反代在转发循环开始前就用上游
+> `is_body_done()` 判断是否无 body（204/304/CL:0），无 body 时直接写空收尾
+> 驱动 serializer 到 done。`body_done()` 保持纯 serializer
+> 语义。回归测试：`tests/stream_response_test.cpp`（低层 writer / SSE /
+> NDJSON 三路径 + 正常收尾 control）与 `tests/proxy_test.cpp` 的 200/404/204
+> 同连接用例。
 
 ### 1.5 cors_middleware 多 origin 配置静默失效【中】
 
@@ -760,7 +771,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | §1.1 ✅ | JWT verifier 默认不验签 | `if (!alg_) ec = not_initialized; return;` |
 | §1.2 ✅ | `sign()` 丢 header claims | `header_.emplace(algorithm, ...)` 而非整体赋值 |
 | §1.3 ✅ | WS 升级 404 不回响应 | 未命中走 HTTP 404 |
-| §1.4 ✅ | 流式响应失败不标脏连接（协议 desync） | header 上线闩锁 + 上线后拒绝改写；反代上游读失败显式标脏下游 |
+| §1.4 ✅ | 流式响应失败不标脏连接（协议 desync） | header 上线闩锁 + 上线后拒绝改写；`response::impl::stream_incomplete()` 内部收口，session 调用；反代上游读失败显式标脏 |
 | §1.5 ✅ | CORS 多 origin 静默失效 | 回显请求 Origin + 白名单 + Vary |
 | §1.6 ✅ | session id MT19937 | boost UUID 随机生成器（id 整体不透明化） |
 
@@ -810,5 +821,6 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 1. **在 THREAD_MODEL.md 同级新增 ERROR_MODEL.md，先给出全库错误模型契约**
    （§三）—— 一次决策解掉十几个分散问题，收益最大；
 2. **修 §1.1 / §1.2 两处 JWT fail-open**—— 改动量小、无 API 破坏、价值最高；
-3. **给流式响应补 `mark_broken()` / keep-alive 标脏（§1.4）** —— 这是唯一会跨连接
-   产生协议错乱的问题。反代路径已修，SSE/NDJSON、用户 `stream_writer` 仍需通用机制。
+3. **给流式响应补 keep-alive 标脏（§1.4）** —— 这是唯一会跨连接产生协议错乱的问题。
+   2026-12 由 `response::impl::stream_incomplete()` 内部收口，session 调用，零新增状态成员与公共 API；
+   SSE/NDJSON、用户 `stream_writer` 的正常返回未收尾路径也已覆盖。
