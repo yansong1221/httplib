@@ -235,6 +235,7 @@ namespace httplib::server
 
         get_logger()->debug("websocket new connection: [{}:{}]", remote_endp.address().to_string(), remote_endp.port());
 
+        bool open_failed = false;
         try
         {
             co_await entry.open_handler(weak_from_this());
@@ -242,35 +243,37 @@ namespace httplib::server
         catch (std::exception const& e)
         {
             get_logger()->error("websocket open handler failed: {}", e.what());
-            co_return;
+            open_failed = true;
         }
 
-        for (;;)
+        if (!open_failed)
         {
-            websocket_message msg;
-            auto dyn = net::dynamic_buffer(msg.data());
-            co_await ws_.async_read(dyn, util::net_awaitable[ec]);
-            if (ec)
+            for (;;)
             {
-                get_logger()->debug("websocket disconnect: [{}:{}] what: {}",
-                                    remote_endp.address().to_string(),
-                                    remote_endp.port(),
-                                    ec.message());
-
-                co_await async_abort();
-                break;
-            }
-            msg.set_binary(ws_.got_binary());
-            try
-            {
-                co_await entry.message_handler(weak_from_this(), std::move(msg));
-            }
-            catch (std::exception const& e)
-            {
-                get_logger()->error("websocket message handler failed: {}", e.what());
+                websocket_message msg;
+                auto dyn = net::dynamic_buffer(msg.data());
+                co_await ws_.async_read(dyn, util::net_awaitable[ec]);
+                if (ec)
+                {
+                    get_logger()->debug("websocket disconnect: [{}:{}] what: {}",
+                                        remote_endp.address().to_string(),
+                                        remote_endp.port(),
+                                        ec.message());
+                    break;
+                }
+                msg.set_binary(ws_.got_binary());
+                try
+                {
+                    co_await entry.message_handler(weak_from_this(), std::move(msg));
+                }
+                catch (std::exception const& e)
+                {
+                    get_logger()->error("websocket message handler failed: {}", e.what());
+                }
             }
         }
 
+        co_await async_abort();
         try
         {
             co_await entry.close_handler(weak_from_this());

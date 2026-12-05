@@ -100,6 +100,9 @@ tag；以下变更相对仓库初始状态累积。
 - **`http_stream::is_peer_alive` 泄漏 non_blocking 状态**：探测后 socket 永久保持非阻塞，
   后续同步 I/O 会得到 `would_block`，且该状态随连接池复用跨请求泄漏。现在探测前读回原值，
   用局部 `ec` 完成 peek 并立即恢复；`close()` 也不再让 `close()` 的错误覆盖 `shutdown()` 的错误。
+- **WebSocket open handler 异常路径不对称**：open 抛异常时此前直接 `co_return`，既不 abort
+  连接也不触发 `close_handler`。现在 open 失败直接跳出读循环，`run()` 末尾统一
+  `async_abort()` 后调用一次 `close_handler`；`close_handler` 自身抛异常仍只记日志。
 
 ### 变更
 

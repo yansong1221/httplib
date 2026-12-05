@@ -714,7 +714,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.3 | 三个 writer 的 ec/throw 双重载是机械复制，而 request read 族又是另一套单身形态 | `stream_writer.hpp:24-33`、`sse_writer.hpp:15-35`、`ndjson_writer.hpp:15-19` vs `request.cpp:236-267` |
 | 6.4 | `stream_writer::mode::relay` 是反代内部语义却放公共 API，普通用户写 relay 得理解上游分帧 | `stream_writer.hpp:16-22`、`stream_writer_impl.hpp:37-44` |
 | 6.5 ✅ | `stream_writer` 空 statements: `create_stream_writer` 裸指针 vs `create_sse_writer` unique_ptr（同 §2.8） | `response.cpp:179-199`；已统一为 shared_ptr（低层）/ unique_ptr（高层），内部持 `shared_ptr<stream_writer>` |
-| 6.6 | websocket open handler 抛异常时不关连接、close_handler 不触发；正常路径 close 必回调 —— 生命周期不对称 | `websocket_conn_impl.cpp:238-246`（catch 后 `co_return`，跳过 :274-281） |
+| 6.6 ✅ | websocket open handler 抛异常时不关连接、close_handler 不触发；正常路径 close 必回调 —— 生命周期不对称 | `websocket_conn_impl::run` 用 `open_failed` 标志区分两条路径，末尾统一 `async_abort()` 后调用一次 `close_handler` |
 | 6.7 | websocket 读循环无 idle/timeout 定时器（HTTP 路径全程 `expires_after`，WS 没有），半开连接永久占会话表 | `websocket_conn_impl.cpp:248-262` |
 | 6.8 ✅ | downloader `download_single` 对永久错误也退避重试；预算耗尽兜底码 `errc::timed_out` 语义错位 | `downloader_impl.cpp:505-514,700`（详见 §3.7） |
 | 6.9 | `fnv1a_64`/`fnv1a_hex` 两处重复实现；base64 三处重复 | `disk_cache_impl.cpp:44-56` vs `http_header_util.hpp:18-28`；auth.cpp:12-40 |

@@ -8,9 +8,11 @@
 #include <boost/asio/thread_pool.hpp>
 #include <boost/asio/use_future.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <memory>
+#include <stdexcept>
 #include <mutex>
 #include <spdlog/sinks/null_sink.h>
 #include <spdlog/spdlog.h>
@@ -133,6 +135,45 @@ TEST_CASE("websocket: echo server and client", "[websocket]")
             REQUIRE(client_received.size() == 2);
             REQUIRE(client_received[0] == "hello from client");
             REQUIRE(client_received[1] == "another message");
+            co_return;
+        });
+}
+
+TEST_CASE("websocket: open handler exception triggers close handler", "[websocket]")
+{
+    std::atomic<bool> close_called { false };
+    ws_done done;
+
+    run_ws(
+        [&](auto& server)
+        {
+            server.router().set_ws_handler(
+                "/ws",
+                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void>
+                {
+                    throw std::runtime_error("open boom");
+                    co_return;
+                },
+                [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
+                { co_return; },
+                [&](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void>
+                {
+                    close_called = true;
+                    done.notify();
+                    co_return;
+                });
+        },
+        [&](auto& pool, auto& ep) -> net::awaitable<void>
+        {
+            httplib::client::ws_client ws(pool.get_executor(), ep.address().to_string(), ep.port());
+            ws.run(
+                "/ws",
+                [](boost::system::error_code) -> net::awaitable<void> { co_return; },
+                [](httplib::websocket_message) -> net::awaitable<void> { co_return; },
+                []() -> net::awaitable<void> { co_return; });
+
+            REQUIRE(done.f.wait_for(std::chrono::seconds { 2 }) == std::future_status::ready);
+            REQUIRE(close_called.load());
             co_return;
         });
 }
