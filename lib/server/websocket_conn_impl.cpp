@@ -221,8 +221,7 @@ namespace httplib::server
                 }
 
                 boost::system::error_code ec;
-                ws_.socket().shutdown(net::socket_base::shutdown_both, ec);
-                ws_.socket().close(ec);
+                ws_.close(ec);
             },
             net::use_awaitable);
     }

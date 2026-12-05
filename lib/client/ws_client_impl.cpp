@@ -492,8 +492,7 @@ namespace httplib::client
             co_return;
         }
         boost::system::error_code ec;
-        s->socket().shutdown(net::socket_base::shutdown_both, ec);
-        s->socket().close(ec);
+        s->close(ec);
     }
 
     std::shared_ptr<httplib::websocket_stream>

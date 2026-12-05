@@ -520,6 +520,67 @@ TEST_CASE("websocket: ping keeps idle connection alive", "[websocket]")
 }
 
 // ===========================================================================
+// Abort
+// ===========================================================================
+
+TEST_CASE("websocket: client abort closes both ends", "[websocket]")
+{
+    std::atomic<bool> server_close_called { false };
+    ws_done server_done;
+
+    run_ws(
+        [&](auto& server)
+        {
+            server.router().set_ws_handler(
+                "/ws-abort",
+                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; },
+                [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
+                { co_return; },
+                [&](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void>
+                {
+                    server_close_called = true;
+                    server_done.notify();
+                    co_return;
+                });
+        },
+        [&](auto& pool, auto& ep) -> net::awaitable<void>
+        {
+            ws_done client_done;
+            httplib::client::ws_client ws(pool.get_executor(), ep.address().to_string(), ep.port());
+            ws.run(
+                "/ws-abort",
+                [&](boost::system::error_code ec) -> net::awaitable<void>
+                {
+                    CHECK(!ec);
+                    ws.abort();
+                    co_return;
+                },
+                [](httplib::websocket_message) -> net::awaitable<void> { co_return; },
+                [&]() -> net::awaitable<void>
+                {
+                    client_done.notify();
+                    co_return;
+                });
+
+            auto client_status = client_done.f.wait_for(std::chrono::seconds(2));
+            CHECK(client_status == std::future_status::ready);
+            if (client_status == std::future_status::ready)
+            {
+                client_done.f.wait();
+            }
+            auto server_status = server_done.f.wait_for(std::chrono::seconds(2));
+            CHECK(server_status == std::future_status::ready);
+            if (server_status == std::future_status::ready)
+            {
+                server_done.f.wait();
+            }
+            co_return;
+        });
+
+    REQUIRE(server_close_called.load());
+}
+
+// ===========================================================================
 // Close with reason
 // ===========================================================================
 

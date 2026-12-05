@@ -724,7 +724,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.13 | `query_params()`(URL) 与 `as_query_params()`(body) 同名不同物，极易取错 | `server/request.hpp:59` vs `:75` |
 | 6.14 | response 缺 `keep_alive()` 读口；content setter 各带冗余 status 参数 | `server/response.hpp:48-69` |
 | 6.15 | `verifier::allow_algorithm` 单槽覆盖语义，与「allow 白名单」名义相悖，不支持算法轮换 | `jwt.hpp:267`、旧 `jwt.cpp:513-518` |
-| 6.16 | `websocket_stream` 缺硬关闭原语（teardown/abort），ws_client 只能拿 `socket()` 裸 shut/close 绕过抽象 | `ws_client_impl.cpp:468-480`；`http_stream.hpp:125-142` 已有现成模式可搬 |
+| 6.16 ✅ | `websocket_stream` 缺硬关闭原语（teardown/abort），ws_client 只能拿 `socket()` 裸 shut/close 绕过抽象 | `websocket_stream` 新增 `close(ec)`（`shutdown_both` + `close`，close 错误仅在 shutdown 成功时回写）；`ws_client_impl` / `websocket_conn_impl` 均改走该原语；测试 `tests/websocket_test.cpp` |
 | 6.17 ✅ | `http_stream::is_peer_alive` 永久改写 socket non_blocking 且不恢复；`close()` shutdown 的错误被 close 覆盖 | `http_stream::is_peer_alive` 读回原值、局部 ec peek、退出前恢复；`close()` 用局部 ec 接 close，仅 shutdown 成功时回写 |
 | 6.18a ✅ | `to_url()` 对 IPv6 用裸 `find(':')` 判断，已带括号的 host 变成 `[[::1]]` | `to_url()` 复用 `make_host_value()`，两处方括号/端口判断收敛 | 已修，测试 `tests/url_test.cpp` |
 | 6.18b | `url_decode` 无错误通道，非法 `%` 转义静默保留 | `url.cpp:40-63` | 增加 result/ec 重载 |
@@ -744,6 +744,10 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 > ping/pong 控制帧都会重置 deadline，超时才中止连接并触发 `close_handler`。
 > 这样半开连接不会永久留在 `sessions_` 中阻塞 `async_run()` drain，也不会误杀
 > 只发心跳不业务数据的连接。
+
+> **✅ 6.16 已修复（2026-12）**：`websocket_stream::close(ec)` 收敛硬关闭语义，
+> 客户端和服务端 abort 都不再直接摸 `socket()`。保留现有 `shutdown_both` 行为，
+> 没有顺手改成 `http_stream::close()` 的 send-only 策略，避免把行为变化混进抽象收口。
 
 > **✅ 已修正（2026-10）**：统一为「**常在接口 + 运行期失效**」：
 > 公共头（含 `jwt*` / `middleware/jwt_auth.hpp`）

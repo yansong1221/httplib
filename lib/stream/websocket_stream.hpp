@@ -46,6 +46,21 @@ namespace httplib
         {
             return std::visit([](auto& t) mutable { return t.is_open(); }, stream_);
         }
+        /**
+         * \brief 立即硬关闭底层 socket：先 shutdown 双向，再 close。
+         * \details 不发送 WebSocket close 帧；close 的错误仅在 shutdown 成功时回写。
+         */
+        void
+        close(boost::system::error_code& ec)
+        {
+            socket().shutdown(net::socket_base::shutdown_both, ec);
+            boost::system::error_code close_ec;
+            socket().close(close_ec);
+            if (!ec)
+            {
+                ec = close_ec;
+            }
+        }
         auto&
         socket() &
         {
