@@ -12,14 +12,22 @@ namespace httplib::url
 
     /// 解析后的绝对 URL 组成部分。集中接管 boost::urls::parse_uri，
     /// 供 client/server 各模块复用（缺省端口、TLS 推导、target() 提取）。
+    ///
+    /// 字符串字段分两类语义：
+    /// - 明文：`scheme`、`host`（host 不含 IPv6 方括号）；`port` 为数值。
+    /// - 百分号编码：`userinfo`、`path`、`query`、`fragment`；`userinfo` 不含 `'@'`，
+    ///   `query` 不含 `'?'`，`fragment` 不含 `'#'`，`path` 保留前导 `'/'`。这样 `to_url()` / `target()`
+    ///   可以原样拼回，不会因 `%2F`、`%40` 被解码而改变 URL 结构。
+    /// 需要明文时走各自的解码接口（如 `query_params()`、`decoded_segments()`）。
     struct HTTPLIB_API url_info
     {
-        std::string scheme;   ///< 原始协议名，如 "http"/"https"/"ws"/"wss"
-        std::string host;     ///< 主机名/IP；IPv6 字面量不含方括号
+        std::string scheme;   ///< 明文协议名，如 "http"/"https"/"ws"/"wss"
+        std::string userinfo; ///< 编码后的 `user[:password]`，不含 '@'；缺省为空串
+        std::string host;     ///< 明文主机名/IP；IPv6 字面量不含方括号
         uint16_t port = 0;    ///< 显式端口；未指定时为 0
-        std::string path;     ///< 编码后的 path，缺省为空串
-        std::string query;    ///< 编码后的 query（不含 '?'），缺省为空串
-        std::string fragment; ///< 编码后的 fragment（不含 '#'），缺省为空串
+        std::string path;     ///< 编码后的 path（含前导 '/'）；缺省为空串，target() 补 "/"
+        std::string query;    ///< 编码后的 query（不含 '?'）；缺省为空串
+        std::string fragment; ///< 编码后的 fragment（不含 '#'）；缺省为空串
 
         bool
         has_port() const noexcept
@@ -49,7 +57,7 @@ namespace httplib::url
         /// 置 false 得到请求目标（fragment 不进请求行，RFC 9110）。
         std::string target(bool include_fragment = true) const;
 
-        /// 拼回完整 URL：scheme://host[:port]path[?query][#fragment]。
+        /// 拼回完整 URL：scheme://[userinfo@]host[:port]path[?query][#fragment]。
         /// port==0（未显式指定）或等于该 scheme 默认端口（80/443）时省略端口；IPv6 字面量自动补方括号。
         std::string to_url() const;
     };

@@ -77,3 +77,27 @@ TEST_CASE("URL: parse_url fields and to_url roundtrip", "[url]")
     CHECK(info.fragment == "frag");
     CHECK(info.to_url() == "http://[::1]:8080/a%20b?q=1#frag");
 }
+
+TEST_CASE("URL: parse_url preserves userinfo across to_url roundtrip", "[url]")
+{
+    auto parsed = httplib::url::parse_url("http://user:p%40ss@example.com/path");
+    REQUIRE(parsed.has_value());
+    CHECK((*parsed).host == "example.com");
+    CHECK((*parsed).userinfo == "user:p%40ss");
+    CHECK((*parsed).to_url() == "http://user:p%40ss@example.com/path");
+}
+
+TEST_CASE("URL: parse_url preserves username-only userinfo", "[url]")
+{
+    auto parsed = httplib::url::parse_url("http://user@example.com/");
+    REQUIRE(parsed.has_value());
+    CHECK((*parsed).userinfo == "user");
+    CHECK((*parsed).to_url() == "http://user@example.com/");
+}
+
+TEST_CASE("URL: to_url places userinfo before IPv6 authority", "[url]")
+{
+    auto info = make_info("http", "::1", 8080);
+    info.userinfo = "u:p";
+    CHECK(info.to_url() == "http://u:p@[::1]:8080/");
+}

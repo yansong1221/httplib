@@ -122,6 +122,11 @@ namespace httplib::url
         s.reserve(scheme.size() + host.size() + path.size() + query.size() + fragment.size() + 8);
         s += scheme;
         s += "://";
+        if (!userinfo.empty())
+        {
+            s += userinfo;
+            s += '@';
+        }
         s += make_host_value(host, port ? port : default_port(transport()), transport());
         s += target();
         return s;
@@ -139,6 +144,7 @@ namespace httplib::url
         auto const& u = *r;
         url_info out;
         out.scheme = std::string(u.scheme());
+        out.userinfo = u.has_userinfo() ? std::string(u.encoded_userinfo()) : std::string {};
         out.host = std::string(u.host());
         out.port = u.has_port() ? u.port_number() : 0;
         out.path = std::string(u.encoded_path());
