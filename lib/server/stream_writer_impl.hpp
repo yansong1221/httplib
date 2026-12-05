@@ -18,16 +18,6 @@ namespace httplib::server
         explicit stream_writer_impl(std::shared_ptr<response::impl> resp) : resp_(std::move(resp)) {}
 
         net::awaitable<void>
-        write_header(httplib::status status, httplib::headers const& headers, mode m) override
-        {
-            boost::system::error_code ec;
-            co_await write_header(status, headers, m, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
-        }
-        net::awaitable<void>
         write_header(httplib::status status,
                      httplib::headers const& headers,
                      mode m,
@@ -55,16 +45,6 @@ namespace httplib::server
             ec = co_await resp->writer().begin_stream();
         }
 
-        net::awaitable<void>
-        write_body(net::const_buffer const& data, bool more) override
-        {
-            boost::system::error_code ec;
-            co_await write_body(data, more, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
-        }
         net::awaitable<void>
         write_body(net::const_buffer const& data, bool more, boost::system::error_code& ec) override
         {

@@ -2,6 +2,8 @@
 #include "httplib/config.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/json/value.hpp>
+#include <boost/system/error_code.hpp>
+#include <boost/system/system_error.hpp>
 #include <string_view>
 
 namespace httplib::server
@@ -20,7 +22,16 @@ namespace httplib::server
 
         /// \brief 发送 NDJSON 响应头并开始流式输出（\c Content-Type: application/x-ndjson）。
         /// \throws boost::system::system_error 写出失败时。
-        virtual net::awaitable<void> begin() = 0;
+        net::awaitable<void>
+        begin()
+        {
+            boost::system::error_code ec;
+            co_await begin(ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+        }
 
         /// \brief 发送 NDJSON 响应头并开始流式输出；失败时通过 \p ec 返回错误而不抛异常。
         /// \param ec 输出参数，写入失败时被置为对应错误码。
@@ -30,7 +41,16 @@ namespace httplib::server
         /// \param value 要输出的 JSON 值。
         /// \param more 是否还有后续行；最后一行传 \c false。
         /// \throws boost::system::system_error 写出失败时。
-        virtual net::awaitable<void> write(boost::json::value const& value, bool more) = 0;
+        net::awaitable<void>
+        write(boost::json::value const& value, bool more)
+        {
+            boost::system::error_code ec;
+            co_await write(value, more, ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+        }
 
         /// \brief 输出一行 JSON；失败时通过 \p ec 返回错误而不抛异常。
         /// \param value 要输出的 JSON 值。

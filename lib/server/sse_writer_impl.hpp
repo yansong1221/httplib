@@ -17,32 +17,12 @@ namespace httplib::server
         explicit sse_writer_impl(std::shared_ptr<server::stream_writer> cw) : cw_(std::move(cw)) {}
 
         net::awaitable<void>
-        begin() override
-        {
-            boost::system::error_code ec;
-            co_await begin(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
-        }
-        net::awaitable<void>
         begin(boost::system::error_code& ec) override
         {
             headers headers;
             headers.set(field::content_type, "text/event-stream");
             headers.set(field::cache_control, "no-cache");
             co_await cw_->write_header(status::ok, headers, stream_writer::mode::chunked, ec);
-        }
-        net::awaitable<void>
-        send_event(std::string_view data, std::string_view event, std::string_view id, bool more) override
-        {
-            boost::system::error_code ec;
-            co_await send_event(data, event, id, more, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
         }
         net::awaitable<void>
         send_event(std::string_view data,
@@ -104,30 +84,10 @@ namespace httplib::server
         }
 
         net::awaitable<void>
-        send_retry(std::chrono::milliseconds ms, bool more) override
-        {
-            boost::system::error_code ec;
-            co_await send_retry(ms, more, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
-        }
-        net::awaitable<void>
         send_retry(std::chrono::milliseconds ms, bool more, boost::system::error_code& ec) override
         {
             auto msg = "retry: " + std::to_string(ms.count()) + "\n\n";
             co_await cw_->write_body(net::buffer(msg), more, ec);
-        }
-        net::awaitable<void>
-        send_comment(std::string_view comment, bool more) override
-        {
-            boost::system::error_code ec;
-            co_await send_comment(comment, more, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
         }
         net::awaitable<void>
         send_comment(std::string_view comment, bool more, boost::system::error_code& ec) override

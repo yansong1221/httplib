@@ -711,7 +711,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 |---|---|---|
 | 6.1 ✅ | ws_client 与 server 端回调命名相同形态完全不同：server 带 `websocket_conn::weak_ptr`，client 的 close 回调**无参**（拿不到死因 ec）；client 读循环把 ec 丢弃 | 双端 close handler 统一改为单签名：server `(weak_ptr, ec)`、client `(ec)`；读循环 ec 与 open 失败 ec 原样传出，所有调用点同步更新；测试 `tests/websocket_test.cpp` |
 | 6.2 ✅ | server `close(reason)` 带 reason，client 恒 `"normal"` | `websocket_conn.hpp:66-76` vs `ws_client.hpp:178-187`、`ws_client_impl.cpp:323` |
-| 6.3 | 三个 writer 的 ec/throw 双重载是机械复制，而 request read 族又是另一套单身形态 | `stream_writer.hpp:24-33`、`sse_writer.hpp:15-35`、`ndjson_writer.hpp:15-19` vs `request.cpp:236-267` |
+| 6.3（writer）✅ | 三个 writer 的 ec/throw 双重载是机械复制，而 request read 族又是另一套单身形态 | 三个 writer 的 throw 版改为非 virtual 薄包装，ec 版为唯一 virtual 实现；源码调用不变、vtable 变小；request read 族未动 |
 | 6.4 | `stream_writer::mode::relay` 是反代内部语义却放公共 API，普通用户写 relay 得理解上游分帧 | `stream_writer.hpp:16-22`、`stream_writer_impl.hpp:37-44` |
 | 6.5 ✅ | `stream_writer` 空 statements: `create_stream_writer` 裸指针 vs `create_sse_writer` unique_ptr（同 §2.8） | `response.cpp:179-199`；已统一为 shared_ptr（低层）/ unique_ptr（高层），内部持 `shared_ptr<stream_writer>` |
 | 6.6 ✅ | websocket open handler 抛异常时不关连接、close_handler 不触发；正常路径 close 必回调 —— 生命周期不对称 | `websocket_conn_impl::run` 用 `open_failed` 标志区分两条路径，末尾统一 `async_abort()` 后调用一次 `close_handler` |

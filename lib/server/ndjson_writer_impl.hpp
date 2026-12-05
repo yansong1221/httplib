@@ -17,16 +17,6 @@ namespace httplib::server
         explicit ndjson_writer_impl(std::shared_ptr<server::stream_writer> cw) : cw_(std::move(cw)) {}
 
         net::awaitable<void>
-        begin() override
-        {
-            boost::system::error_code ec;
-            co_await begin(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
-        }
-        net::awaitable<void>
         begin(boost::system::error_code& ec) override
         {
             headers headers;
@@ -34,16 +24,6 @@ namespace httplib::server
             co_await cw_->write_header(status::ok, headers, stream_writer::mode::chunked, ec);
         }
 
-        net::awaitable<void>
-        write(boost::json::value const& value, bool more) override
-        {
-            boost::system::error_code ec;
-            co_await write(value, more, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
-        }
         net::awaitable<void>
         write(boost::json::value const& value, bool more, boost::system::error_code& ec) override
         {
