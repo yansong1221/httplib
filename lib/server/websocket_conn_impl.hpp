@@ -9,7 +9,9 @@
 #include "server_impl.h"
 #include "stream/websocket_stream.hpp"
 #include <boost/asio/awaitable.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/strand.hpp>
+#include <chrono>
 #include <memory>
 #include <queue>
 #include <span>
@@ -62,13 +64,18 @@ namespace httplib::server
 
       private:
         std::shared_ptr<spdlog::logger> get_logger() const;
+        void note_activity();
+        net::awaitable<void> idle_watch();
 
         std::shared_ptr<http_server::impl> server_impl_;
 
         request req_;
         router_impl::ws_handler_entry entry_;
         websocket_stream ws_;
+        net::steady_timer idle_timer_;
         util::async_mutex write_mutex_;
+        std::chrono::steady_clock::duration idle_timeout_ { std::chrono::steady_clock::duration::zero() };
+        bool idle_stopped_ = false;
     };
 
 } // namespace httplib::server

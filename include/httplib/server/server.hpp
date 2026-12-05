@@ -247,6 +247,25 @@ namespace httplib::server
         std::chrono::steady_clock::duration write_timeout() const;
 
         /**
+         * @brief 设置 WebSocket 连接的空闲超时；`0` 表示不启用。
+         *
+         * 空闲期内收到数据帧或 ping/pong 控制帧都会重置计时。超时后连接被
+         * 中止并触发其 close_handler。心跳语义仍由业务层决定，本设置只是
+         * 防止静默半开连接长期占用会话表的兜底。
+         *
+         * @par 线程安全
+         * 可随时从任意线程调用；对之后建立的 WebSocket 连接生效。
+         */
+        void set_websocket_idle_timeout(std::chrono::steady_clock::duration const& dur);
+        /**
+         * @brief 获取配置的 WebSocket 空闲超时；`0` 表示未启用。
+         *
+         * @par 线程安全
+         * 可随时从任意线程调用。
+         */
+        std::chrono::steady_clock::duration websocket_idle_timeout() const;
+
+        /**
          * @brief 获取服务器使用的 logger。
          *
          * @par 线程安全

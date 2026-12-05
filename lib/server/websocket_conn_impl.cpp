@@ -5,6 +5,7 @@
 #include "response_impl.hpp"
 #include "ws_forward_impl.h"
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/detached.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/use_future.hpp>
 #include <spdlog/spdlog.h>
@@ -21,10 +22,20 @@ namespace httplib::server
         , req_(std::move(req))
         , entry_(std::move(entry))
         , ws_(std::move(stream))
+        , idle_timer_(ws_.get_executor())
         , write_mutex_(ws_.get_executor())
+        , idle_timeout_(server_impl_->websocket_idle_timeout())
     {
+        ws_.control_callback(
+            [this](websocket::frame_type type, beast::string_view)
+            {
+                if (type == websocket::frame_type::ping || type == websocket::frame_type::pong)
+                {
+                    note_activity();
+                }
+            });
     }
-    websocket_conn_impl::~websocket_conn_impl() {}
+    websocket_conn_impl::~websocket_conn_impl() { ws_.control_callback(); }
 
     std::future<boost::system::error_code>
     websocket_conn_impl::send(websocket_message msg)
@@ -190,6 +201,8 @@ namespace httplib::server
             ws_.get_executor(),
             [&]() -> net::awaitable<void>
             {
+                idle_stopped_ = true;
+                idle_timer_.cancel();
                 if (!ws_.is_open())
                 {
                     co_return;
@@ -212,6 +225,44 @@ namespace httplib::server
                 ws_.socket().close(ec);
             },
             net::use_awaitable);
+    }
+
+    void
+    websocket_conn_impl::note_activity()
+    {
+        if (idle_stopped_ || idle_timeout_ <= std::chrono::steady_clock::duration::zero())
+        {
+            return;
+        }
+        idle_timer_.expires_after(idle_timeout_);
+    }
+
+    net::awaitable<void>
+    websocket_conn_impl::idle_watch()
+    {
+        boost::system::error_code ec;
+        while (!idle_stopped_ && ws_.is_open())
+        {
+            co_await idle_timer_.async_wait(util::net_awaitable[ec]);
+            if (ec == net::error::operation_aborted)
+            {
+                ec.clear();
+                if (idle_stopped_)
+                {
+                    co_return;
+                }
+                continue;
+            }
+            if (ec)
+            {
+                get_logger()->debug("websocket idle timer failed: {}", ec.message());
+                co_return;
+            }
+
+            get_logger()->debug("websocket idle timeout, closing connection");
+            co_await async_abort();
+            co_return;
+        }
     }
 
     httplib::net::awaitable<void>
@@ -248,6 +299,17 @@ namespace httplib::server
 
         if (!open_failed)
         {
+            if (idle_timeout_ > std::chrono::steady_clock::duration::zero())
+            {
+                net::co_spawn(
+                    ws_.get_executor(),
+                    [this, self = shared_from_this()]() -> net::awaitable<void>
+                    {
+                        note_activity();
+                        co_await idle_watch();
+                    },
+                    net::detached);
+            }
             for (;;)
             {
                 websocket_message msg;
@@ -261,6 +323,7 @@ namespace httplib::server
                                         ec.message());
                     break;
                 }
+                note_activity();
                 msg.set_binary(ws_.got_binary());
                 try
                 {

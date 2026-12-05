@@ -5,7 +5,10 @@
 #include "httplib/server/router.hpp"
 #include "httplib/server/server.hpp"
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/thread_pool.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <atomic>
@@ -392,6 +395,128 @@ TEST_CASE("websocket: client ping", "[websocket]")
             REQUIRE(ping_ok);
             co_return;
         });
+}
+
+// ===========================================================================
+// Idle timeout
+// ===========================================================================
+
+TEST_CASE("websocket: idle timeout closes silent connection", "[websocket]")
+{
+    std::atomic<bool> close_called { false };
+    ws_done done;
+
+    run_ws(
+        [&](auto& server)
+        {
+            server.set_websocket_idle_timeout(std::chrono::milliseconds(120));
+            server.router().set_ws_handler(
+                "/ws-idle",
+                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; },
+                [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
+                { co_return; },
+                [&](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void>
+                {
+                    close_called = true;
+                    done.notify();
+                    co_return;
+                });
+        },
+        [&](auto& pool, auto& ep) -> net::awaitable<void>
+        {
+            httplib::client::ws_client ws(pool.get_executor(), ep.address().to_string(), ep.port());
+            ws.run(
+                "/ws-idle",
+                [](boost::system::error_code) -> net::awaitable<void> { co_return; },
+                [](httplib::websocket_message) -> net::awaitable<void> { co_return; },
+                []() -> net::awaitable<void> { co_return; });
+
+            auto status = done.f.wait_for(std::chrono::seconds(2));
+            CHECK(status == std::future_status::ready);
+            if (status == std::future_status::ready)
+            {
+                done.f.wait();
+            }
+            co_return;
+        });
+
+    REQUIRE(close_called.load());
+}
+
+TEST_CASE("websocket: ping keeps idle connection alive", "[websocket]")
+{
+    using namespace std::chrono_literals;
+    constexpr auto idle_timeout = 180ms;
+    constexpr auto ping_interval = 60ms;
+    constexpr int ping_count = 5;
+
+    auto start = std::make_shared<std::chrono::steady_clock::time_point>(std::chrono::steady_clock::now());
+    std::atomic<long long> elapsed_ms { -1 };
+    std::atomic<int> pings_sent { 0 };
+    ws_done done;
+
+    run_ws(
+        [&](auto& server)
+        {
+            server.set_websocket_idle_timeout(idle_timeout);
+            server.router().set_ws_handler(
+                "/ws-ping-idle",
+                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; },
+                [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
+                { co_return; },
+                [&](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void>
+                {
+                    elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()
+                                                                                       - *start)
+                                     .count();
+                    done.notify();
+                    co_return;
+                });
+        },
+        [&](auto& pool, auto& ep) -> net::awaitable<void>
+        {
+            httplib::client::ws_client ws(pool.get_executor(), ep.address().to_string(), ep.port());
+            ws.run(
+                "/ws-ping-idle",
+                [&](boost::system::error_code ec) -> net::awaitable<void>
+                {
+                    CHECK(!ec);
+                    if (ec)
+                    {
+                        co_return;
+                    }
+                    for (int i = 0; i < ping_count; ++i)
+                    {
+                        net::steady_timer timer(co_await net::this_coro::executor);
+                        timer.expires_after(ping_interval);
+                        co_await timer.async_wait(net::use_awaitable);
+                        boost::system::error_code ping_ec;
+                        co_await ws.async_ping("keepalive", ping_ec);
+                        CHECK(!ping_ec);
+                        if (ping_ec)
+                        {
+                            co_return;
+                        }
+                        ++pings_sent;
+                    }
+                    ws.close();
+                    co_return;
+                },
+                [](httplib::websocket_message) -> net::awaitable<void> { co_return; },
+                []() -> net::awaitable<void> { co_return; });
+
+            auto status = done.f.wait_for(std::chrono::seconds(3));
+            CHECK(status == std::future_status::ready);
+            if (status == std::future_status::ready)
+            {
+                done.f.wait();
+            }
+            co_return;
+        });
+
+    REQUIRE(pings_sent.load() == ping_count);
+    REQUIRE(elapsed_ms.load()
+            >= std::chrono::duration_cast<std::chrono::milliseconds>(ping_count * ping_interval).count());
 }
 
 // ===========================================================================

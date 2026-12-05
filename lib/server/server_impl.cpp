@@ -334,6 +334,12 @@ namespace httplib::server
         write_timeout_.store(dur);
     }
 
+    void
+    http_server::impl::set_websocket_idle_timeout(std::chrono::steady_clock::duration const& dur)
+    {
+        websocket_idle_timeout_.store(dur);
+    }
+
     std::chrono::steady_clock::duration
     http_server::impl::read_timeout() const
     {
@@ -344,6 +350,12 @@ namespace httplib::server
     http_server::impl::write_timeout() const
     {
         return write_timeout_.load();
+    }
+
+    std::chrono::steady_clock::duration
+    http_server::impl::websocket_idle_timeout() const
+    {
+        return websocket_idle_timeout_.load();
     }
 
     tcp::endpoint const&
@@ -579,6 +591,12 @@ namespace httplib::server
         impl_->set_write_timeout(dur);
     }
 
+    void
+    http_server::set_websocket_idle_timeout(std::chrono::steady_clock::duration const& dur)
+    {
+        impl_->set_websocket_idle_timeout(dur);
+    }
+
     std::chrono::steady_clock::duration
     http_server::read_timeout() const
     {
@@ -589,6 +607,12 @@ namespace httplib::server
     http_server::write_timeout() const
     {
         return impl_->write_timeout();
+    }
+
+    std::chrono::steady_clock::duration
+    http_server::websocket_idle_timeout() const
+    {
+        return impl_->websocket_idle_timeout();
     }
 
     std::shared_ptr<spdlog::logger>

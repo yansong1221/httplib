@@ -715,7 +715,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.4 | `stream_writer::mode::relay` 是反代内部语义却放公共 API，普通用户写 relay 得理解上游分帧 | `stream_writer.hpp:16-22`、`stream_writer_impl.hpp:37-44` |
 | 6.5 ✅ | `stream_writer` 空 statements: `create_stream_writer` 裸指针 vs `create_sse_writer` unique_ptr（同 §2.8） | `response.cpp:179-199`；已统一为 shared_ptr（低层）/ unique_ptr（高层），内部持 `shared_ptr<stream_writer>` |
 | 6.6 ✅ | websocket open handler 抛异常时不关连接、close_handler 不触发；正常路径 close 必回调 —— 生命周期不对称 | `websocket_conn_impl::run` 用 `open_failed` 标志区分两条路径，末尾统一 `async_abort()` 后调用一次 `close_handler` |
-| 6.7 | websocket 读循环无 idle/timeout 定时器（HTTP 路径全程 `expires_after`，WS 没有），半开连接永久占会话表 | `websocket_conn_impl.cpp:248-262` |
+| 6.7 ✅ | websocket 读循环无 idle/timeout 定时器（HTTP 路径全程 `expires_after`，WS 没有），半开连接永久占会话表 | `http_server` 新增 `websocket_idle_timeout`（默认 0 禁用）；`websocket_conn_impl` 用独立 idle 监控协程，数据帧与 ping/pong 控制帧均重置计时，超时走统一 `async_abort` + `close_handler`；测试 `tests/websocket_test.cpp` |
 | 6.8 ✅ | downloader `download_single` 对永久错误也退避重试；预算耗尽兜底码 `errc::timed_out` 语义错位 | `downloader_impl.cpp:505-514,700`（详见 §3.7） |
 | 6.9 | `fnv1a_64`/`fnv1a_hex` 两处重复实现；base64 三处重复 | `disk_cache_impl.cpp:44-56` vs `http_header_util.hpp:18-28`；auth.cpp:12-40 |
 | 6.10 | ODBC 手工 `#define` SQL Server 按私结构并按推测布局用 `SQL_C_BINARY` 解引用 —— 驱动内布局变更是静默错位 | `odbc_backend.cpp:13-46,707,735` |
@@ -738,6 +738,12 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 > **✅ 6.2 已修复（2026-10）**：`ws_client::close` / `async_close` 增加 reason 重载，
 > 不再写死 `"normal"`；旧的无参接口保留并等价于 `reason = "normal"`。reason 在
 > `co_spawn` 前复制为 `std::string`，避免 `string_view` 悬空。
+
+> **✅ 6.7 已修复（2026-12）**：`set_websocket_idle_timeout()` 默认 `0`（禁用），
+> 不替业务定义“空闲”策略；启用后由独立监控协程计时，数据帧和 Beast 自动处理的
+> ping/pong 控制帧都会重置 deadline，超时才中止连接并触发 `close_handler`。
+> 这样半开连接不会永久留在 `sessions_` 中阻塞 `async_run()` drain，也不会误杀
+> 只发心跳不业务数据的连接。
 
 > **✅ 已修正（2026-10）**：统一为「**常在接口 + 运行期失效**」：
 > 公共头（含 `jwt*` / `middleware/jwt_auth.hpp`）

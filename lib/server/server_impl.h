@@ -46,9 +46,11 @@ namespace httplib::server
 
         void set_read_timeout(std::chrono::steady_clock::duration const& dur);
         void set_write_timeout(std::chrono::steady_clock::duration const& dur);
+        void set_websocket_idle_timeout(std::chrono::steady_clock::duration const& dur);
 
         std::chrono::steady_clock::duration read_timeout() const;
         std::chrono::steady_clock::duration write_timeout() const;
+        std::chrono::steady_clock::duration websocket_idle_timeout() const;
 
         tcp::endpoint const& local_endpoint() const;
 
@@ -146,6 +148,9 @@ namespace httplib::server
 
         std::atomic<std::chrono::steady_clock::duration> read_timeout_ { std::chrono::seconds(30) };
         std::atomic<std::chrono::steady_clock::duration> write_timeout_ { std::chrono::seconds(30) };
+        std::atomic<std::chrono::steady_clock::duration> websocket_idle_timeout_ {
+            std::chrono::steady_clock::duration::zero()
+        };
 
         std::atomic<std::shared_ptr<http_server::compress_predicate>> compress_predicate_;
 

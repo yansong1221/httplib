@@ -7,6 +7,7 @@
 #include "http_stream.hpp"
 #include <boost/asio/steady_timer.hpp>
 #include <boost/beast/websocket/stream.hpp>
+#include <functional>
 
 namespace httplib
 {
@@ -78,6 +79,17 @@ namespace httplib
             std::visit([opt = std::forward<decltype(opt)>(opt)](auto& s) mutable
                        { s.set_option(std::forward<decltype(opt)>(opt)); },
                        stream_);
+        }
+        template <class ControlCallbackHandler>
+        void
+        control_callback(ControlCallbackHandler cb)
+        {
+            std::visit([&](auto& t) { t.control_callback(cb); }, stream_);
+        }
+        void
+        control_callback()
+        {
+            std::visit([](auto& t) { t.control_callback(); }, stream_);
         }
 
         template <class DynamicBuffer, class ReadHandler>
