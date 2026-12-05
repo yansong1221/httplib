@@ -244,37 +244,26 @@ TEST_CASE("url::url_decode", "[body-utils]")
     REQUIRE(httplib::url::url_decode("%2Fpath%2Fto%2Ffile") == "/path/to/file");
     REQUIRE(httplib::url::url_decode("noencoding") == "noencoding");
     REQUIRE(httplib::url::url_decode("%41%42%43") == "ABC");
+    REQUIRE(httplib::url::url_decode("") == "");
 }
 
-TEST_CASE("url::url_decode rejects malformed percent encoding", "[body-utils]")
+TEST_CASE("url::url_decode returns input unchanged on malformed percent encoding", "[body-utils]")
 {
     REQUIRE(httplib::url::url_decode("trailing%") == "trailing%");
     REQUIRE(httplib::url::url_decode("incomplete%2") == "incomplete%2");
     REQUIRE(httplib::url::url_decode("%ZZ") == "%ZZ");
     REQUIRE(httplib::url::url_decode("%%") == "%%");
     REQUIRE(httplib::url::url_decode("%GG") == "%GG");
-    REQUIRE(httplib::url::url_decode("a%20b%c") == "a b%c");
+    REQUIRE(httplib::url::url_decode("a%20b%c") == "a%20b%c");
     REQUIRE(httplib::url::url_decode("%") == "%");
-    REQUIRE(httplib::url::url_decode("") == "");
 }
 
 TEST_CASE("url::url_decode does not read out of bounds", "[body-utils]")
 {
-    std::string s("%");
-    httplib::url::url_decode(s);
-    REQUIRE(s == "%");
-
-    std::string s2("%A");
-    httplib::url::url_decode(s2);
-    REQUIRE(s2 == "%A");
-
-    std::string s3("%20%");
-    httplib::url::url_decode(s3);
-    REQUIRE(s3 == " %");
-
-    std::string s4("%20%A");
-    httplib::url::url_decode(s4);
-    REQUIRE(s4 == " %A");
+    REQUIRE(httplib::url::url_decode("%") == "%");
+    REQUIRE(httplib::url::url_decode("%A") == "%A");
+    REQUIRE(httplib::url::url_decode("%20%") == "%20%");
+    REQUIRE(httplib::url::url_decode("%20%A") == "%20%A");
 }
 
 TEST_CASE("url::url_encode", "[body-utils]")

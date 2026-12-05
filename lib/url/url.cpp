@@ -37,30 +37,28 @@ namespace httplib::url
 
     } // namespace detail
 
-    void
-    url_decode(std::string& str)
-    {
-        size_t w = 0;
-        for (size_t r = 0; r < str.size(); ++r)
-        {
-            uint8_t v = str[r];
-            if (str[r] == '%' && r + 2 < str.size() && detail::is_hex_digit(str[r + 1])
-                && detail::is_hex_digit(str[r + 2]))
-            {
-                v = detail::hex_to_dec(str[++r]) << 4;
-                v |= detail::hex_to_dec(str[++r]);
-            }
-            str[w++] = v;
-        }
-        str.resize(w);
-    }
-
     std::string
     url_decode(std::string_view str)
     {
-        std::string decode_str(str);
-        url_decode(decode_str);
-        return decode_str;
+        std::string decoded;
+        decoded.reserve(str.size());
+        for (size_t r = 0; r < str.size(); ++r)
+        {
+            if (str[r] != '%')
+            {
+                decoded.push_back(str[r]);
+                continue;
+            }
+            if (r + 2 >= str.size() || !detail::is_hex_digit(str[r + 1]) || !detail::is_hex_digit(str[r + 2]))
+            {
+                return std::string(str);
+            }
+            uint8_t v = detail::hex_to_dec(str[r + 1]) << 4;
+            v |= detail::hex_to_dec(str[r + 2]);
+            decoded.push_back(static_cast<char>(v));
+            r += 2;
+        }
+        return decoded;
     }
 
     std::string

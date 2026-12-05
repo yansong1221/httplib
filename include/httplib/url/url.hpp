@@ -82,16 +82,11 @@ namespace httplib::url
                                            std::string_view url_scheme = {});
 
     /**
-     * Decodes an URL, replacing %<hex> with the corresponding characters.
-     * See https://en.wikipedia.org/wiki/Percent-encoding
-     *
-     * @note As the replaced characters are "shorter" than the original input we can perform
-     * the replacement in-place as long as we're somewhat careful not to fuck up.
+     * \brief 解码百分号转义；遇到非法 `%` 转义时原样返回输入字符串，不做部分解码。
      */
     // NOTE: boost.url's pct_encode/pct_decode API requires charset+token,
     // overengineered for simple standalone string percent encoding.
     // Keeping hand-rolled version for simplicity.
-    HTTPLIB_API void url_decode(std::string& str);
     HTTPLIB_API std::string url_decode(std::string_view str);
     HTTPLIB_API std::string url_encode(std::string_view value);
 

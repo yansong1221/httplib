@@ -727,7 +727,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.16 ✅ | `websocket_stream` 缺硬关闭原语（teardown/abort），ws_client 只能拿 `socket()` 裸 shut/close 绕过抽象 | `websocket_stream` 新增 `close(ec)`（`shutdown_both` + `close`，close 错误仅在 shutdown 成功时回写）；`ws_client_impl` / `websocket_conn_impl` 均改走该原语；测试 `tests/websocket_test.cpp` |
 | 6.17 ✅ | `http_stream::is_peer_alive` 永久改写 socket non_blocking 且不恢复；`close()` shutdown 的错误被 close 覆盖 | `http_stream::is_peer_alive` 读回原值、局部 ec peek、退出前恢复；`close()` 用局部 ec 接 close，仅 shutdown 成功时回写 |
 | 6.18a ✅ | `to_url()` 对 IPv6 用裸 `find(':')` 判断，已带括号的 host 变成 `[[::1]]` | `to_url()` 复用 `make_host_value()`，两处方括号/端口判断收敛 | 已修，测试 `tests/url_test.cpp` |
-| 6.18b | `url_decode` 无错误通道，非法 `%` 转义静默保留 | `url.cpp:40-63` | 增加 result/ec 重载 |
+| 6.18b ✅ | `url_decode` 无错误通道，非法 `%` 转义静默保留 | 底层 `url_decode` 遇到非法转义时**整串原样返回**，不做部分解码；不新增 error/result 通道；测试 `tests/body_utils_test.cpp` | 增加 result/ec 重载 |
 | 6.19 ✅ | `parse_url` 丢弃 userinfo，URL 身份信息静默消失（host 白名单/缓存键场景有歧义风险） | `url_info` 增加百分号编码 `userinfo` 字段，`parse_url` 填入、`to_url()` 拼回；测试 `tests/url_test.cpp` |
 | 6.20 | 枚举名表三处人工镜像（enums.hpp / enum_conv.hpp 460+ 行 / test 名单），违约静默降级 unknown | `lib/enum_conv.hpp:39-497` 及头部注释自述 |
 | 6.21 | 可选功能宏曾以 `target_compile_definitions` PUBLIC 注入下游：开关选项同时改变符号有无、ABI 与下游构建要求三件事，下游必须自己记得加同名 `-D` 才能编译；漏带即头文件与库 ABI 静默分叉 | 曾见 `lib/CMakeLists.txt` 各 feature 分支 |
@@ -763,6 +763,10 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 > `read_form_urlencoded()`，`body_type::query_params` 改名为
 > `body_type::form_urlencoded`，内部 sink 同步为 `form_urlencoded_sink`；
 > URL query 侧保留 `query_params()`。源码级破坏性改动，不加兼容别名。
+
+> **✅ 6.18b 已修复（2026-12）**：`url_decode()` 保持 `std::string` 返回值，
+> 遇到非法 `%` 转义时整串原样返回，且不再做“前面合法部分先解码、非法部分留下”
+> 的部分解码。错误在最底层函数内消化，调用方无需处理 error/result。
 
 > **✅ 已修正（2026-10）**：统一为「**常在接口 + 运行期失效**」：
 > 公共头（含 `jwt*` / `middleware/jwt_auth.hpp`）
