@@ -1,13 +1,12 @@
 #include "disk_cache_impl.h"
+#include "util/fnv.hpp"
 #include <algorithm>
 #include <boost/system/errc.hpp>
 #include <cctype>
 #include <cstring>
 #include <fstream>
-#include <iomanip>
 #include <iterator>
 #include <mutex>
-#include <sstream>
 #include <vector>
 
 #if defined(_WIN32)
@@ -40,20 +39,6 @@ namespace httplib::client
         /// version (or without a version file) are treated as cache misses and
         /// removed lazily, so a layout change never serves stale/corrupt data.
         constexpr int k_format_version = 1;
-
-        std::string
-        fnv1a_64(std::string_view s)
-        {
-            std::uint64_t h = 14695981039346656037ULL;
-            for (auto c : s)
-            {
-                h ^= static_cast<std::uint64_t>(static_cast<unsigned char>(c));
-                h *= 1099511628211ULL;
-            }
-            std::ostringstream oss;
-            oss << std::hex << std::setfill('0') << std::setw(16) << h;
-            return oss.str();
-        }
 
         bool
         is_hex_name(std::string_view name, std::size_t len)
@@ -385,7 +370,7 @@ namespace httplib::client
     std::string
     disk_cache::impl::hash_url(std::string_view url) const
     {
-        return fnv1a_64(url);
+        return util::fnv1a_hex(url);
     }
 
     fs::path

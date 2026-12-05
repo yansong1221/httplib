@@ -3,12 +3,12 @@
 #include "client/redirect_util.hpp"
 #include "enum_conv.hpp"
 #include "httplib/headers.hpp"
+#include "util/fnv.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <cstdint>
-#include <format>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -16,18 +16,6 @@
 
 namespace httplib::client::http_header_util
 {
-
-    inline std::string
-    fnv1a_hex(std::string_view s)
-    {
-        std::uint64_t h = 14695981039346656037ULL;
-        for (auto c : s)
-        {
-            h ^= static_cast<std::uint64_t>(static_cast<unsigned char>(c));
-            h *= 1099511628211ULL;
-        }
-        return std::format("{:016x}", h);
-    }
 
     inline bool
     header_has_token(std::string_view value, std::string_view token)
@@ -108,7 +96,7 @@ namespace httplib::client::http_header_util
         {
             return {};
         }
-        return fnv1a_hex(material);
+        return httplib::util::fnv1a_hex(material);
     }
 
     inline bool

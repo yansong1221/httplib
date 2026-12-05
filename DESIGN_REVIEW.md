@@ -717,13 +717,13 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.6 ✅ | websocket open handler 抛异常时不关连接、close_handler 不触发；正常路径 close 必回调 —— 生命周期不对称 | `websocket_conn_impl::run` 用 `open_failed` 标志区分两条路径，末尾统一 `async_abort()` 后调用一次 `close_handler` |
 | 6.7 ✅ | websocket 读循环无 idle/timeout 定时器（HTTP 路径全程 `expires_after`，WS 没有），半开连接永久占会话表 | `http_server` 新增 `websocket_idle_timeout`（默认 0 禁用）；`websocket_conn_impl` 用独立 idle 监控协程，数据帧与 ping/pong 控制帧均重置计时，超时走统一 `async_abort` + `close_handler`；测试 `tests/websocket_test.cpp` |
 | 6.8 ✅ | downloader `download_single` 对永久错误也退避重试；预算耗尽兜底码 `errc::timed_out` 语义错位 | `downloader_impl.cpp:505-514,700`（详见 §3.7） |
-| 6.9 | `fnv1a_64`/`fnv1a_hex` 两处重复实现；base64 三处重复 | `disk_cache_impl.cpp:44-56` vs `http_header_util.hpp:18-28`；auth.cpp:12-40 |
+| 6.9（FNV）✅ | `fnv1a_64`/`fnv1a_hex` 两处重复实现；base64 三处重复 | FNV 已收敛到 `lib/util/fnv.hpp` 的 `httplib::util::fnv1a_hex()`，两处调用点共用，测试 `tests/fnv_test.cpp`；base64 重复未处理 |
 | 6.10 | ODBC 手工 `#define` SQL Server 按私结构并按推测布局用 `SQL_C_BINARY` 解引用 —— 驱动内布局变更是静默错位 | `odbc_backend.cpp:13-46,707,735` |
 | 6.11 | db 三后端 bind/read 样板同构三写（sqlite 文本 4 分支重复、odbc CHAR/BINARY probe-read 双拼、mysql if/else+static_assert 兜底）—— 新类型需三处同步 | `sqlite_backend.cpp:97-124`、`odbc_backend.cpp:409-520`、`mysql_backend.cpp:77` |
 | 6.12 ✅ | `middleware::data.hpp::store` 要调用方先包 `std::any` 再 `any_cast` 回来，错误时才 bad_any_cast | `store<MW>(request&, MW::value_type, tag)` 按值直传、编译期类型检查；测试 `tests/middleware_test.cpp` |
 | 6.13 ✅ | `query_params()`(URL) 与 `as_query_params()`(body) 同名不同物，极易取错 | body 侧统一为 form-urlencoded：`as_form_urlencoded()` / `read_form_urlencoded()` / `body_type::form_urlencoded` / `form_urlencoded_sink`；URL 侧保留 `query_params()` |
 | 6.14 | response 缺 `keep_alive()` 读口；content setter 各带冗余 status 参数 | `server/response.hpp:48-69` |
-| 6.15 | `verifier::allow_algorithm` 单槽覆盖语义，与「allow 白名单」名义相悖，不支持算法轮换 | `jwt.hpp:267`、旧 `jwt.cpp:513-518` |
+| 6.15 ✅ | `verifier::allow_algorithm` 单槽覆盖语义，与「allow 白名单」名义相悖，不支持算法轮换 | 已是追加式白名单 + 空列表 `not_initialized` fail-closed；测试 `tests/jwt_p0_test.cpp` |
 | 6.16 ✅ | `websocket_stream` 缺硬关闭原语（teardown/abort），ws_client 只能拿 `socket()` 裸 shut/close 绕过抽象 | `websocket_stream` 新增 `close(ec)`（`shutdown_both` + `close`，close 错误仅在 shutdown 成功时回写）；`ws_client_impl` / `websocket_conn_impl` 均改走该原语；测试 `tests/websocket_test.cpp` |
 | 6.17 ✅ | `http_stream::is_peer_alive` 永久改写 socket non_blocking 且不恢复；`close()` shutdown 的错误被 close 覆盖 | `http_stream::is_peer_alive` 读回原值、局部 ec peek、退出前恢复；`close()` 用局部 ec 接 close，仅 shutdown 成功时回写 |
 | 6.18a ✅ | `to_url()` 对 IPv6 用裸 `find(':')` 判断，已带括号的 host 变成 `[[::1]]` | `to_url()` 复用 `make_host_value()`，两处方括号/端口判断收敛 | 已修，测试 `tests/url_test.cpp` |
