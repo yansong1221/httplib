@@ -2,8 +2,8 @@
 #include "httplib/config.hpp"
 #include "httplib/url/scheme.hpp"
 #include <boost/system/error_code.hpp>
+#include <boost/system/result.hpp>
 #include <cstdint>
-#include <expected>
 #include <string>
 #include <string_view>
 
@@ -55,7 +55,7 @@ namespace httplib::url
     };
 
     /// 解析绝对 URL。失败时返回 boost::urls 的解析错误码。
-    HTTPLIB_API std::expected<url_info, boost::system::error_code> parse_url(std::string_view url);
+    HTTPLIB_API boost::system::result<url_info> parse_url(std::string_view url);
 
     /// 以 base_target（绝对 path[?query]）为基准，按 RFC 3986 §5.2 解析（可能相对的）location，
     /// 返回同 authority 的请求目标 path[?query]（不含 fragment）。location 为空时返回 base_target 的

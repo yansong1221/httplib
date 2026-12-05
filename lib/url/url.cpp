@@ -34,6 +34,7 @@ namespace httplib::url
             }
             return c;
         }
+
     } // namespace detail
 
     void
@@ -126,13 +127,13 @@ namespace httplib::url
         return s;
     }
 
-    std::expected<url_info, boost::system::error_code>
+    boost::system::result<url_info>
     parse_url(std::string_view url)
     {
         auto r = boost::urls::parse_uri(url);
         if (!r)
         {
-            return std::unexpected(r.error());
+            return r.error();
         }
 
         auto const& u = *r;
