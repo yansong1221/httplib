@@ -62,7 +62,7 @@ namespace httplib::server::detail
                 }
                 co_return;
             },
-            [conn = websocket_conn::weak_ptr(conn)]() -> net::awaitable<void>
+            [conn = websocket_conn::weak_ptr(conn)](boost::system::error_code) -> net::awaitable<void>
             {
                 if (auto c = conn.lock())
                 {

@@ -296,7 +296,7 @@ namespace httplib::client
          * @param open_handler 连接建立（含失败）后调用，参数为结果错误码。
          * @param message_handler 每收到一条消息时调用，参数为
          *        @ref httplib::websocket_message。
-         * @param close_handler 连接关闭后调用，无参数。
+         * @param close_handler 连接关闭后调用，参数为错误码。
          * @param headers 附加到握手请求的额外 header。
          *
          * @par 线程安全
@@ -328,7 +328,7 @@ namespace httplib::client
          * @param headers 附加到握手请求的额外 header。
          * @param message_handler 每收到一条消息时调用，参数为
          *        @ref httplib::websocket_message。
-         * @param close_handler 连接关闭后调用，无参数。
+         * @param close_handler 连接关闭后调用，参数为错误码。
          * @param ec 输出参数，连接失败时写入错误码。
          *
          * @par 线程安全
@@ -351,7 +351,7 @@ namespace httplib::client
 
       private:
         using coro_open_handler_type = std::function<net::awaitable<void>(boost::system::error_code)>;
-        using coro_close_handler_type = std::function<net::awaitable<void>()>;
+        using coro_close_handler_type = std::function<net::awaitable<void>(boost::system::error_code)>;
         using coro_message_handler_type = std::function<net::awaitable<void>(websocket_message)>;
 
         net::awaitable<void> async_run_impl(std::string_view target,

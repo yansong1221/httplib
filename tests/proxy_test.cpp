@@ -983,7 +983,7 @@ TEST_CASE("ws-forward echo", "[proxy][ws-forward]")
             }
             co_return;
         },
-        [](server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
+        [](server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void> { co_return; });
 
     proxy.set_ws_forward("/ws/*", upstream_url);
 
@@ -1015,7 +1015,7 @@ TEST_CASE("ws-forward echo", "[proxy][ws-forward]")
             }
             co_return;
         },
-        []() -> net::awaitable<void> { co_return; });
+        [](boost::system::error_code) -> net::awaitable<void> { co_return; });
 
     std::this_thread::sleep_for(std::chrono::seconds(5));
 
@@ -1062,7 +1062,7 @@ TEST_CASE("ws-forward stress: concurrent connections + shutdown", "[proxy][ws-fo
             }
             co_return;
         },
-        [](server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
+        [](server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void> { co_return; });
 
     proxy.set_ws_forward("/ws/*", upstream_url);
 
@@ -1092,7 +1092,7 @@ TEST_CASE("ws-forward stress: concurrent connections + shutdown", "[proxy][ws-fo
                 co_return;
             },
             [](websocket_message) -> net::awaitable<void> { co_return; },
-            [&]() -> net::awaitable<void> { co_return; });
+            [&](boost::system::error_code) -> net::awaitable<void> { co_return; });
     }
 
     std::this_thread::sleep_for(std::chrono::seconds(3));
@@ -1134,7 +1134,7 @@ TEST_CASE("ws-interceptor: messages intercepted", "[proxy][ws-forward]")
             }
             co_return;
         },
-        [](server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
+        [](server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void> { co_return; });
 
     std::atomic<int> req_called { 0 }, client_msg_called { 0 }, upstream_msg_called { 0 };
 
@@ -1197,7 +1197,7 @@ TEST_CASE("ws-interceptor: messages intercepted", "[proxy][ws-forward]")
             }
             co_return;
         },
-        []() -> net::awaitable<void> { co_return; });
+        [](boost::system::error_code) -> net::awaitable<void> { co_return; });
 
     std::this_thread::sleep_for(std::chrono::seconds(5));
     upstream.stop();
@@ -1231,7 +1231,7 @@ TEST_CASE("ws-forward multi-backend: round-robin across upstreams", "[proxy][ws-
                     c->send(websocket_message(std::string(tag) + std::string(msg.view()), msg.is_binary()));
                 }
             },
-            [](server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
+            [](server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void> { co_return; });
     };
     install_echo(upstream1, "u1");
     install_echo(upstream2, "u2");
@@ -1280,7 +1280,7 @@ TEST_CASE("ws-forward multi-backend: round-robin across upstreams", "[proxy][ws-
                 }
                 co_return;
             },
-            []() -> net::awaitable<void> { co_return; });
+            [](boost::system::error_code) -> net::awaitable<void> { co_return; });
         clients.push_back(std::move(ws));
     }
 

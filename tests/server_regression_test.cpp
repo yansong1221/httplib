@@ -1,14 +1,14 @@
 // =============================================================================
-// P0 设计审查修复的回归用例（DESIGN_REVIEW.md §八；均已修复并通过）
+// 服务端行为回归用例（DESIGN_REVIEW.md §八；均已修复并通过）
 //
 // 每个用例固化"修复后的行为"，守卫以下服务器端缺陷不复发；附带的 control
 // 正例证明脚手架/断言本身可靠，而非测试写对。
 //
-// 覆盖（SERVER 行为类）：
-//   P0-3  WS 升级请求路由不命中 ⇒ 必须回 4xx HTTP 响应，不得静默关闭
-//   P0-4  流式响应中途失败 ⇒ 连接必须标脏关闭，不得在同连接续写其它响应
-//   P0-5  cors_middleware 多 origin 白命中必须回显 Origin；ACAO:"*" 不得与
-//         Access-Control-Allow-Credentials:true 同屏
+// 覆盖：
+//   WS 升级请求路由不命中 ⇒ 必须回 4xx HTTP 响应，不得静默关闭
+//   流式响应中途失败 ⇒ 连接必须标脏关闭，不得在同连接续写其它响应
+//   cors_middleware 多 origin 白命中必须回显 Origin；ACAO:"*" 不得与
+//   Access-Control-Allow-Credentials:true 同屏
 //
 // 注意：与既有测试同目录，TU 隔离规则（CMakeLists.txt 注释）适用 —— 本文件
 // 辅助符号均在匿名 namespace 且带 p0_ 前缀。
@@ -135,13 +135,13 @@ namespace
 } // namespace
 
 // ===========================================================================
-// P0-3：WS 升级请求在路由不命中时应返回 4xx HTTP 响应
+// WS 升级请求在路由不命中时应返回 4xx HTTP 响应
 //   现状（websocket_conn_impl.cpp:218-222）：query_ws_handler 未命中 ⇒ co_return，
 //   不发任何 HTTP 响应，TCP 直接关闭 —— 客户端看到的是晦涩的 connection closed。
 //   期望：普通 HTTP 语义生效（RFC 6455 §4.2 要求不可升级时回 4xx）。
 // ===========================================================================
 
-TEST_CASE("P0-3: WS upgrade to a route without handler must get a 4xx HTTP response", "[p0][ws]")
+TEST_CASE("server: unmatched WS upgrade returns 4xx HTTP response", "[server][ws]")
 {
     run_with_ep(
         [](auto& server)
@@ -152,7 +152,8 @@ TEST_CASE("P0-3: WS upgrade to a route without handler must get a 4xx HTTP respo
                 [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; },
                 [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
                 { co_return; },
-                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
+                [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
+                { co_return; });
         },
         [](auto ep) -> net::awaitable<void>
         {
@@ -160,7 +161,7 @@ TEST_CASE("P0-3: WS upgrade to a route without handler must get a 4xx HTTP respo
 
             // 对端至少要回一个 4xx 状态行的 HTTP 响应（修复前为零字节关闭）。
 
-            INFO("P0-3 回归失败：升级请求未命中 WS 路由时服务端未发送 HTTP 响应（bytes 截取: "
+            INFO("WS upgrade 回归失败：升级请求未命中 WS 路由时服务端未发送 HTTP 响应（bytes 截取: "
                  << (result.bytes.size() > 80 ? result.bytes.substr(0, 80) : result.bytes) << ")");
             REQUIRE(!result.bytes.empty());
             REQUIRE(result.bytes.starts_with("HTTP/1.1 4"));
@@ -168,7 +169,7 @@ TEST_CASE("P0-3: WS upgrade to a route without handler must get a 4xx HTTP respo
 }
 
 // ===========================================================================
-// P0-4：流式响应中途失败时连接必须标脏（不允许继续 keep-alive）
+// 流式响应中途失败时连接必须标脏（不允许继续 keep-alive）
 //   现状（reverse_proxy_impl.cpp / stream_writer_impl.cpp / session.cpp）：
 //   handler 经 stream_writer 写出 200 + 部分分节后抛异常，session 不给连接
 //   标脏，继续在同一个连接上服务下一条请求。
@@ -178,8 +179,7 @@ TEST_CASE("P0-3: WS upgrade to a route without handler must get a 4xx HTTP respo
 //            后续请求不可能在同一连接上继续被应答。
 // ===========================================================================
 
-TEST_CASE("P0-4: failed mid-stream response must not be followed by another response on the same connection",
-          "[p0][stream]")
+TEST_CASE("server: mid-stream failure must not emit a second response on the same connection", "[server][stream]")
 {
     run_with_ep(
         [](auto& server)
@@ -196,7 +196,7 @@ TEST_CASE("P0-4: failed mid-stream response must not be followed by another resp
                                               httplib::server::stream_writer::mode::chunked);
                     // 只写一节、more=true，然后异常退出 => 没有 0\r\n\r\n 终结符。
                     co_await cw->write_body(net::buffer("AAAA", 4), true);
-                    throw std::runtime_error("p0-4: handler failed mid-stream");
+                    throw std::runtime_error("handler failed mid-stream");
                 });
             server.router().template set_http_handler<httplib::method::get>(
                 "/after",
@@ -214,7 +214,7 @@ TEST_CASE("P0-4: failed mid-stream response must not be followed by another resp
             constexpr std::string_view chunk_probe = "4\r\nAAAA\r\n";
             constexpr std::string_view terminator = "0\r\n\r\n";
 
-            INFO("P0-4 回归失败：同连接的第二个响应头出现在第一条 chunked 响应 body 的延续位置上"
+            INFO("mid-stream 回归失败：同连接的第二个响应头出现在第一条 chunked 响应 body 的延续位置上"
                  "（原始流截取: "
                  << (result.bytes.size() > 120 ? result.bytes.substr(0, 120) : result.bytes) << ")");
 
@@ -235,7 +235,7 @@ TEST_CASE("P0-4: failed mid-stream response must not be followed by another resp
 }
 
 // ===========================================================================
-// P0-5：cors_middleware
+// cors_middleware
 //   a) 多 origin 白名单：请求的 Origin 命中白名单 ⇒ 应回显（reflect）该 Origin
 //      并加 Vary: Origin；当前（cors.cpp:34-46）>1 个 origin 时返回空串 ⇒
 //      完全不回 ACAO —— 资源可被其它 origin 上的 JS 消费（预取失败）。
@@ -245,7 +245,7 @@ TEST_CASE("P0-4: failed mid-stream response must not be followed by another resp
 //      单 allow_origin 时的响应是正确的（该路径当前逻辑正常）→ 证明断言可靠。
 // ===========================================================================
 
-TEST_CASE("P0-5: cors_middleware should reflect a whitelisted Origin from a multi-origin list", "[p0][cors]")
+TEST_CASE("cors: whitelisted origin is reflected from a multi-origin list", "[server][cors]")
 {
     mw::cors_middleware cors;
     cors.allow_origins({ "https://a.com", "https://b.com" });
@@ -254,7 +254,7 @@ TEST_CASE("P0-5: cors_middleware should reflect a whitelisted Origin from a mult
         [&](auto& server)
         {
             server.router().template set_http_handler<httplib::method::get>(
-                "/p0-cors-multi",
+                "/cors-multi",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("cors"sv, "text/plain"sv); },
                 cors);
@@ -263,12 +263,12 @@ TEST_CASE("P0-5: cors_middleware should reflect a whitelisted Origin from a mult
         {
             httplib::headers hdrs;
             hdrs.set(httplib::field::origin, "https://a.com");
-            httplib::client::request req(httplib::method::get, "/p0-cors-multi", hdrs);
+            httplib::client::request req(httplib::method::get, "/cors-multi", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
             REQUIRE(resp.result() == httplib::status::ok);
 
             // ACAO 应等于命中的白名单 origin，且带 Vary: Origin（修复前：ACAO 为空 —— 吞掉）。
-            INFO("P0-5 回归失败：多 origin 白名单命中后响应仍无 "
+            INFO("CORS 回归失败：多 origin 白名单命中后响应仍无 "
                  "Access-Control-Allow-Origin，跨源 JS 无法读取");
             REQUIRE_FALSE(resp["Access-Control-Allow-Origin"].empty());
             REQUIRE(resp["Access-Control-Allow-Origin"] == "https://a.com");
@@ -276,7 +276,7 @@ TEST_CASE("P0-5: cors_middleware should reflect a whitelisted Origin from a mult
         });
 }
 
-TEST_CASE("P0-5: cors_middleware must not emit '*' alongside credentials", "[p0][cors]")
+TEST_CASE("cors: wildcard origin is not emitted alongside credentials", "[server][cors]")
 {
     // control：未配置 credentials，* 是合法的
     mw::cors_middleware anonymous;
@@ -284,7 +284,7 @@ TEST_CASE("P0-5: cors_middleware must not emit '*' alongside credentials", "[p0]
         [&](auto& server)
         {
             server.router().template set_http_handler<httplib::method::get>(
-                "/p0-cors-wild",
+                "/cors-wild",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("wild"sv, "text/plain"sv); },
                 anonymous);
@@ -293,7 +293,7 @@ TEST_CASE("P0-5: cors_middleware must not emit '*' alongside credentials", "[p0]
         {
             httplib::headers hdrs;
             hdrs.set(httplib::field::origin, "https://x.com");
-            httplib::client::request req(httplib::method::get, "/p0-cors-wild", hdrs);
+            httplib::client::request req(httplib::method::get, "/cors-wild", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
             INFO("control：组0 — 无 credentials 时 ACAO:* 是合法的");
             REQUIRE(resp["Access-Control-Allow-Origin"] == "*");
@@ -307,7 +307,7 @@ TEST_CASE("P0-5: cors_middleware must not emit '*' alongside credentials", "[p0]
         [&](auto& server)
         {
             server.router().template set_http_handler<httplib::method::get>(
-                "/p0-cors-cred",
+                "/cors-cred",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("cred"sv, "text/plain"sv); },
                 credentialed);
@@ -316,11 +316,11 @@ TEST_CASE("P0-5: cors_middleware must not emit '*' alongside credentials", "[p0]
         {
             httplib::headers hdrs;
             hdrs.set(httplib::field::origin, "https://x.com");
-            httplib::client::request req(httplib::method::get, "/p0-cors-cred", hdrs);
+            httplib::client::request req(httplib::method::get, "/cors-cred", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
 
             // ACAO:"*"（可见的）与 ACAC:true 不同屏（修复前：同屏，Fetch 规范禁止）。
-            INFO("P0-5 回归失败：ACAO:'* 与 ACAC:true 同屏（Fetch 规范禁止；浏览器将拒绝）");
+            INFO("CORS 回归失败：ACAO:'* 与 ACAC:true 同屏（Fetch 规范禁止；浏览器将拒绝）");
             if (resp["Access-Control-Allow-Credentials"] == "true")
             {
                 REQUIRE_FALSE(resp["Access-Control-Allow-Origin"] == "*");
@@ -328,8 +328,7 @@ TEST_CASE("P0-5: cors_middleware must not emit '*' alongside credentials", "[p0]
         });
 }
 
-TEST_CASE("control: cors_middleware single allow_origin works (assertions are trustworthy)",
-          "[p0][cors][control][do-not-fail]")
+TEST_CASE("cors: single allow_origin is reflected", "[server][cors][control][do-not-fail]")
 {
     mw::cors_middleware cors;
     cors.allow_origin("https://only.com");
@@ -338,7 +337,7 @@ TEST_CASE("control: cors_middleware single allow_origin works (assertions are tr
         [&](auto& server)
         {
             server.router().template set_http_handler<httplib::method::get>(
-                "/p0-cors-ctrl",
+                "/cors-ctrl",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ctrl"sv, "text/plain"sv); },
                 cors);
@@ -347,7 +346,7 @@ TEST_CASE("control: cors_middleware single allow_origin works (assertions are tr
         {
             httplib::headers hdrs;
             hdrs.set(httplib::field::origin, "https://only.com");
-            httplib::client::request req(httplib::method::get, "/p0-cors-ctrl", hdrs);
+            httplib::client::request req(httplib::method::get, "/cors-ctrl", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
             INFO("control：单 origin 正常回 ACAO —— 证明本文件断言/脚手架可靠");
             REQUIRE(resp["Access-Control-Allow-Origin"] == "https://only.com");

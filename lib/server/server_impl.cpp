@@ -512,7 +512,7 @@ namespace httplib::server
                 co_await detail::ws_forward_context::send_to_upstream(wp, msg);
                 co_return;
             },
-            [](websocket_conn::weak_ptr wp) -> net::awaitable<void>
+            [](websocket_conn::weak_ptr wp, boost::system::error_code) -> net::awaitable<void>
             {
                 co_await detail::ws_forward_context::close_upstream(wp);
                 co_return;

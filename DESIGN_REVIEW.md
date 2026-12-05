@@ -100,7 +100,7 @@ builder& builder::set_key_id(std::string_view kid)
 > **✅ 已修复（2026-10）**：路由判定前移到 session 分叉点——命中 WS 路由才劫持
 > 转 `websocket_task`（`ws_handler_entry` 随构造移交，`run()` 不再二次查询）；
 > 未命中的升级请求按普通 HTTP 请求路由，404/405 与中间件语义照常生效。
-> 回归测试：`tests/p0_review_test.cpp` P0-3。
+> 回归测试：`tests/server_regression_test.cpp` 中 `server: unmatched WS upgrade returns 4xx HTTP response`。
 
 **证据**：`lib/server/session.cpp:277-283`、`lib/server/websocket_conn_impl.cpp:216-222`
 
@@ -127,7 +127,7 @@ if (!entry) { co_return; }          // TCP 关闭，无响应
 > 换底；`response_impl` 全部 body 写入入口在头上线后拒绝改写。中途失败 ⇒ catch
 > 里 `keep_alive(false)` 标脏关闭（既有路径），`async_write` 经闩锁跳过，500 不会再
 > 叠加进悬空 chunked body。
-> 回归测试：`tests/p0_review_test.cpp` P0-4。
+> 回归测试：`tests/server_regression_test.cpp` 中 `server: mid-stream failure must not emit a second response on the same connection`。
 >
 > **✅ 已修复（2026-11，反向代理上游读失败路径）**：`relay_response` 中上游 body 读
 > 失败时此前只 `return`，下游已发出的部分 body 无法补齐却仍保持 keep-alive。现在该
@@ -171,7 +171,7 @@ SSE/NDJSON、用户 stream_writer 所有流式路径共同缺口。
 > 命中回显该 Origin + Vary: Origin（按 comma token 判重追加）；凭据开启时通配
 > 改回显请求 Origin，`"*"` 与 `ACAC:true` 不再同屏；未命中不回 ACAO。无 Origin
 > 的请求保持既有行为（通配/单值按配置原样回应）。
-> 回归测试：`tests/p0_review_test.cpp` P0-5。
+> 回归测试：`tests/server_regression_test.cpp` 中两条 `cors:` 用例。
 
 **证据**：`lib/server/middleware/cors.cpp:34-55`
 
@@ -709,7 +709,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 
 | # | 问题 | 证据 |
 |---|---|---|
-| 6.1 | ws_client 与 server 端回调命名相同形态完全不同：server 带 `websocket_conn::weak_ptr`，client 的 close 回调**无参**（拿不到死因 ec）；client 读循环把 ec 丢弃 | `ws_client.hpp:322-324` vs `websocket_conn.hpp:37-42`；`ws_client_impl.cpp:368-393` |
+| 6.1 ✅ | ws_client 与 server 端回调命名相同形态完全不同：server 带 `websocket_conn::weak_ptr`，client 的 close 回调**无参**（拿不到死因 ec）；client 读循环把 ec 丢弃 | 双端 close handler 统一改为单签名：server `(weak_ptr, ec)`、client `(ec)`；读循环 ec 与 open 失败 ec 原样传出，所有调用点同步更新；测试 `tests/websocket_test.cpp` |
 | 6.2 ✅ | server `close(reason)` 带 reason，client 恒 `"normal"` | `websocket_conn.hpp:66-76` vs `ws_client.hpp:178-187`、`ws_client_impl.cpp:323` |
 | 6.3 | 三个 writer 的 ec/throw 双重载是机械复制，而 request read 族又是另一套单身形态 | `stream_writer.hpp:24-33`、`sse_writer.hpp:15-35`、`ndjson_writer.hpp:15-19` vs `request.cpp:236-267` |
 | 6.4 | `stream_writer::mode::relay` 是反代内部语义却放公共 API，普通用户写 relay 得理解上游分帧 | `stream_writer.hpp:16-22`、`stream_writer_impl.hpp:37-44` |
@@ -748,6 +748,11 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 > **✅ 6.16 已修复（2026-12）**：`websocket_stream::close(ec)` 收敛硬关闭语义，
 > 客户端和服务端 abort 都不再直接摸 `socket()`。保留现有 `shutdown_both` 行为，
 > 没有顺手改成 `http_stream::close()` 的 send-only 策略，避免把行为变化混进抽象收口。
+
+> **✅ 6.1 已修复（2026-12）**：服务端与客户端 close handler 同步改为单一
+> 带错误码签名：服务端 `(weak_ptr, ec)`，客户端 `(ec)`。这是源码级破坏性改动，
+> 没有做双签名适配。读循环 ec 原样传出，服务端 open handler 异常传
+> `operation_aborted`；握手失败仍只由 open handler 报告，不触发 close handler。
 
 > **✅ 已修正（2026-10）**：统一为「**常在接口 + 运行期失效**」：
 > 公共头（含 `jwt*` / `middleware/jwt_auth.hpp`）

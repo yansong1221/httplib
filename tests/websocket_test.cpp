@@ -100,7 +100,8 @@ TEST_CASE("websocket: echo server and client", "[websocket]")
                     }
                     co_return;
                 },
-                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
+                [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
+                { co_return; });
         },
         [](auto& pool, auto& ep) -> net::awaitable<void>
         {
@@ -127,7 +128,7 @@ TEST_CASE("websocket: echo server and client", "[websocket]")
                     }
                     co_return;
                 },
-                [&]() -> net::awaitable<void>
+                [&](boost::system::error_code) -> net::awaitable<void>
                 {
                     done.notify();
                     co_return;
@@ -159,7 +160,7 @@ TEST_CASE("websocket: open handler exception triggers close handler", "[websocke
                 },
                 [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
                 { co_return; },
-                [&](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void>
+                [&](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
                 {
                     close_called = true;
                     done.notify();
@@ -173,7 +174,7 @@ TEST_CASE("websocket: open handler exception triggers close handler", "[websocke
                 "/ws",
                 [](boost::system::error_code) -> net::awaitable<void> { co_return; },
                 [](httplib::websocket_message) -> net::awaitable<void> { co_return; },
-                []() -> net::awaitable<void> { co_return; });
+                [](boost::system::error_code) -> net::awaitable<void> { co_return; });
 
             REQUIRE(done.f.wait_for(std::chrono::seconds { 2 }) == std::future_status::ready);
             REQUIRE(close_called.load());
@@ -200,7 +201,7 @@ TEST_CASE("websocket: plain sync handler receives payload", "[websocket]")
                         c->send(std::move(msg));
                     }
                 },
-                [](httplib::server::websocket_conn::weak_ptr) {});
+                [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) {});
         },
         [](auto& pool, auto& ep) -> net::awaitable<void>
         {
@@ -223,7 +224,7 @@ TEST_CASE("websocket: plain sync handler receives payload", "[websocket]")
                     ws.close();
                     co_return;
                 },
-                [&]() -> net::awaitable<void>
+                [&](boost::system::error_code) -> net::awaitable<void>
                 {
                     done.notify();
                     co_return;
@@ -258,7 +259,8 @@ TEST_CASE("websocket: binary message", "[websocket]")
                     }
                     co_return;
                 },
-                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
+                [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
+                { co_return; });
         },
         [](auto& pool, auto& ep) -> net::awaitable<void>
         {
@@ -285,7 +287,7 @@ TEST_CASE("websocket: binary message", "[websocket]")
                     ws.close();
                     co_return;
                 },
-                [&]() -> net::awaitable<void>
+                [&](boost::system::error_code) -> net::awaitable<void>
                 {
                     done.notify();
                     co_return;
@@ -318,7 +320,8 @@ TEST_CASE("websocket: close propagates to server", "[websocket]")
                     }
                     co_return;
                 },
-                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
+                [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
+                { co_return; });
         },
         [](auto& pool, auto& ep) -> net::awaitable<void>
         {
@@ -335,7 +338,7 @@ TEST_CASE("websocket: close propagates to server", "[websocket]")
                     co_return;
                 },
                 [](httplib::websocket_message) -> net::awaitable<void> { co_return; },
-                [&]() -> net::awaitable<void>
+                [&](boost::system::error_code) -> net::awaitable<void>
                 {
                     client_close_called = true;
                     done.notify();
@@ -363,7 +366,8 @@ TEST_CASE("websocket: client ping", "[websocket]")
                 [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; },
                 [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
                 { co_return; },
-                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
+                [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
+                { co_return; });
         },
         [](auto& pool, auto& ep) -> net::awaitable<void>
         {
@@ -384,7 +388,7 @@ TEST_CASE("websocket: client ping", "[websocket]")
                     co_return;
                 },
                 [](httplib::websocket_message) -> net::awaitable<void> { co_return; },
-                [&]() -> net::awaitable<void>
+                [&](boost::system::error_code) -> net::awaitable<void>
                 {
                     done.notify();
                     co_return;
@@ -415,7 +419,7 @@ TEST_CASE("websocket: idle timeout closes silent connection", "[websocket]")
                 [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; },
                 [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
                 { co_return; },
-                [&](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void>
+                [&](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
                 {
                     close_called = true;
                     done.notify();
@@ -429,7 +433,7 @@ TEST_CASE("websocket: idle timeout closes silent connection", "[websocket]")
                 "/ws-idle",
                 [](boost::system::error_code) -> net::awaitable<void> { co_return; },
                 [](httplib::websocket_message) -> net::awaitable<void> { co_return; },
-                []() -> net::awaitable<void> { co_return; });
+                [](boost::system::error_code) -> net::awaitable<void> { co_return; });
 
             auto status = done.f.wait_for(std::chrono::seconds(2));
             CHECK(status == std::future_status::ready);
@@ -464,7 +468,7 @@ TEST_CASE("websocket: ping keeps idle connection alive", "[websocket]")
                 [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; },
                 [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
                 { co_return; },
-                [&](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void>
+                [&](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
                 {
                     elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()
                                                                                        - *start)
@@ -503,7 +507,7 @@ TEST_CASE("websocket: ping keeps idle connection alive", "[websocket]")
                     co_return;
                 },
                 [](httplib::websocket_message) -> net::awaitable<void> { co_return; },
-                []() -> net::awaitable<void> { co_return; });
+                [](boost::system::error_code) -> net::awaitable<void> { co_return; });
 
             auto status = done.f.wait_for(std::chrono::seconds(3));
             CHECK(status == std::future_status::ready);
@@ -526,6 +530,8 @@ TEST_CASE("websocket: ping keeps idle connection alive", "[websocket]")
 TEST_CASE("websocket: client abort closes both ends", "[websocket]")
 {
     std::atomic<bool> server_close_called { false };
+    std::atomic<bool> server_close_has_ec { false };
+    std::atomic<bool> client_close_has_ec { false };
     ws_done server_done;
 
     run_ws(
@@ -536,9 +542,10 @@ TEST_CASE("websocket: client abort closes both ends", "[websocket]")
                 [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; },
                 [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
                 { co_return; },
-                [&](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void>
+                [&](httplib::server::websocket_conn::weak_ptr, boost::system::error_code ec) -> net::awaitable<void>
                 {
                     server_close_called = true;
+                    server_close_has_ec = ec != boost::system::error_code {};
                     server_done.notify();
                     co_return;
                 });
@@ -556,8 +563,9 @@ TEST_CASE("websocket: client abort closes both ends", "[websocket]")
                     co_return;
                 },
                 [](httplib::websocket_message) -> net::awaitable<void> { co_return; },
-                [&]() -> net::awaitable<void>
+                [&](boost::system::error_code ec) -> net::awaitable<void>
                 {
+                    client_close_has_ec = ec != boost::system::error_code {};
                     client_done.notify();
                     co_return;
                 });
@@ -578,6 +586,8 @@ TEST_CASE("websocket: client abort closes both ends", "[websocket]")
         });
 
     REQUIRE(server_close_called.load());
+    REQUIRE(server_close_has_ec.load());
+    REQUIRE(client_close_has_ec.load());
 }
 
 // ===========================================================================
@@ -594,7 +604,8 @@ TEST_CASE("websocket: close with reason", "[websocket]")
                 [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; },
                 [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
                 { co_return; },
-                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
+                [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
+                { co_return; });
         },
         [](auto& pool, auto& ep) -> net::awaitable<void>
         {
@@ -611,7 +622,7 @@ TEST_CASE("websocket: close with reason", "[websocket]")
                     co_return;
                 },
                 [](httplib::websocket_message) -> net::awaitable<void> { co_return; },
-                [&]() -> net::awaitable<void>
+                [&](boost::system::error_code) -> net::awaitable<void>
                 {
                     client_close_called = true;
                     done.notify();
@@ -645,7 +656,8 @@ TEST_CASE("websocket: is_open flag", "[websocket]")
                     }
                     co_return;
                 },
-                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
+                [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
+                { co_return; });
         },
         [](auto& pool, auto& ep) -> net::awaitable<void>
         {
@@ -665,7 +677,7 @@ TEST_CASE("websocket: is_open flag", "[websocket]")
                     ws.close();
                     co_return;
                 },
-                [&]() -> net::awaitable<void>
+                [&](boost::system::error_code) -> net::awaitable<void>
                 {
                     done.notify();
                     co_return;
@@ -697,7 +709,8 @@ TEST_CASE("websocket: async_read into message", "[websocket]")
                     }
                     co_return;
                 },
-                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
+                [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
+                { co_return; });
         },
         [](auto& pool, auto& ep) -> net::awaitable<void>
         {

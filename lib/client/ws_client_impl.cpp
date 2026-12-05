@@ -401,7 +401,7 @@ namespace httplib::client
                 }
                 try
                 {
-                    co_await close_handler();
+                    co_await close_handler(ec);
                 }
                 catch (std::exception const& e)
                 {
@@ -458,7 +458,7 @@ namespace httplib::client
                 }
                 try
                 {
-                    co_await close_handler();
+                    co_await close_handler(ec);
                 }
                 catch (std::exception const& e)
                 {

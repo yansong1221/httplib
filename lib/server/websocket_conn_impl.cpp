@@ -272,6 +272,7 @@ namespace httplib::server
         auto& entry = entry_;
 
         boost::system::error_code ec;
+        boost::system::error_code close_ec;
         auto remote_endp = ws_.socket().remote_endpoint(ec);
 
         ws_.set_option(websocket::permessage_deflate {});
@@ -293,6 +294,7 @@ namespace httplib::server
         catch (std::exception const& e)
         {
             get_logger()->error("websocket open handler failed: {}", e.what());
+            close_ec = net::error::make_error_code(net::error::operation_aborted);
             open_failed = true;
         }
 
@@ -316,6 +318,7 @@ namespace httplib::server
                 co_await ws_.async_read(dyn, util::net_awaitable[ec]);
                 if (ec)
                 {
+                    close_ec = ec;
                     get_logger()->debug("websocket disconnect: [{}:{}] what: {}",
                                         remote_endp.address().to_string(),
                                         remote_endp.port(),
@@ -338,7 +341,7 @@ namespace httplib::server
         co_await async_abort();
         try
         {
-            co_await entry.close_handler(weak_from_this());
+            co_await entry.close_handler(weak_from_this(), close_ec);
         }
         catch (std::exception const& e)
         {

@@ -35,8 +35,9 @@ namespace httplib::server
 
         /// 连接建立（含握手失败）后调用的回调签名。
         using coro_open_handler_type = std::function<net::awaitable<void>(websocket_conn::weak_ptr)>;
-        /// 连接关闭后调用的回调签名。
-        using coro_close_handler_type = coro_open_handler_type;
+        /// 连接关闭后调用的回调签名；第二个参数是读循环或 open handler 失败的错误码。
+        using coro_close_handler_type
+            = std::function<net::awaitable<void>(websocket_conn::weak_ptr, boost::system::error_code)>;
         /// 每收到一条消息时调用的回调签名。
         using coro_message_handler_type
             = std::function<net::awaitable<void>(websocket_conn::weak_ptr, websocket_message)>;
