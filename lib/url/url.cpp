@@ -121,21 +121,7 @@ namespace httplib::url
         s.reserve(scheme.size() + host.size() + path.size() + query.size() + fragment.size() + 8);
         s += scheme;
         s += "://";
-        if (host.find(':') != std::string::npos)
-        {
-            s += '[';
-            s += host;
-            s += ']';
-        }
-        else
-        {
-            s += host;
-        }
-        if (port != 0 && port != default_port(transport()))
-        {
-            s += ':';
-            s += std::to_string(port);
-        }
+        s += make_host_value(host, port ? port : default_port(transport()), transport());
         s += target();
         return s;
     }

@@ -726,7 +726,8 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.15 | `verifier::allow_algorithm` 单槽覆盖语义，与「allow 白名单」名义相悖，不支持算法轮换 | `jwt.hpp:267`、旧 `jwt.cpp:513-518` |
 | 6.16 | `websocket_stream` 缺硬关闭原语（teardown/abort），ws_client 只能拿 `socket()` 裸 shut/close 绕过抽象 | `ws_client_impl.cpp:468-480`；`http_stream.hpp:125-142` 已有现成模式可搬 |
 | 6.17 ✅ | `http_stream::is_peer_alive` 永久改写 socket non_blocking 且不恢复；`close()` shutdown 的错误被 close 覆盖 | `http_stream::is_peer_alive` 读回原值、局部 ec peek、退出前恢复；`close()` 用局部 ec 接 close，仅 shutdown 成功时回写 |
-| 6.18 | `url_decode` 无错误通道 + `to_url()` 对 IPv6 用裸 `find(':')` 判断（未检查已带括号 → `[[::1]]`） | `url.cpp:124-129`、`:186-199` |
+| 6.18a ✅ | `to_url()` 对 IPv6 用裸 `find(':')` 判断，已带括号的 host 变成 `[[::1]]` | `to_url()` 复用 `make_host_value()`，两处方括号/端口判断收敛 | 已修，测试 `tests/url_test.cpp` |
+| 6.18b | `url_decode` 无错误通道，非法 `%` 转义静默保留 | `url.cpp:40-63` | 增加 result/ec 重载 |
 | 6.19 | `parse_url` 丢弃 userinfo，URL 身份信息静默消失（host 白名单/缓存键场景有歧义风险） | `url.cpp:152-160` |
 | 6.20 | 枚举名表三处人工镜像（enums.hpp / enum_conv.hpp 460+ 行 / test 名单），违约静默降级 unknown | `lib/enum_conv.hpp:39-497` 及头部注释自述 |
 | 6.21 | 可选功能宏曾以 `target_compile_definitions` PUBLIC 注入下游：开关选项同时改变符号有无、ABI 与下游构建要求三件事，下游必须自己记得加同名 `-D` 才能编译；漏带即头文件与库 ABI 静默分叉 | 曾见 `lib/CMakeLists.txt` 各 feature 分支 |

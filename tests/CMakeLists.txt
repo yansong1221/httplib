@@ -65,6 +65,7 @@ add_httplib_test(httplib_test_core core
     session_cookie_test.cpp
     stream_response_test.cpp
     ticker_test.cpp
+    url_test.cpp
 )
 
 add_httplib_test(httplib_test_http http
