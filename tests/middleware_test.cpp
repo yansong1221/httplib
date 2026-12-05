@@ -1,10 +1,12 @@
 ﻿#include "common.hpp"
 #include "httplib/server/middleware/auth.hpp"
 #include "httplib/server/middleware/cors.hpp"
+#include "httplib/server/middleware/data.hpp"
 #include "httplib/server/middleware/rate_limit.hpp"
 #include "httplib/server/response.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <string>
 #include <thread>
 
 namespace mw = httplib::server::middleware;
@@ -51,6 +53,35 @@ namespace
     }
 
 } // namespace
+
+TEST_CASE("middleware data: store takes the middleware value type directly", "[middleware]")
+{
+    struct tagged_mw
+    {
+        using value_type = int;
+    };
+
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/data",
+                [](httplib::server::request& req, httplib::server::response& resp)
+                {
+                    mw::store<tagged_mw>(req, 42, "tagged");
+                    auto value = mw::fetch<tagged_mw>(req, "tagged");
+                    std::string body = value ? std::to_string(*value) : "missing";
+                    resp.set_string_content(body, "text/plain");
+                });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/data"));
+            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.as_string() == "42");
+            co_return;
+        });
+}
 
 // ===== middleware execution order =====
 

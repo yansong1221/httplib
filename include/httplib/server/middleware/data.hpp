@@ -1,7 +1,7 @@
 #pragma once
 #include "httplib/server/request.hpp"
-#include <any>
 #include <optional>
+#include <utility>
 
 namespace httplib::server::middleware
 {
@@ -28,11 +28,12 @@ namespace httplib::server::middleware
         return req.data().template has<typename MW::value_type>(tag);
     }
 
+    /// \brief 存入 MW 的值；按 MW::value_type 做编译期类型检查。
     template <typename MW>
     void
-    store(request& req, std::any val, std::string_view tag = {})
+    store(request& req, typename MW::value_type val, std::string_view tag = {})
     {
-        req.data().template store<typename MW::value_type>(tag, std::any_cast<typename MW::value_type>(std::move(val)));
+        req.data().template store<typename MW::value_type>(tag, std::move(val));
     }
 
     template <typename MW>
