@@ -619,9 +619,7 @@ TEST_CASE("client: chunked transfer via sessions", "[client]")
                     auto cw = resp.create_stream_writer();
                     httplib::headers headers;
                     headers.set(httplib::field::content_type, "text/plain");
-                    co_await cw->write_header(httplib::status::ok,
-                                              headers,
-                                              httplib::server::stream_writer::mode::chunked);
+                    co_await cw->write_header(httplib::status::ok, headers);
                     for (int i = 0; i < 5; ++i)
                     {
                         co_await cw->write_body(net::buffer(std::string("Chunk") + std::to_string(i)), i < 4);

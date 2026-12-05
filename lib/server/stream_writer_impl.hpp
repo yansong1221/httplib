@@ -14,35 +14,27 @@ namespace httplib::server
 
     class stream_writer_impl : public stream_writer
     {
+        /// 仅实现层可见：relay 是反向代理的透传语义，不属于公共 stream_writer 契约。
+        enum class mode
+        {
+            relay,
+            chunked,
+        };
+
       public:
         explicit stream_writer_impl(std::shared_ptr<response::impl> resp) : resp_(std::move(resp)) {}
 
         net::awaitable<void>
-        write_header(httplib::status status,
-                     httplib::headers const& headers,
-                     mode m,
-                     boost::system::error_code& ec) override
+        write_header(httplib::status status, httplib::headers const& headers, boost::system::error_code& ec) override
         {
-            // 整个 co_await 期间持有 impl：即使 response 在挂起期间析构，begin_stream
-            // 也不会踩到已释放对象；连接关闭由 task/stream 侧以 ec 收口。
-            auto resp = resp_.lock();
-            if (!resp)
-            {
-                ec = net::error::operation_aborted;
-                co_return;
-            }
+            co_await write_header_impl(status, headers, mode::chunked, ec);
+        }
 
-            resp->base().result(enum_conv::to_status(status));
-            resp->replace_fields(headers);
-
-            mode_ = m;
-            // chunked 自带分帧；relay 保留上游原有分帧（Content-Length / Transfer-Encoding）。
-            if (m == mode::chunked)
-            {
-                resp->keep_alive(true);
-                resp->chunked(true);
-            }
-            ec = co_await resp->writer().begin_stream();
+        /// \brief 反代专用：保留上游分帧，不做 chunked 包装。
+        net::awaitable<void>
+        write_header_relay(httplib::status status, httplib::headers const& headers, boost::system::error_code& ec)
+        {
+            co_await write_header_impl(status, headers, mode::relay, ec);
         }
 
         net::awaitable<void>
@@ -67,6 +59,34 @@ namespace httplib::server
         }
 
       private:
+        net::awaitable<void>
+        write_header_impl(httplib::status status,
+                          httplib::headers const& headers,
+                          mode m,
+                          boost::system::error_code& ec)
+        {
+            // 整个 co_await 期间持有 impl：即使 response 在挂起期间析构，begin_stream
+            // 也不会踩到已释放对象；连接关闭由 task/stream 侧以 ec 收口。
+            auto resp = resp_.lock();
+            if (!resp)
+            {
+                ec = net::error::operation_aborted;
+                co_return;
+            }
+
+            resp->base().result(enum_conv::to_status(status));
+            resp->replace_fields(headers);
+
+            mode_ = m;
+            // chunked 自带分帧；relay 保留上游原有分帧（Content-Length / Transfer-Encoding）。
+            if (m == mode::chunked)
+            {
+                resp->keep_alive(true);
+                resp->chunked(true);
+            }
+            ec = co_await resp->writer().begin_stream();
+        }
+
         // 只弱持有 response：writer 被带出 handler 时不会悬垂，越界写返回
         // operation_aborted，而不是踩已释放的 response::impl。
         std::weak_ptr<response::impl> resp_;

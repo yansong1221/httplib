@@ -110,9 +110,7 @@ TEST_CASE("Response: set_chunked_write_handler with multiple chunks", "[response
                     auto cw = resp.create_stream_writer();
                     httplib::headers headers;
                     headers.set(httplib::field::content_type, "text/plain");
-                    co_await cw->write_header(httplib::status::ok,
-                                              headers,
-                                              httplib::server::stream_writer::mode::chunked);
+                    co_await cw->write_header(httplib::status::ok, headers);
                     constexpr std::string_view chunks[] = { "A", "B", "C" };
                     for (int i = 0; i < 3; ++i)
                     {
@@ -164,7 +162,7 @@ TEST_CASE("Response: stream writer reports operation_aborted after response dest
         [&]() -> net::awaitable<void>
         {
             boost::system::error_code ec;
-            co_await writer->write_header(httplib::status::ok, {}, httplib::server::stream_writer::mode::chunked, ec);
+            co_await writer->write_header(httplib::status::ok, {}, ec);
             CHECK(ec == net::error::operation_aborted);
 
             boost::system::error_code body_ec;
@@ -242,9 +240,7 @@ TEST_CASE("Response: stream_writer gzip compression", "[response][compression]")
                     httplib::headers headers;
                     headers.set(httplib::field::content_type, "text/plain");
                     headers.set(httplib::field::content_encoding, "gzip");
-                    co_await cw->write_header(httplib::status::ok,
-                                              headers,
-                                              httplib::server::stream_writer::mode::chunked);
+                    co_await cw->write_header(httplib::status::ok, headers);
                     constexpr std::string_view chunks[] = { "A", "B", "C" };
                     for (int i = 0; i < 3; ++i)
                     {

@@ -269,8 +269,7 @@ router.set_http_handler<method::get>(
         auto writer = resp.create_stream_writer();   // shared_ptr，弱持有 response
         httplib::headers headers;
         headers.set(httplib::field::content_type, "text/plain");
-        co_await writer->write_header(httplib::status::ok, headers,
-                                      server::stream_writer::mode::chunked);
+        co_await writer->write_header(httplib::status::ok, headers);
         for (int i = 0; i < 5; ++i) {
             co_await writer->write_body(net::buffer(std::format("chunk #{}\n", i)), i < 4);
         }

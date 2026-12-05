@@ -20,44 +20,33 @@ namespace httplib::server
     /// \par 线程安全
     /// 非线程安全。只能在处理该请求的连接 strand 上调用；需要跨线程写入时，调用方
     /// 必须自行 post/dispatch 回该 strand，不能并发调用 write_header / write_body。
-    /// 底层 socket I/O 会投递到连接 strand，但这不保护 headers / serializer / mode_。
+    /// 底层 socket I/O 会投递到连接 strand，但这不保护 headers / serializer / 写状态。
     class HTTPLIB_API stream_writer
     {
       public:
         virtual ~stream_writer() = default;
 
-        enum class mode
-        {
-            /// \brief 透传上游原始字节，不做二次压缩（反向代理）。
-            relay,
-            /// \brief 自身流式输出（chunked，可压缩）。
-            chunked,
-        };
-
-        /// \brief 写出响应头并开始流式输出。
+        /// \brief 写出响应头并开始 chunked 流式输出。
         /// \param status 状态码。
         /// \param headers 业务响应头；分帧相关头由 writer 负责。
-        /// \param m 写模式。
         /// \throws boost::system::system_error 写出失败时。
         net::awaitable<void>
-        write_header(httplib::status status, httplib::headers const& headers, mode m)
+        write_header(httplib::status status, httplib::headers const& headers)
         {
             boost::system::error_code ec;
-            co_await write_header(status, headers, m, ec);
+            co_await write_header(status, headers, ec);
             if (ec)
             {
                 throw boost::system::system_error(ec);
             }
         }
 
-        /// \brief 写出响应头并开始流式输出；失败时通过 \p ec 返回错误而不抛异常。
+        /// \brief 写出响应头并开始 chunked 流式输出；失败时通过 \p ec 返回错误而不抛异常。
         /// \param status 状态码。
         /// \param headers 业务响应头；分帧相关头由 writer 负责。
-        /// \param m 写模式。
         /// \param ec 输出参数，写入失败时被置为对应错误码。
         virtual net::awaitable<void> write_header(httplib::status status,
                                                   httplib::headers const& headers,
-                                                  mode m,
                                                   boost::system::error_code& ec)
             = 0;
 

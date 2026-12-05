@@ -135,9 +135,7 @@ TEST_CASE("Stream: unfinished low-level writer on normal return closes the conne
                     auto cw = resp.create_stream_writer();
                     httplib::headers headers;
                     headers.set(httplib::field::content_type, "text/plain");
-                    co_await cw->write_header(httplib::status::ok,
-                                              headers,
-                                              httplib::server::stream_writer::mode::chunked);
+                    co_await cw->write_header(httplib::status::ok, headers);
                     co_await cw->write_body(net::buffer("AAAA", 4), true);
                     // 正常返回，没有 more=false 结束块。
                 });
@@ -218,9 +216,7 @@ TEST_CASE("Stream: properly finished stream still allows keep-alive", "[stream]"
                     auto cw = resp.create_stream_writer();
                     httplib::headers headers;
                     headers.set(httplib::field::content_type, "text/plain");
-                    co_await cw->write_header(httplib::status::ok,
-                                              headers,
-                                              httplib::server::stream_writer::mode::chunked);
+                    co_await cw->write_header(httplib::status::ok, headers);
                     co_await cw->write_body(net::buffer("BBBB", 4), false);
                 });
             server.router().template set_http_handler<httplib::method::get>(

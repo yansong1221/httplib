@@ -793,9 +793,7 @@ TEST_CASE("client_pool: reader survives handle destruction", "[client_pool]")
                     auto cw = resp.create_stream_writer();
                     httplib::headers headers;
                     headers.set(httplib::field::content_type, "text/plain");
-                    co_await cw->write_header(httplib::status::ok,
-                                              headers,
-                                              httplib::server::stream_writer::mode::chunked);
+                    co_await cw->write_header(httplib::status::ok, headers);
                     co_await cw->write_body(net::buffer("ABC"), false);
                 });
         },

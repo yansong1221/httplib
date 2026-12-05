@@ -21,7 +21,7 @@ namespace httplib::server
         {
             headers headers;
             headers.set(field::content_type, "application/x-ndjson");
-            co_await cw_->write_header(status::ok, headers, stream_writer::mode::chunked, ec);
+            co_await cw_->write_header(status::ok, headers, ec);
         }
 
         net::awaitable<void>

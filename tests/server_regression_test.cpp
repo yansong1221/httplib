@@ -191,9 +191,7 @@ TEST_CASE("server: mid-stream failure must not emit a second response on the sam
                     auto cw = resp.create_stream_writer();
                     httplib::headers headers;
                     headers.set(httplib::field::content_type, "text/plain");
-                    co_await cw->write_header(httplib::status::ok,
-                                              headers,
-                                              httplib::server::stream_writer::mode::chunked);
+                    co_await cw->write_header(httplib::status::ok, headers);
                     // 只写一节、more=true，然后异常退出 => 没有 0\r\n\r\n 终结符。
                     co_await cw->write_body(net::buffer("AAAA", 4), true);
                     throw std::runtime_error("handler failed mid-stream");

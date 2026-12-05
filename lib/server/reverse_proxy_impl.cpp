@@ -1,5 +1,6 @@
 #include "reverse_proxy_impl.h"
 #include "beast_alias.hpp"
+#include "stream_writer_impl.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
 #include "proxy_util.hpp"
@@ -410,10 +411,10 @@ namespace httplib::server::detail
                 response_hdrs.set(field::location, prefix_ + location.substr(upstream_base.size()));
             }
         }
-        auto writer = resp.create_stream_writer();
+        auto writer = std::static_pointer_cast<stream_writer_impl>(resp.create_stream_writer());
 
         boost::system::error_code ec;
-        co_await writer->write_header(result, response_hdrs, stream_writer::mode::relay, ec);
+        co_await writer->write_header_relay(result, response_hdrs, ec);
         if (ec)
         {
             logger_->trace("[proxy] write response header failed: {}", ec.message());

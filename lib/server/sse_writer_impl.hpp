@@ -22,7 +22,7 @@ namespace httplib::server
             headers headers;
             headers.set(field::content_type, "text/event-stream");
             headers.set(field::cache_control, "no-cache");
-            co_await cw_->write_header(status::ok, headers, stream_writer::mode::chunked, ec);
+            co_await cw_->write_header(status::ok, headers, ec);
         }
         net::awaitable<void>
         send_event(std::string_view data,

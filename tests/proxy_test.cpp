@@ -93,7 +93,7 @@ namespace
         auto cw = resp.create_stream_writer();
         httplib::headers h;
         h.set(httplib::field::content_type, "text/event-stream");
-        co_await cw->write_header(httplib::status::ok, h, server::stream_writer::mode::chunked);
+        co_await cw->write_header(httplib::status::ok, h);
 
         net::steady_timer timer(co_await net::this_coro::executor);
         for (int i = 0; i < count; ++i)
@@ -1928,9 +1928,7 @@ TEST_CASE("proxy: truncated upstream body closes the downstream connection", "[p
                 [](server::request&, server::response& resp) -> net::awaitable<void>
                 {
                     auto cw = resp.create_stream_writer();
-                    co_await cw->write_header(httplib::status::ok,
-                                              httplib::headers {},
-                                              server::stream_writer::mode::chunked);
+                    co_await cw->write_header(httplib::status::ok, httplib::headers {});
                     co_await cw->write_body(net::buffer("partial", 7), true);
                     // 上游 handler 崩溃：既不写终止块，也不返回正常响应。
                     throw std::runtime_error("upstream died mid-body");
