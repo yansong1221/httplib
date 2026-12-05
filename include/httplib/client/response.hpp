@@ -66,7 +66,8 @@ namespace httplib::client
         std::string const& as_string() const;
         boost::json::value const& as_json() const;
         httplib::form_data const& as_form_data() const;
-        httplib::query_params const& as_query_params() const;
+        /// `application/x-www-form-urlencoded` body。
+        httplib::query_params const& as_form_urlencoded() const;
 
         /// 已物化 body 的类型（未读取时为 body_type::none）。
         body_type type() const;
@@ -75,7 +76,7 @@ namespace httplib::client
         net::awaitable<boost::system::result<std::string>> read_string();
         net::awaitable<boost::system::result<boost::json::value>> read_json();
         net::awaitable<boost::system::result<httplib::form_data>> read_form_data();
-        net::awaitable<boost::system::result<httplib::query_params>> read_query_params();
+        net::awaitable<boost::system::result<httplib::query_params>> read_form_urlencoded();
 
         // 读取剩余 body 并物化到本响应（eager）
         net::awaitable<boost::system::error_code> read_body();

@@ -183,7 +183,7 @@ namespace httplib::server
     }
 
     httplib::query_params const&
-    request::as_query_params() const
+    request::as_form_urlencoded() const
     {
         return impl_->state().as<httplib::query_params>();
     }
@@ -228,9 +228,9 @@ namespace httplib::server
     }
 
     net::awaitable<httplib::query_params>
-    request::read_query_params()
+    request::read_form_urlencoded()
     {
-        auto result = co_await impl_->read_query_params();
+        auto result = co_await impl_->read_form_urlencoded();
         if (!result)
         {
             throw boost::system::system_error(result.error());

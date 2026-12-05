@@ -315,15 +315,15 @@ router.set_http_handler<method::get>(
 std::string const&            str  = req.as_string();
 boost::json::value const&     json = req.as_json();
 httplib::form_data const&     fd   = req.as_form_data();
-httplib::query_params const&  qp   = req.as_query_params();
+httplib::query_params const&  qp   = req.as_form_urlencoded();
 ```
 
-`Content-Type` 头在运行时选择对应的读取器；`req.type()` 返回 `httplib::body_type`（`none`、`empty`、`string`、`json`、`query_params`、`form_data`）。
+`Content-Type` 头在运行时选择对应的读取器；`req.type()` 返回 `httplib::body_type`（`none`、`empty`、`string`、`json`、`form_urlencoded`、`form_data`）。
 
 对于惰性处理器（body 尚未读取），需显式读取：
 
 ```cpp
-auto body = co_await req.read_string();       // 也可 read_json / read_form_data / read_query_params
+auto body = co_await req.read_string();       // 也可 read_json / read_form_data / read_form_urlencoded
 // 或流式读取原始 / 已解压字节：
 std::size_t n = co_await req.read_some_raw(buffer, ec);
 std::size_t m = co_await req.read_some_decoded(buffer, ec);

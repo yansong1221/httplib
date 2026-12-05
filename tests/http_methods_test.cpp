@@ -472,7 +472,7 @@ TEST_CASE("Form-urlencoded body parsing", "[http-methods]")
                 "/form-encoded",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
-                    auto const& params = req.as_query_params();
+                    auto const& params = req.as_form_urlencoded();
                     auto it_name = params.params().find("name");
                     auto it_value = params.params().find("value");
                     REQUIRE(it_name != params.params().end());
@@ -1593,7 +1593,7 @@ TEST_CASE("Body: urlencoded with special characters", "[http-methods]")
                 "/url-special",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
-                    auto const& params = req.as_query_params();
+                    auto const& params = req.as_form_urlencoded();
                     auto it = params.params().find("msg");
                     REQUIRE(it != params.params().end());
                     REQUIRE(it->second == "hello world");
@@ -1801,7 +1801,7 @@ TEST_CASE("Query params randomized round-trip", "[http-methods]")
                     "/query-fuzz",
                     [&](httplib::server::request& req, httplib::server::response& resp)
                     {
-                        auto const& pq = req.as_query_params();
+                        auto const& pq = req.as_form_urlencoded();
                         auto const& map = pq.params();
                         REQUIRE(map.size() == expected.size());
                         resp.set_string_content("ok"sv, "text/plain"sv);

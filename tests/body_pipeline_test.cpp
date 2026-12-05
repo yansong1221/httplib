@@ -337,9 +337,9 @@ TEST_CASE("sink: json_sink parses chunked", "[body_pipeline]")
     REQUIRE(p.as<boost::json::value>().at("b").as_array().size() == 2);
 }
 
-TEST_CASE("sink: query_params_sink decodes", "[body_pipeline]")
+TEST_CASE("sink: form_urlencoded_sink decodes", "[body_pipeline]")
 {
-    body::query_params_sink s;
+    body::form_urlencoded_sink s;
     auto p = push(s, "a=1&b=2", 2);
     REQUIRE(p.as<httplib::query_params>().at<std::string>("a") == "1");
     REQUIRE(p.as<httplib::query_params>().at<std::string>("b") == "2");

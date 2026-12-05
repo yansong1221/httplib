@@ -1266,7 +1266,7 @@ TEST_CASE("client: async_send_request query_params body", "[client]")
                 "/form-post",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
-                    auto const& qp = req.as_query_params();
+                    auto const& qp = req.as_form_urlencoded();
                     resp.set_string_content(std::string(qp.at("key")), "text/plain");
                 });
         },

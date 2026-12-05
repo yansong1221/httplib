@@ -114,7 +114,7 @@ tag；以下变更相对仓库初始状态累积。
 - **公共 API 不再暴露 Boost.Beast 类型**（`880f686`），Beast 别名移入私有
   `lib/beast_alias.hpp`。
 - **Body 子系统重构**：`body_state` 取代原 `any_body::value_type`，按 `Content-Type` 选择
-  body 类型，提供 `as_string()` / `as_json()` / `as_form_data()` / `as_query_params()`
+  body 类型，提供 `as_string()` / `as_json()` / `as_form_data()` / `as_form_urlencoded()`
   类型化访问器。
 - **枚举转换**改为 X-macro 名字表；`fields()` 改为生成器，header 改为 PIMPL 借用视图。
 - **`upstream_provider` 扩展**：新增带默认实现的 `acquire_ticket()` /

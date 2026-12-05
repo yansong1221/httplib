@@ -87,7 +87,8 @@ namespace httplib::server
         std::string const& as_string() const;
         boost::json::value const& as_json() const;
         httplib::form_data const& as_form_data() const;
-        httplib::query_params const& as_query_params() const;
+        /// `application/x-www-form-urlencoded` body；与 URL query 的 `query_params()` 不同。
+        httplib::query_params const& as_form_urlencoded() const;
 
         body_type type() const;
 
@@ -97,7 +98,7 @@ namespace httplib::server
         net::awaitable<std::string> read_string();
         net::awaitable<boost::json::value> read_json();
         net::awaitable<httplib::form_data> read_form_data();
-        net::awaitable<httplib::query_params> read_query_params();
+        net::awaitable<httplib::query_params> read_form_urlencoded();
 
         // 读取剩余 body 并物化到本请求（按 content-type 自动派发 body 类型，用 as_* 取引用）
         net::awaitable<boost::system::error_code> read_body();

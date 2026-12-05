@@ -175,7 +175,7 @@ namespace httplib::client
     }
 
     httplib::query_params const&
-    response::as_query_params() const
+    response::as_form_urlencoded() const
     {
         if (!impl_)
         {
@@ -241,13 +241,13 @@ namespace httplib::client
     }
 
     net::awaitable<boost::system::result<httplib::query_params>>
-    response::read_query_params()
+    response::read_form_urlencoded()
     {
         if (!impl_)
         {
             co_return make_error_code(error::not_initialized);
         }
-        co_return co_await impl_->read_query_params();
+        co_return co_await impl_->read_form_urlencoded();
     }
 
     net::awaitable<boost::system::error_code>

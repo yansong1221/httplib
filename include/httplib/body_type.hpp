@@ -8,11 +8,11 @@ namespace httplib
     /// 读完后类型固定；未读取时为 @ref none。
     enum class body_type
     {
-        none,         ///< 尚未读取
-        empty,        ///< 显式空 body
-        string,       ///< 文本
-        json,         ///< JSON
-        query_params, ///< application/x-www-form-urlencoded
-        form_data,    ///< multipart/form-data
+        none,            ///< 尚未读取
+        empty,           ///< 显式空 body
+        string,          ///< 文本
+        json,            ///< JSON
+        form_urlencoded, ///< application/x-www-form-urlencoded
+        form_data,       ///< multipart/form-data
     };
 } // namespace httplib

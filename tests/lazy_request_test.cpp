@@ -121,7 +121,7 @@ TEST_CASE("server lazy: read_body default content-type dispatch", "[server-lazy]
         });
 }
 
-TEST_CASE("server lazy: read_query_params", "[server-lazy]")
+TEST_CASE("server lazy: read_form_urlencoded", "[server-lazy]")
 {
     run(
         [](auto& server)
@@ -130,7 +130,7 @@ TEST_CASE("server lazy: read_query_params", "[server-lazy]")
                 "/params",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
-                    auto qp = co_await req.read_query_params();
+                    auto qp = co_await req.read_form_urlencoded();
                     resp.set_string_content(std::string(qp.at("key")), "text/plain");
                 });
         },

@@ -35,7 +35,7 @@ namespace httplib::detail
         所有读取任务都收在这里：
           - 流式读取：`read_some_raw` / `read_some_decoded`；
           - 物化：`read_body()`（按 Content-Type 自动分发 sink）或 `read_body(sink)`（强制类型）；
-          - 类型化读取：`read_string` / `read_json` / `read_query_params` / `read_form_data`
+          - 类型化读取：`read_string` / `read_json` / `read_form_urlencoded` / `read_form_data`
             / `read_to_file`。
 
         方向仅由 IsRequest 决定；数据来源由构造期注入的 Source 提供：
@@ -187,9 +187,9 @@ namespace httplib::detail
         }
 
         net::awaitable<boost::system::result<httplib::query_params>>
-        read_query_params()
+        read_form_urlencoded()
         {
-            auto ec = co_await read_body(std::make_unique<body::query_params_sink>());
+            auto ec = co_await read_body(std::make_unique<body::form_urlencoded_sink>());
             if (ec)
             {
                 co_return ec;

@@ -74,7 +74,7 @@ namespace httplib::body
                     }
                     else if constexpr (std::is_same_v<T, httplib::query_params>)
                     {
-                        return kind::query_params;
+                        return kind::form_urlencoded;
                     }
                     else if constexpr (std::is_same_v<T, httplib::form_data>)
                     {

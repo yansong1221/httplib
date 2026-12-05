@@ -148,7 +148,7 @@ namespace httplib::body
     };
 
     /// 累积原始字节，收尾时按 x-www-form-urlencoded 解码。
-    class query_params_sink : public sink
+    class form_urlencoded_sink : public sink
     {
       public:
         void
@@ -288,7 +288,7 @@ namespace httplib::body
         }
         if (content_type.starts_with("application/x-www-form-urlencoded"))
         {
-            return std::make_unique<query_params_sink>();
+            return std::make_unique<form_urlencoded_sink>();
         }
         return std::make_unique<string_sink>();
     }

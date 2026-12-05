@@ -1434,7 +1434,7 @@ TEST_CASE("response: bodyless response accessors return empty instead of throwin
             auto nc = UNWRAP(co_await client.async_get("/no-content"));
             REQUIRE(nc.type() == httplib::body_type::empty);
             REQUIRE(nc.as_string().empty());
-            REQUIRE(nc.as_query_params().empty());
+            REQUIRE(nc.as_form_urlencoded().empty());
         });
 }
 
@@ -1509,7 +1509,7 @@ TEST_CASE("response: default-constructed response has defined behaviour", "[resp
     REQUIRE_THROWS_AS(resp.as_string(), boost::system::system_error);
     REQUIRE_THROWS_AS(resp.as_json(), boost::system::system_error);
     REQUIRE_THROWS_AS(resp.as_form_data(), boost::system::system_error);
-    REQUIRE_THROWS_AS(resp.as_query_params(), boost::system::system_error);
+    REQUIRE_THROWS_AS(resp.as_form_urlencoded(), boost::system::system_error);
     REQUIRE_THROWS_AS(resp.create_sse_reader(), boost::system::system_error);
     REQUIRE_THROWS_AS(resp.create_ndjson_reader(), boost::system::system_error);
 
