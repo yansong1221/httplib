@@ -178,44 +178,40 @@ namespace httplib::client
          * @brief 优雅关闭连接，发送带原因文本的 close 帧。
          *
          * @param reason close 帧中的 reason 文本。
-         * @param ec 输出参数，失败时写入错误码。
          *
          * @par 线程安全
-         * 可从任意线程 co_await。
+         * 可从任意线程 co_await。关闭是 best-effort，不向调用方报告错误。
          */
-        net::awaitable<void> async_close(std::string_view reason, boost::system::error_code& ec);
+        net::awaitable<void> async_close(std::string_view reason);
         /**
          * @brief 优雅关闭连接，等价于 reason 为 @c "normal" 的
-         *        @ref async_close(std::string_view, boost::system::error_code&)
-         *        "async_close()"。
-         *
-         * @param ec 输出参数，失败时写入错误码。
+         *        @ref async_close(std::string_view) "async_close()"。
          *
          * @par 线程安全
-         * 可从任意线程 co_await。
+         * 可从任意线程 co_await。关闭是 best-effort，不向调用方报告错误。
          */
-        net::awaitable<void> async_close(boost::system::error_code& ec);
+        net::awaitable<void> async_close();
         /**
          * @brief 优雅关闭连接，发送带原因文本的 close 帧，不阻塞。
          *
          * @param reason close 帧中的 reason 文本。
          *
-         * @return 一个 future，在关闭完成后携带结果错误码。
+         * @return 一个 future，在关闭完成后就绪。关闭是 best-effort，不返回结果错误码。
          *
          * @par 线程安全
          * 可从任意线程调用。
          */
-        std::future<boost::system::error_code> close(std::string_view reason);
+        std::future<void> close(std::string_view reason);
         /**
          * @brief 优雅关闭连接，等价于 reason 为 @c "normal" 的
          *        @ref close(std::string_view) "close()"，不阻塞。
          *
-         * @return 一个 future，在关闭完成后携带结果错误码。
+         * @return 一个 future，在关闭完成后就绪。关闭是 best-effort，不返回结果错误码。
          *
          * @par 线程安全
          * 可从任意线程调用。
          */
-        std::future<boost::system::error_code> close();
+        std::future<void> close();
 
         /**
          * @brief 立即中止连接。

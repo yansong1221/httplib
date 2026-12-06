@@ -376,9 +376,9 @@ ws.run("/ws", open, msg, close, hdrs);
 
 Individual operations are also available: `async_connect(target, headers, timeout, ec)`,
 `async_send(msg, ec)`, `async_read(msg, ec)`, `async_ping(msg, ec)`,
-`async_pong(msg, ec)`, `async_close(ec)`, plus non-blocking `send` / `ping` /
-`close` returning `std::future<error_code>`. `set_verify_ssl()` / `set_ca_cert()`
-are honored on the next connection.
+`async_pong(msg, ec)`, `async_close()`, plus non-blocking `send` / `ping`
+returning `std::future<error_code>`; `close()` returns `std::future<void>`
+(best-effort). `set_verify_ssl()` / `set_ca_cert()` are honored on the next connection.
 
 A `websocket_message` owns its payload and carries the frame type
 (`msg.is_text()` / `msg.is_binary()`, payload via `msg.data()` / `msg.view()`).

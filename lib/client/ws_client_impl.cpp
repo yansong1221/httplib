@@ -190,22 +190,21 @@ namespace httplib::client
             net::use_future);
     }
 
-    std::future<boost::system::error_code>
+    std::future<void>
     ws_client::impl::close()
     {
         return close("normal");
     }
 
-    std::future<boost::system::error_code>
+    std::future<void>
     ws_client::impl::close(std::string reason)
     {
         return net::co_spawn(
             strand_,
-            [this, self = shared_from_this(), reason = std::move(reason)]() -> net::awaitable<boost::system::error_code>
+            [this, self = shared_from_this(), reason = std::move(reason)]() -> net::awaitable<void>
             {
-                boost::system::error_code ec;
-                co_await async_close(reason, ec);
-                co_return ec;
+                co_await async_close(reason);
+                co_return;
             },
             net::use_future);
     }
@@ -306,18 +305,19 @@ namespace httplib::client
     }
 
     httplib::net::awaitable<void>
-    ws_client::impl::async_close(boost::system::error_code& ec)
+    ws_client::impl::async_close()
     {
-        co_await async_close("normal", ec);
+        co_await async_close("normal");
     }
 
     httplib::net::awaitable<void>
-    ws_client::impl::async_close(std::string_view reason, boost::system::error_code& ec)
+    ws_client::impl::async_close(std::string_view reason)
     {
         co_return co_await net::co_spawn(
             strand_,
-            [&, reason = std::string(reason)]() -> net::awaitable<void>
+            [this, self = shared_from_this(), reason = std::string(reason)]() -> net::awaitable<void>
             {
+                boost::system::error_code ec;
                 auto s = get_stream(ec);
                 if (ec)
                 {
@@ -577,24 +577,24 @@ namespace httplib::client
     }
 
     net::awaitable<void>
-    ws_client::async_close(std::string_view reason, boost::system::error_code& ec)
+    ws_client::async_close(std::string_view reason)
     {
-        co_await impl_->async_close(reason, ec);
+        co_await impl_->async_close(reason);
     }
 
     net::awaitable<void>
-    ws_client::async_close(boost::system::error_code& ec)
+    ws_client::async_close()
     {
-        co_await impl_->async_close(ec);
+        co_await impl_->async_close();
     }
 
-    std::future<boost::system::error_code>
+    std::future<void>
     ws_client::close(std::string_view reason)
     {
         return impl_->close(std::string(reason));
     }
 
-    std::future<boost::system::error_code>
+    std::future<void>
     ws_client::close()
     {
         return impl_->close();

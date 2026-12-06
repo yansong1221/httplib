@@ -42,8 +42,8 @@ namespace httplib::server
         std::future<boost::system::error_code> ping(std::string&& msg) override;
         net::awaitable<void> async_ping(std::string_view msg, boost::system::error_code& ec) override;
 
-        std::future<boost::system::error_code> close(std::string_view reason) override;
-        net::awaitable<void> async_close(std::string_view reason, boost::system::error_code& ec) override;
+        std::future<void> close(std::string_view reason) override;
+        net::awaitable<void> async_close(std::string_view reason) override;
 
         std::future<void> abort() override;
         net::awaitable<void> async_abort() override;

@@ -1,9 +1,11 @@
-﻿#include "httplib/client/client.hpp"
+#include "httplib/client/client.hpp"
+
 #include "httplib/client/ws_client.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/server/router.hpp"
 #include "httplib/server/server.hpp"
+#include <atomic>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/this_coro.hpp>
@@ -11,14 +13,13 @@
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <atomic>
 #include <chrono>
 #include <future>
 #include <memory>
-#include <stdexcept>
 #include <mutex>
 #include <spdlog/sinks/null_sink.h>
 #include <spdlog/spdlog.h>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -735,7 +736,7 @@ TEST_CASE("websocket: async_read into message", "[websocket]")
             REQUIRE(msg.is_binary());
             REQUIRE(msg.data() == "binary message");
 
-            co_await ws.async_close("bye", ec);
+            co_await ws.async_close("bye");
             co_return;
         });
 }

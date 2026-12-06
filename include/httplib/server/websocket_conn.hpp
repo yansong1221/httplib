@@ -59,22 +59,21 @@ namespace httplib::server
          *
          * @param reason 关闭原因文本。
          *
-         * @return 一个 future，在关闭完成后携带结果错误码。
+         * @return 一个 future，在关闭完成后就绪。关闭是 best-effort，不返回结果错误码。
          *
          * @par 线程安全
          * 可从任意线程调用。
          */
-        virtual std::future<boost::system::error_code> close(std::string_view reason) = 0;
+        virtual std::future<void> close(std::string_view reason) = 0;
         /**
          * @brief 优雅关闭连接，发送带原因文本的 close 帧。
          *
          * @param reason 关闭原因文本。
-         * @param ec 输出参数，失败时写入错误码。
          *
          * @par 线程安全
-         * 可从任意线程 co_await。
+         * 可从任意线程 co_await。关闭是 best-effort，不向调用方报告错误。
          */
-        virtual net::awaitable<void> async_close(std::string_view reason, boost::system::error_code& ec) = 0;
+        virtual net::awaitable<void> async_close(std::string_view reason) = 0;
 
         /**
          * @brief 立即中止连接。
@@ -161,12 +160,12 @@ namespace httplib::server
          * @brief 优雅关闭连接，等价于原因文本为 @c "normal" 的
          *        @ref close(std::string_view) "close()"。
          *
-         * @return 一个 future，在关闭完成后携带结果错误码。
+         * @return 一个 future，在关闭完成后就绪。关闭是 best-effort，不返回结果错误码。
          *
          * @par 线程安全
          * 可从任意线程调用。
          */
-        inline std::future<boost::system::error_code>
+        inline std::future<void>
         close()
         {
             using namespace std::string_view_literals;
@@ -174,19 +173,16 @@ namespace httplib::server
         }
         /**
          * @brief 优雅关闭连接，等价于原因文本为 @c "normal" 的
-         *        @ref async_close(std::string_view, boost::system::error_code&)
-         *        "async_close()"。
-         *
-         * @param ec 输出参数，失败时写入错误码。
+         *        @ref async_close(std::string_view) "async_close()"。
          *
          * @par 线程安全
-         * 可从任意线程 co_await。
+         * 可从任意线程 co_await。关闭是 best-effort，不向调用方报告错误。
          */
         inline net::awaitable<void>
-        async_close(boost::system::error_code& ec)
+        async_close()
         {
             using namespace std::string_view_literals;
-            co_return co_await async_close("normal"sv, ec);
+            co_return co_await async_close("normal"sv);
         }
     };
 

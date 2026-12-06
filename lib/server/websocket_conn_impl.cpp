@@ -127,28 +127,26 @@ namespace httplib::server
             },
             net::use_awaitable);
     }
-    std::future<boost::system::error_code>
+    std::future<void>
     websocket_conn_impl::close(std::string_view reason)
     {
         return net::co_spawn(
             ws_.get_executor(),
-            [this,
-             self = shared_from_this(),
-             reason = std::string(reason)]() -> net::awaitable<boost::system::error_code>
+            [this, self = shared_from_this(), reason = std::string(reason)]() -> net::awaitable<void>
             {
-                boost::system::error_code ec;
-                co_await async_close(reason, ec);
-                co_return ec;
+                co_await async_close(reason);
+                co_return;
             },
             net::use_future);
     }
     net::awaitable<void>
-    websocket_conn_impl::async_close(std::string_view reason, boost::system::error_code& ec)
+    websocket_conn_impl::async_close(std::string_view reason)
     {
         co_return co_await net::co_spawn(
             ws_.get_executor(),
-            [&]() -> net::awaitable<void>
+            [this, self = shared_from_this(), reason = std::string(reason)]() -> net::awaitable<void>
             {
+                boost::system::error_code ec;
                 if (!ws_.is_open())
                 {
                     ec = net::error::make_error_code(net::error::not_connected);

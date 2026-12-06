@@ -213,8 +213,7 @@ namespace httplib::server::detail
         auto state = state_result.value();
         if (state && state->upstream)
         {
-            boost::system::error_code ec;
-            co_await state->upstream->async_close(ec);
+            co_await state->upstream->async_close();
         }
         release_upstream_accounting(state);
     }

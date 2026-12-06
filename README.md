@@ -373,8 +373,8 @@ ws.run("/ws", open, msg, close, hdrs);
 
 也可单独调用各操作：`async_connect(target, headers, timeout, ec)`、
 `async_send(msg, ec)`、`async_read(msg, ec)`、`async_ping(msg, ec)`、
-`async_pong(msg, ec)`、`async_close(ec)`，以及返回
-`std::future<error_code>` 的非阻塞版本 `send` / `ping` / `close`。
+`async_pong(msg, ec)`、`async_close()`，以及返回 `std::future<error_code>` 的
+非阻塞版本 `send` / `ping`；`close()` 返回 `std::future<void>`（best-effort）。
 `set_verify_ssl()` / `set_ca_cert()` 在下次连接时生效。
 
 `websocket_message` 拥有自身负载并携带帧类型
