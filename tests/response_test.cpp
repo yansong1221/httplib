@@ -39,6 +39,28 @@ namespace
 
 } // namespace
 
+TEST_CASE("Response: result setter", "[response]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/setter",
+                [](httplib::server::request&, httplib::server::response& resp)
+                {
+                    resp.set_string_content(std::string_view("missing"), std::string_view("text/plain"));
+                    resp.result(httplib::status::not_found);
+                });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/setter"));
+            REQUIRE(resp.result() == httplib::status::not_found);
+            REQUIRE(resp.as_string() == "missing");
+            co_return;
+        });
+}
+
 TEST_CASE("Response: set_empty_content", "[response]")
 {
     run(

@@ -80,6 +80,8 @@ namespace httplib::server
 
         /// \brief 当前响应状态码。
         httplib::status result() const;
+        /// \brief 设置状态码；header 已发送后无效。content setter 的 status 参数仍是便捷写法。
+        void result(httplib::status status);
 
         /// \brief 当前响应状态码的整数值。
         unsigned result_int() const;

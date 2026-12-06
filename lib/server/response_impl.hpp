@@ -53,6 +53,16 @@ namespace httplib::server
         }
 
         void
+        set_result(http::status status)
+        {
+            if (header_sent())
+            {
+                return;
+            }
+            this->base().result(status);
+        }
+
+        void
         set_empty_content(http::status status)
         {
             if (header_sent())

@@ -722,7 +722,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.11 | db 三后端 bind/read 样板同构三写（sqlite 文本 4 分支重复、odbc CHAR/BINARY probe-read 双拼、mysql if/else+static_assert 兜底）—— 新类型需三处同步 | `sqlite_backend.cpp:97-124`、`odbc_backend.cpp:409-520`、`mysql_backend.cpp:77` |
 | 6.12 ✅ | `middleware::data.hpp::store` 要调用方先包 `std::any` 再 `any_cast` 回来，错误时才 bad_any_cast | `store<MW>(request&, MW::value_type, tag)` 按值直传、编译期类型检查；测试 `tests/middleware_test.cpp` |
 | 6.13 ✅ | `query_params()`(URL) 与 `as_query_params()`(body) 同名不同物，极易取错 | body 侧统一为 form-urlencoded：`as_form_urlencoded()` / `read_form_urlencoded()` / `body_type::form_urlencoded` / `form_urlencoded_sink`；URL 侧保留 `query_params()` |
-| 6.14 | response 缺 `keep_alive()` 读口；content setter 各带冗余 status 参数 | `server/response.hpp:48-69` |
+| 6.14 ✅ | response 缺 `keep_alive()` 读口；缺少独立状态码设置口 | `keep_alive()` getter 已存在；新增 `response::result(status)` setter；content setter 的 `status` 参数保留为便捷写法；测试 `tests/response_test.cpp` |
 | 6.15 ✅ | `verifier::allow_algorithm` 单槽覆盖语义，与「allow 白名单」名义相悖，不支持算法轮换 | 已是追加式白名单 + 空列表 `not_initialized` fail-closed；测试 `tests/jwt_p0_test.cpp` |
 | 6.16 ✅ | `websocket_stream` 缺硬关闭原语（teardown/abort），ws_client 只能拿 `socket()` 裸 shut/close 绕过抽象 | `websocket_stream` 新增 `close(ec)`（`shutdown_both` + `close`，close 错误仅在 shutdown 成功时回写）；`ws_client_impl` / `websocket_conn_impl` 均改走该原语；测试 `tests/websocket_test.cpp` |
 | 6.17 ✅ | `http_stream::is_peer_alive` 永久改写 socket non_blocking 且不恢复；`close()` shutdown 的错误被 close 覆盖 | `http_stream::is_peer_alive` 读回原值、局部 ec peek、退出前恢复；`close()` 用局部 ec 接 close，仅 shutdown 成功时回写 |

@@ -122,6 +122,12 @@ namespace httplib::server
         return enum_conv::to_status(impl_->base().result());
     }
 
+    void
+    response::result(httplib::status status)
+    {
+        impl_->set_result(enum_conv::to_status(status));
+    }
+
     unsigned
     response::result_int() const
     {
