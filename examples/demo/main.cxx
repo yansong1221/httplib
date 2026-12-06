@@ -143,7 +143,7 @@ setup_http_routes(httplib::server::router& router)
     router.set_http_handler<httplib::method::post>("/api/form-urlencoded",
                                               [](httplib::server::request& req, httplib::server::response& resp)
                                               {
-                                                  auto const& params = req.as_query_params();
+                                                  auto const& params = req.as_form_urlencoded();
                                                   boost::json::object obj;
                                                   for (auto const& [k, v] : params.params())
                                                   {
@@ -241,7 +241,7 @@ setup_http_routes(httplib::server::router& router)
             auto cw = resp.create_stream_writer();
             httplib::headers headers;
             headers.set(httplib::field::content_type, "text/plain");
-            co_await cw->write_header(httplib::status::ok, headers, httplib::server::stream_writer::mode::chunked);
+            co_await cw->write_header(httplib::status::ok, headers);
             for (int i = 0; i < 5; ++i)
             {
                 co_await cw->write_body(net::buffer(std::format("chunk #{}\n", i)), i < 4);
@@ -422,9 +422,16 @@ setup_ws(httplib::server::router& router)
             }
             co_return;
         },
-        [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void>
+        [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code ec) -> net::awaitable<void>
         {
-            spdlog::info("WS closed");
+            if (ec)
+            {
+                spdlog::warn("WS closed with error: {}", ec.message());
+            }
+            else
+            {
+                spdlog::info("WS closed");
+            }
             co_return;
         });
 }
@@ -642,9 +649,16 @@ run_ws_client_demo(net::any_io_executor ex, std::string host, uint16_t port)
             ws.close();
             co_return;
         },
-        []() -> net::awaitable<void>
+        [](boost::system::error_code ec) -> net::awaitable<void>
         {
-            spdlog::info("WS client disconnected");
+            if (ec)
+            {
+                spdlog::warn("WS client disconnected with error: {}", ec.message());
+            }
+            else
+            {
+                spdlog::info("WS client disconnected");
+            }
             co_return;
         });
 }
