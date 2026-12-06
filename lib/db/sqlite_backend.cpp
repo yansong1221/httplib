@@ -127,7 +127,7 @@ namespace httplib::db::detail
                         }
                         else
                         {
-                            static_assert(std::is_same_v<T, timestamp>, "db: unhandled field type in bind_params");
+                            static_assert(false, "db: unhandled field type in bind_params");
                         }
                         if (rc != SQLITE_OK)
                         {

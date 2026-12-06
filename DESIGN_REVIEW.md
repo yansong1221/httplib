@@ -719,7 +719,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.8 ✅ | downloader `download_single` 对永久错误也退避重试；预算耗尽兜底码 `errc::timed_out` 语义错位 | `downloader_impl.cpp:505-514,700`（详见 §3.7） |
 | 6.9 ✅ | `fnv1a_64`/`fnv1a_hex` 两处重复实现；base64 三处重复 | FNV 已收敛到 `lib/util/fnv.hpp` 的 `httplib::util::fnv1a_hex()`，两处调用点共用，测试 `tests/fnv_test.cpp`；base64 当前仅 `auth.cpp` 一份本地实现，JWT 走 jwt-cpp，仓库内三处重复已不成立 |
 | 6.10 | ODBC 手工 `#define` SQL Server 按私结构并按推测布局用 `SQL_C_BINARY` 解引用 —— 驱动内布局变更是静默错位 | `odbc_backend.cpp:13-46,707,735` |
-| 6.11（SQLite）✅ | db 三后端 bind/read 样板同构三写（sqlite 文本 4 分支重复、odbc CHAR/BINARY probe-read 双拼、mysql if/else+static_assert 兜底）—— 新类型需三处同步 | SQLite `text`/`date`/`datetime`/`time` 统一走内部 `bind_text_value()`；MySQL/ODBC 部分未动 |
+| 6.11 ✅ | db 三后端 bind/read 样板同构三写（sqlite 文本 4 分支重复、odbc CHAR/BINARY probe-read 双拼、mysql if/else+static_assert 兜底）—— 新类型需三处同步 | 三后端样板已收敛：SQLite `text`/`date`/`datetime`/`time` 统一走 `bind_text_value()`；ODBC `read_text`/`read_blob` 统一走 `read_var_data<Out, Elem>`；MySQL/ODBC/SQLite/render 的不可达兜底统一为 C++23 `static_assert(false, ...)` |
 | 6.12 ✅ | `middleware::data.hpp::store` 要调用方先包 `std::any` 再 `any_cast` 回来，错误时才 bad_any_cast | `store<MW>(request&, MW::value_type, tag)` 按值直传、编译期类型检查；测试 `tests/middleware_test.cpp` |
 | 6.13 ✅ | `query_params()`(URL) 与 `as_query_params()`(body) 同名不同物，极易取错 | body 侧统一为 form-urlencoded：`as_form_urlencoded()` / `read_form_urlencoded()` / `body_type::form_urlencoded` / `form_urlencoded_sink`；URL 侧保留 `query_params()` |
 | 6.14 ✅ | response 缺 `keep_alive()` 读口；缺少独立状态码设置口 | `keep_alive()` getter 已存在；新增 `response::result(status)` setter；content setter 的 `status` 参数保留为便捷写法；测试 `tests/response_test.cpp` |

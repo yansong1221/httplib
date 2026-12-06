@@ -46,11 +46,14 @@ struct SQL_SS_TIMESTAMPOFFSET_STRUCT
 };
 #endif
 #include <charconv>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
 namespace httplib::db::detail
@@ -355,7 +358,7 @@ namespace httplib::db::detail
                     }
                     else
                     {
-                        static_assert(std::is_same_v<T, timestamp>, "db: unhandled field type in make_bind");
+                        static_assert(false, "db: unhandled field type in make_bind");
                     }
                 },
                 p);
@@ -407,57 +410,82 @@ namespace httplib::db::detail
             }
         }
 
-        // 读可变长文本（SQL_C_CHAR）；先取长度再分块取数据。
-        static net::awaitable<std::string>
-        read_text(SQLHSTMT stmt, async_waiter& obj, SQLSMALLINT col, bool& is_null)
+        template <typename Out>
+        static void
+        append_read_data(Out& out, typename Out::value_type const* data, size_t n)
         {
+            if constexpr (std::is_same_v<Out, std::string>)
+            {
+                out.append(data, n);
+            }
+            else
+            {
+                out.insert(out.end(), data, data + n);
+            }
+        }
+
+        // 读可变长字段：先探测长度，再分块 SQLGetData；字符类型每块留一个 null 终止位。
+        template <typename Out, typename Elem>
+        static net::awaitable<Out>
+        read_var_data(SQLHSTMT stmt,
+                      async_waiter& obj,
+                      SQLSMALLINT col,
+                      SQLSMALLINT ctype,
+                      bool& is_null,
+                      std::string_view what)
+        {
+            constexpr size_t terminator = std::is_same_v<Out, std::string> ? 1 : 0;
+            auto fail = [&]
+            {
+                throw db_exception(boost::system::error_code {},
+                                   std::string(what) + ": " + odbc_error_text(stmt, SQL_HANDLE_STMT));
+            };
+
             // 用真实小缓冲探测：NULL 列在本驱动下以 SQL_NULL_DATA 报告（nullptr/0 探测会 SQL_ERROR）。
             SQLLEN ind = 0;
-            char probe[256];
+            Elem probe[256];
             SQLRETURN rc
                 = co_await odbc_async(stmt,
                                       SQL_HANDLE_STMT,
                                       obj,
-                                      [&] { return SQLGetData(stmt, col, SQL_C_CHAR, probe, sizeof(probe), &ind); });
+                                      [&] { return SQLGetData(stmt, col, ctype, probe, sizeof(probe), &ind); });
             if (rc == SQL_NO_DATA || ind == SQL_NULL_DATA)
             {
                 is_null = true;
-                co_return std::string {};
+                co_return Out {};
             }
             if (rc != SQL_SUCCESS && rc != SQL_SUCCESS_WITH_INFO)
             {
-                throw db_exception(boost::system::error_code {},
-                                   "db: odbc read text: " + odbc_error_text(stmt, SQL_HANDLE_STMT));
+                fail();
             }
             is_null = false;
-            std::string out;
+            Out out;
             if (ind > 0 && ind != SQL_NO_TOTAL)
             {
-                out.reserve(static_cast<size_t>(ind) + 1);
+                out.reserve(static_cast<size_t>(ind) + terminator);
             }
             if (rc == SQL_SUCCESS)
             {
                 // 整个值已放进探测缓冲（字符数据带 null 终止位，长度取 ind）。
-                out.append(probe, static_cast<size_t>(ind));
+                append_read_data(out, probe, static_cast<size_t>(ind));
                 co_return out;
             }
             // 值超出一个缓冲：探测缓冲已填满（字符数据最多 bufferlen-1，留 null 终止位）。
-            out.append(probe, sizeof(probe) - 1);
-            char buf[4096];
+            append_read_data(out, probe, sizeof(probe) - terminator);
+            Elem buf[4096];
             while (true)
             {
                 rc = co_await odbc_async(stmt,
                                          SQL_HANDLE_STMT,
                                          obj,
-                                         [&] { return SQLGetData(stmt, col, SQL_C_CHAR, buf, sizeof(buf), &ind); });
+                                         [&] { return SQLGetData(stmt, col, ctype, buf, sizeof(buf), &ind); });
                 if (rc == SQL_NO_DATA)
                 {
                     break;
                 }
                 if (rc != SQL_SUCCESS && rc != SQL_SUCCESS_WITH_INFO)
                 {
-                    throw db_exception(boost::system::error_code {},
-                                       "db: odbc read text: " + odbc_error_text(stmt, SQL_HANDLE_STMT));
+                    fail();
                 }
                 if (ind == SQL_NULL_DATA)
                 {
@@ -466,8 +494,8 @@ namespace httplib::db::detail
                 // SQL Server (MAX) 类型在 SQL_SUCCESS_WITH_INFO 时 ind 是剩余字节数，
                 // 此时缓冲区必然已填满（字符数据最多 bufferlen-1，留 null 终止位），
                 // 仅 SQL_SUCCESS（末块）时 ind 才是本块实际长度。
-                size_t n = rc == SQL_SUCCESS ? static_cast<size_t>(ind) : sizeof(buf) - 1;
-                out.append(buf, n);
+                size_t n = rc == SQL_SUCCESS ? static_cast<size_t>(ind) : sizeof(buf) - terminator;
+                append_read_data(out, buf, n);
                 if (rc == SQL_SUCCESS)
                 {
                     break;
@@ -476,70 +504,21 @@ namespace httplib::db::detail
             co_return out;
         }
 
-        // 读可变长二进制（SQL_C_BINARY）。
+        static net::awaitable<std::string>
+        read_text(SQLHSTMT stmt, async_waiter& obj, SQLSMALLINT col, bool& is_null)
+        {
+            return read_var_data<std::string, char>(stmt, obj, col, SQL_C_CHAR, is_null, "db: odbc read text");
+        }
+
         static net::awaitable<std::vector<std::byte>>
         read_blob(SQLHSTMT stmt, async_waiter& obj, SQLSMALLINT col, bool& is_null)
         {
-            // 用真实小缓冲探测：NULL 列在本驱动下以 SQL_NULL_DATA 报告（nullptr/0 探测会 SQL_ERROR）。
-            SQLLEN ind = 0;
-            std::byte probe[256];
-            SQLRETURN rc
-                = co_await odbc_async(stmt,
-                                      SQL_HANDLE_STMT,
-                                      obj,
-                                      [&] { return SQLGetData(stmt, col, SQL_C_BINARY, probe, sizeof(probe), &ind); });
-            if (rc == SQL_NO_DATA || ind == SQL_NULL_DATA)
-            {
-                is_null = true;
-                co_return std::vector<std::byte> {};
-            }
-            if (rc != SQL_SUCCESS && rc != SQL_SUCCESS_WITH_INFO)
-            {
-                throw db_exception(boost::system::error_code {},
-                                   "db: odbc read blob: " + odbc_error_text(stmt, SQL_HANDLE_STMT));
-            }
-            is_null = false;
-            std::vector<std::byte> out;
-            if (ind > 0 && ind != SQL_NO_TOTAL)
-            {
-                out.reserve(static_cast<size_t>(ind));
-            }
-            if (rc == SQL_SUCCESS)
-            {
-                out.insert(out.end(), probe, probe + static_cast<size_t>(ind));
-                co_return out;
-            }
-            out.insert(out.end(), probe, probe + sizeof(probe));
-            std::byte buf[4096];
-            while (true)
-            {
-                rc = co_await odbc_async(stmt,
-                                         SQL_HANDLE_STMT,
-                                         obj,
-                                         [&] { return SQLGetData(stmt, col, SQL_C_BINARY, buf, sizeof(buf), &ind); });
-                if (rc == SQL_NO_DATA)
-                {
-                    break;
-                }
-                if (rc != SQL_SUCCESS && rc != SQL_SUCCESS_WITH_INFO)
-                {
-                    throw db_exception(boost::system::error_code {},
-                                       "db: odbc read blob: " + odbc_error_text(stmt, SQL_HANDLE_STMT));
-                }
-                if (ind == SQL_NULL_DATA)
-                {
-                    break;
-                }
-                // SQL Server (MAX) 类型在 SQL_SUCCESS_WITH_INFO 时 ind 是剩余字节数，
-                // 此时缓冲区必然已填满；仅 SQL_SUCCESS（末块）时 ind 才是本块实际长度。
-                size_t n = rc == SQL_SUCCESS ? static_cast<size_t>(ind) : sizeof(buf);
-                out.insert(out.end(), buf, buf + n);
-                if (rc == SQL_SUCCESS)
-                {
-                    break;
-                }
-            }
-            co_return out;
+            return read_var_data<std::vector<std::byte>, std::byte>(stmt,
+                                                                    obj,
+                                                                    col,
+                                                                    SQL_C_BINARY,
+                                                                    is_null,
+                                                                    "db: odbc read blob");
         }
 
         // 解析 DECIMAL 字符串：整数形式优先 int64/uint64，否则 double。

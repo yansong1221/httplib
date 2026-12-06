@@ -75,7 +75,7 @@ namespace httplib::db::detail
                     }
                     else
                     {
-                        static_assert(std::is_same_v<T, timestamp>, "db: unhandled field type in to_field_view");
+                        static_assert(false, "db: unhandled field type in to_field_view");
                         return {};
                     }
                 },
