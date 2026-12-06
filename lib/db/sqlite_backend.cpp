@@ -9,6 +9,7 @@
 #include <limits>
 #include <sqlite3.h>
 #include <stdexcept>
+#include <string_view>
 
 namespace httplib::db::detail
 {
@@ -55,6 +56,12 @@ namespace httplib::db::detail
             return msg;
         }
 
+        int
+        bind_text_value(sqlite3_stmt* stmt, int idx, std::string_view value)
+        {
+            return sqlite3_bind_text(stmt, idx, value.data(), static_cast<int>(value.size()), SQLITE_TRANSIENT);
+        }
+
         // 把公开参数绑定到 sqlite3_stmt（从 1 开始编号）。
         void
         bind_params(sqlite3* db, sqlite3_stmt* stmt, std::vector<param> const& params)
@@ -95,11 +102,7 @@ namespace httplib::db::detail
                         }
                         else if constexpr (std::is_same_v<T, text>)
                         {
-                            rc = sqlite3_bind_text(stmt,
-                                                   idx,
-                                                   v.data().data(),
-                                                   static_cast<int>(v.data().size()),
-                                                   SQLITE_TRANSIENT);
+                            rc = bind_text_value(stmt, idx, v.data());
                         }
                         else if constexpr (std::is_same_v<T, blob>)
                         {
@@ -109,20 +112,10 @@ namespace httplib::db::detail
                                                    static_cast<int>(v.data().size()),
                                                    SQLITE_TRANSIENT);
                         }
-                        else if constexpr (std::is_same_v<T, date>)
+                        else if constexpr (std::is_same_v<T, date> || std::is_same_v<T, datetime>
+                                           || std::is_same_v<T, time>)
                         {
-                            auto s = v.to_string();
-                            rc = sqlite3_bind_text(stmt, idx, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT);
-                        }
-                        else if constexpr (std::is_same_v<T, datetime>)
-                        {
-                            auto s = v.to_string();
-                            rc = sqlite3_bind_text(stmt, idx, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT);
-                        }
-                        else if constexpr (std::is_same_v<T, time>)
-                        {
-                            auto s = v.to_string();
-                            rc = sqlite3_bind_text(stmt, idx, s.data(), static_cast<int>(s.size()), SQLITE_TRANSIENT);
+                            rc = bind_text_value(stmt, idx, v.to_string());
                         }
                         else if constexpr (std::is_same_v<T, timestamp>)
                         {
