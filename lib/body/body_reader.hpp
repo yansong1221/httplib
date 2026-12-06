@@ -3,6 +3,7 @@
 #include "body/body_state.hpp"
 #include "body/codec.hpp"
 #include "body/sink.hpp"
+#include "httplib/body_error.hpp"
 #include "httplib/config.hpp"
 #include "httplib/util/async_mutex.hpp"
 #include <array>
@@ -264,7 +265,7 @@ namespace httplib::detail
             // 拿到一个空 state_，随后 std::get 抛 std::bad_variant_access。
             if (stream_started_)
             {
-                co_return bad_file_descriptor();
+                co_return already_streamed();
             }
 
             auto lock = co_await read_mutex_.lock();
@@ -279,7 +280,7 @@ namespace httplib::detail
             }
             if (stream_started_)
             {
-                co_return bad_file_descriptor();
+                co_return already_streamed();
             }
 
             std::optional<std::uint64_t> content_length;
@@ -470,15 +471,15 @@ namespace httplib::detail
         }
 
         static boost::system::error_code
-        bad_file_descriptor()
+        already_streamed()
         {
-            return boost::system::errc::make_error_code(boost::system::errc::bad_file_descriptor);
+            return make_error_code(body_error::already_streamed);
         }
 
         static boost::system::error_code
         type_mismatch()
         {
-            return boost::system::errc::make_error_code(boost::system::errc::operation_not_supported);
+            return make_error_code(body_error::type_mismatch);
         }
 
         Source* source_ = nullptr;

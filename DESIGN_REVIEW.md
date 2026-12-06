@@ -553,7 +553,7 @@ lease 改为持不透明 ticket 而非再字符串匹配，miss 时至少打 deb
 | # | 场景 | 现状（证据） |
 |---|---|---|
 | 3.1 ✅ | URL 解析失败 | client 构造抛 `std::invalid_argument`（`lib/client/client_impl.cpp:475-486`）；pool 返回 `error::invalid_url`（`client_pool.cpp:841-847`，注释还写明「统一映射」，client 没遵循） |
-| 3.2 | 取 request body（服务端） | `as_*` 抛 `bad_variant_access`（request.cpp:155-177）/ `read_*` 抛 system_error（:185-233）/ `read_body()` 返回 ec / 内部 `take_materialized` 特意用 result（body_reader.hpp:241-251）—— 同一个概念四条路径四种表达 |
+| 3.2 ✅ | 取 request body（服务端） | `as_*` 抛 `bad_variant_access`（request.cpp:155-177）/ `read_*` 抛 system_error（:185-233）/ `read_body()` 返回 ec / 内部 `take_materialized` 特意用 result（body_reader.hpp:241-251）—— 同一个概念四条路径四种表达 | 保持 `as_*` / `read_*` 抛异常形态不变，但错误码统一为新增的 `httplib::body_error`（not_read / type_mismatch / already_streamed）的 `boost::system::system_error`；低层流式 `read_some_*` 与 `read_body()` 保留原 `ec&`/ec 契约；内部 `result` 仅为 body_reader 实现细节；测试 `tests/body_reader_test.cpp` |
 | 3.3 | `as_json()` 返回 `const&` 的稳定性 | body_state 可被 `read_body()` 重物化或 `read_string()` take 走（`take` 是移出语义，body_reader.hpp:250），await 点挂起期间引用即失效，无 API 保证 |
 | 3.4 | `close()` 返回类型 | `client.hpp:138` `future<void>`（吞错） / `ws_client.hpp:179-187` `future<ec>` / `is_alive()` `future<bool>` |
 | 3.5 | db pool 生命周期错误 | 借 generic `errc::operation_canceled`/`connection_aborted`（`connection_pool_impl.cpp:24-25,423`），与 `db::error` 枚举（error.hpp:15-32）两套 category；调用方要先判 category 再分流 |

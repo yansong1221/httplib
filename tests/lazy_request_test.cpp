@@ -66,7 +66,7 @@ TEST_CASE("server lazy: read_json", "[server-lazy]")
                     }
                     catch (boost::system::system_error const& e)
                     {
-                        resp.set_string_content(std::string("ERR:") + e.what(), "text/plain");
+                        resp.set_string_content(std::string("ERR:") + e.code().message(), "text/plain");
                         co_return;
                     }
                     spdlog::info("server json value kind={} is_obj={} dump={}",

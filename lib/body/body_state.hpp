@@ -1,10 +1,12 @@
 #pragma once
 #include "beast_alias.hpp"
+#include "httplib/body_error.hpp"
 #include "httplib/body_type.hpp"
 #include "httplib/config.hpp"
 #include "httplib/form_data.hpp"
 #include "httplib/query_params.hpp"
 #include <boost/json/value.hpp>
+#include <boost/system/system_error.hpp>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -96,11 +98,11 @@ namespace httplib::body
         }
 
         /// 按类型取回当前分支的 const 引用（类型需为 variant 的某个存储类型）。
+        /// 失败抛 boost::system::system_error，携带 body_error。
         ///
-        /// 显式空 body（empty：HEAD、204/304、无 body 的 GET）视为该类型的空值，返回一个
-        /// 静态空对象而不是抛异常 —— 对调用方而言"没有 body"与"body 是空字符串"是同一件事。
-        /// 尚未读取（none：调用方忘了 read_body）或类型不符（如 body 是 json 却取 string）
-        /// 仍抛 std::bad_variant_access，那是调用方的用法错误。
+        /// 显式空 body（empty：HEAD、204/304、无 body 的 GET）视为该类型的空值，返回静态
+        /// 空对象。尚未读取（none：调用方忘了 read_body）返回 body_error::not_read；
+        /// 类型不符（如 body 是 json 却取 string）返回 body_error::type_mismatch。
         template <class T>
         T const&
         as() const
@@ -113,7 +115,12 @@ namespace httplib::body
                     return empty;
                 }
             }
-            return std::get<T>(state_);
+            if (holds<T>())
+            {
+                return std::get<T>(state_);
+            }
+            throw boost::system::system_error(holds<none_tag>() ? make_error_code(body_error::not_read)
+                                                                : make_error_code(body_error::type_mismatch));
         }
 
         /// 当前分支是否为指定存储类型。供 take() 前置校验，避免 std::get 抛

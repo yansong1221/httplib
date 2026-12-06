@@ -1,5 +1,6 @@
 #include "body/body_reader.hpp"
 #include "body/sink.hpp"
+#include "httplib/body_error.hpp"
 #include "httplib/util/async_event.hpp"
 #include <array>
 #include <boost/asio/co_spawn.hpp>
@@ -354,15 +355,14 @@ TEST_CASE("body_reader: typed read after streaming returns error instead of thro
 
             // 再要求物化：必须返回错误，且不得抛异常。read_body() 自身也不能再"假成功"。
             auto drain_ec = co_await reader.read_body();
-            REQUIRE(drain_ec == boost::system::errc::make_error_code(boost::system::errc::bad_file_descriptor));
+            REQUIRE(drain_ec == httplib::make_error_code(httplib::body_error::already_streamed));
 
             auto result = co_await reader.read_json();
             has_value = result.has_value();
             has_error = result.has_error();
             if (has_error)
             {
-                REQUIRE(result.error()
-                        == boost::system::errc::make_error_code(boost::system::errc::bad_file_descriptor));
+                REQUIRE(result.error() == httplib::make_error_code(httplib::body_error::already_streamed));
             }
         },
         net::use_future);
@@ -404,8 +404,7 @@ TEST_CASE("body_reader: typed read after mismatched materialize returns error", 
             has_error = result.has_error();
             if (has_error)
             {
-                REQUIRE(result.error()
-                        == boost::system::errc::make_error_code(boost::system::errc::operation_not_supported));
+                REQUIRE(result.error() == httplib::make_error_code(httplib::body_error::type_mismatch));
             }
         },
         net::use_future);
@@ -529,3 +528,31 @@ TEST_CASE("body_reader: is_body_done() does not preempt decoder flush", "[body-r
     REQUIRE(reader.is_body_done());
 }
 #endif
+
+TEST_CASE("body_state: as throws body_error", "[body-reader]")
+{
+    httplib::body::body_state state;
+    auto error_of = [](auto const& fn)
+    {
+        try
+        {
+            fn();
+        }
+        catch (boost::system::system_error const& e)
+        {
+            return e.code();
+        }
+        return boost::system::error_code {};
+    };
+
+    REQUIRE(error_of([&] { (void)state.as<std::string>(); })
+            == httplib::make_error_code(httplib::body_error::not_read));
+
+    state.set<std::string>("hello");
+    REQUIRE(state.as<std::string>() == "hello");
+    REQUIRE(error_of([&] { (void)state.as<boost::json::value>(); })
+            == httplib::make_error_code(httplib::body_error::type_mismatch));
+
+    state.set<httplib::body::empty_tag>();
+    REQUIRE(state.as<std::string>().empty());
+}

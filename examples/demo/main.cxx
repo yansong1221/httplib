@@ -132,9 +132,12 @@ setup_http_routes(httplib::server::router& router)
                                              });
 
     // ---- JSON echo ----
-    router.set_http_handler<httplib::method::post>("/api/echo-json",
-                                              [](httplib::server::request& req, httplib::server::response& resp)
-                                              { resp.set_json_content(req.as_json()); });
+    router.set_http_handler<httplib::method::post>(
+        "/api/echo-json",
+        [](httplib::server::request& req, httplib::server::response& resp)
+        {
+            resp.set_json_content(req.as_json());
+        });
 
     // ---- URL-encoded form ----
     router.set_http_handler<httplib::method::post>("/api/form-urlencoded",
@@ -150,25 +153,26 @@ setup_http_routes(httplib::server::router& router)
                                               });
 
     // ---- Multipart form data ----
-    router.set_http_handler<httplib::method::post>("/api/form-multipart",
-                                              [](httplib::server::request& req, httplib::server::response& resp)
-                                              {
-                                                  auto const& fd = req.as_form_data();
-                                                  boost::json::object obj;
-                                                  for (auto const& field : fd.fields)
-                                                  {
-                                                      boost::json::object f;
-                                                      f["name"] = field.name;
-                                                      f["size"] = static_cast<int64_t>(field.content.size());
-                                                      f["is_file"] = field.is_file();
-                                                      if (!field.filename.empty())
-                                                      {
-                                                          f["filename"] = field.filename;
-                                                      }
-                                                      obj[field.name] = std::move(f);
-                                                  }
-                                                  resp.set_json_content(std::move(obj));
-                                              });
+    router.set_http_handler<httplib::method::post>(
+        "/api/form-multipart",
+        [](httplib::server::request& req, httplib::server::response& resp)
+        {
+            auto const& fd = req.as_form_data();
+            boost::json::object obj;
+            for (auto const& field : fd.fields)
+            {
+                boost::json::object f;
+                f["name"] = field.name;
+                f["size"] = static_cast<int64_t>(field.content.size());
+                f["is_file"] = field.is_file();
+                if (!field.filename.empty())
+                {
+                    f["filename"] = field.filename;
+                }
+                obj[field.name] = std::move(f);
+            }
+            resp.set_json_content(std::move(obj));
+        });
 
     // ---- RESTful: PUT / PATCH / DELETE ----
     router.set_http_handler<httplib::method::put>("/api/resource/:id",

@@ -1,4 +1,5 @@
 #pragma once
+#include "httplib/body_error.hpp"
 #include "httplib/body_type.hpp"
 #include "httplib/config.hpp"
 #include "httplib/form_data.hpp"
@@ -12,6 +13,7 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/json/value.hpp>
+#include <boost/system/error_code.hpp>
 #include <charconv>
 #include <cstddef>
 #include <memory>
@@ -82,8 +84,8 @@ namespace httplib::server
         request_data& data();
         request_data const& data() const;
 
-        // 按内容类型取请求体（引用，不拷贝）；body 为显式空（无 body 的 GET 等）时返回空值，
-        // body 非该类型或尚未读取时抛 std::bad_variant_access
+        // 按内容类型取请求体（引用，不拷贝）；body 为显式空（无 body 的 GET 等）时返回空值。
+        // 失败抛 boost::system::system_error，错误码为 body_error。
         std::string const& as_string() const;
         boost::json::value const& as_json() const;
         httplib::form_data const& as_form_data() const;
@@ -94,7 +96,7 @@ namespace httplib::server
 
         // ---- 未读完 body（lazy）：异步读取 ----
         // 读取剩余 body 并按指定类型物化后移动返回（不拷贝，request 不再持有该 body）；
-        // 失败抛 boost::system::system_error。
+        // 失败抛 boost::system::system_error，错误码为 body_error。
         net::awaitable<std::string> read_string();
         net::awaitable<boost::json::value> read_json();
         net::awaitable<httplib::form_data> read_form_data();

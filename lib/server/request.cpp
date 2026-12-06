@@ -197,45 +197,45 @@ namespace httplib::server
     net::awaitable<std::string>
     request::read_string()
     {
-        auto result = co_await impl_->read_string();
-        if (!result)
+        auto r = co_await impl_->read_string();
+        if (!r)
         {
-            throw boost::system::system_error(result.error());
+            throw boost::system::system_error(r.error());
         }
-        co_return std::move(*result);
+        co_return std::move(*r);
     }
 
     net::awaitable<boost::json::value>
     request::read_json()
     {
-        auto result = co_await impl_->read_json();
-        if (!result)
+        auto r = co_await impl_->read_json();
+        if (!r)
         {
-            throw boost::system::system_error(result.error());
+            throw boost::system::system_error(r.error());
         }
-        co_return std::move(*result);
+        co_return std::move(*r);
     }
 
     net::awaitable<httplib::form_data>
     request::read_form_data()
     {
-        auto result = co_await impl_->read_form_data();
-        if (!result)
+        auto r = co_await impl_->read_form_data();
+        if (!r)
         {
-            throw boost::system::system_error(result.error());
+            throw boost::system::system_error(r.error());
         }
-        co_return std::move(*result);
+        co_return std::move(*r);
     }
 
     net::awaitable<httplib::query_params>
     request::read_form_urlencoded()
     {
-        auto result = co_await impl_->read_form_urlencoded();
-        if (!result)
+        auto r = co_await impl_->read_form_urlencoded();
+        if (!r)
         {
-            throw boost::system::system_error(result.error());
+            throw boost::system::system_error(r.error());
         }
-        co_return std::move(*result);
+        co_return std::move(*r);
     }
 
     net::awaitable<boost::system::error_code>

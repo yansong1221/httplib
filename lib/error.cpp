@@ -1,4 +1,6 @@
 #include "httplib/error.hpp"
+
+#include "httplib/body_error.hpp"
 #include <string>
 
 namespace httplib
@@ -27,10 +29,41 @@ namespace httplib
             }
         };
 
+        struct body_error_category : boost::system::error_category
+        {
+            char const*
+            name() const noexcept override
+            {
+                return "httplib.body";
+            }
+
+            std::string
+            message(int ev) const override
+            {
+                switch (static_cast<body_error>(ev))
+                {
+                    case body_error::not_read:
+                        return "body has not been read";
+                    case body_error::type_mismatch:
+                        return "body type mismatch";
+                    case body_error::already_streamed:
+                        return "body has already been streamed";
+                }
+                return "unknown body error";
+            }
+        };
+
         boost::system::error_category const&
         httplib_category() noexcept
         {
             static error_category cat;
+            return cat;
+        }
+
+        boost::system::error_category const&
+        body_category() noexcept
+        {
+            static body_error_category cat;
             return cat;
         }
     } // namespace
@@ -39,5 +72,11 @@ namespace httplib
     make_error_code(error e)
     {
         return { static_cast<int>(e), httplib_category() };
+    }
+
+    boost::system::error_code
+    make_error_code(body_error e)
+    {
+        return { static_cast<int>(e), body_category() };
     }
 } // namespace httplib
