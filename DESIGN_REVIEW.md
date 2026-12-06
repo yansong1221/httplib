@@ -654,7 +654,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 - `async_mutex` waiter 用 `deque<shared_ptr>` + cancel O(n) 摘除（`async_mutex_impl.hpp:512,402-406`）
   —— 建议 intrusive hook。
 - `least_conn` 选择无原子性：并发请求同选最小后端的窗口（upstream_group.cpp:221-245）。
-- 三种 base64 实现并存（auth.cpp:12-40 / jwt.cpp:100-124 / 其它）→ 收敛到 util。
+- base64 当前仅 `auth.cpp` 有一份本地实现，JWT 走 jwt-cpp；仓库内已不存在“三种实现并存”。
 
 ---
 
@@ -717,7 +717,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.6 ✅ | websocket open handler 抛异常时不关连接、close_handler 不触发；正常路径 close 必回调 —— 生命周期不对称 | `websocket_conn_impl::run` 用 `open_failed` 标志区分两条路径，末尾统一 `async_abort()` 后调用一次 `close_handler` |
 | 6.7 ✅ | websocket 读循环无 idle/timeout 定时器（HTTP 路径全程 `expires_after`，WS 没有），半开连接永久占会话表 | `http_server` 新增 `websocket_idle_timeout`（默认 0 禁用）；`websocket_conn_impl` 用独立 idle 监控协程，数据帧与 ping/pong 控制帧均重置计时，超时走统一 `async_abort` + `close_handler`；测试 `tests/websocket_test.cpp` |
 | 6.8 ✅ | downloader `download_single` 对永久错误也退避重试；预算耗尽兜底码 `errc::timed_out` 语义错位 | `downloader_impl.cpp:505-514,700`（详见 §3.7） |
-| 6.9（FNV）✅ | `fnv1a_64`/`fnv1a_hex` 两处重复实现；base64 三处重复 | FNV 已收敛到 `lib/util/fnv.hpp` 的 `httplib::util::fnv1a_hex()`，两处调用点共用，测试 `tests/fnv_test.cpp`；base64 重复未处理 |
+| 6.9 ✅ | `fnv1a_64`/`fnv1a_hex` 两处重复实现；base64 三处重复 | FNV 已收敛到 `lib/util/fnv.hpp` 的 `httplib::util::fnv1a_hex()`，两处调用点共用，测试 `tests/fnv_test.cpp`；base64 当前仅 `auth.cpp` 一份本地实现，JWT 走 jwt-cpp，仓库内三处重复已不成立 |
 | 6.10 | ODBC 手工 `#define` SQL Server 按私结构并按推测布局用 `SQL_C_BINARY` 解引用 —— 驱动内布局变更是静默错位 | `odbc_backend.cpp:13-46,707,735` |
 | 6.11（SQLite）✅ | db 三后端 bind/read 样板同构三写（sqlite 文本 4 分支重复、odbc CHAR/BINARY probe-read 双拼、mysql if/else+static_assert 兜底）—— 新类型需三处同步 | SQLite `text`/`date`/`datetime`/`time` 统一走内部 `bind_text_value()`；MySQL/ODBC 部分未动 |
 | 6.12 ✅ | `middleware::data.hpp::store` 要调用方先包 `std::any` 再 `any_cast` 回来，错误时才 bad_any_cast | `store<MW>(request&, MW::value_type, tag)` 按值直传、编译期类型检查；测试 `tests/middleware_test.cpp` |
@@ -726,11 +726,11 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.15 ✅ | `verifier::allow_algorithm` 单槽覆盖语义，与「allow 白名单」名义相悖，不支持算法轮换 | 已是追加式白名单 + 空列表 `not_initialized` fail-closed；测试 `tests/jwt_p0_test.cpp` |
 | 6.16 ✅ | `websocket_stream` 缺硬关闭原语（teardown/abort），ws_client 只能拿 `socket()` 裸 shut/close 绕过抽象 | `websocket_stream` 新增 `close(ec)`（`shutdown_both` + `close`，close 错误仅在 shutdown 成功时回写）；`ws_client_impl` / `websocket_conn_impl` 均改走该原语；测试 `tests/websocket_test.cpp` |
 | 6.17 ✅ | `http_stream::is_peer_alive` 永久改写 socket non_blocking 且不恢复；`close()` shutdown 的错误被 close 覆盖 | `http_stream::is_peer_alive` 读回原值、局部 ec peek、退出前恢复；`close()` 用局部 ec 接 close，仅 shutdown 成功时回写 |
-| 6.18a ✅ | `to_url()` 对 IPv6 用裸 `find(':')` 判断，已带括号的 host 变成 `[[::1]]` | `to_url()` 复用 `make_host_value()`，两处方括号/端口判断收敛 | 已修，测试 `tests/url_test.cpp` |
-| 6.18b ✅ | `url_decode` 无错误通道，非法 `%` 转义静默保留 | 底层 `url_decode` 遇到非法转义时**整串原样返回**，不做部分解码；不新增 error/result 通道；测试 `tests/body_utils_test.cpp` | 增加 result/ec 重载 |
+| 6.18a ✅ | `to_url()` 对 IPv6 用裸 `find(':')` 判断，已带括号的 host 变成 `[[::1]]` | `to_url()` 复用 `make_host_value()`，两处方括号/端口判断收敛；测试 `tests/url_test.cpp` |
+| 6.18b ✅ | `url_decode` 无错误通道，非法 `%` 转义静默保留 | 底层 `url_decode` 遇到非法转义时**整串原样返回**，不做部分解码；不新增 error/result 通道；测试 `tests/body_utils_test.cpp` |
 | 6.19 ✅ | `parse_url` 丢弃 userinfo，URL 身份信息静默消失（host 白名单/缓存键场景有歧义风险） | `url_info` 增加百分号编码 `userinfo` 字段，`parse_url` 填入、`to_url()` 拼回；测试 `tests/url_test.cpp` |
 | 6.20 | 枚举名表三处人工镜像（enums.hpp / enum_conv.hpp 460+ 行 / test 名单），违约静默降级 unknown | `lib/enum_conv.hpp:39-497` 及头部注释自述 |
-| 6.21 | 可选功能宏曾以 `target_compile_definitions` PUBLIC 注入下游：开关选项同时改变符号有无、ABI 与下游构建要求三件事，下游必须自己记得加同名 `-D` 才能编译；漏带即头文件与库 ABI 静默分叉 | 曾见 `lib/CMakeLists.txt` 各 feature 分支 |
+| 6.21 ✅ | 可选功能宏曾以 `target_compile_definitions` PUBLIC 注入下游：开关选项同时改变符号有无、ABI 与下游构建要求三件事，下游必须自己记得加同名 `-D` 才能编译；漏带即头文件与库 ABI 静默分叉 | 现为 `target_compile_definitions(${MODULE} PRIVATE ${HTTPLIB_FEATURE_DEFINITIONS})`（`lib/CMakeLists.txt:57`）；公共头零宏，能力失效在 lib 侧运行期收口 |
 
 > **✅ 6.8 已随 §3.7 修复（2026-10）**：`download_single` 不再重试 `too_many_redirects` /
 > 取消等结论性错误，并移除 `errc::timed_out` 兜底，直接返回真实错误。
@@ -767,6 +767,10 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 > **✅ 6.18b 已修复（2026-12）**：`url_decode()` 保持 `std::string` 返回值，
 > 遇到非法 `%` 转义时整串原样返回，且不再做“前面合法部分先解码、非法部分留下”
 > 的部分解码。错误在最底层函数内消化，调用方无需处理 error/result。
+
+> **状态校准（2026-12）**：6.9 的 FNV 重复已收敛，base64 当前仅 `auth.cpp`
+> 一份本地实现、JWT 走 jwt-cpp，“三处重复”已不成立；6.21 的可选宏已是
+> `PRIVATE` 编译定义，公共头零宏，表内状态同步更新。
 
 > **✅ 已修正（2026-10）**：统一为「**常在接口 + 运行期失效**」：
 > 公共头（含 `jwt*` / `middleware/jwt_auth.hpp`）
