@@ -7,28 +7,23 @@
 // enum_conv:: / http::，靠这一行引入，不必逐处写全限定名。
 using namespace httplib;
 
-// enum_conv.hpp 原来带 908 条逐值 static_assert，与两个方向的 case 同源、恒真，
-// 改成 X-macro 名字表后已删除。覆盖性改由本文件兜：名字表漏掉一个枚举值时，该值
-// 会静默退回末尾的兜底 return，这里逐值检查即可发现。
-//
-// 加一个枚举值要改三处：include/httplib/enums.hpp、lib/enum_conv.hpp 里对应的名字
-// 表、以及下面的 kMethodCount / kFieldCount / kStatusCodes。第三处是故意的——数字对
-// 不上会让测试失败，强迫改表的人回头确认映射，而不是让多出来的枚举值安静退化成
-// unknown。
+// 枚举值、字段名和标准状态码来自 include/httplib/enums.hpp 的 X-macro；
+// lib/enum_conv.hpp 与本文件都从同一份清单展开，不再维护第二 / 第三份名单。
+// 覆盖性仍由本文件兜：名字表漏掉一个枚举值时，该值会静默退回兜底 return。
 
 namespace
 {
-    // method 与 field 的枚举值连续（0 起逐个递增），可按范围穷举。
-    constexpr unsigned kMethodCount = 34;
-    constexpr unsigned kFieldCount = 130;
+#define HTTPLIB_COUNT_METHOD(N, V) +1
+    constexpr unsigned kMethodCount = 0 HTTPLIB_METHOD_TABLE(HTTPLIB_COUNT_METHOD);
+#undef HTTPLIB_COUNT_METHOD
 
-    // status 的枚举值就是真实 HTTP 状态码，不连续（200 / 404 / 503 ...），无法按范围
-    // 穷举，只能显式列出——这份列表同时把 enums.hpp 里的数值钉在标准码上，那些数字
-    // 从不直接上线，但填错仍会让日志与错误码失真。enums.hpp 若新增状态码，此表须同步。
-    constexpr unsigned kStatusCodes[]
-        = { 0,   100, 101, 102, 103, 200, 201, 202, 203, 204, 205, 206, 207, 208, 226, 300, 301, 302, 303, 304, 305,
-            307, 308, 400, 401, 402, 403, 404, 405, 406, 407, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 418,
-            421, 422, 423, 424, 425, 426, 428, 429, 431, 451, 500, 501, 502, 503, 504, 505, 506, 507, 508, 510, 511 };
+#define HTTPLIB_COUNT_FIELD(N, V, S) +1
+    constexpr unsigned kFieldCount = 0 HTTPLIB_FIELD_TABLE(HTTPLIB_COUNT_FIELD);
+#undef HTTPLIB_COUNT_FIELD
+
+#define HTTPLIB_STATUS_CODE(N, V) V,
+    constexpr unsigned kStatusCodes[] = { HTTPLIB_STATUS_TABLE(HTTPLIB_STATUS_CODE) };
+#undef HTTPLIB_STATUS_CODE
 
     // 逐值检查一个方向的全覆盖 + 往返一致。fwd / rev 用 lambda 传入而非函数指针：
     // to_status 是重载集，模板无法从重载集推导。

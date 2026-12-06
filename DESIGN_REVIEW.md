@@ -729,7 +729,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.18a ✅ | `to_url()` 对 IPv6 用裸 `find(':')` 判断，已带括号的 host 变成 `[[::1]]` | `to_url()` 复用 `make_host_value()`，两处方括号/端口判断收敛；测试 `tests/url_test.cpp` |
 | 6.18b ✅ | `url_decode` 无错误通道，非法 `%` 转义静默保留 | 底层 `url_decode` 遇到非法转义时**整串原样返回**，不做部分解码；不新增 error/result 通道；测试 `tests/body_utils_test.cpp` |
 | 6.19 ✅ | `parse_url` 丢弃 userinfo，URL 身份信息静默消失（host 白名单/缓存键场景有歧义风险） | `url_info` 增加百分号编码 `userinfo` 字段，`parse_url` 填入、`to_url()` 拼回；测试 `tests/url_test.cpp` |
-| 6.20 | 枚举名表三处人工镜像（enums.hpp / enum_conv.hpp 460+ 行 / test 名单），违约静默降级 unknown | `lib/enum_conv.hpp:39-497` 及头部注释自述 |
+| 6.20 ✅ | 枚举名表三处人工镜像（enums.hpp / enum_conv.hpp 460+ 行 / test 名单），违约静默降级 unknown | `enums.hpp` 用 X-macro 定义 method/status/field 唯一清单；`enum_conv.hpp` 与 `enum_conv_test.cpp` 均从同一清单展开；新增枚举值只改一处 |
 | 6.21 ✅ | 可选功能宏曾以 `target_compile_definitions` PUBLIC 注入下游：开关选项同时改变符号有无、ABI 与下游构建要求三件事，下游必须自己记得加同名 `-D` 才能编译；漏带即头文件与库 ABI 静默分叉 | 现为 `target_compile_definitions(${MODULE} PRIVATE ${HTTPLIB_FEATURE_DEFINITIONS})`（`lib/CMakeLists.txt:57`）；公共头零宏，能力失效在 lib 侧运行期收口 |
 
 > **✅ 6.8 已随 §3.7 修复（2026-10）**：`download_single` 不再重试 `too_many_redirects` /

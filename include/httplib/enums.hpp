@@ -1,3 +1,4 @@
+
 #pragma once
 
 #include "httplib/config.hpp"
@@ -9,247 +10,267 @@ namespace httplib
 
     // 本头不能包含任何 Boost 头。与 beast 的互转集中在 lib 私有头 enum_conv.hpp，
     // 按名字映射，勿用 static_cast。
+    //
+    // 下面三张 X-macro 是枚举值、字段名、标准状态码的唯一事实来源；lib/enum_conv.hpp
+    // 与 tests/enum_conv_test.cpp 都从这里展开，新增枚举值只改这里一处。宏有意保留定义。
+
+    // clang-format off
+#define HTTPLIB_METHOD_TABLE(X) \
+    X(unknown, 0) \
+    X(delete_, 1) \
+    X(get, 2) \
+    X(head, 3) \
+    X(post, 4) \
+    X(put, 5) \
+    X(connect, 6) \
+    X(options, 7) \
+    X(trace, 8) \
+    X(copy, 9) \
+    X(lock, 10) \
+    X(mkcol, 11) \
+    X(move, 12) \
+    X(propfind, 13) \
+    X(proppatch, 14) \
+    X(search, 15) \
+    X(unlock, 16) \
+    X(bind, 17) \
+    X(rebind, 18) \
+    X(unbind, 19) \
+    X(acl, 20) \
+    X(report, 21) \
+    X(mkactivity, 22) \
+    X(checkout, 23) \
+    X(merge, 24) \
+    X(msearch, 25) \
+    X(notify, 26) \
+    X(subscribe, 27) \
+    X(unsubscribe, 28) \
+    X(patch, 29) \
+    X(purge, 30) \
+    X(mkcalendar, 31) \
+    X(link, 32) \
+    X(unlink, 33)
+
+#define HTTPLIB_STATUS_TABLE(X) \
+    X(unknown, 0) \
+    X(continue_, 100) \
+    X(switching_protocols, 101) \
+    X(processing, 102) \
+    X(early_hints, 103) \
+    X(ok, 200) \
+    X(created, 201) \
+    X(accepted, 202) \
+    X(non_authoritative_information, 203) \
+    X(no_content, 204) \
+    X(reset_content, 205) \
+    X(partial_content, 206) \
+    X(multi_status, 207) \
+    X(already_reported, 208) \
+    X(im_used, 226) \
+    X(multiple_choices, 300) \
+    X(moved_permanently, 301) \
+    X(found, 302) \
+    X(see_other, 303) \
+    X(not_modified, 304) \
+    X(use_proxy, 305) \
+    X(temporary_redirect, 307) \
+    X(permanent_redirect, 308) \
+    X(bad_request, 400) \
+    X(unauthorized, 401) \
+    X(payment_required, 402) \
+    X(forbidden, 403) \
+    X(not_found, 404) \
+    X(method_not_allowed, 405) \
+    X(not_acceptable, 406) \
+    X(proxy_authentication_required, 407) \
+    X(request_timeout, 408) \
+    X(conflict, 409) \
+    X(gone, 410) \
+    X(length_required, 411) \
+    X(precondition_failed, 412) \
+    X(payload_too_large, 413) \
+    X(uri_too_long, 414) \
+    X(unsupported_media_type, 415) \
+    X(range_not_satisfiable, 416) \
+    X(expectation_failed, 417) \
+    X(i_am_a_teapot, 418) \
+    X(misdirected_request, 421) \
+    X(unprocessable_entity, 422) \
+    X(locked, 423) \
+    X(failed_dependency, 424) \
+    X(too_early, 425) \
+    X(upgrade_required, 426) \
+    X(precondition_required, 428) \
+    X(too_many_requests, 429) \
+    X(request_header_fields_too_large, 431) \
+    X(unavailable_for_legal_reasons, 451) \
+    X(internal_server_error, 500) \
+    X(not_implemented, 501) \
+    X(bad_gateway, 502) \
+    X(service_unavailable, 503) \
+    X(gateway_timeout, 504) \
+    X(http_version_not_supported, 505) \
+    X(variant_also_negotiates, 506) \
+    X(insufficient_storage, 507) \
+    X(loop_detected, 508) \
+    X(not_extended, 510) \
+    X(network_authentication_required, 511)
+
+#define HTTPLIB_FIELD_TABLE(X) \
+    X(unknown, 0, "") \
+    X(accept, 1, "Accept") \
+    X(accept_ch, 2, "Accept-CH") \
+    X(accept_charset, 3, "Accept-Charset") \
+    X(accept_encoding, 4, "Accept-Encoding") \
+    X(accept_language, 5, "Accept-Language") \
+    X(accept_patch, 6, "Accept-Patch") \
+    X(accept_post, 7, "Accept-Post") \
+    X(accept_ranges, 8, "Accept-Ranges") \
+    X(accept_signature, 9, "Accept-Signature") \
+    X(access_control_allow_credentials, 10, "Access-Control-Allow-Credentials") \
+    X(access_control_allow_headers, 11, "Access-Control-Allow-Headers") \
+    X(access_control_allow_methods, 12, "Access-Control-Allow-Methods") \
+    X(access_control_allow_origin, 13, "Access-Control-Allow-Origin") \
+    X(access_control_expose_headers, 14, "Access-Control-Expose-Headers") \
+    X(access_control_max_age, 15, "Access-Control-Max-Age") \
+    X(access_control_request_headers, 16, "Access-Control-Request-Headers") \
+    X(access_control_request_method, 17, "Access-Control-Request-Method") \
+    X(age, 18, "Age") \
+    X(allow, 19, "Allow") \
+    X(alt_svc, 20, "Alt-Svc") \
+    X(alt_used, 21, "Alt-Used") \
+    X(authorization, 22, "Authorization") \
+    X(cache_control, 23, "Cache-Control") \
+    X(clear_site_data, 24, "Clear-Site-Data") \
+    X(connection, 25, "Connection") \
+    X(content_digest, 26, "Content-Digest") \
+    X(content_disposition, 27, "Content-Disposition") \
+    X(content_dpr, 28, "Content-DPR") \
+    X(content_encoding, 29, "Content-Encoding") \
+    X(content_language, 30, "Content-Language") \
+    X(content_length, 31, "Content-Length") \
+    X(content_location, 32, "Content-Location") \
+    X(content_range, 33, "Content-Range") \
+    X(content_security_policy, 34, "Content-Security-Policy") \
+    X(content_security_policy_report_only, 35, "Content-Security-Policy-Report-Only") \
+    X(content_type, 36, "Content-Type") \
+    X(cookie, 37, "Cookie") \
+    X(cross_origin_embedder_policy, 38, "Cross-Origin-Embedder-Policy") \
+    X(cross_origin_opener_policy, 39, "Cross-Origin-Opener-Policy") \
+    X(cross_origin_resource_policy, 40, "Cross-Origin-Resource-Policy") \
+    X(date, 41, "Date") \
+    X(deprecation, 42, "Deprecation") \
+    X(device_memory, 43, "Device-Memory") \
+    X(digest, 44, "Digest") \
+    X(dnt, 45, "DNT") \
+    X(dpr, 46, "DPR") \
+    X(etag, 47, "ETag") \
+    X(expect, 48, "Expect") \
+    X(expect_ct, 49, "Expect-CT") \
+    X(expires, 50, "Expires") \
+    X(forwarded, 51, "Forwarded") \
+    X(from, 52, "From") \
+    X(host, 53, "Host") \
+    X(http2_settings, 54, "HTTP2-Settings") \
+    X(if_match, 55, "If-Match") \
+    X(if_modified_since, 56, "If-Modified-Since") \
+    X(if_none_match, 57, "If-None-Match") \
+    X(if_range, 58, "If-Range") \
+    X(if_unmodified_since, 59, "If-Unmodified-Since") \
+    X(keep_alive, 60, "Keep-Alive") \
+    X(last_modified, 61, "Last-Modified") \
+    X(link, 62, "Link") \
+    X(location, 63, "Location") \
+    X(max_forwards, 64, "Max-Forwards") \
+    X(origin, 65, "Origin") \
+    X(origin_agent_cluster, 66, "Origin-Agent-Cluster") \
+    X(pragma, 67, "Pragma") \
+    X(prefer, 68, "Prefer") \
+    X(preference_applied, 69, "Preference-Applied") \
+    X(priority, 70, "Priority") \
+    X(proxy_authenticate, 71, "Proxy-Authenticate") \
+    X(proxy_authorization, 72, "Proxy-Authorization") \
+    X(proxy_connection, 73, "Proxy-Connection") \
+    X(range, 74, "Range") \
+    X(referer, 75, "Referer") \
+    X(referrer_policy, 76, "Referrer-Policy") \
+    X(refresh, 77, "Refresh") \
+    X(report_to, 78, "Report-To") \
+    X(reporting_endpoints, 79, "Reporting-Endpoints") \
+    X(repr_digest, 80, "Repr-Digest") \
+    X(retry_after, 81, "Retry-After") \
+    X(sec_ch_ua_full_version, 82, "Sec-CH-UA-Full-Version") \
+    X(sec_fetch_dest, 83, "Sec-Fetch-Dest") \
+    X(sec_fetch_mode, 84, "Sec-Fetch-Mode") \
+    X(sec_fetch_site, 85, "Sec-Fetch-Site") \
+    X(sec_fetch_user, 86, "Sec-Fetch-User") \
+    X(sec_purpose, 87, "Sec-Purpose") \
+    X(sec_websocket_accept, 88, "Sec-WebSocket-Accept") \
+    X(sec_websocket_extensions, 89, "Sec-WebSocket-Extensions") \
+    X(sec_websocket_key, 90, "Sec-WebSocket-Key") \
+    X(sec_websocket_protocol, 91, "Sec-WebSocket-Protocol") \
+    X(sec_websocket_version, 92, "Sec-WebSocket-Version") \
+    X(server, 93, "Server") \
+    X(server_timing, 94, "Server-Timing") \
+    X(service_worker, 95, "Service-Worker") \
+    X(service_worker_allowed, 96, "Service-Worker-Allowed") \
+    X(service_worker_navigation_preload, 97, "Service-Worker-Navigation-Preload") \
+    X(set_cookie, 98, "Set-Cookie") \
+    X(set_login, 99, "Set-Login") \
+    X(signature, 100, "Signature") \
+    X(signature_input, 101, "Signature-Input") \
+    X(sourcemap, 102, "SourceMap") \
+    X(strict_transport_security, 103, "Strict-Transport-Security") \
+    X(te, 104, "TE") \
+    X(timing_allow_origin, 105, "Timing-Allow-Origin") \
+    X(tk, 106, "Tk") \
+    X(trailer, 107, "Trailer") \
+    X(transfer_encoding, 108, "Transfer-Encoding") \
+    X(upgrade, 109, "Upgrade") \
+    X(upgrade_insecure_requests, 110, "Upgrade-Insecure-Requests") \
+    X(user_agent, 111, "User-Agent") \
+    X(vary, 112, "Vary") \
+    X(via, 113, "Via") \
+    X(viewport_width, 114, "Viewport-Width") \
+    X(want_content_digest, 115, "Want-Content-Digest") \
+    X(want_repr_digest, 116, "Want-Repr-Digest") \
+    X(warning, 117, "Warning") \
+    X(width, 118, "Width") \
+    X(www_authenticate, 119, "WWW-Authenticate") \
+    X(x_content_type_options, 120, "X-Content-Type-Options") \
+    X(x_dns_prefetch_control, 121, "X-DNS-Prefetch-Control") \
+    X(x_forwarded_for, 122, "X-Forwarded-For") \
+    X(x_forwarded_host, 123, "X-Forwarded-Host") \
+    X(x_forwarded_proto, 124, "X-Forwarded-Proto") \
+    X(x_frame_options, 125, "X-Frame-Options") \
+    X(x_permitted_cross_domain_policies, 126, "X-Permitted-Cross-Domain-Policies") \
+    X(x_powered_by, 127, "X-Powered-By") \
+    X(x_robots_tag, 128, "X-Robots-Tag") \
+    X(x_xss_protection, 129, "X-XSS-Protection")
+    // clang-format on
 
     /// HTTP 方法（GET/POST/...）。
     enum class method : unsigned
     {
-        unknown = 0,
-        delete_ = 1,
-        get = 2,
-        head = 3,
-        post = 4,
-        put = 5,
-        connect = 6,
-        options = 7,
-        trace = 8,
-        copy = 9,
-        lock = 10,
-        mkcol = 11,
-        move = 12,
-        propfind = 13,
-        proppatch = 14,
-        search = 15,
-        unlock = 16,
-        bind = 17,
-        rebind = 18,
-        unbind = 19,
-        acl = 20,
-        report = 21,
-        mkactivity = 22,
-        checkout = 23,
-        merge = 24,
-        msearch = 25,
-        notify = 26,
-        subscribe = 27,
-        unsubscribe = 28,
-        patch = 29,
-        purge = 30,
-        mkcalendar = 31,
-        link = 32,
-        unlink = 33,
+#define HTTPLIB_ENUM_VALUE(N, V) N = V,
+        HTTPLIB_METHOD_TABLE(HTTPLIB_ENUM_VALUE)
+#undef HTTPLIB_ENUM_VALUE
     };
 
     /// HTTP 状态码。未知/非标准码用 static_cast<status>(数字) 构造。
     enum class status : unsigned
     {
-        unknown = 0,
-        continue_ = 100,
-        switching_protocols = 101,
-        processing = 102,
-        early_hints = 103,
-        ok = 200,
-        created = 201,
-        accepted = 202,
-        non_authoritative_information = 203,
-        no_content = 204,
-        reset_content = 205,
-        partial_content = 206,
-        multi_status = 207,
-        already_reported = 208,
-        im_used = 226,
-        multiple_choices = 300,
-        moved_permanently = 301,
-        found = 302,
-        see_other = 303,
-        not_modified = 304,
-        use_proxy = 305,
-        temporary_redirect = 307,
-        permanent_redirect = 308,
-        bad_request = 400,
-        unauthorized = 401,
-        payment_required = 402,
-        forbidden = 403,
-        not_found = 404,
-        method_not_allowed = 405,
-        not_acceptable = 406,
-        proxy_authentication_required = 407,
-        request_timeout = 408,
-        conflict = 409,
-        gone = 410,
-        length_required = 411,
-        precondition_failed = 412,
-        payload_too_large = 413,
-        uri_too_long = 414,
-        unsupported_media_type = 415,
-        range_not_satisfiable = 416,
-        expectation_failed = 417,
-        i_am_a_teapot = 418,
-        misdirected_request = 421,
-        unprocessable_entity = 422,
-        locked = 423,
-        failed_dependency = 424,
-        too_early = 425,
-        upgrade_required = 426,
-        precondition_required = 428,
-        too_many_requests = 429,
-        request_header_fields_too_large = 431,
-        unavailable_for_legal_reasons = 451,
-        internal_server_error = 500,
-        not_implemented = 501,
-        bad_gateway = 502,
-        service_unavailable = 503,
-        gateway_timeout = 504,
-        http_version_not_supported = 505,
-        variant_also_negotiates = 506,
-        insufficient_storage = 507,
-        loop_detected = 508,
-        not_extended = 510,
-        network_authentication_required = 511,
+#define HTTPLIB_ENUM_VALUE(N, V) N = V,
+        HTTPLIB_STATUS_TABLE(HTTPLIB_ENUM_VALUE)
+#undef HTTPLIB_ENUM_VALUE
     };
 
     /// HTTP 头字段名。非标准头用 std::string_view 重载，不走本枚举。
     enum class field : unsigned short
     {
-        unknown = 0,
-        accept = 1,
-        accept_ch = 2,
-        accept_charset = 3,
-        accept_encoding = 4,
-        accept_language = 5,
-        accept_patch = 6,
-        accept_post = 7,
-        accept_ranges = 8,
-        accept_signature = 9,
-        access_control_allow_credentials = 10,
-        access_control_allow_headers = 11,
-        access_control_allow_methods = 12,
-        access_control_allow_origin = 13,
-        access_control_expose_headers = 14,
-        access_control_max_age = 15,
-        access_control_request_headers = 16,
-        access_control_request_method = 17,
-        age = 18,
-        allow = 19,
-        alt_svc = 20,
-        alt_used = 21,
-        authorization = 22,
-        cache_control = 23,
-        clear_site_data = 24,
-        connection = 25,
-        content_digest = 26,
-        content_disposition = 27,
-        content_dpr = 28,
-        content_encoding = 29,
-        content_language = 30,
-        content_length = 31,
-        content_location = 32,
-        content_range = 33,
-        content_security_policy = 34,
-        content_security_policy_report_only = 35,
-        content_type = 36,
-        cookie = 37,
-        cross_origin_embedder_policy = 38,
-        cross_origin_opener_policy = 39,
-        cross_origin_resource_policy = 40,
-        date = 41,
-        deprecation = 42,
-        device_memory = 43,
-        digest = 44,
-        dnt = 45,
-        dpr = 46,
-        etag = 47,
-        expect = 48,
-        expect_ct = 49,
-        expires = 50,
-        forwarded = 51,
-        from = 52,
-        host = 53,
-        http2_settings = 54,
-        if_match = 55,
-        if_modified_since = 56,
-        if_none_match = 57,
-        if_range = 58,
-        if_unmodified_since = 59,
-        keep_alive = 60,
-        last_modified = 61,
-        link = 62,
-        location = 63,
-        max_forwards = 64,
-        origin = 65,
-        origin_agent_cluster = 66,
-        pragma = 67,
-        prefer = 68,
-        preference_applied = 69,
-        priority = 70,
-        proxy_authenticate = 71,
-        proxy_authorization = 72,
-        proxy_connection = 73,
-        range = 74,
-        referer = 75,
-        referrer_policy = 76,
-        refresh = 77,
-        report_to = 78,
-        reporting_endpoints = 79,
-        repr_digest = 80,
-        retry_after = 81,
-        sec_ch_ua_full_version = 82,
-        sec_fetch_dest = 83,
-        sec_fetch_mode = 84,
-        sec_fetch_site = 85,
-        sec_fetch_user = 86,
-        sec_purpose = 87,
-        sec_websocket_accept = 88,
-        sec_websocket_extensions = 89,
-        sec_websocket_key = 90,
-        sec_websocket_protocol = 91,
-        sec_websocket_version = 92,
-        server = 93,
-        server_timing = 94,
-        service_worker = 95,
-        service_worker_allowed = 96,
-        service_worker_navigation_preload = 97,
-        set_cookie = 98,
-        set_login = 99,
-        signature = 100,
-        signature_input = 101,
-        sourcemap = 102,
-        strict_transport_security = 103,
-        te = 104,
-        timing_allow_origin = 105,
-        tk = 106,
-        trailer = 107,
-        transfer_encoding = 108,
-        upgrade = 109,
-        upgrade_insecure_requests = 110,
-        user_agent = 111,
-        vary = 112,
-        via = 113,
-        viewport_width = 114,
-        want_content_digest = 115,
-        want_repr_digest = 116,
-        warning = 117,
-        width = 118,
-        www_authenticate = 119,
-        x_content_type_options = 120,
-        x_dns_prefetch_control = 121,
-        x_forwarded_for = 122,
-        x_forwarded_host = 123,
-        x_forwarded_proto = 124,
-        x_frame_options = 125,
-        x_permitted_cross_domain_policies = 126,
-        x_powered_by = 127,
-        x_robots_tag = 128,
-        x_xss_protection = 129,
+#define HTTPLIB_ENUM_VALUE(N, V, S) N = V,
+        HTTPLIB_FIELD_TABLE(HTTPLIB_ENUM_VALUE)
+#undef HTTPLIB_ENUM_VALUE
     };
 
     /// 解析方法名字符串（大小写不敏感，如 "GET"、"delete"）。
