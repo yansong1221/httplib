@@ -531,7 +531,7 @@ TEST_CASE("db: pool acquire errors are typed db_exceptions", "[db][regression]")
                 h2.release();
             }
 
-            // 已停止 → operation_canceled。
+            // 已停止 → pool_closed。
             pool.stop();
             try
             {
@@ -541,7 +541,37 @@ TEST_CASE("db: pool acquire errors are typed db_exceptions", "[db][regression]")
             }
             catch (db::db_exception const& e)
             {
-                CHECK(e.code() == boost::system::errc::make_error_code(boost::system::errc::operation_canceled));
+                CHECK(e.code() == db::make_error_code(db::error::pool_closed));
+            }
+        });
+}
+
+TEST_CASE("db: pool reports connection_failed when factory returns empty session", "[db][regression]")
+{
+    run_on_io_context(
+        [](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            db::pool_params cfg;
+            cfg.min_connections = 0;
+            cfg.max_connections = 1;
+            cfg.idle_check_interval = std::chrono::seconds(10);
+            cfg.health_check_interval = std::chrono::seconds(0);
+            cfg.idle_timeout = std::chrono::seconds(0);
+
+            db::connection_pool pool(ex,
+                                     cfg,
+                                     [](net::any_io_executor) -> net::awaitable<std::unique_ptr<db::session>>
+                                     { co_return nullptr; });
+
+            try
+            {
+                auto h = co_await pool.async_acquire();
+                (void)h;
+                FAIL("expected connection_failed");
+            }
+            catch (db::db_exception const& e)
+            {
+                CHECK(e.code() == db::make_error_code(db::error::connection_failed));
             }
         });
 }

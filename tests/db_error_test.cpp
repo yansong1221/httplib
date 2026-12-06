@@ -89,8 +89,9 @@ namespace
 
     /// 每个枚举值都必须单独列出：漏一个这里就少一条覆盖。
     constexpr db::error kAllErrors[] = {
-        db::error::invalid_parameters, db::error::column_not_found, db::error::type_mismatch,   db::error::null_value,
-        db::error::not_initialized,    db::error::acquire_timeout,  db::error::unknown_backend,
+        db::error::invalid_parameters, db::error::column_not_found, db::error::type_mismatch,
+        db::error::null_value,         db::error::not_initialized,  db::error::acquire_timeout,
+        db::error::unknown_backend,    db::error::pool_closed,      db::error::connection_failed,
     };
 
     /// 单列一行的 string 列结果，供列访问 / 类型转换用例复用。

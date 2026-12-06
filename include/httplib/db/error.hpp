@@ -29,6 +29,10 @@ namespace httplib::db
         acquire_timeout,
         /// 请求了未注册的后端名。
         unknown_backend,
+        /// 连接池已停止，无法再借出连接。
+        pool_closed,
+        /// 连接工厂返回空会话，建连未成功。
+        connection_failed,
     };
 
     HTTPLIB_API boost::system::error_code make_error_code(error e);

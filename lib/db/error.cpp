@@ -31,6 +31,10 @@ namespace httplib::db
                         return "timed out acquiring a connection from the pool";
                     case error::unknown_backend:
                         return "unknown database backend";
+                    case error::pool_closed:
+                        return "connection pool is shut down";
+                    case error::connection_failed:
+                        return "connection factory returned no session";
                 }
                 return "unknown error";
             }

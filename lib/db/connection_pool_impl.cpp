@@ -9,24 +9,21 @@
 #include <boost/asio/detached.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/error.hpp>
-#include <boost/system/errc.hpp>
 #include <spdlog/spdlog.h>
 
 namespace httplib::db
 {
     namespace
     {
-        /// 池已停止。与 client::http_client_pool 的 operation_canceled 语义一致，
-        /// 便于调用方按 code() 统一分流，而不必匹配错误消息。
+        /// 池已停止。用模块错误码，便于调用方与 acquire_timeout / connection_failed 统一分流。
         db_exception
         pool_closed_error()
         {
-            return db_exception(boost::system::errc::make_error_code(boost::system::errc::operation_canceled),
-                                "connection_pool: pool is shut down");
+            return db_exception(make_error_code(error::pool_closed), "connection_pool: pool is shut down");
         }
 
         /// 借出等待超时（含 fail-fast 未等到连接）。用模块错误码，与 client 侧
-        /// 的 acquire_timeout 对齐；池已停止仍用系统层的 operation_canceled。
+        /// 的 acquire_timeout 对齐。
         db_exception
         pool_timeout_error()
         {
@@ -420,7 +417,7 @@ namespace httplib::db
                 if (!sess)
                 {
                     // 工厂返回空会话视为建连失败，释放槽位并唤醒下一个等待者。
-                    throw db_exception(boost::system::errc::make_error_code(boost::system::errc::connection_aborted),
+                    throw db_exception(make_error_code(error::connection_failed),
                                        "connection_pool: session factory returned an empty session");
                 }
                 co_return sess;
