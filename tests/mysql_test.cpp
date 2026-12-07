@@ -7,6 +7,7 @@
 #include "httplib/db/options.hpp"
 #include "httplib/db/result.hpp"
 #include "httplib/db/session.hpp"
+#include "httplib/db/sql_fragment.hpp"
 #include <atomic>
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_signal.hpp>
@@ -844,6 +845,68 @@ TEST_CASE("db(mysql): all types roundtrip", "[db][mysql]")
         });
 }
 
+TEST_CASE("db(mysql): sql object query and stmt", "[db][mysql]")
+{
+    run(
+        [](db::session& sess) -> net::awaitable<void>
+        {
+            co_await sess.query("CREATE TABLE IF NOT EXISTS __httplib_sql (id INT PRIMARY KEY, name VARCHAR(100), "
+                                "note TEXT)");
+            co_await sess.query("DELETE FROM __httplib_sql");
+
+            // query(sql)：命名参数 + NULL，一次绑定。
+            db::sql_fragment ins { "INSERT INTO __httplib_sql VALUES (:id, :name, :note)" };
+            ins.bind("id", 1).bind("name", "alice").bind("note", nullptr);
+            auto ins_res = co_await sess.query(ins);
+            REQUIRE(ins_res.affected_rows() == 1);
+
+            // 同一个 sql 复用 + Ex 覆盖同名参数。
+            db::sql_fragment one { "SELECT id, name, note FROM __httplib_sql WHERE id = :id" };
+            one.bind("id", 1);
+            auto r = co_await sess.query(one);
+            REQUIRE(r.row_count() == 1);
+            REQUIRE(*r[0].as_int64("id") == 1);
+            REQUIRE(*r[0].as_string("name") == "alice");
+            REQUIRE(r[0].is_null("note"));
+
+            db::sql_fragment insert2 { "INSERT INTO __httplib_sql VALUES (:id, :name, :note)" };
+            insert2.bind("id", 2).bind("name", "bob").bind("note", "x");
+            co_await sess.query(insert2);
+
+            auto r2 = co_await sess.query(one, db::bind("id", 2));
+            REQUIRE(r2.row_count() == 1);
+            REQUIRE(*r2[0].as_string("name") == "bob");
+
+            // stmt(sql)：预置一个位置参数作为默认值，:b 每次执行时传入。
+            db::sql_fragment sel { "SELECT name FROM __httplib_sql WHERE id = :a AND name = :b" };
+            sel.bind(1); // 位置参数（预置）
+            auto st = sess.stmt(sel);
+
+            std::optional<std::string> name;
+            co_await st.execute(db::bind("alice"), db::into(name, "name"));
+            REQUIRE(name == "alice");
+
+            // 本次参数只对本次有效：预置的 :a 保留，:b 换值。
+            std::optional<std::string> name2;
+            co_await st.execute(db::bind("bob"), db::into(name2, "name"));
+            REQUIRE_FALSE(name2.has_value()); // id = 1 AND name = 'bob' → 无行
+
+            std::optional<std::string> name3;
+            co_await st.execute(db::bind("alice"), db::into(name3, "name"));
+            REQUIRE(name3 == "alice");
+
+            // 片段合并：文本与参数一起组合后再执行。
+            db::sql_fragment frag { "SELECT COUNT(*) AS n FROM __httplib_sql WHERE id = :id" };
+            frag.bind("id", 1);
+            auto composed = frag + " AND name = :name";
+            composed.bind("name", "alice");
+            auto cnt = co_await sess.query(composed);
+            REQUIRE(*cnt[0].as_int64("n") == 1);
+
+            co_await sess.query("DROP TABLE IF EXISTS __httplib_sql");
+        });
+}
+
 // ===========================================================================
 // Prepared statements
 // ===========================================================================
@@ -1129,11 +1192,11 @@ TEST_CASE("db(mysql): statement reuse (caching)", "[db][mysql]")
 
             auto stmt = sess.stmt("SELECT id FROM __httplib_cache WHERE id = :id");
             std::optional<int64_t> v1;
-            co_await stmt.bind(1).execute(db::into(v1, 0));
+            co_await stmt.execute(db::bind(1), db::into(v1, 0));
             REQUIRE(v1 == 1);
 
             std::optional<int64_t> v2;
-            co_await stmt.bind(2).execute(db::into(v2, 0));
+            co_await stmt.execute(db::bind(2), db::into(v2, 0));
             REQUIRE(v2 == 2);
 
             co_await sess.query("DROP TABLE IF EXISTS __httplib_cache");
@@ -1786,11 +1849,11 @@ TEST_CASE("db(mysql): into replaced across executes", "[db][mysql]")
 
             auto stmt = sess.stmt("SELECT id FROM __httplib_ext WHERE id = :id");
             std::optional<int64_t> v1;
-            co_await stmt.bind(1).execute(db::into(v1, 0));
+            co_await stmt.execute(db::bind(1), db::into(v1, 0));
             REQUIRE(v1 == 1);
 
             std::optional<int64_t> v2;
-            co_await stmt.bind(2).execute(db::into(v2, 0));
+            co_await stmt.execute(db::bind(2), db::into(v2, 0));
             REQUIRE(v1 == 1); // 重新 into 替换旧 extractor，v1 不再被写
             REQUIRE(v2 == 2);
 
@@ -1810,9 +1873,9 @@ TEST_CASE("db(mysql): into re-declared per execute", "[db][mysql]")
             // 每次执行前声明输出（一次性，不持久）
             auto stmt = sess.stmt("SELECT v FROM __httplib_ip WHERE v = :v");
             std::optional<int64_t> out;
-            co_await stmt.bind(10).execute(db::into(out, "v"));
+            co_await stmt.execute(db::bind(10), db::into(out, "v"));
             REQUIRE(out == 10);
-            co_await stmt.bind(20).execute(db::into(out, "v"));
+            co_await stmt.execute(db::bind(20), db::into(out, "v"));
             REQUIRE(out == 20);
 
             co_await sess.query("DROP TABLE IF EXISTS __httplib_ip");
@@ -2201,14 +2264,24 @@ TEST_CASE("db(mysql): bind once execute multiple times", "[db][mysql]")
             auto r2 = co_await sess.query("SELECT COUNT(*) AS c FROM __httplib_reuse WHERE v = 2");
             REQUIRE(*r2[0].as_int64("c") == 2);
 
-            // 位置式重绑：第二次 bind 应覆盖而非追加
+            // 位置式重绑：execute(bind(...)) 的参数只对本次有效，不累积。
             auto rebind = sess.stmt("INSERT INTO __httplib_reuse VALUES (:v)");
-            rebind.bind(3);
-            co_await rebind.execute();
-            rebind.bind(4);
-            co_await rebind.execute();
+            co_await rebind.execute(db::bind(3));
+            co_await rebind.execute(db::bind(4));
+            auto r3a = co_await sess.query("SELECT COUNT(*) AS c FROM __httplib_reuse WHERE v = 3");
+            REQUIRE(*r3a[0].as_int64("c") == 1);
             auto r3 = co_await sess.query("SELECT COUNT(*) AS c FROM __httplib_reuse WHERE v = 4");
             REQUIRE(*r3[0].as_int64("c") == 1);
+
+            // reset() 清空 bind() 的默认参数后可以重新绑定。
+            auto resettable = sess.stmt("INSERT INTO __httplib_reuse VALUES (:v)");
+            resettable.bind(5);
+            co_await resettable.execute();
+            resettable.reset();
+            resettable.bind(6);
+            co_await resettable.execute();
+            auto r4 = co_await sess.query("SELECT COUNT(*) AS c FROM __httplib_reuse WHERE v IN (5, 6)");
+            REQUIRE(*r4[0].as_int64("c") == 2);
 
             co_await sess.query("DROP TABLE IF EXISTS __httplib_reuse");
         });

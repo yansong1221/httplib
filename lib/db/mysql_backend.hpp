@@ -33,6 +33,20 @@ namespace httplib::db::detail
         net::awaitable<result> execute_statement(statement_handle h, std::vector<param> const& params) override;
         net::awaitable<void> close_statement(statement_handle h) noexcept override;
 
+        /// MySQL：行注释是 `#`，以及后跟空白/控制字符的 `--`（`a--b` 是减号）。
+        /// 空白变体逐个列出，匹配器只做字面前缀比较。
+        sql_lex_style const&
+        lex_style() const override
+        {
+            static sql_lex_style const mysql = []
+            {
+                sql_lex_style style;
+                style.line_comments = { "-- ", "--\t", "--\n", "--\r", "--\v", "--\f", "#" };
+                return style;
+            }();
+            return mysql;
+        }
+
         net::awaitable<void> begin() override;
         net::awaitable<void> commit() override;
         net::awaitable<void> rollback() override;

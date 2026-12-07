@@ -849,9 +849,26 @@ std::vector<std::string> names;
 co_await sess.query("SELECT name FROM t ORDER BY id", db::into(names));
 
 // 预编译语句（从 session 创建，复用 session 的 LRU 缓存）
+// bind() 设默认参数；execute(...) 里的 bind 只对本次执行有效
 auto stmt = sess.stmt("INSERT INTO t VALUES (:id, :name, :n)");
 co_await stmt.bind("id", 2).bind("name", "bob").bind("n", 7).execute();
+co_await stmt.execute(db::bind("id", 3)); // 本次覆盖 id，name/n 仍用默认
 
+// 可组合的 SQL 片段：文本与参数一起传递，join() 拼列表
+// #include <httplib/db/sql_fragment.hpp>
+using namespace httplib::db::literals;
+auto cond = db::sql_fragment { "id = :id" }.bind("id", 1);
+auto tail = " AND name = :name"_sql;
+tail.bind("name", "alice");
+auto q = "SELECT * FROM t WHERE "_sql + db::join(" AND ", { cond, tail });
+
+// 执行前按后端词法规则解析占位符：缺参数会抛错，多余的命名参数忽略（不访问数据库）
+co_await sess.query(q);                         // 文本与绑定值一起生效
+
+auto s2 = sess.stmt(std::move(q));              // 右值重载接管片段，避免拷贝
+co_await s2.execute();
+
+// 注意：只有绑定值会被参数化；表名/列名等标识符按原文拼接，需调用方自行校验
 // 事务
 co_await sess.with_transaction([](db::session& s) -> net::awaitable<void> {
     co_await s.query("INSERT INTO t VALUES (3, 'carol', 9)");

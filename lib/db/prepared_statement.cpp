@@ -1,25 +1,41 @@
 #include "httplib/db/prepared_statement.hpp"
+#include "bind_utils.hpp"
 #include "httplib/db/session.hpp"
 #include "render.hpp"
 #include <algorithm>
-#include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace httplib::db
 {
+
     struct prepared_statement::impl
     {
         session* owner = nullptr;
-        std::string original_sql;            ///< 原始 `:name` SQL（日志与渲染用）
-        std::vector<detail::binder> binders; ///< 统一参数存储：位置绑定 name 为空串，命名绑定同名去重
-        bool need_params_reset = false;      ///< execute 后置位，下次位置 bind 时清空位置项再重建
+        std::string original_sql;             ///< 原始 `:name` SQL（日志与渲染用）
+        std::vector<detail::binder> presets;  ///< stmt(sql_fragment) 的预置参数，reset() 保留
+        std::vector<detail::binder> defaults; ///< bind() 追加的默认参数，reset() 清空
     };
 
     prepared_statement::prepared_statement(session& sess, std::string sql) : impl_(std::make_unique<impl>())
     {
         impl_->owner = &sess;
         impl_->original_sql = sql;
+    }
+
+    prepared_statement::prepared_statement(session& sess, sql_fragment const& q) : impl_(std::make_unique<impl>())
+    {
+        impl_->owner = &sess;
+        impl_->original_sql = std::string(q.text());
+        impl_->presets.assign(q.binds().begin(), q.binds().end());
+    }
+
+    prepared_statement::prepared_statement(session& sess, sql_fragment&& q) : impl_(std::make_unique<impl>())
+    {
+        impl_->owner = &sess;
+        impl_->original_sql = std::move(q.text_);
+        impl_->presets = std::move(q.binds_);
     }
 
     prepared_statement::prepared_statement(prepared_statement&&) noexcept = default;
@@ -29,41 +45,62 @@ namespace httplib::db
     prepared_statement&
     prepared_statement::bind_param(detail::param v)
     {
-        if (impl_->need_params_reset)
+        if (detail::has_named(impl_->presets) || detail::has_named(impl_->defaults))
         {
-            impl_->binders.erase(std::remove_if(impl_->binders.begin(),
-                                                impl_->binders.end(),
-                                                [](detail::binder const& b) { return b.name.empty(); }),
-                                 impl_->binders.end());
-            impl_->need_params_reset = false;
+            detail::throw_mixed_parameters();
         }
-        impl_->binders.push_back({ {}, std::move(v) });
+        impl_->defaults.push_back({ {}, std::move(v) });
         return *this;
     }
 
     prepared_statement&
     prepared_statement::bind_param(std::string_view name, detail::param v)
     {
-        auto it = std::find_if(impl_->binders.begin(),
-                               impl_->binders.end(),
+        if (detail::has_positional(impl_->presets) || detail::has_positional(impl_->defaults))
+        {
+            detail::throw_mixed_parameters();
+        }
+        auto it = std::find_if(impl_->defaults.begin(),
+                               impl_->defaults.end(),
                                [&](detail::binder const& b) { return b.name == name; });
-        if (it != impl_->binders.end())
+        if (it != impl_->defaults.end())
         {
             it->value = std::move(v);
         }
         else
         {
-            impl_->binders.push_back({ std::string(name), std::move(v) });
+            impl_->defaults.push_back({ std::string(name), std::move(v) });
         }
         return *this;
+    }
+
+    void
+    prepared_statement::reset()
+    {
+        impl_->defaults.clear();
     }
 
     net::awaitable<result>
     prepared_statement::execute()
     {
-        // 位置绑定是消费式的：execute 后置位，下次位置 bind 时清空重建（命名绑定同名替换、可保留重绑）。
-        impl_->need_params_reset = true;
-        co_return co_await impl_->owner->execute_query(impl_->original_sql, impl_->binders, true);
+        co_return co_await execute_with({});
+    }
+
+    net::awaitable<result>
+    prepared_statement::execute_with(std::vector<detail::binder> extra)
+    {
+        // 每次执行临时合并：预置 → 默认 → 本次。execute 不改变任何一层，因此默认参数可复用、
+        // 本次参数不累积。
+        std::vector<detail::binder> binders;
+        binders.reserve(impl_->presets.size() + impl_->defaults.size() + extra.size());
+        binders.insert(binders.end(), impl_->presets.begin(), impl_->presets.end());
+        binders.insert(binders.end(), impl_->defaults.begin(), impl_->defaults.end());
+        for (auto& b : extra)
+        {
+            binders.push_back(std::move(b));
+        }
+        detail::ensure_not_mixed(binders);
+        co_return co_await impl_->owner->execute_query(impl_->original_sql, std::move(binders), true);
     }
 
 } // namespace httplib::db

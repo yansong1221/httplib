@@ -14,9 +14,16 @@ namespace httplib::db
     /// 不在此枚举内，仍按各后端的既有方式报告（大多通过 \ref db_exception::what()）。
     enum class error
     {
-        /// 绑定参数与 SQL 不匹配：缺参、多参、位置与命名混用、命名参数未绑定，
-        /// 或参数化语句不支持的多语句 SQL。
-        invalid_parameters = 1,
+        /// 语句里的占位符没有对应的绑定值：命名参数未绑定，或完全没有绑定。
+        unbound_parameter = 1,
+        /// 位置参数的个数与语句中的占位符个数不一致（多或少；具体方向见 \ref db_exception::what()）。
+        parameter_count_mismatch,
+        /// 同一次执行里命名参数与位置参数混用。
+        mixed_parameters,
+        /// 合并 SQL 片段时出现同名命名参数。
+        duplicate_parameter,
+        /// 带参数的语句里包含多条 SQL（后端 prepare 只会执行第一条）。
+        multi_statement_not_supported,
         /// 结果集中不存在所请求的列名。
         column_not_found,
         /// 取到的字段无法转换为请求的 C++ 类型：类型不符、超出表示范围或文本解析失败。

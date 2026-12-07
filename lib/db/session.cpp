@@ -12,7 +12,6 @@
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_map>
 #include <utility>
 
 namespace httplib::db
@@ -217,10 +216,11 @@ namespace httplib::db
     {
         // 总是渲染：有绑定则替换占位符；无绑定（纯文本）也校验 SQL 中残留的 `:name`，
         // 与 prepared_statement 语义一致（未绑定命名参数 → 抛）。
+        // 反向放宽：多给的命名参数不参与渲染，直接忽略（与 sqlite3 / psycopg2 一致）；
+        // 只有“SQL 里有占位符、却没有对应值”才算错误，由 render_query 抛出。
         auto rendered = detail::render_query(sql, binders, *impl_->backend);
 
-        // 含命名绑定时解析占位符名字（供异常信息与日志使用）。
-        std::vector<std::string> names;
+        // 占位符名字只用于命名绑定时的异常信息；位置绑定保持紧凑渲染（params: [1]）。
         bool all_positional = true;
         for (auto const& b : binders)
         {
@@ -230,10 +230,10 @@ namespace httplib::db
                 break;
             }
         }
+        std::vector<std::string> names;
         if (!all_positional)
         {
-            auto [_, parsed_names] = detail::parse_placeholders(sql);
-            names = std::move(parsed_names);
+            names = std::move(rendered.names);
         }
 
         co_return co_await execute_rendered(rendered.sql, std::move(rendered.params), sql, names, cacheable);
@@ -250,11 +250,9 @@ namespace httplib::db
 
         // 参数化语句是单语句：多语句（语句级分号）语义不明确，且后端 prepare 只执行第一条，
         // 会静默截断。统一在入口拒绝，避免后端行为不一致（此前仅 SQLite 后端检测）。
-        if (!params.empty() && detail::split_statements(sql).size() > 1)
+        if (!params.empty() && detail::split_statements(sql, impl_->backend->lex_style()).size() > 1)
         {
-            throw db_exception(make_error_code(error::invalid_parameters),
-                               "db: parameterized multi-statement SQL is not supported; "
-                               "split the statements");
+            detail::throw_parameterized_multi_statement();
         }
 
         result res;
@@ -317,6 +315,18 @@ namespace httplib::db
     session::stmt(std::string_view sql)
     {
         return prepared_statement(*this, std::string(sql));
+    }
+
+    prepared_statement
+    session::stmt(sql_fragment const& s)
+    {
+        return prepared_statement(*this, s);
+    }
+
+    prepared_statement
+    session::stmt(sql_fragment&& s)
+    {
+        return prepared_statement(*this, std::move(s));
     }
 
     net::awaitable<void>

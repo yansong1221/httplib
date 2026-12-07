@@ -844,8 +844,28 @@ std::vector<std::string> names;
 co_await sess.query("SELECT name FROM t ORDER BY id", db::into(names));
 
 // Prepared statements (created from the session, reused via the session's LRU cache)
+// bind() sets reusable defaults; binds passed to execute(...) apply to that call only
 auto stmt = sess.stmt("INSERT INTO t VALUES (:id, :name, :n)");
 co_await stmt.bind("id", 2).bind("name", "bob").bind("n", 7).execute();
+co_await stmt.execute(db::bind("id", 3)); // id overridden for this call; name/n keep defaults
+
+// Composable SQL fragments: text and binds travel together; join() builds lists
+// #include <httplib/db/sql_fragment.hpp>
+using namespace httplib::db::literals;
+auto cond = db::sql_fragment { "id = :id" }.bind("id", 1);
+auto tail = " AND name = :name"_sql;
+tail.bind("name", "alice");
+auto q = "SELECT * FROM t WHERE "_sql + db::join(" AND ", { cond, tail });
+
+// placeholders are resolved with the backend's lexical rules before execution:
+// a missing bind throws, unused named binds are ignored (no DB access)
+co_await sess.query(q);                         // text and binds take effect together
+
+auto s2 = sess.stmt(std::move(q));              // rvalue overload takes the fragment over, no copy
+co_await s2.execute();
+
+// Note: only bound values are parameterized; table/column identifiers are pasted verbatim
+// and must be validated by the caller.
 
 // Transactions
 co_await sess.with_transaction([](db::session& s) -> net::awaitable<void> {

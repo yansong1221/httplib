@@ -89,9 +89,19 @@ namespace
 
     /// 每个枚举值都必须单独列出：漏一个这里就少一条覆盖。
     constexpr db::error kAllErrors[] = {
-        db::error::invalid_parameters, db::error::column_not_found, db::error::type_mismatch,
-        db::error::null_value,         db::error::not_initialized,  db::error::acquire_timeout,
-        db::error::unknown_backend,    db::error::pool_closed,      db::error::connection_failed,
+        db::error::unbound_parameter,
+        db::error::parameter_count_mismatch,
+        db::error::mixed_parameters,
+        db::error::duplicate_parameter,
+        db::error::multi_statement_not_supported,
+        db::error::column_not_found,
+        db::error::type_mismatch,
+        db::error::null_value,
+        db::error::not_initialized,
+        db::error::acquire_timeout,
+        db::error::unknown_backend,
+        db::error::pool_closed,
+        db::error::connection_failed,
     };
 
     /// 单列一行的 string 列结果，供列访问 / 类型转换用例复用。
@@ -108,7 +118,7 @@ namespace
 
 TEST_CASE("db error: category name is stable", "[db][error]")
 {
-    auto ec = db::make_error_code(db::error::invalid_parameters);
+    auto ec = db::make_error_code(db::error::unbound_parameter);
     REQUIRE(std::string(ec.category().name()) == "httplib.db");
 }
 
@@ -150,18 +160,26 @@ TEST_CASE("db error: db_exception carries the module code", "[db][error]")
     REQUIRE_FALSE(ex.code() == db::make_error_code(db::error::type_mismatch));
 }
 
-TEST_CASE("db error: render parameter mismatch maps to invalid_parameters", "[db][error]")
+TEST_CASE("db error: parameter mismatches map to specific codes", "[db][error]")
 {
     stub_backend def;
 
     // SQL 有 :a 占位符但未提供任何绑定 → 命名参数未绑定。
     REQUIRE(code_thrown_by([&] { (void)detail::render_query("SELECT :a AS x", {}, def); })
-            == db::make_error_code(db::error::invalid_parameters));
+            == db::make_error_code(db::error::unbound_parameter));
 
-    // 位置绑定与命名绑定混用 → 禁止。
+    // 位置参数少于占位符。
+    REQUIRE(code_thrown_by([&] { (void)detail::render_query("SELECT :a, :b", { db::bind(1) }, def); })
+            == db::make_error_code(db::error::parameter_count_mismatch));
+
+    // 位置参数多于占位符。
+    REQUIRE(code_thrown_by([&] { (void)detail::render_query("SELECT :a", { db::bind(1), db::bind(2) }, def); })
+            == db::make_error_code(db::error::parameter_count_mismatch));
+
+    // 位置绑定与命名绑定混用。
     REQUIRE(
         code_thrown_by([&] { (void)detail::render_query("SELECT :a AS x", { db::bind(1), db::bind("a", 2) }, def); })
-        == db::make_error_code(db::error::invalid_parameters));
+        == db::make_error_code(db::error::mixed_parameters));
 }
 
 TEST_CASE("db error: unknown column maps to column_not_found", "[db][error]")

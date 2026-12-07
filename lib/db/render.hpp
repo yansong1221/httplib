@@ -1,17 +1,15 @@
 #pragma once
 
 #include "backend.hpp"
+#include "bind_utils.hpp"
 #include "httplib/db/binder.hpp"
-#include "httplib/db/error.hpp"
 #include "httplib/db/exception.hpp"
 #include "httplib/util/string_hash.hpp"
+#include "sql_placeholders.hpp"
 #include <cctype>
 #include <cstdint>
-#include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -139,72 +137,16 @@ namespace httplib::db::detail
         return db_exception(ex.code(), what);
     }
 
-    /// 引号串原样复制到 out，返回串末尾索引（`'abc'` 返回结尾 `'`）。
-    inline size_t
-    copy_quoted(std::string& out, std::string_view sql, size_t i)
-    {
-        char quote = sql[i];
-        out += quote;
-        while (++i < sql.size())
-        {
-            if (sql[i] == quote)
-            {
-                if (i + 1 < sql.size() && sql[i + 1] == quote)
-                {
-                    out += quote; // '' 转义：成对引号原样输出
-                    out += quote;
-                    ++i; // 跳到第二个引号，循环 ++i 越过
-                    continue;
-                }
-                out += quote;
-                break; // 闭合引号
-            }
-            out += sql[i];
-            if (sql[i] == '\\' && i + 1 < sql.size())
-            {
-                out += sql[++i];
-            }
-        }
-        return i;
-    }
-
-    /// 行注释（`#` 或 `--`）复制到 out（保留换行符），返回换行符索引。
-    inline size_t
-    copy_line_comment(std::string& out, std::string_view sql, size_t i)
-    {
-        while (i < sql.size() && sql[i] != '\n')
-        {
-            ++i;
-        }
-        if (i < sql.size())
-        {
-            out += sql[i];
-        }
-        return i;
-    }
-
-    /// 块注释 `/* ... */` 跳过，返回 `*/` 的 `/` 索引。
-    inline size_t
-    copy_block_comment(std::string_view sql, size_t i)
-    {
-        i += 2;
-        while (i + 1 < sql.size() && !(sql[i] == '*' && sql[i + 1] == '/'))
-        {
-            ++i;
-        }
-        return i + 1;
-    }
-
     /// 绑定索引：命名表（同名后者生效）与位置序列。
     struct binder_index
     {
-        bool has_named = false;
-        bool has_pos = false;
         util::string_map<param const*> named;
         std::vector<param const*> pos;
     };
 
     /// 把绑定列表分类为命名表与位置序列。
+    /// 命名表只服务于 SQL 里实际出现的 `:name`；SQL 没引用到的命名参数会留在表里不被使用，
+    /// 这不是错误（与 sqlite3 / psycopg2 一致，方便多条语句共用一份参数字典）。
     inline binder_index
     build_binder_index(std::vector<binder> const& binders)
     {
@@ -213,12 +155,10 @@ namespace httplib::db::detail
         {
             if (b.name.empty())
             {
-                idx.has_pos = true;
                 idx.pos.push_back(&b.value);
             }
             else
             {
-                idx.has_named = true;
                 // 重复绑定同名参数：与 prepared_statement 一致，后者生效。
                 idx.named[b.name] = &b.value;
             }
@@ -226,34 +166,31 @@ namespace httplib::db::detail
         return idx;
     }
 
-    /// 解析 `:name` 绑定：命名查表，位置按序消费。
+    /// 解析 `:name` 绑定：有命名绑定则查表，否则按位置顺序消费。
     inline param const*
-    resolve_param(std::string const& name,
+    resolve_param(std::string_view name,
                   util::string_map<param const*> const& named,
                   std::vector<param const*> const& pos,
-                  size_t& pos_idx,
-                  bool has_named)
+                  size_t& pos_idx)
     {
-        if (has_named)
+        if (!named.empty())
         {
             auto it = named.find(name);
             if (it == named.end())
             {
-                throw db_exception(make_error_code(error::invalid_parameters),
-                                   "db: unbound named parameter ':" + name + "'");
+                throw_unbound_parameter(name);
             }
             return it->second;
         }
         if (pos.empty())
         {
             // 没有位置绑定但 SQL 存在占位符 → 未绑定（与命名未绑定语义一致）。
-            throw db_exception(make_error_code(error::invalid_parameters),
-                               "db: unbound named parameter ':" + name + "'");
+            throw_unbound_parameter(name);
         }
         if (pos_idx >= pos.size())
         {
-            // 参数数量少于占位符：与后端 prepare 的 arity 检查一致，视为数据库层错误。
-            throw db_exception(make_error_code(error::invalid_parameters), "db: too few parameters for placeholders");
+            // 位置参数少于占位符。
+            throw_too_few_parameters();
         }
         return pos[pos_idx++];
     }
@@ -276,60 +213,8 @@ namespace httplib::db::detail
     {
         std::string sql;
         std::vector<param> params;
+        std::vector<std::string> names; ///< 与 params 对齐的占位符名字
     };
-
-    /// 解析 `:name` 占位符：把 SQL 重写为 `?`，并按出现顺序返回占位符名字列表。
-    inline std::pair<std::string, std::vector<std::string>>
-    parse_placeholders(std::string_view sql)
-    {
-        std::string out;
-        out.reserve(sql.size());
-        std::vector<std::string> names;
-
-        for (size_t i = 0; i < sql.size(); ++i)
-        {
-            char c = sql[i];
-            if (c == '\'' || c == '"' || c == '`')
-            {
-                i = copy_quoted(out, sql, i);
-                continue;
-            }
-            if (c == '#')
-            {
-                i = copy_line_comment(out, sql, i);
-                continue;
-            }
-            if (c == '-' && i + 1 < sql.size() && sql[i + 1] == '-'
-                && (i + 2 >= sql.size() || std::isspace(static_cast<unsigned char>(sql[i + 2]))))
-            {
-                i = copy_line_comment(out, sql, i);
-                continue;
-            }
-            if (c == '/' && i + 1 < sql.size() && sql[i + 1] == '*')
-            {
-                i = copy_block_comment(sql, i);
-                continue;
-            }
-            if (c == ':')
-            {
-                size_t start = i + 1;
-                while (start < sql.size()
-                       && (std::isalnum(static_cast<unsigned char>(sql[start])) || sql[start] == '_'))
-                {
-                    ++start;
-                }
-                if (start > i + 1)
-                {
-                    names.emplace_back(sql.substr(i + 1, start - i - 1));
-                    out += '?';
-                    i = start - 1;
-                    continue;
-                }
-            }
-            out += c;
-        }
-        return { std::move(out), std::move(names) };
-    }
 
     /**
      * \brief 把 SQL 中的 `:name` 占位符重写为后端占位符，并按出现顺序收集参数。
@@ -344,10 +229,9 @@ namespace httplib::db::detail
     render_query(std::string_view sql, std::vector<binder> const& binders, backend const& b)
     {
         binder_index idx = build_binder_index(binders);
-        if (idx.has_named && idx.has_pos)
+        if (!idx.named.empty() && !idx.pos.empty())
         {
-            throw db_exception(make_error_code(error::invalid_parameters),
-                               "db: cannot mix positional and named parameters");
+            throw_mixed_parameters();
         }
 
         std::string out;
@@ -356,61 +240,30 @@ namespace httplib::db::detail
         size_t ph = 0; ///< 下一个占位符编号（0 起）
 
         size_t pos_idx = 0;
-        for (size_t i = 0; i < sql.size(); ++i)
-        {
-            char c = sql[i];
-            if (c == '\'' || c == '"' || c == '`')
+        std::vector<std::string> names;
+        scan_placeholders(
+            sql,
+            b.lex_style(),
+            [&](std::string_view text) { out.append(text); },
+            [&](std::string_view name)
             {
-                i = copy_quoted(out, sql, i);
-                continue;
-            }
-            if (c == '#')
-            {
-                i = copy_line_comment(out, sql, i);
-                continue;
-            }
-            if (c == '-' && i + 1 < sql.size() && sql[i + 1] == '-'
-                && (i + 2 >= sql.size() || std::isspace(static_cast<unsigned char>(sql[i + 2]))))
-            {
-                i = copy_line_comment(out, sql, i);
-                continue;
-            }
-            if (c == '/' && i + 1 < sql.size() && sql[i + 1] == '*')
-            {
-                i = copy_block_comment(sql, i);
-                continue;
-            }
-            if (c == ':')
-            {
-                size_t start = i + 1;
-                while (start < sql.size()
-                       && (std::isalnum(static_cast<unsigned char>(sql[start])) || sql[start] == '_'))
-                {
-                    ++start;
-                }
-                if (start > i + 1)
-                {
-                    std::string name(sql.substr(i + 1, start - i - 1));
-                    param const* p = resolve_param(name, idx.named, idx.pos, pos_idx, idx.has_named);
-                    emit_placeholder(out, params, ph, b, p, name);
-                    i = start - 1;
-                    continue;
-                }
-            }
-            out += c;
-        }
-        if (!idx.has_named && pos_idx != idx.pos.size())
+                param const* p = resolve_param(name, idx.named, idx.pos, pos_idx);
+                emit_placeholder(out, params, ph, b, p, name);
+                names.emplace_back(name);
+            });
+        if (idx.named.empty() && pos_idx != idx.pos.size())
         {
             // 位置参数多于占位符：与后端 prepare 的 arity 检查一致，视为数据库层错误。
-            throw db_exception(make_error_code(error::invalid_parameters), "db: too many parameters for placeholders");
+            throw_too_many_parameters();
         }
-        return { std::move(out), std::move(params) };
+        return { std::move(out), std::move(params), std::move(names) };
     }
 
     /// 按语句级分号拆分 SQL（跳过字符串/引号/注释内的分号，跳过空语句）。
     /// 供 execute_rendered 检测参数化多语句（含绑定参数的语句不允许多语句）。
+    /// `style` 须与后端一致，否则注释内的分号可能被误当语句分隔。
     inline std::vector<std::string_view>
-    split_statements(std::string_view sql)
+    split_statements(std::string_view sql, sql_lex_style const& style = sql_lex_style {})
     {
         std::vector<std::string_view> out;
         size_t const n = sql.size();
@@ -431,56 +284,19 @@ namespace httplib::db::detail
                 char c = sql[i];
                 if (c == '\'' || c == '"' || c == '`')
                 {
-                    char quote = c;
-                    ++i;
-                    while (i < n)
-                    {
-                        if (sql[i] == quote)
-                        {
-                            if (i + 1 < n && sql[i + 1] == quote)
-                            {
-                                i += 2; // '' 转义：跳过成对引号
-                                continue;
-                            }
-                            ++i;
-                            break; // 闭合引号
-                        }
-                        if (sql[i] == '\\' && i + 1 < n)
-                        {
-                            i += 2;
-                        }
-                        else
-                        {
-                            ++i;
-                        }
-                    }
+                    size_t close = skip_quoted(sql, i); // 闭合引号下标，未闭合为 n
+                    i = (close < n) ? close + 1 : n;
                     continue;
                 }
-                if (c == '#')
+                if (is_line_comment(sql, i, style))
                 {
-                    while (i < n && sql[i] != '\n')
-                    {
-                        ++i;
-                    }
+                    i = skip_line_comment(sql, i);
                     continue;
                 }
-                if (c == '-' && i + 1 < n && sql[i + 1] == '-'
-                    && (i + 2 >= n || std::isspace(static_cast<unsigned char>(sql[i + 2]))))
+                if (is_block_comment(sql, i, style))
                 {
-                    while (i < n && sql[i] != '\n')
-                    {
-                        ++i;
-                    }
-                    continue;
-                }
-                if (c == '/' && i + 1 < n && sql[i + 1] == '*')
-                {
-                    i += 2;
-                    while (i + 1 < n && !(sql[i] == '*' && sql[i + 1] == '/'))
-                    {
-                        ++i;
-                    }
-                    i += 2; // 越过 */
+                    size_t close = skip_block_comment(sql, i, style); // 结束标记起点，未闭合为 n
+                    i = (close < n) ? close + style.block_comment_end.size() : n;
                     continue;
                 }
                 if (c == ';')

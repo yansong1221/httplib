@@ -14,6 +14,7 @@ namespace httplib::db
     class row;
     class session;
     class prepared_statement;
+    class sql_fragment;
     class connection_pool;
     class db_exception;
 

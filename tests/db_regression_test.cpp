@@ -128,6 +128,18 @@ namespace
         }
     };
 
+    /// 可配置词法约定的 stub（验证注释标记按后端区分）。
+    struct styled_stub_backend : stub_backend
+    {
+        detail::sql_lex_style style;
+
+        detail::sql_lex_style const&
+        lex_style() const override
+        {
+            return style;
+        }
+    };
+
     // ---- 连接池 / 会话测试用假后端 ----
 
     struct fake_ctrl
@@ -699,6 +711,39 @@ TEST_CASE("db: split_statements splits on statement-level semicolons", "[db][reg
     }
 }
 
+TEST_CASE("db: comment markers come from backend lex_style", "[db][regression]")
+{
+    detail::sql_lex_style mysql;
+    mysql.line_comments = { "-- ", "--\t", "--\n", "--\r", "--\v", "--\f", "#" };
+
+    styled_stub_backend standard;
+    styled_stub_backend mysql_db;
+    mysql_db.style = mysql;
+
+    // `#` 只在 MySQL 里是行注释；标准 SQL 下 `#temp` 是标识符。
+    auto sql = std::string_view("SELECT 1 # ; SELECT 2\n; SELECT 3");
+    REQUIRE(detail::split_statements(sql, mysql).size() == 2);
+    REQUIRE(detail::split_statements(sql).size() == 3);
+
+    // `--` 后无空白：MySQL 视为减号，标准 SQL 视为注释（注释内的分号不分句）。
+    REQUIRE(detail::split_statements("SELECT 1--x ; SELECT 2", mysql).size() == 2);
+    REQUIRE(detail::split_statements("SELECT 1--x ; SELECT 2").size() == 1);
+
+    // 注释里的 `:name` 按后端规则决定是否解析。
+    auto r1 = detail::render_query("SELECT * FROM #temp WHERE id = :id", { db::bind("id", 1) }, standard);
+    REQUIRE(r1.sql == "SELECT * FROM #temp WHERE id = ?");
+    REQUIRE(r1.names.size() == 1);
+
+    auto r2 = detail::render_query("SELECT :a # :b\n", { db::bind("a", 1) }, mysql_db);
+    REQUIRE(r2.sql == "SELECT ? # :b\n");
+    REQUIRE(r2.names.size() == 1);
+
+    // 空白变体逐个列出：`--\t` 在 MySQL 下也是注释，`:b` 不解析。
+    auto r3 = detail::render_query("SELECT :a --\t:b", { db::bind("a", 1) }, mysql_db);
+    REQUIRE(r3.sql == "SELECT ? --\t:b");
+    REQUIRE(r3.names.size() == 1);
+}
+
 TEST_CASE("db: render keeps ''-escaped strings intact", "[db][regression]")
 {
     stub_backend def;
@@ -720,8 +765,15 @@ TEST_CASE("db: parameterized multi-statement is rejected at session layer", "[db
             auto sess = co_await db::session::connect(ex, backend_name, "");
 
             // fake 后端不解析 SQL，纯靠 session 层统一检测拒绝参数化多语句
-            REQUIRE_THROWS_AS(co_await sess.stmt("SELECT :a AS x; SELECT :b AS y").bind("a", 1).bind("b", 2).execute(),
-                              db::db_exception);
+            try
+            {
+                co_await sess.stmt("SELECT :a AS x; SELECT :b AS y").bind("a", 1).bind("b", 2).execute();
+                FAIL("expected db_exception");
+            }
+            catch (db::db_exception const& e)
+            {
+                REQUIRE(e.code() == db::make_error_code(db::error::multi_statement_not_supported));
+            }
 
             // 单语句参数化正常（prepare 只调一次）
             ctrl->prepare_calls.store(0);

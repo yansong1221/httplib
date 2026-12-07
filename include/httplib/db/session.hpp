@@ -6,6 +6,7 @@
 #include "httplib/config.hpp"
 #include "prepared_statement.hpp"
 #include "result.hpp"
+#include "sql_fragment.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <chrono>
 #include <concepts>
@@ -70,8 +71,28 @@ namespace httplib::db
             co_return res;
         }
 
+        /// 执行 \ref sql_fragment 构建的文本与参数（可再附加 `db::bind(...)` / `db::into(...)`）。
+        /// 参数化语句复用统一的 prepared statement 缓存。
+        /// \details 按值接收：协程参数在调用时即拷贝进帧，`query(q)` 之后修改或销毁 `q` 不影响执行。
+        template <typename... Ex>
+        net::awaitable<result>
+        query(sql_fragment s, Ex&&... ex)
+        {
+            std::vector<detail::binder> binders(s.binds().begin(), s.binds().end());
+            (detail::collect_binder(binders, std::forward<Ex>(ex)), ...);
+            auto res = co_await execute_query(s.text(), std::move(binders), true);
+            detail::apply_extractors(res, std::forward<Ex>(ex)...);
+            co_return res;
+        }
+
         /// 创建一个 prepared statement。
         prepared_statement stmt(std::string_view sql);
+
+        /// 用 \ref sql_fragment 的文本与参数创建 prepared statement。
+        prepared_statement stmt(sql_fragment const& s);
+
+        /// 同上，接管片段的文本与参数（避免拷贝）。
+        prepared_statement stmt(sql_fragment&& s);
 
         net::awaitable<void> begin_transaction();
         net::awaitable<void> commit();

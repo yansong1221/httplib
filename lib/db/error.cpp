@@ -17,8 +17,16 @@ namespace httplib::db
             {
                 switch (static_cast<error>(ev))
                 {
-                    case error::invalid_parameters:
-                        return "SQL parameters do not match the statement placeholders";
+                    case error::unbound_parameter:
+                        return "a statement placeholder has no bound value";
+                    case error::parameter_count_mismatch:
+                        return "positional parameter count does not match the placeholders";
+                    case error::mixed_parameters:
+                        return "cannot mix positional and named parameters";
+                    case error::duplicate_parameter:
+                        return "duplicate named parameter when combining SQL fragments";
+                    case error::multi_statement_not_supported:
+                        return "parameterized multi-statement SQL is not supported";
                     case error::column_not_found:
                         return "no such column in the result set";
                     case error::type_mismatch:
