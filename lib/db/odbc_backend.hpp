@@ -5,6 +5,7 @@
 #include "backend.hpp"
 #include "httplib/db/config.hpp"
 #include "httplib/db/exception.hpp"
+#include "odbc_lex.hpp"
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #ifdef _WIN32
@@ -101,6 +102,12 @@ namespace httplib::db::detail
         net::awaitable<void> begin() override;
         net::awaitable<void> commit() override;
         net::awaitable<void> rollback() override;
+
+        sql_lex_rules
+        lex_rules() const override
+        {
+            return odbc_lex_rules();
+        }
 
       private:
         /// 已 prepare 的语句 + 关联的异步通知等待器。

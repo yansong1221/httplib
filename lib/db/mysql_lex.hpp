@@ -43,7 +43,15 @@ namespace httplib::db::detail
         return i;
     }
 
+    inline bool
+    mysql_is_quoted(std::string_view sql, size_t i) noexcept
+    {
+        char const c = sql[i];
+        return c == '\'' || c == '"' || c == '`';
+    }
+
     /// MySQL 单/双引号字符串支持反斜杠转义；反引号标识符只支持双写反引号转义。
+    /// 返回闭合符之后的位置；未闭合返回 size()。
     inline size_t
     mysql_skip_quoted(std::string_view sql, size_t i) noexcept
     {
@@ -58,7 +66,7 @@ namespace httplib::db::detail
                     ++i;
                     continue;
                 }
-                return i;
+                return i + 1;
             }
             if (backslash_escapes && sql[i] == '\\' && i + 1 < sql.size())
             {
@@ -71,7 +79,7 @@ namespace httplib::db::detail
     inline sql_lex_rules
     mysql_lex_rules() noexcept
     {
-        return { mysql_is_line_comment, mysql_skip_line_comment, mysql_skip_quoted, "/*", "*/" };
+        return { mysql_is_line_comment, mysql_skip_line_comment, mysql_is_quoted, mysql_skip_quoted, "/*", "*/" };
     }
 
 } // namespace httplib::db::detail

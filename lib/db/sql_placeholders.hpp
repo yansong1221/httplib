@@ -25,6 +25,15 @@ namespace httplib::db::detail
         return i;
     }
 
+    /// 哪些字符开启引号串 / 引号标识符。具体集合由后端规则决定。
+    inline bool
+    standard_is_quoted(std::string_view sql, size_t i) noexcept
+    {
+        char const c = sql[i];
+        return c == '\'' || c == '"' || c == '`';
+    }
+
+    /// 返回闭合引号之后的位置；未闭合返回 size()。
     inline size_t
     standard_skip_quoted(std::string_view sql, size_t i) noexcept
     {
@@ -40,7 +49,7 @@ namespace httplib::db::detail
                 ++i;
                 continue;
             }
-            return i;
+            return i + 1;
         }
         return sql.size();
     }
@@ -55,10 +64,12 @@ namespace httplib::db::detail
     {
         using is_line_comment_fn = std::function<bool(std::string_view, size_t)>;
         using skip_line_comment_fn = std::function<size_t(std::string_view, size_t)>;
-        using skip_quoted_fn = std::function<size_t(std::string_view, size_t)>;
+        using is_quoted_fn = std::function<bool(std::string_view, size_t)>;
+        using skip_quoted_fn = std::function<size_t(std::string_view, size_t)>; // 返回闭合符之后
 
         is_line_comment_fn is_line_comment = standard_is_line_comment;
         skip_line_comment_fn skip_line_comment = standard_skip_line_comment;
+        is_quoted_fn is_quoted = standard_is_quoted;
         skip_quoted_fn skip_quoted = standard_skip_quoted;
         std::string_view block_comment_begin = "/*";
         std::string_view block_comment_end = "*/";
@@ -139,10 +150,10 @@ namespace httplib::db::detail
         for (size_t i = 0; i < n; ++i)
         {
             char const c = sql[i];
-            if (c == '\'' || c == '"' || c == '`')
+            if (rules.is_quoted(sql, i))
             {
-                size_t const close = skip_quoted(sql, i, rules);
-                emit(sql_token_kind::quoted, i, close < n ? close + 1 : n);
+                size_t const end = skip_quoted(sql, i, rules);
+                emit(sql_token_kind::quoted, i, end);
                 i = run - 1;
                 continue;
             }

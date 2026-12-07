@@ -1,5 +1,6 @@
 #include "db/backend.hpp"
 #include "db/mysql_lex.hpp"
+#include "db/odbc_lex.hpp"
 #include "db/registry.hpp"
 #include "db/render.hpp"
 #include "httplib/config.hpp"
@@ -786,6 +787,40 @@ TEST_CASE("db: lex rules accept capturing callables", "[db][regression]")
     REQUIRE(v.size() == 2);
     REQUIRE(v[0] == "SELECT 1 // ;");
     REQUIRE(v[1] == "SELECT 2");
+}
+
+TEST_CASE("db: identifier quote rules come from the backend", "[db][regression]")
+{
+    stub_backend standard;
+    auto const odbc = detail::odbc_lex_rules();
+    rules_stub_backend odbc_db;
+    odbc_db.rules = odbc;
+
+    // 标准规则认反引号；ODBC 不认，反引号里的 :name 回到普通文本被解析。
+    auto r1 = detail::render_query("SELECT `:name`", { db::bind("name", 1) }, standard);
+    REQUIRE(r1.sql == "SELECT `:name`");
+    REQUIRE(r1.params.empty());
+
+    auto r2 = detail::render_query("SELECT `:name`", { db::bind("name", 1) }, odbc_db);
+    REQUIRE(r2.sql == "SELECT `?`");
+    REQUIRE(r2.names.size() == 1);
+
+    // ODBC 认 `[identifier]`；标准规则不认。
+    auto r3 = detail::render_query("SELECT [id:name] AS x", { db::bind("name", 1) }, odbc_db);
+    REQUIRE(r3.sql == "SELECT [id:name] AS x");
+    REQUIRE(r3.params.empty());
+
+    auto r4 = detail::render_query("SELECT [id:name] AS x", { db::bind("name", 1) }, standard);
+    REQUIRE(r4.sql == "SELECT [id?] AS x");
+    REQUIRE(r4.names.size() == 1);
+
+    // 括号内双写 ]] 转义，:name 仍在标识符内。
+    auto r5 = detail::render_query("SELECT [a]]:name] AS x", { db::bind("name", 1) }, odbc_db);
+    REQUIRE(r5.sql == "SELECT [a]]:name] AS x");
+    REQUIRE(r5.params.empty());
+
+    // 分句同样按后端引号规则跳过分隔符。
+    REQUIRE(detail::split_statements("SELECT 1 [x;y] ; SELECT 2", odbc).size() == 2);
 }
 
 TEST_CASE("db: render keeps ''-escaped strings intact", "[db][regression]")
