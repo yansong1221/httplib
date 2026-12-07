@@ -6,12 +6,14 @@
 #include "httplib/db/exception.hpp"
 #include "httplib/db/extractor.hpp"
 #include "httplib/db/session.hpp"
+#include "httplib/db/sql_fragment.hpp"
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <thread>
@@ -857,6 +859,40 @@ TEST_CASE("db(sqlite): comments in parameterized SQL", "[db][sqlite]")
             // 行注释同理；统一 scanner 的规则经真实 prepare/execute 路径生效。
             auto r2 = co_await sess.query("SELECT :a AS v -- :b ; SELECT 999\n", db::bind("a", 7));
             REQUIRE(*r2[0].as_int64("v") == 7);
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+}
+
+TEST_CASE("db(sqlite): query(sql_fragment) applies extractors", "[db][sqlite]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=:memory:");
+
+            // 片段自带参数 + 结果提取器。
+            db::sql_fragment q { "SELECT :a AS v, :b AS name" };
+            q.bind("a", 7).bind("b", "seven");
+            std::optional<int64_t> v;
+            std::optional<std::string> name;
+            auto r = co_await sess.query(q, db::into(v, "v"), db::into(name, "name"));
+            REQUIRE(r.row_count() == 1);
+            REQUIRE(v == 7);
+            REQUIRE(name == "seven");
+
+            // 同一个变参里 mix bind + into：binder 绑定，extractor 提取。
+            db::sql_fragment q2 { "SELECT :a AS v" };
+            std::optional<int64_t> v2;
+            co_await sess.query(q2, db::bind("a", 9), db::into(v2, "v"));
+            REQUIRE(v2 == 9);
         },
         [&](std::exception_ptr e) { err = e; });
     ioc.run();
