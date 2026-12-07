@@ -1,4 +1,5 @@
 #include "db/backend.hpp"
+#include "db/mysql_lex.hpp"
 #include "db/registry.hpp"
 #include "db/render.hpp"
 #include "httplib/config.hpp"
@@ -128,15 +129,15 @@ namespace
         }
     };
 
-    /// 可配置词法约定的 stub（验证注释标记按后端区分）。
-    struct styled_stub_backend : stub_backend
+    /// 可配置词法规则的 stub（验证规则由后端提供）。
+    struct rules_stub_backend : stub_backend
     {
-        detail::sql_lex_style style;
+        detail::sql_lex_rules rules;
 
-        detail::sql_lex_style const&
-        lex_style() const override
+        detail::sql_lex_rules
+        lex_rules() const override
         {
-            return style;
+            return rules;
         }
     };
 
@@ -711,14 +712,13 @@ TEST_CASE("db: split_statements splits on statement-level semicolons", "[db][reg
     }
 }
 
-TEST_CASE("db: comment markers come from backend lex_style", "[db][regression]")
+TEST_CASE("db: lex rules come from the backend", "[db][regression]")
 {
-    detail::sql_lex_style mysql;
-    mysql.line_comments = { "-- ", "--\t", "--\n", "--\r", "--\v", "--\f", "#" };
+    auto const mysql = detail::mysql_lex_rules();
 
-    styled_stub_backend standard;
-    styled_stub_backend mysql_db;
-    mysql_db.style = mysql;
+    stub_backend standard;
+    rules_stub_backend mysql_db;
+    mysql_db.rules = mysql;
 
     // `#` 只在 MySQL 里是行注释；标准 SQL 下 `#temp` 是标识符。
     auto sql = std::string_view("SELECT 1 # ; SELECT 2\n; SELECT 3");
@@ -738,10 +738,54 @@ TEST_CASE("db: comment markers come from backend lex_style", "[db][regression]")
     REQUIRE(r2.sql == "SELECT ? # :b\n");
     REQUIRE(r2.names.size() == 1);
 
-    // 空白变体逐个列出：`--\t` 在 MySQL 下也是注释，`:b` 不解析。
+    // `--` 后可跟任意空白/控制字符：`--\t` 在 MySQL 下也是注释，`:b` 不解析。
     auto r3 = detail::render_query("SELECT :a --\t:b", { db::bind("a", 1) }, mysql_db);
     REQUIRE(r3.sql == "SELECT ? --\t:b");
     REQUIRE(r3.names.size() == 1);
+
+    // 非空白表的控制字符也满足 MySQL 规则（`--\x01`），不是手工枚举能覆盖的。
+    auto r4 = detail::render_query("SELECT :a --\x01:b", { db::bind("a", 1) }, mysql_db);
+    REQUIRE(r4.sql == "SELECT ? --\x01:b");
+    REQUIRE(r4.names.size() == 1);
+
+    // MySQL 行注释在 `\r` 处结束，之后的 `:b` 回到普通文本并被解析。
+    auto r5 = detail::render_query("SELECT :a --\r:b", { db::bind("a", 1), db::bind("b", 2) }, mysql_db);
+    REQUIRE(r5.sql == "SELECT ? --\r?");
+    REQUIRE(r5.names.size() == 2);
+
+    // 反引号标识符里反斜杠不是转义，闭合后的 `:b` 仍是占位符。
+    auto r6 = detail::render_query(R"(SELECT `a\`, :b)", { db::bind("b", 3) }, mysql_db);
+    REQUIRE(r6.sql == R"(SELECT `a\`, ?)");
+    REQUIRE(r6.names.size() == 1);
+
+    // MySQL 字符串：`''` 双写与 `\'` 反斜杠转义都让 `:b` 留在字面量内。
+    auto r7 = detail::render_query("SELECT 'it''s:name' AS x", {}, mysql_db);
+    REQUIRE(r7.sql == "SELECT 'it''s:name' AS x");
+    REQUIRE(r7.params.empty());
+
+    auto r8 = detail::render_query(R"(SELECT 'a\' :b' AS x)", {}, mysql_db);
+    REQUIRE(r8.sql == R"(SELECT 'a\' :b' AS x)");
+    REQUIRE(r8.params.empty());
+
+    // `--` 在文本末尾没有后续空白/控制字符，MySQL 按减号处理，不是注释。
+    auto r9 = detail::render_query("SELECT :a --", { db::bind("a", 4) }, mysql_db);
+    REQUIRE(r9.sql == "SELECT ? --");
+    REQUIRE(r9.names.size() == 1);
+
+    // 分句与占位符扫描共用同一套 MySQL 词法规则。
+    REQUIRE(detail::split_statements("SELECT 1 --\x01 comment\n; SELECT 2", mysql).size() == 2);
+}
+
+TEST_CASE("db: lex rules accept capturing callables", "[db][regression]")
+{
+    std::string const marker = "//";
+    detail::sql_lex_rules rules;
+    rules.is_line_comment = [marker](std::string_view sql, size_t i) { return sql.substr(i).starts_with(marker); };
+
+    auto v = detail::split_statements("SELECT 1 // ;\n; SELECT 2", rules);
+    REQUIRE(v.size() == 2);
+    REQUIRE(v[0] == "SELECT 1 // ;");
+    REQUIRE(v[1] == "SELECT 2");
 }
 
 TEST_CASE("db: render keeps ''-escaped strings intact", "[db][regression]")
@@ -751,6 +795,11 @@ TEST_CASE("db: render keeps ''-escaped strings intact", "[db][regression]")
     auto r = detail::render_query("SELECT 'it''s:name' AS x", {}, def);
     REQUIRE(r.sql == "SELECT 'it''s:name' AS x");
     REQUIRE(r.params.empty());
+
+    // 标准 SQL 反斜杠不是转义：'a\' 在第二个引号闭合，后面的 :b 是占位符。
+    auto r2 = detail::render_query(R"(SELECT 'a\', :b)", { db::bind("b", 1) }, def);
+    REQUIRE(r2.sql == R"(SELECT 'a\', ?)");
+    REQUIRE(r2.names.size() == 1);
 }
 
 TEST_CASE("db: block comments are preserved and unclosed ones are not truncated", "[db][regression]")

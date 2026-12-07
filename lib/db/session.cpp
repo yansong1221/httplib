@@ -250,7 +250,7 @@ namespace httplib::db
 
         // 参数化语句是单语句：多语句（语句级分号）语义不明确，且后端 prepare 只执行第一条，
         // 会静默截断。统一在入口拒绝，避免后端行为不一致（此前仅 SQLite 后端检测）。
-        if (!params.empty() && detail::split_statements(sql, impl_->backend->lex_style()).size() > 1)
+        if (!params.empty() && detail::split_statements(sql, *impl_->backend).size() > 1)
         {
             detail::throw_parameterized_multi_statement();
         }

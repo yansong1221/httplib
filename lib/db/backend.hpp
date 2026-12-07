@@ -1,9 +1,9 @@
 #pragma once
 
-#include "sql_placeholders.hpp"
 #include "httplib/config.hpp"
 #include "httplib/db/binder.hpp"
 #include "httplib/db/result.hpp"
+#include "sql_placeholders.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <cstddef>
 #include <memory>
@@ -50,13 +50,12 @@ namespace httplib::db::detail
             return "?";
         }
 
-        /// SQL 词法约定（注释标记）。默认按 SQL 标准：`--` 与 `/* */`；
-        /// 后端可覆盖（如 MySQL 额外把 `#` 当行注释，且 `--` 后须有空白）。
-        virtual sql_lex_style const&
-        lex_style() const
+        /// 一次渲染期间使用的 SQL 词法规则快照。默认按 SQL 标准；
+        /// 后端自行构造并返回自己的规则（如 MySQL 的 `#` 与 `--` 空白规则）。
+        virtual sql_lex_rules
+        lex_rules() const
         {
-            static sql_lex_style const standard;
-            return standard;
+            return {};
         }
 
         /// 建立连接 / 打开数据库文件。

@@ -243,7 +243,7 @@ namespace httplib::db::detail
         std::vector<std::string> names;
         scan_placeholders(
             sql,
-            b.lex_style(),
+            b.lex_rules(),
             [&](std::string_view text) { out.append(text); },
             [&](std::string_view name)
             {
@@ -261,67 +261,67 @@ namespace httplib::db::detail
 
     /// 按语句级分号拆分 SQL（跳过字符串/引号/注释内的分号，跳过空语句）。
     /// 供 execute_rendered 检测参数化多语句（含绑定参数的语句不允许多语句）。
-    /// `style` 须与后端一致，否则注释内的分号可能被误当语句分隔。
-    inline std::vector<std::string_view>
-    split_statements(std::string_view sql, sql_lex_style const& style = sql_lex_style {})
+    /// 与占位符扫描共用 scan_sql：同一套词法规则，不会各自漂移。
+    inline std::vector<std::string>
+    split_statements(std::string_view sql, sql_lex_rules const& rules)
     {
-        std::vector<std::string_view> out;
-        size_t const n = sql.size();
-        size_t i = 0;
-        while (i < n)
+        std::vector<std::string> out;
+        std::string current;
+
+        auto finish = [&]()
         {
-            while (i < n && std::isspace(static_cast<unsigned char>(sql[i])))
+            size_t begin = 0;
+            size_t end = current.size();
+            while (begin < end && std::isspace(static_cast<unsigned char>(current[begin])))
             {
-                ++i;
+                ++begin;
             }
-            if (i >= n)
-            {
-                break;
-            }
-            size_t start = i;
-            while (i < n)
-            {
-                char c = sql[i];
-                if (c == '\'' || c == '"' || c == '`')
-                {
-                    size_t close = skip_quoted(sql, i); // 闭合引号下标，未闭合为 n
-                    i = (close < n) ? close + 1 : n;
-                    continue;
-                }
-                if (is_line_comment(sql, i, style))
-                {
-                    i = skip_line_comment(sql, i);
-                    continue;
-                }
-                if (is_block_comment(sql, i, style))
-                {
-                    size_t close = skip_block_comment(sql, i, style); // 结束标记起点，未闭合为 n
-                    // 未闭合时 i = n：剩余文本仍属于当前语句，与 scan_placeholders 的
-                    // “原样保留块注释尾部”一致，不在这里静默吞掉。
-                    i = (close < n) ? close + style.block_comment_end.size() : n;
-                    continue;
-                }
-                if (c == ';')
-                {
-                    break;
-                }
-                ++i;
-            }
-            size_t end = i;
-            while (end > start && std::isspace(static_cast<unsigned char>(sql[end - 1])))
+            while (end > begin && std::isspace(static_cast<unsigned char>(current[end - 1])))
             {
                 --end;
             }
-            if (end > start)
+            if (end > begin)
             {
-                out.push_back(sql.substr(start, end - start));
+                out.emplace_back(current.substr(begin, end - begin));
             }
-            if (i < n && sql[i] == ';')
-            {
-                ++i;
-            }
-        }
+            current.clear();
+        };
+
+        scan_sql(sql,
+                 rules,
+                 [&](sql_token const& token)
+                 {
+                     if (token.kind != sql_token_kind::text)
+                     {
+                         current.append(token.text);
+                         return;
+                     }
+                     for (char c : token.text)
+                     {
+                         if (c == ';')
+                         {
+                             finish();
+                         }
+                         else
+                         {
+                             current.push_back(c);
+                         }
+                     }
+                 });
+        finish();
         return out;
+    }
+
+    inline std::vector<std::string>
+    split_statements(std::string_view sql, backend const& b)
+    {
+        return split_statements(sql, b.lex_rules());
+    }
+
+    inline std::vector<std::string>
+    split_statements(std::string_view sql)
+    {
+        return split_statements(sql, sql_lex_rules {});
     }
 
 } // namespace httplib::db::detail

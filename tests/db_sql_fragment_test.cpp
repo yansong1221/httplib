@@ -1,4 +1,5 @@
 #include "db/backend.hpp"
+#include "db/mysql_lex.hpp"
 #include "db/registry.hpp"
 #include "db/render.hpp"
 #include "httplib/config.hpp"
@@ -36,11 +37,11 @@ namespace
     struct recording_backend : db::detail::backend
     {
         std::shared_ptr<record> rec;
-        db::detail::sql_lex_style style;
+        db::detail::sql_lex_rules rules;
 
-        explicit recording_backend(std::shared_ptr<record> r, db::detail::sql_lex_style s = {})
+        explicit recording_backend(std::shared_ptr<record> r, db::detail::sql_lex_rules rs = {})
             : rec(std::move(r))
-            , style(std::move(s))
+            , rules(std::move(rs))
         {
         }
 
@@ -77,10 +78,10 @@ namespace
         {
             co_return;
         }
-        db::detail::sql_lex_style const&
-        lex_style() const override
+        db::detail::sql_lex_rules
+        lex_rules() const override
         {
-            return style;
+            return rules;
         }
         net::awaitable<void>
         begin() override
@@ -106,15 +107,15 @@ namespace
     };
 
     fixture
-    make_fixture(db::detail::sql_lex_style style = {})
+    make_fixture(db::detail::sql_lex_rules rules = {})
     {
         static int seq = 0;
         auto rec = std::make_shared<record>();
         auto name = "sql_test_backend_" + std::to_string(++seq);
         bool const ok = db::detail::register_backend(
             name,
-            [rec, style](net::any_io_executor, db::options const&) -> std::unique_ptr<db::detail::backend>
-            { return std::make_unique<recording_backend>(rec, style); });
+            [rec, rules](net::any_io_executor, db::options const&) -> std::unique_ptr<db::detail::backend>
+            { return std::make_unique<recording_backend>(rec, rules); });
         REQUIRE(ok);
         return { std::move(name), std::move(rec) };
     }
@@ -342,8 +343,7 @@ TEST_CASE("db(sql): missing binds throw, unused named binds are ignored", "[db][
 TEST_CASE("db(sql): placeholder parsing follows the backend's comment rules", "[db][sql]")
 {
     // MySQL 的 `#` 行注释：注释里的 `:tmp` 不是占位符。
-    db::detail::sql_lex_style mysql;
-    mysql.line_comments = { "-- ", "--\t", "--\n", "--\r", "--\v", "--\f", "#" };
+    auto const mysql = db::detail::mysql_lex_rules();
 
     auto q = db::sql_fragment { "SELECT :a AS x # :tmp\n" };
     q.bind("a", 1);

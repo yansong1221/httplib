@@ -2,49 +2,21 @@
 
 #include <cctype>
 #include <cstddef>
+#include <functional>
 #include <string_view>
-#include <vector>
 
 namespace httplib::db::detail
 {
 
-    /// SQL 词法约定：注释标记由后端提供。默认按 SQL 标准（`--`、`/* */`）。
-    struct sql_lex_style
+    /// 标准 SQL：`--` 直到换行（无需后跟空白），引号内 `''` 表示转义，反斜杠无特殊含义。
+    inline bool
+    standard_is_line_comment(std::string_view sql, size_t i) noexcept
     {
-        /// 行注释前缀（按顺序字面匹配）。标准 SQL 只有 `--`；
-        /// 需要“`--` 后必须空白”的后端把各空白变体逐个列出（见 mysql_backend）。
-        std::vector<std::string_view> line_comments { "--" };
-        std::string_view block_comment_begin = "/*"; ///< 块注释起始标记
-        std::string_view block_comment_end = "*/";   ///< 块注释结束标记
-    };
-
-    /// 跳过引号串：返回闭合引号的下标；未闭合返回 `sql.size()`。
-    inline size_t
-    skip_quoted(std::string_view sql, size_t i)
-    {
-        char quote = sql[i];
-        while (++i < sql.size())
-        {
-            if (sql[i] == quote)
-            {
-                if (i + 1 < sql.size() && sql[i + 1] == quote)
-                {
-                    ++i; // '' 转义：跳过成对引号
-                    continue;
-                }
-                return i;
-            }
-            if (sql[i] == '\\' && i + 1 < sql.size())
-            {
-                ++i;
-            }
-        }
-        return sql.size();
+        return i + 1 < sql.size() && sql[i] == '-' && sql[i + 1] == '-';
     }
 
-    /// 跳过行注释至行尾：返回换行符下标；无换行返回 `sql.size()`。
     inline size_t
-    skip_line_comment(std::string_view sql, size_t i)
+    standard_skip_line_comment(std::string_view sql, size_t i) noexcept
     {
         while (i < sql.size() && sql[i] != '\n')
         {
@@ -53,102 +25,179 @@ namespace httplib::db::detail
         return i;
     }
 
-    /// 跳过块注释：返回结束标记的起始下标；未闭合返回 `sql.size()`。
     inline size_t
-    skip_block_comment(std::string_view sql, size_t i, sql_lex_style const& style)
+    standard_skip_quoted(std::string_view sql, size_t i) noexcept
     {
-        i += style.block_comment_begin.size();
-        size_t pos = sql.find(style.block_comment_end, i);
-        return pos == std::string_view::npos ? sql.size() : pos;
-    }
-
-    /// `sql[i]` 处是否是一段行注释的开头（前缀按字面匹配）。
-    inline bool
-    is_line_comment(std::string_view sql, size_t i, sql_lex_style const& style)
-    {
-        for (auto prefix : style.line_comments)
+        char const quote = sql[i];
+        while (++i < sql.size())
         {
-            if (!prefix.empty() && sql.substr(i).starts_with(prefix))
+            if (sql[i] != quote)
             {
-                return true;
+                continue;
             }
+            if (i + 1 < sql.size() && sql[i + 1] == quote)
+            {
+                ++i;
+                continue;
+            }
+            return i;
         }
-        return false;
-    }
-
-    /// `sql[i]` 处是否是一段块注释的开头。
-    inline bool
-    is_block_comment(std::string_view sql, size_t i, sql_lex_style const& style)
-    {
-        return !style.block_comment_begin.empty() && sql.substr(i).starts_with(style.block_comment_begin);
+        return sql.size();
     }
 
     /**
-     * \brief 扫描 SQL 文本：原样输出的片段交给 `on_text`，`:name` 占位符交给 `on_placeholder`。
-     * \details `style` 决定哪些标记算注释。引号串与行注释原样保留（会出现在 `on_text` 的片段里），
-     *          块注释原样保留（包括未闭合的尾部）；字符串/引号标识符与注释里的 `:name`
-     *          不会被当作占位符。
-     *          文本片段按出现顺序、无重叠，直接拼接即为重写后的 SQL。
+     * \brief 一次渲染期间使用的 SQL 词法规则快照。
+     * \details 由 backend 通过 \c lex_rules() 提供；scanner 只认规则，不认具体数据库。
+     *          回调用 \c std::function，后端可传普通函数，也可传带捕获的 lambda（有状态规则）。
+     *          默认值是标准 SQL 规则。
      */
-    template <typename OnText, typename OnPlaceholder>
-    void
-    scan_placeholders(std::string_view sql,
-                      sql_lex_style const& style,
-                      OnText&& on_text,
-                      OnPlaceholder&& on_placeholder)
+    struct sql_lex_rules
     {
-        size_t run = 0; ///< 本段尚未输出的文本起点
-        for (size_t i = 0; i < sql.size(); ++i)
+        using is_line_comment_fn = std::function<bool(std::string_view, size_t)>;
+        using skip_line_comment_fn = std::function<size_t(std::string_view, size_t)>;
+        using skip_quoted_fn = std::function<size_t(std::string_view, size_t)>;
+
+        is_line_comment_fn is_line_comment = standard_is_line_comment;
+        skip_line_comment_fn skip_line_comment = standard_skip_line_comment;
+        skip_quoted_fn skip_quoted = standard_skip_quoted;
+        std::string_view block_comment_begin = "/*";
+        std::string_view block_comment_end = "*/";
+    };
+
+    inline size_t
+    skip_quoted(std::string_view sql, size_t i, sql_lex_rules const& rules)
+    {
+        return rules.skip_quoted(sql, i);
+    }
+
+    inline size_t
+    skip_line_comment(std::string_view sql, size_t i, sql_lex_rules const& rules)
+    {
+        return rules.skip_line_comment(sql, i);
+    }
+
+    inline size_t
+    skip_block_comment(std::string_view sql, size_t i, sql_lex_rules const& rules)
+    {
+        i += rules.block_comment_begin.size();
+        size_t pos = sql.find(rules.block_comment_end, i);
+        return pos == std::string_view::npos ? sql.size() : pos;
+    }
+
+    inline bool
+    is_line_comment(std::string_view sql, size_t i, sql_lex_rules const& rules)
+    {
+        return rules.is_line_comment(sql, i);
+    }
+
+    inline bool
+    is_block_comment(std::string_view sql, size_t i, sql_lex_rules const& rules)
+    {
+        return !rules.block_comment_begin.empty() && sql.substr(i).starts_with(rules.block_comment_begin);
+    }
+
+    enum class sql_token_kind
+    {
+        text,
+        quoted,
+        line_comment,
+        block_comment,
+        placeholder,
+    };
+
+    struct sql_token
+    {
+        sql_token_kind kind;
+        std::string_view text; ///< placeholder 的 text 含前导 ':'
+    };
+
+    /**
+     * \brief 唯一的 SQL 词法扫描器：按 token 顺序回调，占位符扫描与分句都基于它。
+     * \details 引号串 / 行注释 / 块注释各自成为独立 token（文本原样保留），
+     *          因此分句时不会把它们内部的分号误当语句分隔。
+     */
+    template <typename OnToken>
+    void
+    scan_sql(std::string_view sql, sql_lex_rules const& rules, OnToken&& on_token)
+    {
+        size_t const n = sql.size();
+        size_t run = 0;
+        auto flush = [&](size_t end)
         {
-            char c = sql[i];
+            if (run < end)
+            {
+                on_token(sql_token { sql_token_kind::text, sql.substr(run, end - run) });
+            }
+        };
+        auto emit = [&](sql_token_kind kind, size_t begin, size_t end)
+        {
+            flush(begin);
+            on_token(sql_token { kind, sql.substr(begin, end - begin) });
+            run = end;
+        };
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            char const c = sql[i];
             if (c == '\'' || c == '"' || c == '`')
             {
-                i = skip_quoted(sql, i);
+                size_t const close = skip_quoted(sql, i, rules);
+                emit(sql_token_kind::quoted, i, close < n ? close + 1 : n);
+                i = run - 1;
                 continue;
             }
-            if (is_line_comment(sql, i, style))
+            if (is_line_comment(sql, i, rules))
             {
-                i = skip_line_comment(sql, i);
+                size_t const stop = skip_line_comment(sql, i, rules);
+                emit(sql_token_kind::line_comment, i, stop < n ? stop + 1 : n);
+                i = run - 1;
                 continue;
             }
-            if (is_block_comment(sql, i, style))
+            if (is_block_comment(sql, i, rules))
             {
-                on_text(sql.substr(run, i - run));
-                size_t close = skip_block_comment(sql, i, style);
-                if (close >= sql.size())
-                {
-                    // 未闭合：把 `/*` 及剩余文本原样交回，让后端报语法错。
-                    // 不能在这里截断 SQL —— 那会把畸形输入悄悄改成另一条合法语句。
-                    on_text(sql.substr(i));
-                    return;
-                }
-                size_t const end = close + style.block_comment_end.size();
-                // 注释原样保留：MySQL 的可执行注释 `/*! ... */` 与优化器提示 `/*+ ... */`
-                // 都有语义，不能像普通空白一样丢掉。
-                on_text(sql.substr(i, end - i));
-                run = end;
-                i = end - 1;
+                size_t const close = skip_block_comment(sql, i, rules);
+                size_t const end = close < n ? close + rules.block_comment_end.size() : n;
+                emit(sql_token_kind::block_comment, i, end);
+                i = run - 1;
                 continue;
             }
             if (c == ':')
             {
                 size_t start = i + 1;
-                while (start < sql.size()
-                       && (std::isalnum(static_cast<unsigned char>(sql[start])) || sql[start] == '_'))
+                while (start < n && (std::isalnum(static_cast<unsigned char>(sql[start])) != 0 || sql[start] == '_'))
                 {
                     ++start;
                 }
                 if (start > i + 1)
                 {
-                    on_text(sql.substr(run, i - run));
-                    on_placeholder(sql.substr(i + 1, start - i - 1));
-                    i = start - 1;
-                    run = start;
-                    continue;
+                    emit(sql_token_kind::placeholder, i, start);
+                    i = run - 1;
                 }
             }
         }
-        on_text(sql.substr(run));
+        flush(n);
+    }
+
+    template <typename OnText, typename OnPlaceholder>
+    void
+    scan_placeholders(std::string_view sql,
+                      sql_lex_rules const& rules,
+                      OnText&& on_text,
+                      OnPlaceholder&& on_placeholder)
+    {
+        scan_sql(sql,
+                 rules,
+                 [&](sql_token const& token)
+                 {
+                     if (token.kind == sql_token_kind::placeholder)
+                     {
+                         on_placeholder(token.text.substr(1));
+                     }
+                     else
+                     {
+                         on_text(token.text);
+                     }
+                 });
     }
 
 } // namespace httplib::db::detail

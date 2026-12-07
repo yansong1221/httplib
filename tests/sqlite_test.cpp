@@ -840,6 +840,32 @@ TEST_CASE("db(sqlite): query bind parity with stmt", "[db][sqlite]")
     }
 }
 
+TEST_CASE("db(sqlite): comments in parameterized SQL", "[db][sqlite]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=:memory:");
+
+            // 闭合块注释里的 `;` 和 `:b` 不是语句分隔 / 占位符，真实 SQLite 应正常执行。
+            auto r = co_await sess.query("SELECT :a AS v /* :b ; SELECT 999 */", db::bind("a", 42));
+            REQUIRE(*r[0].as_int64("v") == 42);
+
+            // 行注释同理；统一 scanner 的规则经真实 prepare/execute 路径生效。
+            auto r2 = co_await sess.query("SELECT :a AS v -- :b ; SELECT 999\n", db::bind("a", 7));
+            REQUIRE(*r2[0].as_int64("v") == 7);
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+}
+
 TEST_CASE("db(sqlite): execute with bind args", "[db][sqlite]")
 {
     net::io_context ioc;
