@@ -89,15 +89,21 @@ namespace httplib::db
     net::awaitable<result>
     prepared_statement::execute_with(std::vector<detail::binder> extra)
     {
-        // 每次执行临时合并：预置 → 默认 → 本次。execute 不改变任何一层，因此默认参数可复用、
-        // 本次参数不累积。
+        // 每次执行临时合并：预置 → 默认 → 本次。命名参数同名时替换原值，不留下重复项；
+        // execute 不改变任何一层，因此默认参数可复用、本次参数不累积。
         std::vector<detail::binder> binders;
         binders.reserve(impl_->presets.size() + impl_->defaults.size() + extra.size());
-        binders.insert(binders.end(), impl_->presets.begin(), impl_->presets.end());
-        binders.insert(binders.end(), impl_->defaults.begin(), impl_->defaults.end());
+        for (auto const& b : impl_->presets)
+        {
+            detail::append_or_replace(binders, b);
+        }
+        for (auto const& b : impl_->defaults)
+        {
+            detail::append_or_replace(binders, b);
+        }
         for (auto& b : extra)
         {
-            binders.push_back(std::move(b));
+            detail::append_or_replace(binders, std::move(b));
         }
         detail::ensure_not_mixed(binders);
         co_return co_await impl_->owner->execute_query(impl_->original_sql, std::move(binders), true);

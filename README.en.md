@@ -827,6 +827,7 @@ auto sess = co_await db::session::connect(ex, "sqlite", "db=:memory:");
 co_await sess.query("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, n INTEGER)");
 
 // Parameterized query with named binds; NULL via nullptr / std::nullopt
+// query() prepares/executes/closes each time and is never cached; use sess.stmt(...) to reuse
 co_await sess.query("INSERT INTO t VALUES (:id, :name, :n)",
                     db::bind("id", 1),
                     db::bind("name", std::string("alice")),
@@ -843,7 +844,7 @@ for (std::size_t i = 0; i < r.row_count(); ++i) {
 std::vector<std::string> names;
 co_await sess.query("SELECT name FROM t ORDER BY id", db::into(names));
 
-// Prepared statements (created from the session, reused via the session's LRU cache)
+// Prepared statements: only stmt()/execute() reuse the session's LRU cache; query() does not
 // bind() sets reusable defaults; binds passed to execute(...) apply to that call only
 auto stmt = sess.stmt("INSERT INTO t VALUES (:id, :name, :n)");
 co_await stmt.bind("id", 2).bind("name", "bob").bind("n", 7).execute();

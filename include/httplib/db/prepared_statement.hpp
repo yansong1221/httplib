@@ -26,13 +26,17 @@ namespace httplib::db
      * \details
      * 由 \ref session::stmt 创建，使用命名占位符 `:name`（内部重写为 `?`）。
      * \n
+     * `execute()` 复用 session 的 LRU 语句缓存；\ref session::query 系列不缓存，需要重复执行
+     * 同一条 SQL 请改用本类。
+     * \n
      * 参数分两层，执行之间互不影响：
      * - `bind(...)` 设置「默认参数」，对后续每次 `execute()` 都生效；
      * - `execute(db::bind(...), ...)` 传入「本次参数」，只对这一次执行生效，不写回语句。
      * \n
      * 合并顺序为 `stmt(sql_fragment)` 的预置参数 → `bind()` 默认参数 → 本次参数；命名参数同名时
-     * 后者覆盖，位置参数按顺序追加。`execute()` 不会消费或复位参数；要重新开始一组默认参数，
-     * 调用 \ref reset() 清空 `bind()` 追加的部分（`stmt(sql_fragment)` 的预置参数保留）。
+     * 在合并阶段替换原值，不留下重复项，位置参数按顺序追加。`execute()` 不会消费或复位参数；
+     * 要重新开始一组默认参数，调用 \ref reset() 清空 `bind()` 追加的部分
+     * （`stmt(sql_fragment)` 的预置参数保留）。
      * \n
      * `:name` 占位符既可按名字绑定（`bind("name", v)`），也可按出现顺序做位置绑定（`bind(v)`）；
      * 同一语句内不能混用两种方式，混用会在 `bind()` 时立即抛 \ref error::mixed_parameters。

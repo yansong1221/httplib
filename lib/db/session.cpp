@@ -194,21 +194,9 @@ namespace httplib::db
     net::awaitable<result>
     session::query(std::string_view sql)
     {
-        auto start = std::chrono::steady_clock::now();
-
-        result res;
-        try
-        {
-            res = co_await impl_->backend->execute(sql);
-        }
-        catch (db_exception const&)
-        {
-            impl_->mark_dead_if_needed();
-            throw;
-        }
-        impl_->touch();
-        impl_->log_query(sql, std::chrono::steady_clock::now() - start, res.row_count(), res.affected_rows(), false);
-        co_return res;
+        // 与带参数的重载共用渲染/校验/日志/错误增强路径；无绑定时 execute_rendered 会
+        // 直接走 backend::execute，不会做无意义的 prepare。
+        co_return co_await execute_query(sql, {}, false);
     }
 
     net::awaitable<result>
@@ -270,7 +258,7 @@ namespace httplib::db
             }
             else
             {
-                // 不缓存（capacity 0 或占位符数量随参数变化）：每次 prepare → 执行 → close。
+                // 不缓存（query() 显式关闭，或 capacity 0）：每次 prepare → 执行 → close。
                 auto h = co_await impl_->backend->prepare(sql);
                 std::exception_ptr e;
                 try

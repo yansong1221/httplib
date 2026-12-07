@@ -153,14 +153,34 @@ namespace httplib::db
             return std::monostate {};
         }
 
-        /// 从混合变参里收集 binder（非 binder 跳过）。
+        /// 追加 binder；命名参数同名时替换原位置的值，不留下重复项。
+        inline void
+        append_or_replace(std::vector<binder>& out, binder b)
+        {
+            if (b.name.empty())
+            {
+                out.push_back(std::move(b));
+                return;
+            }
+            for (auto& existing : out)
+            {
+                if (existing.name == b.name)
+                {
+                    existing = std::move(b);
+                    return;
+                }
+            }
+            out.push_back(std::move(b));
+        }
+
+        /// 从混合变参里收集 binder（非 binder 跳过；命名参数同名后者覆盖）。
         template <typename E>
         void
         collect_binder(std::vector<binder>& out, E&& e)
         {
             if constexpr (std::is_same_v<std::decay_t<E>, binder>)
             {
-                out.push_back(std::forward<E>(e));
+                append_or_replace(out, std::forward<E>(e));
             }
         }
     } // namespace detail

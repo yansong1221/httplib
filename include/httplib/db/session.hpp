@@ -56,10 +56,15 @@ namespace httplib::db
 
         net::any_io_executor get_executor() const;
 
-        /// 执行一条 SQL 语句。
+        /// 执行一条 SQL 语句（不缓存）。
+        /// \details 与带参数的重载走同一条渲染/校验路径：残留 `:name` 会在访问数据库前抛错。
+        ///          无绑定时直接走后端 `execute`，不会做无意义的 prepare；需要复用语句请改用
+        ///          \ref stmt 后重复 \ref prepared_statement::execute。
         net::awaitable<result> query(std::string_view sql);
 
-        /// 执行一条 SQL 语句，可带参数绑定与结果提取。
+        /// 执行一条 SQL 语句，可带参数绑定与结果提取（不缓存）。
+        /// \details 每次调用都 prepare → 执行 → close，不进入 session 的 LRU 缓存。
+        ///          同名命名参数按后者覆盖合并；要复用 prepared statement 请用 \ref stmt。
         template <typename... Ex>
         net::awaitable<result>
         query(std::string_view sql, Ex&&... ex)
@@ -71,21 +76,25 @@ namespace httplib::db
             co_return res;
         }
 
-        /// 执行 \ref sql_fragment 构建的文本与参数（可再附加 `db::bind(...)` / `db::into(...)`）。
-        /// 参数化语句复用统一的 prepared statement 缓存。
+        /// 执行 \ref sql_fragment 构建的文本与参数（可再附加 `db::bind(...)` / `db::into(...)`，不缓存）。
         /// \details 按值接收：协程参数在调用时即拷贝进帧，`query(q)` 之后修改或销毁 `q` 不影响执行。
+        ///          与别的 `query` 重载一样，每次 prepare/close；要复用缓存请用 \ref stmt。
         template <typename... Ex>
         net::awaitable<result>
         query(sql_fragment s, Ex&&... ex)
         {
-            std::vector<detail::binder> binders(s.binds().begin(), s.binds().end());
+            std::vector<detail::binder> binders;
+            for (auto const& b : s.binds())
+            {
+                detail::append_or_replace(binders, b);
+            }
             (detail::collect_binder(binders, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_query(s.text(), std::move(binders), true);
+            auto res = co_await execute_query(s.text(), std::move(binders), false);
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }
 
-        /// 创建一个 prepared statement。
+        /// 创建一个 prepared statement。其 execute() 会复用 session 的 LRU 语句缓存。
         prepared_statement stmt(std::string_view sql);
 
         /// 用 \ref sql_fragment 的文本与参数创建 prepared statement。

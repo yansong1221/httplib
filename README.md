@@ -832,6 +832,7 @@ auto sess = co_await db::session::connect(ex, "sqlite", "db=:memory:");
 co_await sess.query("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, n INTEGER)");
 
 // 命名参数绑定；NULL 用 nullptr / std::nullopt
+// query() 每次 prepare/执行/close，不进入语句缓存；重复执行请用 sess.stmt(...)
 co_await sess.query("INSERT INTO t VALUES (:id, :name, :n)",
                     db::bind("id", 1),
                     db::bind("name", std::string("alice")),
@@ -848,7 +849,7 @@ for (std::size_t i = 0; i < r.row_count(); ++i) {
 std::vector<std::string> names;
 co_await sess.query("SELECT name FROM t ORDER BY id", db::into(names));
 
-// 预编译语句（从 session 创建，复用 session 的 LRU 缓存）
+// 预编译语句（只有 stmt()/execute() 复用 session 的 LRU 缓存；query() 不缓存）
 // bind() 设默认参数；execute(...) 里的 bind 只对本次执行有效
 auto stmt = sess.stmt("INSERT INTO t VALUES (:id, :name, :n)");
 co_await stmt.bind("id", 2).bind("name", "bob").bind("n", 7).execute();

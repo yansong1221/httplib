@@ -384,7 +384,7 @@ TEST_CASE("db(sql): self-merge is safe", "[db][sql]")
     REQUIRE(named.binds().size() == 1);
 }
 
-TEST_CASE("db(sql): query(sql) binds params and reuses the statement cache", "[db][sql]")
+TEST_CASE("db(sql): query(sql) binds params without caching", "[db][sql]")
 {
     auto fx = make_fixture();
     run(
@@ -401,14 +401,14 @@ TEST_CASE("db(sql): query(sql) binds params and reuses the statement cache", "[d
             REQUIRE(fx.rec->executed.size() == 1);
             REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "1", "'alice'" });
 
-            // 渲染后文本相同：命中 LRU，不再 prepare。
+            // query 不缓存：渲染后文本相同也会重新 prepare。
             co_await sess.query(q);
-            REQUIRE(fx.rec->prepared.size() == 1);
+            REQUIRE(fx.rec->prepared.size() == 2);
             REQUIRE(fx.rec->executed.size() == 2);
 
             // 末尾的 db::bind 可覆盖 sql 里的同名参数。
             co_await sess.query(q, db::bind("id", 9));
-            REQUIRE(fx.rec->prepared.size() == 1);
+            REQUIRE(fx.rec->prepared.size() == 3);
             REQUIRE(fmt_params(fx.rec->executed.back()) == std::vector<std::string> { "9", "'alice'" });
         });
 }
@@ -477,6 +477,75 @@ TEST_CASE("db(sql): execute(bind) is per-call, bind() is a reusable default", "[
             mix.bind(1);
             REQUIRE_THROWS_AS(mix.bind("a", 2), db::db_exception);
             REQUIRE_THROWS_AS(co_await mix.execute(db::bind("a", 3)), db::db_exception);
+        });
+}
+
+TEST_CASE("db(sql): all query overloads validate the same way and never cache", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            co_await sess.query("SELECT :a AS x", db::bind("a", 1));
+            co_await sess.query("SELECT :a AS x", db::bind("a", 2));
+            REQUIRE(fx.rec->prepared.size() == 2);
+            REQUIRE(fx.rec->prepared[0] == "SELECT ? AS x");
+            REQUIRE(fx.rec->prepared[1] == "SELECT ? AS x");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "1" });
+            REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "2" });
+
+            // 单参数重载也走渲染校验：残留 :name 在访问数据库前抛错。
+            try
+            {
+                co_await sess.query("SELECT :missing");
+                FAIL("expected db_exception");
+            }
+            catch (db::db_exception const& e)
+            {
+                REQUIRE(e.code() == db::make_error_code(db::error::unbound_parameter));
+            }
+            REQUIRE(fx.rec->raw.empty());
+            REQUIRE(fx.rec->prepared.size() == 2);
+        });
+}
+
+TEST_CASE("db(sql): named overrides are merged without duplicates", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            // query(sql_fragment) + 本次 bind：同名参数替换，不留下两个值。
+            db::sql_fragment q { "SELECT :id AS x, :n AS y" };
+            q.bind("id", 1).bind("n", 2);
+            co_await sess.query(q, db::bind("id", 9));
+            REQUIRE(fx.rec->executed[0].size() == 2);
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "9", "2" });
+
+            // 同一个变参里的同名 bind 也按后者覆盖。
+            co_await sess.query("SELECT :id AS x", db::bind("id", 7), db::bind("id", 8));
+            REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "8" });
+
+            // stmt 的三层参数：preset → bind() 默认 → 本次 bind，最终只留一个值。
+            db::sql_fragment frag { "SELECT :a AS x" };
+            frag.bind("a", 1);
+            auto st = sess.stmt(std::move(frag));
+            st.bind("a", 2);
+            co_await st.execute();
+            REQUIRE(fmt_params(fx.rec->executed[2]) == std::vector<std::string> { "2" });
+            co_await st.execute(db::bind("a", 3));
+            REQUIRE(fmt_params(fx.rec->executed[3]) == std::vector<std::string> { "3" });
+            co_await st.execute();
+            REQUIRE(fmt_params(fx.rec->executed[4]) == std::vector<std::string> { "2" });
+
+            // reset() 清掉默认覆盖，回到 stmt 创建时的 preset。
+            st.reset();
+            co_await st.execute();
+            REQUIRE(fmt_params(fx.rec->executed[5]) == std::vector<std::string> { "1" });
         });
 }
 
