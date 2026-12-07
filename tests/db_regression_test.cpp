@@ -753,6 +753,42 @@ TEST_CASE("db: render keeps ''-escaped strings intact", "[db][regression]")
     REQUIRE(r.params.empty());
 }
 
+TEST_CASE("db: block comments are preserved and unclosed ones are not truncated", "[db][regression]")
+{
+    stub_backend def;
+
+    // 普通块注释原样保留，注释里的 :b 不是占位符。
+    {
+        auto r = detail::render_query("SELECT :a /* :b ; */", { db::bind("a", 1) }, def);
+        REQUIRE(r.sql == "SELECT ? /* :b ; */");
+        REQUIRE(r.params.size() == 1);
+        REQUIRE(r.names.size() == 1);
+        REQUIRE(r.names[0] == "a");
+    }
+
+    // MySQL 可执行注释 / 优化器提示有语义，不能当空白丢掉。
+    {
+        auto r = detail::render_query("SELECT /*! STRAIGHT_JOIN */ :a /*+ hint */", { db::bind("a", 1) }, def);
+        REQUIRE(r.sql == "SELECT /*! STRAIGHT_JOIN */ ? /*+ hint */");
+        REQUIRE(r.params.size() == 1);
+    }
+
+    // 未闭合块注释：尾部原样交回，不能把畸形 SQL 悄悄改成 "SELECT ?"。
+    {
+        auto r = detail::render_query("SELECT :a /* unterminated :b ; SELECT 2", { db::bind("a", 1) }, def);
+        REQUIRE(r.sql == "SELECT ? /* unterminated :b ; SELECT 2");
+        REQUIRE(r.params.size() == 1);
+        REQUIRE(r.names.size() == 1);
+    }
+
+    // 与扫描器一致：未闭合注释里的分号不分句，且文本不丢。
+    {
+        auto v = detail::split_statements("SELECT 1 /* ; SELECT 2");
+        REQUIRE(v.size() == 1);
+        REQUIRE(v[0] == "SELECT 1 /* ; SELECT 2");
+    }
+}
+
 TEST_CASE("db: parameterized multi-statement is rejected at session layer", "[db][regression]")
 {
     auto ctrl = std::make_shared<fake_ctrl>();

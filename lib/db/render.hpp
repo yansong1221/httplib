@@ -296,6 +296,8 @@ namespace httplib::db::detail
                 if (is_block_comment(sql, i, style))
                 {
                     size_t close = skip_block_comment(sql, i, style); // 结束标记起点，未闭合为 n
+                    // 未闭合时 i = n：剩余文本仍属于当前语句，与 scan_placeholders 的
+                    // “原样保留块注释尾部”一致，不在这里静默吞掉。
                     i = (close < n) ? close + style.block_comment_end.size() : n;
                     continue;
                 }

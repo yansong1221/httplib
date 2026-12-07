@@ -86,7 +86,8 @@ namespace httplib::db::detail
     /**
      * \brief 扫描 SQL 文本：原样输出的片段交给 `on_text`，`:name` 占位符交给 `on_placeholder`。
      * \details `style` 决定哪些标记算注释。引号串与行注释原样保留（会出现在 `on_text` 的片段里），
-     *          块注释被丢弃；字符串/引号标识符与注释里的 `:name` 不会被当作占位符。
+     *          块注释原样保留（包括未闭合的尾部）；字符串/引号标识符与注释里的 `:name`
+     *          不会被当作占位符。
      *          文本片段按出现顺序、无重叠，直接拼接即为重写后的 SQL。
      */
     template <typename OnText, typename OnPlaceholder>
@@ -116,10 +117,17 @@ namespace httplib::db::detail
                 size_t close = skip_block_comment(sql, i, style);
                 if (close >= sql.size())
                 {
-                    return; // 注释未闭合，后面没有可输出的文本
+                    // 未闭合：把 `/*` 及剩余文本原样交回，让后端报语法错。
+                    // 不能在这里截断 SQL —— 那会把畸形输入悄悄改成另一条合法语句。
+                    on_text(sql.substr(i));
+                    return;
                 }
-                run = close + style.block_comment_end.size();
-                i = run - 1;
+                size_t const end = close + style.block_comment_end.size();
+                // 注释原样保留：MySQL 的可执行注释 `/*! ... */` 与优化器提示 `/*+ ... */`
+                // 都有语义，不能像普通空白一样丢掉。
+                on_text(sql.substr(i, end - i));
+                run = end;
+                i = end - 1;
                 continue;
             }
             if (c == ':')
