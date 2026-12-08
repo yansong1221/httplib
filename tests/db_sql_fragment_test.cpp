@@ -248,6 +248,37 @@ TEST_CASE("db(sql): combining fragments rejects conflicts", "[db][sql]")
         }
         REQUIRE(named.text() == " a = :x");
     }
+
+    SECTION("duplicate named identifier")
+    {
+        auto a = db::sql_fragment { "SELECT {c} FROM t" };
+        a.bind_ident_named("c", "v1");
+        auto b = db::sql_fragment { " JOIN {c} ON 1" };
+        b.bind_ident_named("c", "v2");
+
+        try
+        {
+            a += b;
+            FAIL("expected db_exception");
+        }
+        catch (db::db_exception const& e)
+        {
+            REQUIRE(e.code() == db::make_error_code(db::error::duplicate_identifier));
+        }
+        // 抛错发生在改写之前，左侧保持不变。
+        REQUIRE(a.text() == "SELECT {c} FROM t");
+        REQUIRE(a.identifiers().size() == 1);
+    }
+
+    SECTION("identifier-only fragment is not dropped")
+    {
+        auto a = db::sql_fragment { "SELECT {c} FROM t" };
+        auto b = db::sql_fragment {}; // 无文本、无值参数，只有标识符
+        b.bind_ident_named("c", "v");
+        a += b;
+        REQUIRE(a.text() == "SELECT {c} FROM t");
+        REQUIRE(a.identifiers().size() == 1);
+    }
 }
 
 TEST_CASE("db(sql): join fragments", "[db][sql]")
@@ -271,6 +302,29 @@ TEST_CASE("db(sql): join fragments", "[db][sql]")
     db::sql_fragment pos { "c = :c" };
     pos.bind(3);
     REQUIRE_THROWS_AS(db::join(" AND ", { a, pos }), db::db_exception);
+
+    // 不同名的命名标识符可以一起合并。
+    db::sql_fragment ida { "SELECT {c} FROM {ta}" };
+    ida.bind_ident_named("c", "x").bind_ident_named("ta", "t1");
+    db::sql_fragment idb { " WHERE {d} = 1" };
+    idb.bind_ident_named("d", "y");
+    auto joined = db::join(" AND ", { ida, idb });
+    REQUIRE(joined.identifiers().size() == 3);
+
+    // 同名命名标识符在 join 合并时抛 duplicate_identifier。
+    db::sql_fragment id1 { "SELECT {c} FROM t1" };
+    id1.bind_ident_named("c", "a");
+    db::sql_fragment id2 { "SELECT {c} FROM t2" };
+    id2.bind_ident_named("c", "b");
+    try
+    {
+        (void)db::join(" UNION ", { id1, id2 });
+        FAIL("expected db_exception");
+    }
+    catch (db::db_exception const& e)
+    {
+        REQUIRE(e.code() == db::make_error_code(db::error::duplicate_identifier));
+    }
 }
 
 TEST_CASE("db(sql): missing binds throw, unused named binds are ignored", "[db][sql]")

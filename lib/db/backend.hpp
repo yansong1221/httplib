@@ -51,7 +51,8 @@ namespace httplib::db::detail
             return "?";
         }
 
-        /// 标识符（表名 / 列名）的引用文本。默认标准 SQL `"name"`，双写内部引号。
+        /// 标识符（表名 / 列名）的引用文本。默认标准 SQL `"name"`。
+        /// \ref validate_identifier 已保证 id 只含字母/数字/下划线，无需再转义引号。
         virtual std::string
         quote_identifier(std::string_view id) const
         {
@@ -59,14 +60,7 @@ namespace httplib::db::detail
             std::string out;
             out.reserve(id.size() + 2);
             out.push_back('"');
-            for (char c : id)
-            {
-                if (c == '"')
-                {
-                    out.push_back('"');
-                }
-                out.push_back(c);
-            }
+            out.append(id);
             out.push_back('"');
             return out;
         }

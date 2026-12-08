@@ -21,7 +21,8 @@ namespace httplib::db
      * 与值绑定一样区分命名/位置两种形式：`bind("n", v)` / `bind(v)` 对应
      * `bind_ident_named("n", part...)` / `bind_ident(part...)`。
      * 标识符在渲染时由后端 \ref backend::quote_identifier 按方言引用后内联，
-     * 不进入值参数；标识符的命名/位置两种形式不能混用。
+     * 不进入值参数；标识符的命名/位置两种形式不能混用。`{}` 内不是标识符形态（含空格、引号等）
+     * 时按普通文本处理，ODBC 转义序列（`{fn NOW()}`、`{call p(?)}`）因此仍原样传给驱动。
      * \n
      * 也可以不建片段，直接把 \ref bind_ident / \ref bind_ident_named 作为
      * `session::query(...)` / `prepared_statement::execute(...)` 的变参传入。
@@ -53,7 +54,8 @@ namespace httplib::db
         /// 追加原始 SQL 文本（不插入空格，也不解析占位符）。
         sql_fragment& operator+=(std::string_view text);
 
-        /// 合并另一段的文本与参数；命名重名抛 \ref error::duplicate_parameter，
+        /// 合并另一段的文本与参数；命名参数重名抛 \ref error::duplicate_parameter，
+        /// 命名标识符重名抛 \ref error::duplicate_identifier，
         /// 命名/位置混用抛 \ref error::mixed_parameters。
         sql_fragment& operator+=(sql_fragment const& other);
 

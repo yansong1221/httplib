@@ -46,6 +46,8 @@ namespace httplib::db
         identifier_count_mismatch,
         /// `{name}` 命名标识符占位没有对应的 bind_ident_named()。
         unbound_identifier,
+        /// 合并 SQL 片段时出现同名命名标识符（`{name}`）。
+        duplicate_identifier,
     };
 
     HTTPLIB_API boost::system::error_code make_error_code(error e);

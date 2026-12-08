@@ -869,7 +869,11 @@ co_await sess.query(q);                         // 文本与绑定值一起生�
 auto s2 = sess.stmt(std::move(q));              // 右值重载接管片段，避免拷贝
 co_await s2.execute();
 
-// 注意：只有绑定值会被参数化；表名/列名等标识符按原文拼接，需调用方自行校验
+// 表名/列名用 {name} 占位：bind_ident_named / bind_ident 登记，由后端按方言引用后内联（不进入参数）
+// 值占位符 :name 与标识符占位符 {name} 词法隔离，可同时使用；标识符同样区分命名/位置两种形式
+co_await sess.query("SELECT {col} FROM {tbl} WHERE id = :id",
+                    db::bind_ident_named("col", "name"), db::bind_ident_named("tbl", "t"),
+                    db::bind("id", 1));
 // 事务
 co_await sess.with_transaction([](db::session& s) -> net::awaitable<void> {
     co_await s.query("INSERT INTO t VALUES (3, 'carol', 9)");

@@ -13,6 +13,19 @@
   都是 prepare → execute → close。需要复用 prepared statement 请用 `sess.stmt(...)` 后重复
   `execute()`；只有 `stmt()/execute()` 使用 session 的 LRU 缓存。
 
+### 数据库
+
+- **`{name}` 标识符占位**：新增 MyBatis 风格的标识符占位符，与值占位符 `:name` 词法隔离。
+  通过 `bind_ident()` / `bind_ident_named()`（`sql_fragment`、`session::query` 变参、
+  `prepared_statement`）登记表名/列名，渲染时由后端按方言引用后内联，不进入参数。
+  `prepared_statement` 支持「片段预置 → 默认 → 本次」三层，`reset()` 只清默认层、保留片段预置。
+- **`{...}` 兼容 ODBC 转义**：只有 `{}` 内是标识符形态（字母/下划线开头，仅含字母/数字/下划线）
+  才当占位符；`{fn NOW()}`、`{call p(?)}`、`{d '...'}` 等含空格/引号的花括号原样交给驱动。
+  标识符形态但未绑定会抛 `unbound_identifier`。
+- **新增错误码 `duplicate_identifier`**：合并多个 `sql_fragment` 时同名命名标识符不再静默
+  后者覆盖，改为与命名值参数一致（`duplicate_parameter`）抛错。
+- 合并只含标识符、无文本的片段时不再丢弃其标识符绑定。
+
 ### 已知问题
 
 - **路由正则的 ReDoS 检查是启发式的。** 注册期会拦截嵌套量词（`(a+)+`）与被量词作用且含交替的

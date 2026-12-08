@@ -25,7 +25,7 @@ namespace httplib::db
             sql_fragment copy = other;
             return *this += copy;
         }
-        if (other.text_.empty() && other.binds_.empty())
+        if (other.text_.empty() && other.binds_.empty() && other.idents_.empty())
         {
             return *this;
         }
@@ -45,6 +45,13 @@ namespace httplib::db
             if (!b.name.empty() && detail::has_binder(binds_, b.name))
             {
                 detail::throw_duplicate_parameter(b.name);
+            }
+        }
+        for (auto const& a : other.idents_)
+        {
+            if (!a.name.empty() && detail::has_identifier(idents_, a.name))
+            {
+                detail::throw_duplicate_identifier(a.name);
             }
         }
 

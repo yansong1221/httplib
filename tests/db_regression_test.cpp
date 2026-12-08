@@ -1010,6 +1010,44 @@ TEST_CASE("db: {name} identifiers are bound by name", "[db][regression]")
     }
 }
 
+TEST_CASE("db: ODBC escape braces are not identifier placeholders", "[db][regression]")
+{
+    rules_stub_backend backend;
+    backend.ident_style = "odbc";
+
+    // `{}` 里不是标识符形态 → 原样交给驱动（ODBC 转义序列不能被当成占位符）。
+    for (std::string_view sql : { "SELECT {fn NOW()}",
+                                  "SELECT {d '2024-01-01'}",
+                                  "SELECT {ts '2024-01-01 00:00:00'}",
+                                  "SELECT {? = call p(?)}",
+                                  "SELECT {oj t1 JOIN t2 ON t1.id = t2.id}",
+                                  "SELECT { a }, {}, {x" })
+    {
+        auto r = detail::render_query(sql, {}, backend);
+        REQUIRE(r.sql == sql);
+        REQUIRE(r.params.empty());
+    }
+
+    // 标识符形态的内容仍然是占位符。
+    auto r = detail::render_query("SELECT {col} FROM t",
+                                  {
+    },
+                                  backend,
+                                  std::vector<detail::identifier_arg> { { "col", { "v" } } });
+    REQUIRE(r.sql == "SELECT [v] FROM t");
+
+    // 未绑定的 `{name}` 仍然报错，不会被静默当文本。
+    try
+    {
+        detail::render_query("SELECT {missing} FROM t", {}, backend);
+        FAIL("expected db_exception");
+    }
+    catch (db::db_exception const& e)
+    {
+        REQUIRE(e.code() == db::make_error_code(db::error::unbound_identifier));
+    }
+}
+
 TEST_CASE("db: bind_ident supports positional and named forms", "[db][regression]")
 {
     rules_stub_backend backend;

@@ -78,6 +78,7 @@ namespace httplib::db::detail
         return sql.size();
     }
 
+    /// 反引号引用。\ref validate_identifier 已保证 id 只含字母/数字/下划线，无需转义。
     inline std::string
     quote_mysql_identifier(std::string_view id)
     {
@@ -85,14 +86,7 @@ namespace httplib::db::detail
         std::string out;
         out.reserve(id.size() + 2);
         out.push_back('`');
-        for (char c : id)
-        {
-            if (c == '`')
-            {
-                out.push_back('`');
-            }
-            out.push_back(c);
-        }
+        out.append(id);
         out.push_back('`');
         return out;
     }

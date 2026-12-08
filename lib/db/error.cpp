@@ -49,6 +49,8 @@ namespace httplib::db
                         return "identifier count does not match the named placeholders";
                     case error::unbound_identifier:
                         return "a named identifier placeholder has no bound value";
+                    case error::duplicate_identifier:
+                        return "duplicate named identifier when combining SQL fragments";
                 }
                 return "unknown error";
             }

@@ -35,24 +35,42 @@ namespace httplib::db::detail
         return std::any_of(binders.begin(), binders.end(), [&](binder const& b) { return b.name == name; });
     }
 
-    /// 保守的标识符校验：首字符字母或下划线，其余字母/数字/下划线。
+    /// 标识符绑定列表里是否已经绑定了 `name`。
+    inline bool
+    has_identifier(std::vector<identifier_arg> const& idents, std::string_view name)
+    {
+        return std::any_of(idents.begin(), idents.end(), [&](identifier_arg const& a) { return a.name == name; });
+    }
+
+    /// 是否标识符形态：字母/下划线开头，其余字母/数字/下划线。
+    /// 绑定侧用它校验标识符；SQL 扫描器（sql_placeholders.hpp）也复用同一判断，
+    /// 区分 `{name}` 占位与普通花括号文本（ODBC 转义 `{fn NOW()}`、`{call p(?)}` 等）。
+    inline bool
+    is_identifier_text(std::string_view text) noexcept
+    {
+        if (text.empty() || (std::isalpha(static_cast<unsigned char>(text[0])) == 0 && text[0] != '_'))
+        {
+            return false;
+        }
+        for (char c : text)
+        {
+            if (std::isalnum(static_cast<unsigned char>(c)) == 0 && c != '_')
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// 保守的标识符校验：必须符合标识符形态（见 \ref is_identifier_text）。
     /// 后续后端可在 \c quote_identifier 里放宽（如 MySQL `$`）。
     inline void
     validate_identifier(std::string_view id)
     {
-        auto is_alpha = [](unsigned char c) { return std::isalpha(c) != 0 || c == '_'; };
-        auto is_alnum = [](unsigned char c) { return std::isalnum(c) != 0 || c == '_'; };
-        if (id.empty() || !is_alpha(static_cast<unsigned char>(id.front())))
+        if (!is_identifier_text(id))
         {
-            throw db_exception(make_error_code(error::invalid_identifier), "db: invalid SQL identifier");
-        }
-        for (char c : id)
-        {
-            if (!is_alnum(static_cast<unsigned char>(c)))
-            {
-                throw db_exception(make_error_code(error::invalid_identifier),
-                                   "db: invalid SQL identifier '" + std::string(id) + "'");
-            }
+            throw db_exception(make_error_code(error::invalid_identifier),
+                               "db: invalid SQL identifier '" + std::string(id) + "'");
         }
     }
 
@@ -106,6 +124,14 @@ namespace httplib::db::detail
     {
         throw db_exception(make_error_code(error::duplicate_parameter),
                            "db: duplicate named parameter ':" + std::string(name) + "' when combining sql fragments");
+    }
+
+    /// 合并 SQL 片段时同名命名标识符重复。
+    [[noreturn]] inline void
+    throw_duplicate_identifier(std::string_view name)
+    {
+        throw db_exception(make_error_code(error::duplicate_identifier),
+                           "db: duplicate named identifier '{" + std::string(name) + "}' when combining sql fragments");
     }
 
     /// 位置式标识符少于 `{name}` 占位符个数。
