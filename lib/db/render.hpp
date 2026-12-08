@@ -267,6 +267,7 @@ namespace httplib::db::detail
     {
         std::vector<std::string> out;
         std::string current;
+        bool has_code = false; ///< 当前段里是否有注释/空白之外的内容
 
         auto finish = [&]()
         {
@@ -280,11 +281,13 @@ namespace httplib::db::detail
             {
                 --end;
             }
-            if (end > begin)
+            // 只有注释的段不是语句（如末尾 `; -- done`），否则会被误判为多语句。
+            if (has_code && end > begin)
             {
                 out.emplace_back(current.substr(begin, end - begin));
             }
             current.clear();
+            has_code = false;
         };
 
         scan_sql(sql,
@@ -294,6 +297,11 @@ namespace httplib::db::detail
                      if (token.kind != sql_token_kind::text)
                      {
                          current.append(token.text);
+                         // 引号串 / 占位符算内容，注释不算。
+                         if (token.kind != sql_token_kind::line_comment && token.kind != sql_token_kind::block_comment)
+                         {
+                             has_code = true;
+                         }
                          return;
                      }
                      for (char c : token.text)
@@ -301,11 +309,10 @@ namespace httplib::db::detail
                          if (c == ';')
                          {
                              finish();
+                             continue;
                          }
-                         else
-                         {
-                             current.push_back(c);
-                         }
+                         current.push_back(c);
+                         has_code = has_code || !std::isspace(static_cast<unsigned char>(c));
                      }
                  });
         finish();

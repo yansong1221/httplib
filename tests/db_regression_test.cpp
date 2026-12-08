@@ -711,6 +711,39 @@ TEST_CASE("db: split_statements splits on statement-level semicolons", "[db][reg
         REQUIRE(v.size() == 1);
         REQUIRE(v[0] == "SELECT 1");
     }
+    // 只有注释的段不是语句：末尾 `; -- done` / `; /* done */` 不算多语句
+    {
+        auto v = split_statements("SELECT 1; -- done\n");
+        REQUIRE(v.size() == 1);
+        REQUIRE(v[0] == "SELECT 1");
+    }
+    {
+        auto v = split_statements("SELECT 1; /* done */");
+        REQUIRE(v.size() == 1);
+        REQUIRE(v[0] == "SELECT 1");
+    }
+    {
+        auto v = split_statements("-- header\nSELECT 1; /* mid */ SELECT 2");
+        REQUIRE(v.size() == 2);
+        REQUIRE(v[0] == "-- header\nSELECT 1");
+        REQUIRE(v[1] == "/* mid */ SELECT 2");
+    }
+}
+
+TEST_CASE("db: double colon is not a placeholder", "[db][regression]")
+{
+    stub_backend def;
+
+    // SQL Server 静态方法 / 类型限定符：`geography::Point` 不能被当成占位符。
+    auto r = detail::render_query("SELECT geography::Point(1, 2, 0) AS p", {}, def);
+    REQUIRE(r.sql == "SELECT geography::Point(1, 2, 0) AS p");
+    REQUIRE(r.params.empty());
+
+    // `::` 之后的单个 `:x` 仍然是占位符。
+    auto r2 = detail::render_query("SELECT geography::Point(:x, 2, 0) AS p", { db::bind("x", 1) }, def);
+    REQUIRE(r2.sql == "SELECT geography::Point(?, 2, 0) AS p");
+    REQUIRE(r2.names.size() == 1);
+    REQUIRE(r2.names[0] == "x");
 }
 
 TEST_CASE("db: lex rules come from the backend", "[db][regression]")
@@ -894,6 +927,11 @@ TEST_CASE("db: parameterized multi-statement is rejected at session layer", "[db
             {
                 REQUIRE(e.code() == db::make_error_code(db::error::multi_statement_not_supported));
             }
+
+            // 末尾注释不算第二条语句：参数化查询不应因此被误拒。
+            ctrl->prepare_calls.store(0);
+            co_await sess.stmt("SELECT :a AS x; -- done\n").bind("a", 1).execute();
+            REQUIRE(ctrl->prepare_calls.load() == 1);
 
             // 单语句参数化正常（prepare 只调一次）
             ctrl->prepare_calls.store(0);

@@ -174,6 +174,13 @@ namespace httplib::db::detail
             }
             if (c == ':')
             {
+                // `::` 是类型 / 静态方法限定符（如 SQL Server 的 `geography::Point`），
+                // 两个冒号都不是占位符前缀。
+                if (i + 1 < n && sql[i + 1] == ':')
+                {
+                    ++i;
+                    continue;
+                }
                 size_t start = i + 1;
                 while (start < n && (std::isalnum(static_cast<unsigned char>(sql[start])) != 0 || sql[start] == '_'))
                 {
