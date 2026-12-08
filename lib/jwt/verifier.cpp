@@ -266,7 +266,7 @@ namespace httplib::jwt
     void
     verifier::verify(decoded_jwt const&, boost::system::error_code& ec) const
     {
-        ec = boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported);
+        ec = make_error_code(error::not_enabled);
     }
 
 } // namespace httplib::jwt

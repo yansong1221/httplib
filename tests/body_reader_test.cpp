@@ -341,13 +341,13 @@ TEST_CASE("body_reader: read_body is idempotent and keeps materialized reference
         {
             ec1 = co_await reader.read_body(std::make_unique<httplib::body::json_sink>());
             REQUIRE_FALSE(ec1);
-            auto const& body = reader.state().as<json::value>();
+            auto const& body = reader.state().as<boost::json::value>();
             auto const* addr = &body;
 
             // 再次 read_body()：必须幂等、不覆盖 state_，引用地址与内容不变。
             ec2 = co_await reader.read_body();
             REQUIRE_FALSE(ec2);
-            stable = (&reader.state().as<json::value>() == addr) && (body.at("n").as_int64() == 42);
+            stable = (&reader.state().as<boost::json::value>() == addr) && (body.at("n").as_int64() == 42);
         },
         net::use_future);
     ioc.run();

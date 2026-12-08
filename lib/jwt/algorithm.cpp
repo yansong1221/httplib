@@ -56,8 +56,8 @@ namespace httplib::jwt
 } // namespace httplib::jwt
 
 #else // !HTTPLIB_ENABLED_JWT —— 运行期失效桩：公共头恒定声明本模块 API，
-      // 未启用构建链接本文件，所有入口以 protocol_not_supported 快速失败
-      // （noexcept 入口用 std::abort；与 server_impl.cpp 的 use_ssl 同形态）。
+      // 未启用构建链接本文件，所有入口以 error::not_enabled 快速失败
+      // （noexcept 入口用 std::abort）。
 
 #include <boost/system/error_code.hpp>
 #include <memory>
@@ -76,7 +76,7 @@ namespace httplib::jwt
     hs256::sign(std::string_view data, boost::system::error_code& ec) const
     {
         (void)data;
-        ec = boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported);
+        ec = make_error_code(error::not_enabled);
         return {};
     }
 
@@ -84,7 +84,7 @@ namespace httplib::jwt
     hs384::sign(std::string_view data, boost::system::error_code& ec) const
     {
         (void)data;
-        ec = boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported);
+        ec = make_error_code(error::not_enabled);
         return {};
     }
 
@@ -92,7 +92,7 @@ namespace httplib::jwt
     hs512::sign(std::string_view data, boost::system::error_code& ec) const
     {
         (void)data;
-        ec = boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported);
+        ec = make_error_code(error::not_enabled);
         return {};
     }
 

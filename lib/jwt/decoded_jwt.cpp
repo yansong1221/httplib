@@ -9,12 +9,44 @@
 
 #include "impl.hpp"
 #include <algorithm>
+#include <functional>
 #include <string_view>
 #include <utility>
 
 namespace httplib::jwt
 {
     using detail::jdecoded;
+
+    namespace
+    {
+        /// claim getter 的统一不抛异常入口：解析失败的 token 用其自身错误码，
+        /// jwt-cpp 的缺 claim / 类型不符统一成 claim_mismatch；bad_alloc 原样透出。
+        template <class F>
+        auto
+        claim_value(decoded_jwt::impl const* p, boost::system::error_code& ec, F&& get)
+        {
+            using result_type = std::invoke_result_t<F, jdecoded const&>;
+            ec.clear();
+            if (!p->inner)
+            {
+                ec = p->error_ ? p->error_ : make_error_code(error::invalid_token);
+                return result_type {};
+            }
+            try
+            {
+                return get(*p->inner);
+            }
+            catch (std::bad_alloc const&)
+            {
+                throw;
+            }
+            catch (std::exception const&)
+            {
+                ec = make_error_code(error::claim_mismatch);
+                return result_type {};
+            }
+        }
+    } // namespace
 
     decoded_jwt::decoded_jwt(std::string_view token) : impl_(std::make_unique<impl>(token)) {}
     decoded_jwt::decoded_jwt(decoded_jwt const& other) : impl_(std::make_unique<impl>(*other.impl_)) {}
@@ -125,64 +157,61 @@ namespace httplib::jwt
     }
 
     std::string
-    decoded_jwt::get_issuer() const
+    decoded_jwt::get_issuer(boost::system::error_code& ec) const
     {
-        return impl_->inner->get_issuer();
+        return claim_value(impl_.get(), ec, [](jdecoded const& d) { return d.get_issuer(); });
     }
     std::string
-    decoded_jwt::get_subject() const
+    decoded_jwt::get_subject(boost::system::error_code& ec) const
     {
-        return impl_->inner->get_subject();
+        return claim_value(impl_.get(), ec, [](jdecoded const& d) { return d.get_subject(); });
     }
     std::string
-    decoded_jwt::get_audience() const
+    decoded_jwt::get_audience(boost::system::error_code& ec) const
     {
         // jwt-cpp 把字符串与数组两种形态折叠成 set —— 单值返回原值，多值按逗号
         // 连接（公共 API 的 string 形态；多 audience 精确校验走 verifier）。
-        auto aud = impl_->inner->get_audience();
-        if (aud.size() <= 1)
-        {
-            return aud.empty() ? std::string() : *aud.begin();
-        }
-        std::string out;
-        for (auto const& a : aud)
-        {
-            out += (out.empty() ? "" : ",");
-            out += a;
-        }
-        return out;
+        return claim_value(impl_.get(), ec,
+                           [](jdecoded const& d)
+                           {
+                               auto aud = d.get_audience();
+                               if (aud.size() <= 1)
+                               {
+                                   return aud.empty() ? std::string() : *aud.begin();
+                               }
+                               std::string out;
+                               for (auto const& a : aud)
+                               {
+                                   out += (out.empty() ? "" : ",");
+                                   out += a;
+                               }
+                               return out;
+                           });
     }
     std::string
-    decoded_jwt::get_id() const
+    decoded_jwt::get_id(boost::system::error_code& ec) const
     {
-        return impl_->inner->get_id();
+        return claim_value(impl_.get(), ec, [](jdecoded const& d) { return d.get_id(); });
     }
     std::string
-    decoded_jwt::get_type() const
+    decoded_jwt::get_type(boost::system::error_code& ec) const
     {
-        try
-        {
-            return impl_->inner->get_type();
-        }
-        catch (std::exception const&)
-        {
-            return {};
-        }
+        return claim_value(impl_.get(), ec, [](jdecoded const& d) { return d.get_type(); });
     }
     std::chrono::system_clock::time_point
-    decoded_jwt::get_issued_at() const
+    decoded_jwt::get_issued_at(boost::system::error_code& ec) const
     {
-        return impl_->inner->get_issued_at();
+        return claim_value(impl_.get(), ec, [](jdecoded const& d) { return d.get_issued_at(); });
     }
     std::chrono::system_clock::time_point
-    decoded_jwt::get_not_before() const
+    decoded_jwt::get_not_before(boost::system::error_code& ec) const
     {
-        return impl_->inner->get_not_before();
+        return claim_value(impl_.get(), ec, [](jdecoded const& d) { return d.get_not_before(); });
     }
     std::chrono::system_clock::time_point
-    decoded_jwt::get_expires_at() const
+    decoded_jwt::get_expires_at(boost::system::error_code& ec) const
     {
-        return impl_->inner->get_expires_at();
+        return claim_value(impl_.get(), ec, [](jdecoded const& d) { return d.get_expires_at(); });
     }
 
     bool
@@ -384,44 +413,52 @@ namespace httplib::jwt
         unavailable();
     }
     std::string
-    decoded_jwt::get_issuer() const
+    decoded_jwt::get_issuer(boost::system::error_code& ec) const
     {
-        unavailable();
+        ec = make_error_code(error::not_enabled);
+        return {};
     }
     std::string
-    decoded_jwt::get_subject() const
+    decoded_jwt::get_subject(boost::system::error_code& ec) const
     {
-        unavailable();
+        ec = make_error_code(error::not_enabled);
+        return {};
     }
     std::string
-    decoded_jwt::get_audience() const
+    decoded_jwt::get_audience(boost::system::error_code& ec) const
     {
-        unavailable();
+        ec = make_error_code(error::not_enabled);
+        return {};
     }
     std::string
-    decoded_jwt::get_id() const
+    decoded_jwt::get_id(boost::system::error_code& ec) const
     {
-        unavailable();
+        ec = make_error_code(error::not_enabled);
+        return {};
     }
     std::string
-    decoded_jwt::get_type() const
+    decoded_jwt::get_type(boost::system::error_code& ec) const
     {
-        unavailable();
+        ec = make_error_code(error::not_enabled);
+        return {};
     }
     std::chrono::system_clock::time_point
-    decoded_jwt::get_issued_at() const
+    decoded_jwt::get_issued_at(boost::system::error_code& ec) const
     {
-        unavailable();
+        ec = make_error_code(error::not_enabled);
+        return {};
     }
     std::chrono::system_clock::time_point
-    decoded_jwt::get_not_before() const
+    decoded_jwt::get_not_before(boost::system::error_code& ec) const
     {
-        unavailable();
+        ec = make_error_code(error::not_enabled);
+        return {};
     }
     std::chrono::system_clock::time_point
-    decoded_jwt::get_expires_at() const
+    decoded_jwt::get_expires_at(boost::system::error_code& ec) const
     {
-        unavailable();
+        ec = make_error_code(error::not_enabled);
+        return {};
     }
     bool
     decoded_jwt::verify(algorithm const&) const
@@ -431,7 +468,7 @@ namespace httplib::jwt
     bool
     decoded_jwt::verify(algorithm const&, boost::system::error_code& ec) const
     {
-        ec = boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported);
+        ec = make_error_code(error::not_enabled);
         return false;
     }
 
@@ -439,7 +476,7 @@ namespace httplib::jwt
     decode(std::string_view token)
     {
         (void)token;
-        return boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported);
+        return make_error_code(error::not_enabled);
     }
 
 } // namespace httplib::jwt

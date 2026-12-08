@@ -27,6 +27,8 @@ namespace httplib::jwt::detail
                 return "verifier has no allowed algorithm configured";
             case error::claim_mismatch:
                 return "claim verification failed";
+            case error::not_enabled:
+                return "JWT support is not compiled in (HTTPLIB_ENABLED_JWT=OFF)";
         }
         return "unknown jwt error";
     }

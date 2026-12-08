@@ -347,6 +347,71 @@ TEST_CASE("JWT: decode still reports invalid_token for malformed tokens", "[jwt]
     REQUIRE(res.value().get_algorithm() == "HS256");
 }
 
+// §3.9：claim getter 缺 claim / 类型不符时不再只能抛异常。
+// ec 重载统一不抛：缺 claim / 类型不符 → claim_mismatch，解析失败的 token → invalid_token。
+TEST_CASE("JWT: claim getters report errors via error_code without throwing", "[jwt]")
+{
+    auto token = httplib::jwt::create()
+                     .set_issuer("my-app")
+                     .set_subject("alice")
+                     .set_id("jti-1")
+                     .sign(httplib::jwt::hs256("secret"))
+                     .value();
+    auto decoded = httplib::jwt::decode(token).value();
+
+    SECTION("present claims succeed")
+    {
+        boost::system::error_code ec;
+        REQUIRE(decoded.get_issuer(ec) == "my-app");
+        REQUIRE_FALSE(ec);
+        REQUIRE(decoded.get_subject(ec) == "alice");
+        REQUIRE_FALSE(ec);
+        REQUIRE(decoded.get_payload_claim<std::string>("sub", ec) == "alice");
+        REQUIRE_FALSE(ec);
+    }
+
+    SECTION("missing claim sets claim_mismatch")
+    {
+        boost::system::error_code ec;
+        REQUIRE(decoded.get_audience(ec).empty());
+        REQUIRE(ec == make_error_code(httplib::jwt::error::claim_mismatch));
+
+        ec.clear();
+        REQUIRE(decoded.get_expires_at(ec) == std::chrono::system_clock::time_point {});
+        REQUIRE(ec == make_error_code(httplib::jwt::error::claim_mismatch));
+
+        ec.clear();
+        REQUIRE(decoded.get_payload_claim<int>("no-such-claim", ec) == 0);
+        REQUIRE(ec == make_error_code(httplib::jwt::error::claim_mismatch));
+    }
+
+    SECTION("type mismatch sets claim_mismatch")
+    {
+        auto bad_type = httplib::jwt::create()
+                            .set_payload_claim("id", 42)
+                            .sign(httplib::jwt::hs256("secret"))
+                            .value();
+        auto d = httplib::jwt::decode(bad_type).value();
+        boost::system::error_code ec;
+        REQUIRE(d.get_id(ec).empty());
+        REQUIRE(ec == make_error_code(httplib::jwt::error::claim_mismatch));
+    }
+
+    SECTION("malformed token reports its own parse error")
+    {
+        httplib::jwt::decoded_jwt d("garbage");
+        boost::system::error_code ec;
+        REQUIRE(d.get_issuer(ec).empty());
+        REQUIRE(ec == make_error_code(httplib::jwt::error::invalid_token));
+    }
+
+    SECTION("no-ec overload remains a throwing thin wrapper")
+    {
+        REQUIRE_THROWS_AS(decoded.get_audience(), boost::system::system_error);
+        REQUIRE_THROWS_AS(decoded.get_payload_claim<int>("missing"), boost::system::system_error);
+    }
+}
+
 TEST_CASE("JWT: verifier allow_algorithm explicitly", "[jwt]")
 {
     auto token = httplib::jwt::create().sign(httplib::jwt::hs256("secret")).value();

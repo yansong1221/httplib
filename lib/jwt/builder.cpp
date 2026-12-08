@@ -227,7 +227,7 @@ namespace httplib::jwt
     builder::sign(algorithm const& alg)
     {
         (void)alg;
-        return boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported);
+        return make_error_code(error::not_enabled);
     }
 
 } // namespace httplib::jwt

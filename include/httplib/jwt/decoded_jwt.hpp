@@ -5,10 +5,12 @@
 /// 失败信息经 get_error() / decode() 报告。
 
 #include "httplib/config.hpp"
+#include "httplib/jwt/error.hpp"
 #include <boost/json/value.hpp>
 #include <boost/json/value_to.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/result.hpp>
+#include <boost/system/system_error.hpp>
 #include <chrono>
 #include <concepts>
 #include <memory>
@@ -63,28 +65,137 @@ namespace httplib::jwt
         bool has_expires_at() const;
         bool has_type() const;
 
-        /// \brief 标准注册 claim 的值。
-        ///
-        /// aud 为多值时以逗号连接返回。claim 缺失或类型不符时抛出
-        /// std::out_of_range / std::bad_cast（与 jwt-cpp 行为一致）。
-        std::string get_issuer() const;
-        std::string get_subject() const;
-        std::string get_audience() const;
-        std::string get_id() const;
-        std::string get_type() const;
-        std::chrono::system_clock::time_point get_issued_at() const;
-        std::chrono::system_clock::time_point get_not_before() const;
-        std::chrono::system_clock::time_point get_expires_at() const;
+        /// \name 标准注册 claim 的值
+        /// 带 \p ec 的重载失败时不抛异常：把错误码写入 \p ec 并返回默认构造值；
+        /// 无 \p ec 的重载失败抛 \c boost::system::system_error。
+        /// aud 为多值时以逗号连接返回。
+        /// @{
+        std::string get_issuer(boost::system::error_code& ec) const;
+        std::string get_issuer() const
+        {
+            boost::system::error_code ec;
+            auto value = get_issuer(ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+            return value;
+        }
+        std::string get_subject(boost::system::error_code& ec) const;
+        std::string get_subject() const
+        {
+            boost::system::error_code ec;
+            auto value = get_subject(ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+            return value;
+        }
+        std::string get_audience(boost::system::error_code& ec) const;
+        std::string get_audience() const
+        {
+            boost::system::error_code ec;
+            auto value = get_audience(ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+            return value;
+        }
+        std::string get_id(boost::system::error_code& ec) const;
+        std::string get_id() const
+        {
+            boost::system::error_code ec;
+            auto value = get_id(ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+            return value;
+        }
+        std::string get_type(boost::system::error_code& ec) const;
+        std::string get_type() const
+        {
+            boost::system::error_code ec;
+            auto value = get_type(ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+            return value;
+        }
+        std::chrono::system_clock::time_point get_issued_at(boost::system::error_code& ec) const;
+        std::chrono::system_clock::time_point get_issued_at() const
+        {
+            boost::system::error_code ec;
+            auto value = get_issued_at(ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+            return value;
+        }
+        std::chrono::system_clock::time_point get_not_before(boost::system::error_code& ec) const;
+        std::chrono::system_clock::time_point get_not_before() const
+        {
+            boost::system::error_code ec;
+            auto value = get_not_before(ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+            return value;
+        }
+        std::chrono::system_clock::time_point get_expires_at(boost::system::error_code& ec) const;
+        std::chrono::system_clock::time_point get_expires_at() const
+        {
+            boost::system::error_code ec;
+            auto value = get_expires_at(ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+            return value;
+        }
+        /// @}
 
         /// \brief 按 key 取 payload claim 并解析为 T。
-        ///
-        /// \throw std::out_of_range claim 缺失
-        /// \throw 转型失败时抛出 boost::json 的对应异常
+        /// 带 \p ec 的重载失败时不抛异常：把错误码写入 \p ec 并返回默认构造值；
+        /// 无 \p ec 的重载失败抛 boost::json 的对应异常。
         template <typename T>
-        auto
+        T
+        get_payload_claim(std::string_view key, boost::system::error_code& ec) const
+        {
+            ec.clear();
+            auto payload = get_payload();
+            if (!payload.is_object() || !payload.as_object().contains(key))
+            {
+                ec = make_error_code(error::claim_mismatch);
+                return T {};
+            }
+            try
+            {
+                return boost::json::value_to<T>(payload.at(key));
+            }
+            catch (std::exception const&)
+            {
+                ec = make_error_code(error::claim_mismatch);
+                return T {};
+            }
+        }
+
+        template <typename T>
+        T
         get_payload_claim(std::string_view key) const
         {
-            return boost::json::value_to<T>(get_payload().at(key));
+            boost::system::error_code ec;
+            auto value = get_payload_claim<T>(key, ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+            return value;
         }
 
         /// \brief 仅用 alg 比对签名，不校验 claims（claim 校验是 verifier 的职责）。

@@ -96,7 +96,7 @@ Violating any of these introduces a data race or undefined behavior. `THREAD_MOD
 - 编译新代码时**不要**在公共头上加 `#ifdef HTTPLIB_ENABLED_*`——开关由 CMake 选项表达；lib 侧未启用时以运行期错误收口（见下）。lib 内部 TU 引用特征宏前须先 `#include "httplib/config.hpp"`。
 - 各能力未启用时的运行期行为：
   - **SSL**：`use_ssl` / `http_stream::create` 等抛/返回 `protocol_not_supported`（`server_impl.cpp`、`http_stream.hpp` 的 `#else` 分支）。
-  - **JWT**：`lib/jwt/*.cpp` 与 `server/middleware/jwt_auth.cpp` 各自以 `#ifdef/#else` 双段编译，失效桩段兜底定义全部公共入口——非 noexcept 入口抛 `protocol_not_supported`，noexcept 入口 `std::abort`。
+  - **JWT**：`lib/jwt/*.cpp` 与 `server/middleware/jwt_auth.cpp` 各自以 `#ifdef/#else` 双段编译，失效桩段兜底定义全部公共入口——非 noexcept 入口抛/返回 `jwt::error::not_enabled`，noexcept 入口 `std::abort`。
   - **DATABASE**：核心模块常编；未启用的后端不注册，`connect` / `make_pool` 经注册表返回 `db: unknown backend '...'` 错误码。
   - **COMPRESS**：无公共 API，仅 lib 内部 TU 门控。
 - `HTTPLIB_ENABLED_UNITY_BUILD` turns on CMAKE_UNITY_BUILD for the library; tests stay TU-isolated. `HTTPLIB_ENABLED_EXAMPLES` / `HTTPLIB_ENABLED_TESTS` default ON for root builds.

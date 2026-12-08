@@ -560,7 +560,7 @@ lease 改为持不透明 ticket 而非再字符串匹配，miss 时至少打 deb
 | 3.6 ✅ | proxy CONNECT 拒绝 | Beast 原生 `http::error::bad_status` 直接漏出公共 API（`proxy_client_impl.cpp:103-108`） |
 | 3.7 ✅ | downloader 重试策略 | `too_many_redirects`（结论性永久错误）被当可重试错误退避重试满 `max_retries`（`downloader_impl.cpp:505-514`）；预算耗尽兜底码是语义错位的 `errc::timed_out`（:510-543,700） |
 | 3.8 ✅ | 重定向预算耗尽 | `http_client` 拿回最后的 3xx 响应且 client_impl.cpp:280 兜底码**永不可达**；downloader 得到 `error::too_many_redirects`（:315-317）—— 两个实现行为分叉 |
-| 3.9 | JWT claim getter | 构造号称不抛（jwt.hpp:120-123），`get_issuer()` 等缺 claim 时抛 `out_of_range`（旧 jwt.cpp:302-341） |
+| 3.9 ✅ | JWT claim getter | 构造号称不抛（jwt.hpp:120-123），`get_issuer()` 等缺 claim 时抛 `out_of_range`（旧 jwt.cpp:302-341） —— 8 个标准 getter + 模板 `get_payload_claim<T>` 均加 `error_code& ec` 不抛异常重载（缺 claim / 类型不符 → `claim_mismatch`，解析失败 → token 自身 `invalid_token`），无 ec 版本内联为抛 `system_error` 薄包装；同时修掉解析失败时 `inner` 空 optional 被直接解引用的 UB。回归：`jwt_test.cpp` 的 "claim getters report errors via error_code without throwing" |
 | 3.10 | 非 SSL 构建 JWT | 签名实现深处抛裸 `std::runtime_error`（jwt.cpp:173-210），不经模块 `error` 枚举 |
 
 > **✅ 3.1 / 3.6 / 3.7 / 3.8 已修复（2026-10）**：
@@ -777,8 +777,8 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 > 恒定声明 API、零宏；选项经根 `CMakeLists.txt` 汇总后以 `PRIVATE` 编译定义只
 > 注入库自身（测试/示例镜像同一组），宏不进任何导出接口。未启用能力的运行期收口：SSL 抛
 > `protocol_not_supported`；JWT 在各自实现文件内以 `#ifdef/#else` 双段定义，
-> 失效桩段兜底全部公共入口（非 noexcept 抛错 / noexcept `abort`）；DB 基座常编、
-> 注册表返回 `unknown backend` 错误码；COMPRESS 无公共 API。
+> 失效桩段兜底全部公共入口（非 noexcept 抛 `jwt::error::not_enabled` / noexcept `abort`）；
+> DB 基座常编、注册表返回 `unknown backend` 错误码；COMPRESS 无公共 API。
 
 ---
 
@@ -828,7 +828,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 
 | 类别 | 内容 |
 |---|---|
-| §三 部分 ✅ | §3.1 / §3.2 / §3.3 / §3.4 / §3.5 / §3.6 / §3.7 / §3.8 / §3.10 已完成；§3.9（JWT claim getter 抛异常）待处理 |
+| §三 ✅ | §3.1 / §3.2 / §3.3 / §3.4 / §3.5 / §3.6 / §3.7 / §3.8 / §3.9 / §3.10 全部完成 |
 | §2.7 | const 收口为只读视图 |
 | §2.8 / §6.5 ✅ | writer 所有权统一（shared_ptr + weak response） |
 | §5.5 | EOF 哨兵歧义 |

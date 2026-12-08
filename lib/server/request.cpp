@@ -8,13 +8,13 @@
 namespace httplib::server
 {
 
-    impl&
+    request::impl&
     get_impl(request& self)
     {
         return *self.impl_;
     }
 
-    impl const&
+    request::impl const&
     get_impl(request const& self)
     {
         return *self.impl_;

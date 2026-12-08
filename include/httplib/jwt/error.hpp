@@ -28,6 +28,8 @@ namespace httplib::jwt
         not_initialized,
         /// claim 校验失败（iss / sub / aud / jti / 自定义谓词同粒度）。
         claim_mismatch,
+        /// 库编译时未启用 JWT（HTTPLIB_ENABLED_JWT=OFF），所有公共入口不可用。
+        not_enabled,
     };
 
     /// \brief 构造 `httplib.jwt` 类别的 error_code。
