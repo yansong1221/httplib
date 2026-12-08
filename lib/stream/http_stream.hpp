@@ -5,6 +5,14 @@
 #ifdef HTTPLIB_ENABLED_SSL
 #include "ssl_stream.hpp"
 #include <boost/asio/ssl/host_name_verification.hpp>
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
 #endif
 #include "beast_alias.hpp"
 #include "boost/asio/use_awaitable.hpp"
@@ -247,6 +255,15 @@ namespace httplib
 #endif
         }
 
+#ifdef HTTPLIB_ENABLED_SSL
+        /// \brief lib 内部测试钩子：返回进程内客户端 TLS context 的实际创建次数。
+        static std::size_t
+        ssl_context_creation_count() noexcept
+        {
+            return ssl_context_cache().creations.load(std::memory_order_relaxed);
+        }
+#endif
+
         http_stream(stream_t&& stream) : stream_(std::move(stream)) {}
 
         static boost::system::result<stream_t>
@@ -259,23 +276,7 @@ namespace httplib
             if (use_ssl)
             {
 #ifdef HTTPLIB_ENABLED_SSL
-                unsigned long ssl_options
-                    = ssl::context::default_workarounds | ssl::context::no_sslv2 | ssl::context::single_dh_use;
-
-                auto ssl_ctx = std::make_shared<ssl::context>(ssl::context::sslv23);
-                ssl_ctx->set_options(ssl_options);
-                ssl_ctx->set_verify_mode(verify_ssl ? ssl::verify_peer : ssl::verify_none);
-                if (verify_ssl)
-                {
-                    if (!ca_cert.empty())
-                    {
-                        ssl_ctx->add_certificate_authority(boost::asio::const_buffer(ca_cert.data(), ca_cert.size()));
-                    }
-                    else
-                    {
-                        ssl_ctx->set_default_verify_paths();
-                    }
-                }
+                auto ssl_ctx = client_ssl_context(verify_ssl, ca_cert);
 
                 tls_stream stream(executor, ssl_ctx);
                 if (!SSL_set_tlsext_host_name(stream.native_handle(), host.c_str()))
@@ -304,6 +305,114 @@ namespace httplib
         }
 
       private:
+#ifdef HTTPLIB_ENABLED_SSL
+        struct ssl_context_key_view
+        {
+            bool verify;
+            std::string_view ca;
+        };
+
+        struct ssl_context_key
+        {
+            bool verify;
+            std::string ca;
+
+            ssl_context_key(bool v, std::string_view c) : verify(v), ca(c) {}
+        };
+
+        struct ssl_context_key_hash
+        {
+            using is_transparent = void;
+
+            std::size_t
+            operator()(ssl_context_key_view k) const noexcept
+            {
+                auto h = std::hash<std::string_view> {}(k.ca);
+                auto const v = std::hash<bool> {}(k.verify);
+                auto const magic = static_cast<std::size_t>(0x9e3779b9U);
+                return h ^ (v + magic + (h << 6) + (h >> 2));
+            }
+
+            std::size_t
+            operator()(ssl_context_key const& k) const noexcept
+            {
+                return (*this)(ssl_context_key_view { k.verify, k.ca });
+            }
+        };
+
+        struct ssl_context_key_equal
+        {
+            using is_transparent = void;
+
+            bool
+            operator()(ssl_context_key const& a, ssl_context_key const& b) const noexcept
+            {
+                return a.verify == b.verify && a.ca == b.ca;
+            }
+
+            bool
+            operator()(ssl_context_key const& a, ssl_context_key_view b) const noexcept
+            {
+                return a.verify == b.verify && a.ca == b.ca;
+            }
+
+            bool
+            operator()(ssl_context_key_view a, ssl_context_key const& b) const noexcept
+            {
+                return a.verify == b.verify && a.ca == b.ca;
+            }
+        };
+
+        struct ssl_context_cache_state
+        {
+            std::mutex mutex;
+            std::unordered_map<ssl_context_key, std::shared_ptr<ssl::context>, ssl_context_key_hash, ssl_context_key_equal> cache;
+            std::atomic<std::size_t> creations { 0 };
+        };
+
+        static ssl_context_cache_state&
+        ssl_context_cache()
+        {
+            static ssl_context_cache_state state;
+            return state;
+        }
+
+        /// \brief 按 (verify_ssl, CA PEM) 缓存共享 context；SNI 与 hostname 校验仍在每连接 stream 上设置。
+        static std::shared_ptr<ssl::context>
+        client_ssl_context(bool verify_ssl, std::string_view ca_cert)
+        {
+            auto& state = ssl_context_cache();
+            std::lock_guard lock(state.mutex);
+            ssl_context_key_view wanted { verify_ssl, ca_cert };
+            if (auto it = state.cache.find(wanted); it != state.cache.end())
+            {
+                return it->second;
+            }
+
+            unsigned long ssl_options
+                = ssl::context::default_workarounds | ssl::context::no_sslv2 | ssl::context::single_dh_use;
+            auto ctx = std::make_shared<ssl::context>(ssl::context::sslv23);
+            ctx->set_options(ssl_options);
+            ctx->set_verify_mode(verify_ssl ? ssl::verify_peer : ssl::verify_none);
+            if (verify_ssl)
+            {
+                if (!ca_cert.empty())
+                {
+                    ctx->add_certificate_authority(boost::asio::const_buffer(ca_cert.data(), ca_cert.size()));
+                }
+                else
+                {
+                    ctx->set_default_verify_paths();
+                }
+            }
+
+            auto const [it, inserted] = state.cache.emplace(ssl_context_key(verify_ssl, ca_cert), std::move(ctx));
+            (void)inserted;
+            state.creations.fetch_add(1, std::memory_order_relaxed);
+            return it->second;
+        }
+#endif
+
         stream_t stream_;
     };
 

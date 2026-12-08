@@ -2,9 +2,11 @@
 // 关闭时不能让 close() 的错误覆盖 shutdown() 的错误。
 #include "stream/http_stream.hpp"
 
+#include "feature_flags.hpp"
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <string>
 
 namespace net = httplib::net;
 
@@ -51,4 +53,29 @@ TEST_CASE("HttpStream: close preserves shutdown error", "[stream][client]")
     boost::system::error_code ec;
     stream.close(ec);
     REQUIRE(ec);
+}
+
+TEST_CASE("HttpStream: client TLS context is cached by verify/CA", "[stream][client]")
+{
+    SKIP_WITHOUT_SSL();
+
+    net::io_context ioc;
+    std::string const ca { "cache-test-ca" };
+
+    auto const before = httplib::http_stream::ssl_context_creation_count();
+    auto const first = httplib::http_stream::create(ioc.get_executor(), "localhost", true, false, ca);
+    REQUIRE(first.has_value());
+    auto const after_first = httplib::http_stream::ssl_context_creation_count();
+    REQUIRE(after_first == before + 1);
+
+    // 同一 verify/CA 命中缓存，不再创建 context。
+    auto const again = httplib::http_stream::create(ioc.get_executor(), "localhost", true, false, ca);
+    REQUIRE(again.has_value());
+    REQUIRE(httplib::http_stream::ssl_context_creation_count() == after_first);
+
+    // CA 不同则另建一个 context（verify=false 时不解析 CA 内容，仅作为 key 区分）。
+    auto const other_ca = ca + "-other";
+    auto const other = httplib::http_stream::create(ioc.get_executor(), "localhost", true, false, other_ca);
+    REQUIRE(other.has_value());
+    REQUIRE(httplib::http_stream::ssl_context_creation_count() == after_first + 1);
 }

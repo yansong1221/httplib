@@ -613,6 +613,14 @@ SSL_CTX 初始化（算法表、密码套件、会话缓存）开销大且是会
 **建议**：按 (verify 标志, CA 哈希) 缓存 `shared_ptr<ssl::context>`，
 `create()` 只做 per-stream SNI + verify_callback。
 
+> **✅ 已修复（2026-12）**：`http_stream::create()` 的客户端 context 改为进程内缓存，
+> 键为 `(verify_ssl, CA PEM 原文)`；用带透明 hash/equal 的 `unordered_map` 做异构查找，
+> 命中时不构造字符串。context 只在创建时配置，之后只读共享；SNI 与
+> `host_name_verification` 仍在每条连接的 `tls_stream` 上设置。server 侧
+> `use_ssl()` 本来就用 `atomic<shared_ptr<ssl::context>>` 单实例共享，没有重复创建。
+> 回归：`http_stream_test.cpp` 用 `ssl_context_creation_count()` 钩子验证同键命中、
+> 异键重建。
+
 ### 4.2 middleware 全局互斥锁把关键路径串行化【中】
 
 - `rate_limit`：`lib/server/middleware/rate_limit.cpp:28-29` —— 全部桶共用一把全局
@@ -878,7 +886,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 
 | # | 条目 |
 |---|---|
-| §4.1 | ssl::context 缓存 |
+| §4.1 ✅ | 客户端 ssl::context 按 verify/CA 缓存 |
 | §4.2 | rate_limit / session 分片 |
 | §4.3 ✅ | when_all 去 function 化 + fail-fast |
 | §4.4 ✅ | request_data 去锁 + 编译期类型哈希键 |
