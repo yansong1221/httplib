@@ -243,12 +243,23 @@ namespace httplib::server
                     else
                     {
                         resp.set_error_content(httplib::status::not_found);
-                        if (not_found_handler_)
-                        {
-                            co_await not_found_handler_(req, resp);
-                        }
                     }
                 }
+            }
+            catch (...)
+            {
+                eptr = std::current_exception();
+            }
+        }
+
+        // not-found 处理器不绑定「是否命中节点」：未命中路由、路由 handler / 静态挂载产出的
+        // 404、以及 before 短路后留下的 404 都走这里。它在 global_after 之前执行，让 after
+        // 看到最终响应体；已在流式写出后则不再介入。
+        if (not_found_handler_ && resp.result() == httplib::status::not_found && !get_impl(resp).header_sent())
+        {
+            try
+            {
+                co_await not_found_handler_(req, resp);
             }
             catch (...)
             {

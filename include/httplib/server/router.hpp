@@ -73,6 +73,17 @@ namespace httplib::server
             requires std::is_member_function_pointer_v<Func>
         void set_http_handler(std::string_view key, Func handler, util::class_type_t<Func>& owner, Aspects&&... asps);
 
+        /**
+         * @brief 注册 404 处理器。
+         *
+         * 不绑定「是否命中路由」：未命中路由、以及路由 handler 自己产出 404 的请求
+         * （静态挂载文件缺失、handler 显式设置 `status::not_found` 等）都会执行它。
+         * 处理器在 global `after()` 之前运行，可改写响应体与状态；响应头已发送
+         * （流式响应）时不再介入。405 等非 404 响应不会触发。
+         *
+         * @note 与其它注册接口一样属于配置阶段，必须在 @ref http_server::run
+         *       "run()" 之前调用。
+         */
         template <typename Func, typename... Aspects>
         void set_http_not_found_handler(Func&& handler, Aspects&&... asps);
 

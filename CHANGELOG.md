@@ -12,6 +12,9 @@
 - `session::query(...)` 的所有重载共用渲染/占位符校验路径，但**不进入语句缓存**：参数化查询每次
   都是 prepare → execute → close。需要复用 prepared statement 请用 `sess.stmt(...)` 后重复
   `execute()`；只有 `stmt()/execute()` 使用 session 的 LRU 缓存。
+- **`set_http_not_found_handler()` 覆盖所有 404 响应**：不再只对「未命中路由」生效，路由 handler
+  自己产出的 404（静态挂载文件缺失、handler 显式返回 `status::not_found` 等）同样会执行，
+  且在 `global_after` 之前运行；405 等非 404 响应不触发。
 
 ### 数据库
 

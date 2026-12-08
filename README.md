@@ -203,7 +203,7 @@ router.set_post_routing_handler([](server::request&, server::response& resp) {
     resp.set(httplib::field::server, "httplib");
 });
 
-// 自定义 404
+// 自定义 404：未命中路由，或任何 handler 产出 404 时执行（405 等不触发）。
 router.set_http_not_found_handler([](server::request& req, server::response& resp) {
     resp.set_string_content("Not found", "text/plain", httplib::status::not_found);
 });
@@ -575,7 +575,7 @@ router.set_http_handler<method::get>("/api/b", handler_b);
 
 执行顺序：`global_before -> route_before -> handler -> route_after -> global_after -> post_routing`。
 
-`set_post_routing_handler()` 是最后一个全局钩子，对每个请求在 `global_after` 之后运行；未命中路由（404/405）也适用。
+`set_post_routing_handler()` 是最后一个全局钩子，对每个请求在 `global_after` 之后运行；未命中路由（404/405）也适用。`set_http_not_found_handler()` 在 `global_after` 之前运行，未命中路由或 handler 返回 404 都会触发。
 
 ### 自定义中间件
 

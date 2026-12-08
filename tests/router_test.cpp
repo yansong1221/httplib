@@ -84,6 +84,55 @@ TEST_CASE("Router: regex path parameter rejects non-matching input", "[router]")
         });
 }
 
+TEST_CASE("Router: not-found handler also covers 404 produced by a route handler", "[router]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/thing",
+                [](httplib::server::request&, httplib::server::response& resp)
+                { set_text(resp, "upstream-404", httplib::status::not_found); });
+            server.router().set_http_not_found_handler([](httplib::server::request&, httplib::server::response& resp)
+                                                       { set_text(resp, "custom-404", httplib::status::not_found); });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get("/thing"));
+            REQUIRE(resp.result() == httplib::status::not_found);
+            REQUIRE(as_string(resp) == "custom-404");
+            co_return;
+        });
+}
+
+TEST_CASE("Router: not-found handler is not invoked for non-404 responses", "[router]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/ok",
+                [](httplib::server::request&, httplib::server::response& resp) { set_text(resp, "ok"); });
+            // 仅注册 POST，GET 命中同一路径时走 405。
+            server.router().template set_http_handler<httplib::method::post>(
+                "/method-only",
+                [](httplib::server::request&, httplib::server::response& resp) { set_text(resp, "posted"); });
+            server.router().set_http_not_found_handler([](httplib::server::request&, httplib::server::response& resp)
+                                                       { set_text(resp, "custom-404", httplib::status::not_found); });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto ok = UNWRAP(co_await client.async_get("/ok"));
+            REQUIRE(ok.result() == httplib::status::ok);
+            REQUIRE(as_string(ok) == "ok");
+
+            auto not_allowed = UNWRAP(co_await client.async_get("/method-only"));
+            REQUIRE(not_allowed.result() == httplib::status::method_not_allowed);
+            REQUIRE(as_string(not_allowed) != "custom-404");
+            co_return;
+        });
+}
+
 TEST_CASE("Router: regex pattern with catastrophic backtracking shape is rejected", "[router]")
 {
     net::thread_pool pool { 1 };

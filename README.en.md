@@ -203,7 +203,8 @@ router.set_post_routing_handler([](server::request&, server::response& resp) {
     resp.set(httplib::field::server, "httplib");
 });
 
-// Custom 404
+// Custom 404: runs for unmatched routes and for any handler that produces a 404
+// (405 and other statuses do not trigger it).
 router.set_http_not_found_handler([](server::request& req, server::response& resp) {
     resp.set_string_content("Not found", "text/plain", httplib::status::not_found);
 });
@@ -556,7 +557,7 @@ router.set_http_handler<method::get>("/api/b", handler_b);
 
 Execution order: `global_before -> route_before -> handler -> route_after -> global_after -> post_routing`.
 
-`set_post_routing_handler()` is the last global hook, running after `global_after` for every request, including unmatched routes (404/405).
+`set_post_routing_handler()` is the last global hook, running after `global_after` for every request, including unmatched routes (404/405). `set_http_not_found_handler()` runs before `global_after`, for unmatched routes and for any handler that returns 404.
 
 ### Custom Middleware
 
