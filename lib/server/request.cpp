@@ -8,6 +8,18 @@
 namespace httplib::server
 {
 
+    impl&
+    get_impl(request& self)
+    {
+        return *self.impl_;
+    }
+
+    impl const&
+    get_impl(request const& self)
+    {
+        return *self.impl_;
+    }
+
     request::request(std::unique_ptr<impl>&& _impl) : impl_(std::move(_impl)) {}
 
     request::request(request&& other) noexcept { impl_ = std::move(other.impl_); }
@@ -195,53 +207,61 @@ namespace httplib::server
     }
 
     net::awaitable<std::string>
-    request::read_string()
+    request::read_string(boost::system::error_code& ec)
     {
         auto r = co_await impl_->read_string();
         if (!r)
         {
-            throw boost::system::system_error(r.error());
+            ec = r.error();
+            co_return std::string {};
         }
+        ec.clear();
         co_return std::move(*r);
     }
 
     net::awaitable<boost::json::value>
-    request::read_json()
+    request::read_json(boost::system::error_code& ec)
     {
         auto r = co_await impl_->read_json();
         if (!r)
         {
-            throw boost::system::system_error(r.error());
+            ec = r.error();
+            co_return boost::json::value {};
         }
+        ec.clear();
         co_return std::move(*r);
     }
 
     net::awaitable<httplib::form_data>
-    request::read_form_data()
+    request::read_form_data(boost::system::error_code& ec)
     {
         auto r = co_await impl_->read_form_data();
         if (!r)
         {
-            throw boost::system::system_error(r.error());
+            ec = r.error();
+            co_return httplib::form_data {};
         }
+        ec.clear();
         co_return std::move(*r);
     }
 
     net::awaitable<httplib::query_params>
-    request::read_form_urlencoded()
+    request::read_form_urlencoded(boost::system::error_code& ec)
     {
         auto r = co_await impl_->read_form_urlencoded();
         if (!r)
         {
-            throw boost::system::system_error(r.error());
+            ec = r.error();
+            co_return httplib::query_params {};
         }
+        ec.clear();
         co_return std::move(*r);
     }
 
-    net::awaitable<boost::system::error_code>
-    request::read_body()
+    net::awaitable<void>
+    request::read_body(boost::system::error_code& ec)
     {
-        co_return co_await impl_->read_body();
+        ec = co_await impl_->read_body();
     }
 
     net::awaitable<std::size_t>
@@ -249,33 +269,10 @@ namespace httplib::server
     {
         co_return co_await impl_->read_some_raw(buffer, ec);
     }
-    httplib::net::awaitable<std::size_t>
-    request::read_some_raw(net::mutable_buffer const& buffer)
-    {
-        boost::system::error_code ec;
-        auto bytes = co_await read_some_raw(buffer, ec);
-        if (ec)
-        {
-            throw boost::system::system_error(ec);
-        }
-        co_return bytes;
-    }
-
     net::awaitable<std::size_t>
     request::read_some_decoded(net::mutable_buffer const& buffer, boost::system::error_code& ec)
     {
         co_return co_await impl_->read_some_decoded(buffer, ec);
-    }
-    net::awaitable<std::size_t>
-    request::read_some_decoded(net::mutable_buffer const& buffer)
-    {
-        boost::system::error_code ec;
-        auto bytes = co_await read_some_decoded(buffer, ec);
-        if (ec)
-        {
-            throw boost::system::system_error(ec);
-        }
-        co_return bytes;
     }
 
     bool

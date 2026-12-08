@@ -317,6 +317,47 @@ TEST_CASE("body_reader: stream decompressed body via fake source", "[body-reader
     REQUIRE(reader.is_body_done());
 }
 
+// 回归：as_*() 返回 body_state 内部引用；read_body() 必须幂等（已物化时直接成功、
+// 不覆盖 state_），否则调用方在 handler 内先取引用再 read_body() 会让引用悬垂。
+TEST_CASE("body_reader: read_body is idempotent and keeps materialized references stable", "[body-reader]")
+{
+    net::io_context ioc;
+    auto ex = ioc.get_executor();
+
+    auto source = std::make_unique<memory_source>(ex, make_response("{\"n\":42}"));
+    auto hp = std::make_unique<http::response_parser<http::empty_body>>();
+    boost::system::error_code hec;
+    source->read_header(*hp, hec);
+    REQUIRE_FALSE(hec);
+
+    auto reader = make_reader(source, std::move(hp), 64 * 1024, ex);
+
+    boost::system::error_code ec1;
+    boost::system::error_code ec2;
+    bool stable = false;
+    auto fut = net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            ec1 = co_await reader.read_body(std::make_unique<httplib::body::json_sink>());
+            REQUIRE_FALSE(ec1);
+            auto const& body = reader.state().as<json::value>();
+            auto const* addr = &body;
+
+            // 再次 read_body()：必须幂等、不覆盖 state_，引用地址与内容不变。
+            ec2 = co_await reader.read_body();
+            REQUIRE_FALSE(ec2);
+            stable = (&reader.state().as<json::value>() == addr) && (body.at("n").as_int64() == 42);
+        },
+        net::use_future);
+    ioc.run();
+    fut.get();
+
+    REQUIRE_FALSE(ec1);
+    REQUIRE_FALSE(ec2);
+    REQUIRE(stable);
+}
+
 // 回归：body 被流式读完之后，原始字节已在调用方手里，state_ 里不会再有物化结果。
 // 旧实现此时让 read_body() 返回"成功"，随后 read_json() 的 take<json::value>() 会对
 // 空 state_ 抛 std::bad_variant_access —— 协程里抛异常直接逃出接口，契约被破坏。

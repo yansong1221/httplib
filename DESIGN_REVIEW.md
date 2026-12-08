@@ -554,7 +554,7 @@ lease 改为持不透明 ticket 而非再字符串匹配，miss 时至少打 deb
 |---|---|---|
 | 3.1 ✅ | URL 解析失败 | client 构造抛 `std::invalid_argument`（`lib/client/client_impl.cpp:475-486`）；pool 返回 `error::invalid_url`（`client_pool.cpp:841-847`，注释还写明「统一映射」，client 没遵循） |
 | 3.2 ✅ | 取 request body（服务端） | `as_*` 抛 `bad_variant_access`（request.cpp:155-177）/ `read_*` 抛 system_error（:185-233）/ `read_body()` 返回 ec / 内部 `take_materialized` 特意用 result（body_reader.hpp:241-251）—— 同一个概念四条路径四种表达 | 保持 `as_*` / `read_*` 抛异常形态不变，但错误码统一为新增的 `httplib::body_error`（not_read / type_mismatch / already_streamed）的 `boost::system::system_error`；低层流式 `read_some_*` 与 `read_body()` 保留原 `ec&`/ec 契约；内部 `result` 仅为 body_reader 实现细节；测试 `tests/body_reader_test.cpp` |
-| 3.3 | `as_json()` 返回 `const&` 的稳定性 | body_state 可被 `read_body()` 重物化或 `read_string()` take 走（`take` 是移出语义，body_reader.hpp:250），await 点挂起期间引用即失效，无 API 保证 |
+| 3.3 ✅ | `as_json()` 返回 `const&` 的稳定性 | body_state 可被 `read_body()` 重物化或 `read_string()` take 走（`take` 是移出语义，body_reader.hpp:250），await 点挂起期间引用即失效，无 API 保证 —— 保持零拷贝 `const&`：`read_body()` 已幂等（body_reader.hpp:257/277，已物化直接成功不覆盖），非 lazy 路由在 handler 前完成物化；`as_*()` 引用在 request 存活期稳定，唯一例外是 `read_*()` 移出语义（头文件已注明「request 不再持有 body」）。回归：`body_reader_test.cpp` 的 "read_body is idempotent and keeps materialized references stable" |
 | 3.4 ✅ | `close()` 返回类型 | `client.hpp:138` `future<void>`（吞错） / `ws_client.hpp:179-187` `future<ec>` / `is_alive()` `future<bool>` | 设计接受：close 是 best-effort 清理，底层 close 错误不可操作，不向调用方暴露；`ws_client` / `websocket_conn` 的 `close()` 统一为 `future<void>`，`async_close()` 统一为无 `ec&` 的 `awaitable<void>`，`is_alive()` 保持 `bool`（探测错误按不存活处理） |
 | 3.5 ✅ | db pool 生命周期错误 | 借 generic `errc::operation_canceled`/`connection_aborted`（`connection_pool_impl.cpp:24-25,423`），与 `db::error` 枚举（error.hpp:15-32）两套 category；调用方要先判 category 再分流 | `db::error` 新增 `pool_closed` / `connection_failed`，池关闭与空 session 工厂均改用 `httplib.db` category；`db_error_test` 覆盖新枚举，`db_regression_test` 补充空 session 用例 |
 | 3.6 ✅ | proxy CONNECT 拒绝 | Beast 原生 `http::error::bad_status` 直接漏出公共 API（`proxy_client_impl.cpp:103-108`） |
@@ -828,7 +828,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 
 | 类别 | 内容 |
 |---|---|
-| §三 部分 ✅ | §3.1 / §3.6 / §3.7 / §3.8 / §3.10 已完成；§3.2 / §3.3 / §3.4 / §3.5 / §3.9 待处理 |
+| §三 部分 ✅ | §3.1 / §3.2 / §3.3 / §3.4 / §3.5 / §3.6 / §3.7 / §3.8 / §3.10 已完成；§3.9（JWT claim getter 抛异常）待处理 |
 | §2.7 | const 收口为只读视图 |
 | §2.8 / §6.5 ✅ | writer 所有权统一（shared_ptr + weak response） |
 | §5.5 | EOF 哨兵歧义 |

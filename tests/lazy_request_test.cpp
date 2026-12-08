@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "httplib/body_error.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
 #include <array>
@@ -273,5 +274,60 @@ TEST_CASE("server lazy: read_form_data with file upload", "[server-lazy]")
             auto resp = UNWRAP(co_await client.async_send_request(req));
             REQUIRE(resp.result() == httplib::status::ok);
             REQUIRE(resp.as_string() == "file-contents");
+        });
+}
+
+TEST_CASE("server lazy: typed read with ec reports errors without throwing", "[server-lazy]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_lazy_http_handler<httplib::method::post>(
+                "/ec-ok",
+                [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
+                {
+                    boost::system::error_code ec;
+                    auto data = co_await req.read_string(ec);
+                    REQUIRE_FALSE(ec);
+                    resp.set_string_content(std::move(data), "text/plain");
+                });
+            server.router().template set_lazy_http_handler<httplib::method::post>(
+                "/ec-fail",
+                [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
+                {
+                    // 先把 body 流式读走，类型化物化必然失败（already_streamed）。
+                    std::array<char, 64> buf;
+                    boost::system::error_code raw_ec;
+                    for (;;)
+                    {
+                        auto n = co_await req.read_some_raw(net::buffer(buf), raw_ec);
+                        if (raw_ec || n == 0)
+                        {
+                            break;
+                        }
+                    }
+                    REQUIRE_FALSE(raw_ec);
+
+                    boost::system::error_code ec;
+                    auto data = co_await req.read_string(ec);
+                    REQUIRE(ec == httplib::make_error_code(httplib::body_error::already_streamed));
+                    REQUIRE(data.empty());
+
+                    // read_body 同一种风格：ec 重载返回错误码，不抛异常。
+                    boost::system::error_code body_ec;
+                    co_await req.read_body(body_ec);
+                    REQUIRE(body_ec == httplib::make_error_code(httplib::body_error::already_streamed));
+                    resp.set_string_content(std::string("ec-set"), "text/plain");
+                });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto ok = UNWRAP(co_await client.async_post("/ec-ok", std::string_view("with ec"), "text/plain"sv));
+            REQUIRE(ok.result() == httplib::status::ok);
+            REQUIRE(ok.as_string() == "with ec");
+
+            auto fail = UNWRAP(co_await client.async_post("/ec-fail", std::string_view("streamed"), "text/plain"sv));
+            REQUIRE(fail.result() == httplib::status::ok);
+            REQUIRE(fail.as_string() == "ec-set");
         });
 }
