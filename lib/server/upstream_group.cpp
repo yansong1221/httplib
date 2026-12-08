@@ -1,4 +1,6 @@
 #include "upstream_group.hpp"
+#include "httplib/server/request.hpp"
+#include "upstream_ticket.hpp"
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -281,8 +283,17 @@ namespace httplib::server
     }
 
     net::awaitable<std::string>
-    upstream_group::url(request&)
+    upstream_group::url(request& req)
     {
+        // least_conn 必须在选出后端的同时预留 active，否则并发请求会在
+        // acquire_ticket() 之前都看到同一个最小负载后端。ticket 随 request 流转，
+        // 由 upstream_lease 接手，避免二次计数。
+        if (locator_ == upstream_locator::least_connections)
+        {
+            auto const ticket = acquire_least_conn_ticket();
+            req.data().store(detail::reserved_upstream_ticket_tag, detail::reserved_upstream_ticket { ticket });
+            co_return backends_[ticket - 1].url;
+        }
         co_return resolve_url();
     }
 
@@ -414,6 +425,43 @@ namespace httplib::server
             throw std::runtime_error("upstream_group: no healthy backends");
         }
         return *best;
+    }
+
+    std::uint64_t
+    upstream_group::acquire_least_conn_ticket()
+    {
+        if (backends_.empty())
+        {
+            throw std::runtime_error("upstream_group: no backends");
+        }
+
+        // 选择 + active+1 必须同一临界区完成；否则并发请求会同时读到旧的 active 值。
+        std::lock_guard lk(mu_);
+        if (auto* probe = try_acquire_probe())
+        {
+            probe->active.fetch_add(1, std::memory_order_relaxed);
+            return static_cast<std::uint64_t>(probe - backends_.data()) + 1;
+        }
+
+        group_backend* best = nullptr;
+        for (auto& b : backends_)
+        {
+            if (!is_healthy(b))
+            {
+                continue;
+            }
+            if (!best || b.active.load(std::memory_order_relaxed) < best->active.load(std::memory_order_relaxed))
+            {
+                best = &b;
+            }
+        }
+        if (!best)
+        {
+            throw std::runtime_error("upstream_group: no healthy backends");
+        }
+
+        best->active.fetch_add(1, std::memory_order_relaxed);
+        return static_cast<std::uint64_t>(best - backends_.data()) + 1;
     }
 
     std::vector<group_backend>

@@ -701,6 +701,11 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 - `async_mutex` waiter 用 `deque<shared_ptr>` + cancel O(n) 摘除（`async_mutex_impl.hpp:512,402-406`）
   —— 建议 intrusive hook。
 - `least_conn` 选择无原子性：并发请求同选最小后端的窗口（upstream_group.cpp:221-245）。
+  ✅ **已修复（2026-12）**：新增 `acquire_least_conn_ticket()`，在同一临界区内完成
+  「选最小 active + active+1」；`url(req)` 对 least_conn 走该路径并把 ticket 通过
+  `request_data` 留给 `upstream_lease`，lease 不再通过 URL 二次计数。`resolve_url()`
+  旧路径保持不变。回归：`proxy_strategy_test.cpp` 的 64 线程并发选路，断言 active
+  总和等于请求数且两台后端差值不超过 1。
 - base64 当前仅 `auth.cpp` 有一份本地实现，JWT 走 jwt-cpp；仓库内已不存在“三种实现并存”。
 
 ---
