@@ -468,6 +468,11 @@ request/response 持有 `shared_ptr<http_task>`；而 `http_task::read_header/re
 **建议**：至少在 THREAD_MODEL / 头文件注明「request/response 须在 handler 内用完」；
 更好：body_reader 用尽后置 invalid 标志，复用前断言。
 
+> **✅ 文档已明确（2026-12）**：`request.hpp` / `response.hpp` 类文档与 `THREAD_MODEL.md`
+> §2.5 写明使用窗口：request/response 及其 lazy reader / writer 必须在 handler 协程
+> 返回前用完，不得带出到 detached / 延迟协程；handler 返回后 `http_task::buffer_` /
+> parser 会复用于下一请求。运行期失效断言未做，留作后续可选项。
+
 ### 2.10 `set_reverse_proxy`/`set_ws_forward` 的 location 惯例陷阱【中】
 
 **证据**：`lib/server/server_impl.cpp:408-426`（location 原样传 router）、`:455`（ws 同）；
@@ -833,7 +838,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | §2.7 | const 收口为只读视图 |
 | §2.8 / §6.5 ✅ | writer 所有权统一（shared_ptr + weak response） |
 | §5.5 ✅ | EOF 哨兵歧义（改用 no_message 错误码） |
-| §2.9 | request/response 使用窗口文档化 + 失效断言 |
+| §2.9 ✅（文档） | request/response 使用窗口已文档化；运行期失效断言留作后续 |
 
 ### P3（性能 / 基建）
 

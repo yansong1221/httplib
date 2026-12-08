@@ -26,6 +26,15 @@
 namespace httplib::server
 {
 
+    /// \brief 单个 HTTP 请求。
+    /// \par 使用窗口
+    /// request（包括 headers 借用视图、query_params、decoded_segments，以及 lazy body
+    /// 读取接口 / stream_reader）必须在处理该请求的 handler 协程返回前用完，不得移入
+    /// detached / 延迟协程带出 handler。handler 返回后连接会继续解析下一请求，二者共享
+    /// 同一 `http_task::buffer_` / parser；跨窗口读取会与下一请求竞争缓冲。
+    /// \par 线程安全
+    /// 非线程安全；只能在处理该请求的连接 strand 上访问。socket I/O 内部会投递到该
+    /// strand，但这只串行化 I/O，不保护 headers / Beast message 等对象状态。
     class HTTPLIB_API request
     {
       public:

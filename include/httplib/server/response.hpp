@@ -17,6 +17,12 @@ namespace httplib::server
 {
 
     /// \brief 单个 HTTP 响应。
+    /// \par 使用窗口
+    /// response 及其 writer（stream_writer / sse_writer / ndjson_writer）必须在 handler
+    /// 协程返回前用完，不得移入 detached / 延迟协程带出 handler。handler 返回后连接进入
+    /// 下一请求，response 关联的 http_task 会被复用。writer 在 response 销毁后返回
+    /// `operation_aborted` 只是兜底，不是跨窗口使用的许可；若需 handler 返回后继续推流，
+    /// 需要 session 侧等待流结束的握手，目前不支持。
     /// \par 线程安全
     /// 非线程安全。response 及其 writer（stream_writer / sse_writer / ndjson_writer）
     /// 只能在处理该请求的连接 strand 上访问。需要跨线程写入时，调用方必须自行
