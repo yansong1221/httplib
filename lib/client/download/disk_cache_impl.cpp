@@ -30,6 +30,7 @@ namespace httplib::client
     {
         constexpr std::string_view k_body_file = "body";
         constexpr std::string_view k_meta_file = "meta";
+        constexpr std::string_view k_key_file = "key";
         constexpr std::string_view k_expires_file = "expires";
         constexpr std::string_view k_version_file = "version";
         std::string const k_lock_file = ".lock";
@@ -38,7 +39,10 @@ namespace httplib::client
         /// files inside an entry directory changes. Entries written by another
         /// version (or without a version file) are treated as cache misses and
         /// removed lazily, so a layout change never serves stale/corrupt data.
-        constexpr int k_format_version = 1;
+        /// v2: entry directories store the full cache key so a 64-bit FNV
+        /// collision cannot serve another key's body. v1 entries have no key
+        /// file and are evicted by the version check.
+        constexpr int k_format_version = 2;
 
         bool
         is_hex_name(std::string_view name, std::size_t len)
@@ -436,6 +440,12 @@ namespace httplib::client
         }
     }
 
+    bool
+    disk_cache::impl::key_matches(fs::path const& edir, std::string_view key) const
+    {
+        return read_file_string(edir / k_key_file) == key;
+    }
+
     std::uint64_t
     disk_cache::impl::total_size() const
     {
@@ -629,6 +639,15 @@ namespace httplib::client
             return nullptr;
         }
 
+        if (!key_matches(edir, key))
+        {
+            // 64-bit FNV collision: this directory holds another key's entry.
+            // Evict it so a later put for this key can claim the slot, and miss.
+            std::error_code rm_ec;
+            fs::remove_all(edir, rm_ec);
+            return nullptr;
+        }
+
         auto sz = fs::file_size(body_path, ec);
         if (ec)
         {
@@ -705,8 +724,10 @@ namespace httplib::client
         auto meta_path = edir / k_meta_file;
 
         // Unchanged fast-path: skip the copy when the stored body and metadata
-        // already match, only refreshing the LRU timestamp.
-        if (fs::exists(body_path, ec) && !ec && read_version(edir) == k_format_version)
+        // already match, only refreshing the LRU timestamp. A key mismatch is a
+        // collision — never treat the other entry's body as "unchanged".
+        if (fs::exists(body_path, ec) && !ec && read_version(edir) == k_format_version
+            && key_matches(edir, key))
         {
             auto existing_size = fs::file_size(body_path, ec);
             if (!ec && existing_size == src_size && read_file_string(meta_path) == metadata
@@ -747,6 +768,12 @@ namespace httplib::client
             return;
         }
         if (!write_file_string(tmp_dir / k_meta_file, metadata))
+        {
+            std::error_code rm_ec;
+            fs::remove_all(tmp_dir, rm_ec);
+            return;
+        }
+        if (!write_file_string(tmp_dir / k_key_file, key))
         {
             std::error_code rm_ec;
             fs::remove_all(tmp_dir, rm_ec);
@@ -803,6 +830,13 @@ namespace httplib::client
         }
         if (read_version(edir) != k_format_version)
         {
+            std::error_code rm_ec;
+            fs::remove_all(edir, rm_ec);
+            return false;
+        }
+        if (!key_matches(edir, key))
+        {
+            // 碰撞：不能改写别的 key 的元数据，按 miss 处理。
             std::error_code rm_ec;
             fs::remove_all(edir, rm_ec);
             return false;
@@ -867,9 +901,18 @@ namespace httplib::client
     disk_cache::impl::remove(std::string_view key)
     {
         std::lock_guard lk(mutex_);
-        auto hash = hash_url(key);
+        auto edir = entry_dir(hash_url(key));
         std::error_code ec;
-        fs::remove_all(entry_dir(hash), ec);
+        if (!fs::exists(edir / k_body_file, ec) || ec)
+        {
+            return;
+        }
+        // 碰撞时哈希路径上可能是别的 key 的 entry，不能误删。
+        if (!key_matches(edir, key))
+        {
+            return;
+        }
+        fs::remove_all(edir, ec);
     }
 
     void

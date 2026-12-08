@@ -671,7 +671,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 5.5 | SSE/NDJSON 用「空载荷/空 value」当 EOF 哨兵，与合法数据同形 | `sse_reader_impl.hpp:31-36`（EOF := `sse_event{}`）、`ndjson_reader_impl.hpp:88-91`（EOF := null，而 RFC 7464 keep-alive 就是 null 行） | 返回 `result<std::optional<T>>` 或加 `is_eof` 字段 |
 | 5.6 ✅ | `Location: //host/path` 协议相对重定向被当相对路径发给原主机 | `client_impl.cpp:216-251`、`http_header_util.hpp:246-261`（两处独立实现，均只判 `http://`/`https://` 前缀） | 抽出共用 `classify_location()` 处理 `//` 分支 |
 | 5.7 ✅ | 重定向 drain 把 body 整体读进内存（OOM 面） | `client_impl.cpp:209-213`（`read_string()`）、`downloader_impl.cpp:304-311,557-563`（`read_body()`） | 提供 `response::drain()`（空 sink） |
-| 5.8 | disk_cache 只用 64 位 FNV 哈希做 key，冲突即静默返回错误内容 | `disk_cache_impl.cpp:44-56,629-693,786-797`（put 冲突 `remove_all` 别的 entry；get 无 key 比对） | entry 落盘完整 key，命中后比对，不匹配按 miss 处理 |
+| 5.8 ✅ | disk_cache 只用 64 位 FNV 哈希做 key，冲突即静默返回错误内容 | `disk_cache_impl.cpp`（put 冲突 `remove_all` 别的 entry；get 无 key 比对） —— entry 新增 `key` 文件落盘完整 key，格式版本 1→2（老 entry 无 key 自动淘汰），`get`/`put` 快速路径/`update_metadata`/`remove` 全部加 key 比对，不匹配按 miss；`get`/`update_metadata` 顺带淘汰错位 entry。回归：`downloader_test.cpp` 的 "disk_cache: key mismatch is treated as a miss" |
 | 5.9 ✅ | pool `stats()` future 式重载的 `string_view` 参数可能悬空 | `client_pool.cpp:890-902`（co_spawn 延迟执行，临时 string 已亡）；对照 `downloader_impl.cpp:75-84` 的正确写法已存在 | 参数先拷贝 std::string |
 | 5.10 ✅ | `max_size == 0`（不再新建连接）与 `max_total == 0`（不限）语义冲突未文档化 | `client_pool.cpp:374-377` vs `client_pool.hpp:19-25` | 文档写明或统一 0=不限 |
 | 5.11 ✅ | ws/proxy `async_connect` 已连接时静默忽略新 target（ws 侧还用 ping 探测、未文档化） | `ws_client_impl.cpp:33-41`、`proxy_client_impl.cpp:41-45` | 显式检查已连接状态 + 文档化 or 返回专用错误 |

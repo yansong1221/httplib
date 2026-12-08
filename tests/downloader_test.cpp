@@ -1120,6 +1120,69 @@ TEST_CASE("Downloader: disk_cache basic put and get", "[downloader]")
     fs::remove_all(tmp);
 }
 
+// §5.8: 哈希碰撞时不得返回别的 key 的 body。真实 64-bit FNV 碰撞需要 ~2^32
+// 次搜索，测试里用「篡改落盘 key」直接模拟哈希路径上住着别的 key 的 entry。
+TEST_CASE("disk_cache: key mismatch is treated as a miss", "[downloader]")
+{
+    auto tmp = fs::temp_directory_path() / "httplib_dl_cache_key_mismatch";
+    fs::remove_all(tmp);
+    fs::create_directories(tmp);
+
+    auto src = tmp / "src.bin";
+    {
+        std::ofstream f(src, std::ios::binary);
+        std::string data = "body-of-key1";
+        f.write(data.data(), data.size());
+    }
+
+    httplib::client::disk_cache cache(tmp);
+    cache.put("key1", src, "meta1");
+
+    auto body = cached_body_file(cache);
+    REQUIRE_FALSE(body.empty());
+    auto edir = body.parent_path();
+
+    // 把落盘 key 改成另一个值 —— 等价于「hash('key1') 目录被 key2 的 entry 占据」。
+    {
+        std::ofstream f(edir / "key", std::ios::binary | std::ios::trunc);
+        f << "key2";
+    }
+
+    // get 必须按 miss 处理，不能把 key1 的 body 当成 key2 的返回。
+    REQUIRE(cache.get("key1") == nullptr);
+    // 错位的 entry 已被淘汰。
+    REQUIRE_FALSE(fs::exists(edir / "body"));
+
+    // update_metadata 也不能改写错位的 entry。
+    cache.put("key1", src, "meta1");
+    {
+        std::ofstream f(edir / "key", std::ios::binary | std::ios::trunc);
+        f << "key2";
+    }
+    REQUIRE_FALSE(cache.update_metadata("key1", "meta-updated", std::nullopt));
+    REQUIRE_FALSE(fs::exists(edir / "body"));
+
+    // put 的 unchanged 快速路径同样要检查 key：key 不匹配时不能跳过复制。
+    cache.put("key1", src, "meta1");
+    {
+        std::ofstream f(edir / "key", std::ios::binary | std::ios::trunc);
+        f << "key2";
+    }
+    auto src2 = tmp / "src2.bin";
+    {
+        std::ofstream f(src2, std::ios::binary);
+        std::string data = "body-of-key1-v2";
+        f.write(data.data(), data.size());
+    }
+    cache.put("key1", src2, "meta2");
+    auto entry = cache.get("key1");
+    REQUIRE(entry != nullptr);
+    REQUIRE(entry->read_all() == "body-of-key1-v2");
+
+    entry.reset();
+    fs::remove_all(tmp);
+}
+
 TEST_CASE("disk_cache: update_metadata keeps the body", "[downloader]")
 {
     auto tmp = fs::temp_directory_path() / "httplib_dl_cache_updmeta";

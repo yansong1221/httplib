@@ -65,6 +65,7 @@ namespace httplib::client
         void ensure_cache_dir() const;
         std::optional<disk_cache::time_point> read_expires(fs::path const& edir) const;
         int read_version(fs::path const& edir) const;
+        bool key_matches(fs::path const& edir, std::string_view key) const;
         void cleanup_locked();
 
         fs::path cache_dir_;
