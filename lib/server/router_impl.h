@@ -60,7 +60,8 @@ namespace httplib::server
         std::optional<ws_handler_entry> query_ws_handler(request& req) const;
 
         net::awaitable<route_match> pre_routing(request& req) const;
-        net::awaitable<void> dispatch(route_match const& match, request& req, response& resp) const;
+        /// \return 后续 handler 是否被执行（false 表示被全局 before 短路，供 session 侧诊断）。
+        net::awaitable<bool> dispatch(route_match const& match, request& req, response& resp) const;
 
         void reset();
 

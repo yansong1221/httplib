@@ -206,21 +206,21 @@ namespace httplib::server
     }
 
     // ---------------- 请求级派发 ----------------
-    net::awaitable<void>
+    net::awaitable<bool>
     router_impl::dispatch(route_match const& match, request& req, response& resp) const
     {
-        bool ok = true;
+        bool executed = true;
         for (auto& before : global_before_)
         {
             if (!co_await before(req, resp))
             {
-                ok = false;
+                executed = false;
                 break;
             }
         }
 
         std::exception_ptr eptr;
-        if (ok)
+        if (executed)
         {
             try
             {
@@ -293,6 +293,7 @@ namespace httplib::server
         {
             std::rethrow_exception(eptr);
         }
+        co_return executed;
     }
 
     void

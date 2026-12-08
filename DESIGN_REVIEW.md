@@ -675,7 +675,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 5.9 ✅ | pool `stats()` future 式重载的 `string_view` 参数可能悬空 | `client_pool.cpp:890-902`（co_spawn 延迟执行，临时 string 已亡）；对照 `downloader_impl.cpp:75-84` 的正确写法已存在 | 参数先拷贝 std::string |
 | 5.10 ✅ | `max_size == 0`（不再新建连接）与 `max_total == 0`（不限）语义冲突未文档化 | `client_pool.cpp:374-377` vs `client_pool.hpp:19-25` | 文档写明或统一 0=不限 |
 | 5.11 ✅ | ws/proxy `async_connect` 已连接时静默忽略新 target（ws 侧还用 ping 探测、未文档化） | `ws_client_impl.cpp:33-41`、`proxy_client_impl.cpp:41-45` | 显式检查已连接状态 + 文档化 or 返回专用错误 |
-| 5.12 | before 返回 false 且未写响应时落回「默认 404 页」（响应默认状态是 not_found） | `response_impl.hpp:48`、`session.cpp:312` | 调试日志提示「before 短路但响应未写」 |
+| 5.12 ✅ | before 返回 false 且未写响应时落回「默认 404 页」（响应默认状态是 not_found） | `response_impl.hpp:48`、`session.cpp:312` —— `router_impl::dispatch` 返回 bool 表示 handler 是否被执行（false = 全局 before 短路），session 在短路且响应仍为默认 not_found、未发 header 时打 debug 日志提示「before 短路但响应未写」 |
 | 5.13 | url_decode 静默吞非法编码、url_encode 空格输出 `+`（form 约定用于 path 场景） | `url.cpp:39-55`、`:65-89` | 加 strict 变体（ec/result）；拆 `form_urlencode` 与 RFC3986 编码 |
 | 5.14 ✅ | 正则段缺 `:` 名时 param_name 退化成整个 pattern 堆进 params | `router_impl::insert` 解析 `{...}` 时校验 `pos == npos || pos == 0` | 注册期抛 `std::invalid_argument`，要求 `{name:pattern}` |
 | 5.15 ✅ | `on_released` 字符串配对 miss 时静默 | 见 §2.12；ticket 路径 + miss debug 日志已落地 | 已随 §2.12 修复 |

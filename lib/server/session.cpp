@@ -342,9 +342,18 @@ namespace httplib::server
                 // 全局切面、路由处理器（或 404/405）、not-found / post-routing handler
                 // 统一由 dispatch 收口，未命中路由也走同一条管线。
                 h_start = std::chrono::steady_clock::now();
-                co_await _router.dispatch(match, req, resp);
+                bool const executed = co_await _router.dispatch(match, req, resp);
                 handler_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()
                                                                                    - h_start);
+
+                if (!executed && resp.result() == httplib::status::not_found
+                    && !get_impl(resp).header_sent())
+                {
+                    // before 返回 false 却没写响应：会落回默认 404 页，通常是中间件的 bug。
+                    server_impl_->get_logger()->debug("{} {} global before short-circuited without writing a response; serving default 404",
+                                                      req.method_string(),
+                                                      req.target());
+                }
 
                 if (!match.node)
                 {
