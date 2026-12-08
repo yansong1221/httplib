@@ -140,11 +140,12 @@ namespace httplib
         container_type const& params() const;
 
         /// \brief 解析 \c application/x-www-form-urlencoded 内容，覆盖现有参数。
+        ///        `+` 还原为空格；非法 `%` 转义所在的 key/value 原样保留。
         /// \param content 形如 \c a=1&b=2 的已编码文本；空串表示清空。
         /// \return 解析是否成功（当前实现恒为 \c true ）。
         bool decode(std::string_view content);
 
-        /// \brief 编码为 \c application/x-www-form-urlencoded 文本。
+        /// \brief 编码为 \c application/x-www-form-urlencoded 文本（空格为 `+`）。
         /// \return 形如 \c a=1&b=2 的字符串；同名 key 按插入顺序保留。
         std::string encoded() const;
 

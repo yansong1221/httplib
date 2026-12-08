@@ -1161,7 +1161,7 @@ TEST_CASE("client: cross-origin redirect budget is shared", "[client]")
 
 TEST_CASE("client: connection refused", "[client]")
 {
-    run_error(
+    test_common::run_error(
         [](net::thread_pool& pool) -> net::awaitable<void>
         {
             httplib::client::http_client c(pool.get_executor(), "127.0.0.1", 1);
@@ -1173,7 +1173,7 @@ TEST_CASE("client: connection refused", "[client]")
 
 TEST_CASE("client: unreachable host", "[client]")
 {
-    run_error(
+    test_common::run_error(
         [](net::thread_pool& pool) -> net::awaitable<void>
         {
             httplib::client::http_client c(pool.get_executor(), "192.0.2.1", 80);

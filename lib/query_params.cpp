@@ -50,13 +50,13 @@ namespace httplib
 
             if (key_val.size() == 1)
             {
-                auto key = url::url_decode(key_val[0]);
+                auto key = url::form_urldecode(key_val[0]);
                 params_.emplace(key, std::string {});
             }
             else if (key_val.size() == 2)
             {
-                auto key = url::url_decode(key_val[0]);
-                auto val = url::url_decode(key_val[1]);
+                auto key = url::form_urldecode(key_val[0]);
+                auto val = url::form_urldecode(key_val[1]);
                 params_.emplace(key, val);
             }
         }
@@ -69,9 +69,9 @@ namespace httplib
         std::vector<std::string> tokens;
         for (auto const& item : params_)
         {
-            auto token = url::url_encode(item.first);
+            auto token = url::form_urlencode(item.first);
             token += "=";
-            token += url::url_encode(item.second);
+            token += url::form_urlencode(item.second);
 
             tokens.push_back(token);
         }

@@ -82,12 +82,24 @@ namespace httplib::url
                                            std::string_view url_scheme = {});
 
     /**
-     * \brief 解码百分号转义；遇到非法 `%` 转义时原样返回输入字符串，不做部分解码。
+     * \brief RFC 3986 百分号解码；`+` 保持原样。遇到非法 `%` 转义时原样返回输入字符串，
+     *        不做部分解码。适用于 path / query 的原始百分号编码值。
      */
-    // NOTE: boost.url's pct_encode/pct_decode API requires charset+token,
-    // overengineered for simple standalone string percent encoding.
-    // Keeping hand-rolled version for simplicity.
+    /**
+     * \brief RFC 3986 百分号编码；仅 unreserved 字符（`A-Z a-z 0-9 -._~`）原样保留，
+     *        空格编码为 `%20`，其余字节使用大写十六进制转义。
+     */
     HTTPLIB_API std::string url_decode(std::string_view str);
     HTTPLIB_API std::string url_encode(std::string_view value);
+
+    /**
+     * \brief `application/x-www-form-urlencoded` 解码：除百分号解码外，`+` 还原为空格；
+     *        非法 `%` 转义时整串原样返回。
+     */
+    /**
+     * \brief `application/x-www-form-urlencoded` 编码：空格编码为 `+`，其余与 `url_encode` 相同。
+     */
+    HTTPLIB_API std::string form_urldecode(std::string_view str);
+    HTTPLIB_API std::string form_urlencode(std::string_view value);
 
 } // namespace httplib::url

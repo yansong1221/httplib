@@ -9,14 +9,28 @@
 
 using namespace std::string_view_literals;
 
-TEST_CASE("query_params: decode URL-encoded string", "[body-utils]")
+TEST_CASE("query_params: decode form-urlencoded string", "[body-utils]")
 {
     httplib::query_params qp;
     REQUIRE(qp.decode("name=John+Doe&age=30&active=true"));
 
-    REQUIRE(qp.at("name") == "John+Doe");
+    REQUIRE(qp.at("name") == "John Doe");
     REQUIRE(qp.at("age") == "30");
     REQUIRE(qp.at("active") == "true");
+}
+
+TEST_CASE("query_params: form round-trip keeps plus and space distinct", "[body-utils]")
+{
+    httplib::query_params qp;
+    qp.add("name", "John Doe");
+    qp.add("expr", "a+b");
+
+    REQUIRE(qp.encoded() == "expr=a%2Bb&name=John+Doe");
+
+    httplib::query_params decoded;
+    REQUIRE(decoded.decode(qp.encoded()));
+    REQUIRE(decoded.at("name") == "John Doe");
+    REQUIRE(decoded.at("expr") == "a+b");
 }
 
 TEST_CASE("query_params: at_number returns integer", "[body-utils]")
@@ -244,6 +258,7 @@ TEST_CASE("url::url_decode", "[body-utils]")
     REQUIRE(httplib::url::url_decode("%2Fpath%2Fto%2Ffile") == "/path/to/file");
     REQUIRE(httplib::url::url_decode("noencoding") == "noencoding");
     REQUIRE(httplib::url::url_decode("%41%42%43") == "ABC");
+    REQUIRE(httplib::url::url_decode("a+b") == "a+b");
     REQUIRE(httplib::url::url_decode("") == "");
 }
 
@@ -268,8 +283,9 @@ TEST_CASE("url::url_decode does not read out of bounds", "[body-utils]")
 
 TEST_CASE("url::url_encode", "[body-utils]")
 {
-    REQUIRE(httplib::url::url_encode("hello world") == "hello+world");
-    REQUIRE(httplib::url::url_encode("/path/to/file") == "%2fpath%2fto%2ffile");
+    REQUIRE(httplib::url::url_encode("hello world") == "hello%20world");
+    REQUIRE(httplib::url::url_encode("/path/to/file") == "%2Fpath%2Fto%2Ffile");
+    REQUIRE(httplib::url::url_encode("a+b") == "a%2Bb");
     REQUIRE(httplib::url::url_encode("alpha123-_.~") == "alpha123-_.~");
 }
 
@@ -278,6 +294,24 @@ TEST_CASE("url::url_encode round-trip", "[body-utils]")
     std::string original = "hello%20world%21";
     auto decoded = httplib::url::url_decode(std::string_view(original));
     REQUIRE(decoded == "hello world!");
+}
+
+TEST_CASE("url::form_urlencode / form_urldecode", "[body-utils]")
+{
+    REQUIRE(httplib::url::form_urlencode("hello world") == "hello+world");
+    REQUIRE(httplib::url::form_urlencode("/path/to/file") == "%2Fpath%2Fto%2Ffile");
+    REQUIRE(httplib::url::form_urlencode("a+b") == "a%2Bb");
+    REQUIRE(httplib::url::form_urlencode("alpha123-_.~") == "alpha123-_.~");
+
+    REQUIRE(httplib::url::form_urldecode("hello+world") == "hello world");
+    REQUIRE(httplib::url::form_urldecode("a%2Bb") == "a+b");
+    REQUIRE(httplib::url::form_urldecode("%2Fpath%2Fto%2Ffile") == "/path/to/file");
+}
+
+TEST_CASE("url::form_urldecode returns input unchanged on malformed percent encoding", "[body-utils]")
+{
+    REQUIRE(httplib::url::form_urldecode("a+b%ZZ") == "a+b%ZZ");
+    REQUIRE(httplib::url::form_urldecode("trailing%") == "trailing%");
 }
 
 TEST_CASE("util::split basic", "[body-utils]")

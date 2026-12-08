@@ -1,90 +1,72 @@
 #include "httplib/url/url.hpp"
 #include <boost/algorithm/string/predicate.hpp>
+#include <boost/core/detail/string_view.hpp>
 #include <boost/url.hpp>
-#include <cctype>
+#include <boost/url/encode.hpp>
+#include <boost/url/encoding_opts.hpp>
+#include <boost/url/pct_string_view.hpp>
+#include <boost/url/rfc/unreserved_chars.hpp>
 #include <format>
-#include <iomanip>
-#include <sstream>
 #include <string>
 
 namespace httplib::url
 {
 
-    namespace detail
+    namespace
     {
-        static bool
-        is_hex_digit(uint8_t c)
+        boost::core::string_view
+        as_boost_view(std::string_view s) noexcept
         {
-            return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
-        }
-        static std::uint8_t
-        hex_to_dec(std::uint8_t c)
-        {
-            if (c >= '0' && c <= '9')
-            {
-                c -= '0';
-            }
-            else if (c >= 'a' && c <= 'f')
-            {
-                c -= 'a' - 10;
-            }
-            else if (c >= 'A' && c <= 'F')
-            {
-                c -= 'A' - 10;
-            }
-            return c;
+            return { s.data(), s.size() };
         }
 
-    } // namespace detail
+        std::string
+        decode(std::string_view str, bool plus_as_space)
+        {
+            // make_pct_string_view 校验整个字符串；非法转义时沿用 §6.18b 决策，
+            // 整串原样返回，不做部分解码。
+            auto const pct = boost::urls::make_pct_string_view(as_boost_view(str));
+            if (!pct)
+            {
+                return std::string(str);
+            }
+            boost::urls::encoding_opts opt;
+            opt.space_as_plus = plus_as_space;
+            return pct->decode(opt);
+        }
+
+        std::string
+        encode(std::string_view value, bool space_as_plus)
+        {
+            boost::urls::encoding_opts opt;
+            opt.space_as_plus = space_as_plus;
+            return boost::urls::encode(as_boost_view(value), boost::urls::unreserved_chars, opt);
+        }
+
+    } // namespace
 
     std::string
     url_decode(std::string_view str)
     {
-        std::string decoded;
-        decoded.reserve(str.size());
-        for (size_t r = 0; r < str.size(); ++r)
-        {
-            if (str[r] != '%')
-            {
-                decoded.push_back(str[r]);
-                continue;
-            }
-            if (r + 2 >= str.size() || !detail::is_hex_digit(str[r + 1]) || !detail::is_hex_digit(str[r + 2]))
-            {
-                return std::string(str);
-            }
-            uint8_t v = detail::hex_to_dec(str[r + 1]) << 4;
-            v |= detail::hex_to_dec(str[r + 2]);
-            decoded.push_back(static_cast<char>(v));
-            r += 2;
-        }
-        return decoded;
+        return decode(str, false);
     }
 
     std::string
     url_encode(std::string_view value)
     {
-        std::ostringstream escaped;
-        escaped.fill('0');
-        escaped << std::hex;
+        return encode(value, false);
+    }
 
-        for (char c : value)
-        {
-            if (std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.' || c == '~')
-            {
-                escaped << c;
-            }
-            else if (c == ' ')
-            {
-                escaped << '+';
-            }
-            else
-            {
-                escaped << '%' << std::setw(2) << int(static_cast<unsigned char>(c));
-            }
-        }
+    std::string
+    form_urldecode(std::string_view str)
+    {
+        return decode(str, true);
+    }
 
-        return escaped.str();
+    std::string
+    form_urlencode(std::string_view value)
+    {
+        return encode(value, true);
     }
 
     bool
