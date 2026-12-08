@@ -56,6 +56,20 @@ namespace httplib::db::detail
         }
     }
 
+    /// 校验各段后构造一次标识符绑定（sql_fragment / prepared_statement 的成员绑定共用）。
+    inline identifier_arg
+    make_identifier_arg(std::string_view name, std::initializer_list<std::string_view> parts)
+    {
+        identifier_arg arg;
+        arg.name = name;
+        for (auto part : parts)
+        {
+            validate_identifier(part);
+            arg.parts.emplace_back(part);
+        }
+        return arg;
+    }
+
     /// 命名参数与位置参数混用：统一错误码与文案。
     [[noreturn]] inline void
     throw_mixed_parameters()

@@ -13,10 +13,11 @@ namespace httplib::db
     struct prepared_statement::impl
     {
         session* owner = nullptr;
-        std::string original_sql;                        ///< 原始 `:name` SQL（日志与渲染用）
-        std::vector<detail::binder> presets;             ///< stmt(sql_fragment) 的预置参数，reset() 保留
-        std::vector<detail::binder> defaults;            ///< bind() 追加的默认参数，reset() 清空
-        std::vector<detail::identifier_arg> identifiers; ///< sql_fragment 的标识符绑定列表
+        std::string original_sql;                           ///< 原始 `:name` SQL（日志与渲染用）
+        std::vector<detail::binder> presets;                ///< stmt(sql_fragment) 的预置参数，reset() 保留
+        std::vector<detail::binder> defaults;               ///< bind() 追加的默认参数，reset() 清空
+        std::vector<detail::identifier_arg> identifiers;    ///< stmt(sql_fragment) 的标识符绑定，reset() 保留
+        std::vector<detail::identifier_arg> ident_defaults; ///< bind_ident*() 追加的标识符默认值，reset() 清空
     };
 
     prepared_statement::prepared_statement(session& sess, std::string sql) : impl_(std::make_unique<impl>())
@@ -77,42 +78,55 @@ namespace httplib::db
         return *this;
     }
 
+    prepared_statement&
+    prepared_statement::bind_ident_impl(std::string_view name, std::initializer_list<std::string_view> parts)
+    {
+        bool const named = !name.empty();
+        if (named ? (detail::has_positional_ident(impl_->identifiers)
+                     || detail::has_positional_ident(impl_->ident_defaults))
+                  : (detail::has_named_ident(impl_->identifiers) || detail::has_named_ident(impl_->ident_defaults)))
+        {
+            detail::throw_mixed_parameters();
+        }
+        // 与 bind(name, v) 一致：命名同名覆盖，不留重复项。
+        detail::collect_identifier(impl_->ident_defaults, detail::make_identifier_arg(name, parts));
+        return *this;
+    }
+
     void
     prepared_statement::reset()
     {
         impl_->defaults.clear();
+        impl_->ident_defaults.clear();
     }
 
     net::awaitable<result>
     prepared_statement::execute()
     {
-        co_return co_await execute_with({});
+        co_return co_await execute_with({}, {});
     }
 
     net::awaitable<result>
-    prepared_statement::execute_with(std::vector<detail::binder> extra)
+    prepared_statement::execute_with(std::vector<detail::binder> extra,
+                                     std::vector<detail::identifier_arg> extra_idents)
     {
         // 每次执行临时合并：预置 → 默认 → 本次。命名参数同名时替换原值，不留下重复项；
         // execute 不改变任何一层，因此默认参数可复用、本次参数不累积。
         std::vector<detail::binder> binders;
         binders.reserve(impl_->presets.size() + impl_->defaults.size() + extra.size());
-        for (auto const& b : impl_->presets)
-        {
-            detail::append_or_replace(binders, b);
-        }
-        for (auto const& b : impl_->defaults)
-        {
-            detail::append_or_replace(binders, b);
-        }
-        for (auto& b : extra)
-        {
-            detail::append_or_replace(binders, std::move(b));
-        }
+        detail::collect_binder(binders, impl_->presets);
+        detail::collect_binder(binders, impl_->defaults);
+        detail::collect_binder(binders, extra);
         detail::ensure_not_mixed(binders);
-        co_return co_await impl_->owner->execute_query(impl_->original_sql,
-                                                       std::move(binders),
-                                                       true,
-                                                       impl_->identifiers);
+
+        // 标识符同样三层合并：命名同名替换原值，位置式按顺序追加。
+        std::vector<detail::identifier_arg> idents;
+        idents.reserve(impl_->identifiers.size() + impl_->ident_defaults.size() + extra_idents.size());
+        detail::collect_identifier(idents, impl_->identifiers);
+        detail::collect_identifier(idents, impl_->ident_defaults);
+        detail::collect_identifier(idents, extra_idents);
+
+        co_return co_await impl_->owner->execute_query(impl_->original_sql, std::move(binders), true, idents);
     }
 
 } // namespace httplib::db

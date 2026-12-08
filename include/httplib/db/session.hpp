@@ -65,13 +65,17 @@ namespace httplib::db
         /// 执行一条 SQL 语句，可带参数绑定与结果提取（不缓存）。
         /// \details 每次调用都 prepare → 执行 → close，不进入 session 的 LRU 缓存。
         ///          同名命名参数按后者覆盖合并；要复用 prepared statement 请用 \ref stmt。
+        ///          变参里可同时传 `db::bind(...)`（值）与 `db::bind_ident(...)` /
+        ///          `db::bind_ident_named(...)`（标识符，按方言引用后内联）。
         template <typename... Ex>
         net::awaitable<result>
         query(std::string_view sql, Ex&&... ex)
         {
             std::vector<detail::binder> binders;
+            std::vector<detail::identifier_arg> idents;
             (detail::collect_binder(binders, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_query(sql, std::move(binders), false);
+            (detail::collect_identifier(idents, std::forward<Ex>(ex)), ...);
+            auto res = co_await execute_query(sql, std::move(binders), false, idents);
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }
@@ -79,17 +83,19 @@ namespace httplib::db
         /// 执行 \ref sql_fragment 构建的文本与参数（可再附加 `db::bind(...)` / `db::into(...)`，不缓存）。
         /// \details 按值接收：协程参数在调用时即拷贝进帧，`query(q)` 之后修改或销毁 `q` 不影响执行。
         ///          与别的 `query` 重载一样，每次 prepare/close；要复用缓存请用 \ref stmt。
+        ///          变参里的标识符绑定追加在片段自带的后面（命名同名后者覆盖）。
         template <typename... Ex>
         net::awaitable<result>
         query(sql_fragment s, Ex&&... ex)
         {
             std::vector<detail::binder> binders;
-            for (auto const& b : s.binds())
-            {
-                detail::append_or_replace(binders, b);
-            }
+            detail::collect_binder(binders, s.binds());
             (detail::collect_binder(binders, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_query(s.text(), std::move(binders), false, s.identifiers());
+            // 片段自带的标识符在前，本次变参在后；命名同名后者覆盖。
+            std::vector<detail::identifier_arg> idents;
+            detail::collect_identifier(idents, s.identifiers());
+            (detail::collect_identifier(idents, std::forward<Ex>(ex)), ...);
+            auto res = co_await execute_query(s.text(), std::move(binders), false, idents);
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }

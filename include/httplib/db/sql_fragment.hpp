@@ -13,19 +13,6 @@
 namespace httplib::db
 {
 
-    namespace detail
-    {
-        /// 一次标识符绑定：`name` 为空表示位置式（按 `{name}` 出现顺序消费），
-        /// 非空表示命名式（按名字消费）。`parts` 是组成标识符的段
-        /// （如 `users` + `name` → `"users"."name"`）。两种模式不能混用。
-        struct identifier_arg
-        {
-            std::string name;
-            std::vector<std::string> parts;
-        };
-
-    } // namespace detail
-
     /**
      * \brief 一段可组合的 SQL 文本和它的绑定参数。
      * \details
@@ -35,6 +22,9 @@ namespace httplib::db
      * `bind_ident_named("n", part...)` / `bind_ident(part...)`。
      * 标识符在渲染时由后端 \ref backend::quote_identifier 按方言引用后内联，
      * 不进入值参数；标识符的命名/位置两种形式不能混用。
+     * \n
+     * 也可以不建片段，直接把 \ref bind_ident / \ref bind_ident_named 作为
+     * `session::query(...)` / `prepared_statement::execute(...)` 的变参传入。
      * \n
      * 构造只接受 `std::string_view`（内部深拷贝成 `std::string`）。`char const*` / `std::string`
      * 转换成 `sql_fragment` 需要两次用户定义转换，因此不会与 `session::query(std::string_view)`

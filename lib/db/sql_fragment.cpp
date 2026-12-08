@@ -62,14 +62,7 @@ namespace httplib::db
         {
             detail::throw_mixed_parameters();
         }
-        detail::identifier_arg arg;
-        arg.name = name;
-        for (auto part : parts)
-        {
-            detail::validate_identifier(part);
-            arg.parts.emplace_back(part);
-        }
-        idents_.push_back(std::move(arg));
+        detail::collect_identifier(idents_, detail::make_identifier_arg(name, parts));
     }
 
     std::string const&

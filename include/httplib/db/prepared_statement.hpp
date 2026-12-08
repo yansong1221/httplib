@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <span>
 #include <string>
@@ -30,7 +31,7 @@ namespace httplib::db
      * 同一条 SQL 请改用本类。
      * \n
      * 参数分两层，执行之间互不影响：
-     * - `bind(...)` 设置「默认参数」，对后续每次 `execute()` 都生效；
+     * - `bind(...)` / `bind_ident(...)` 设置「默认参数」，对后续每次 `execute()` 都生效；
      * - `execute(db::bind(...), ...)` 传入「本次参数」，只对这一次执行生效，不写回语句。
      * \n
      * 合并顺序为 `stmt(sql_fragment)` 的预置参数 → `bind()` 默认参数 → 本次参数；命名参数同名时
@@ -40,6 +41,11 @@ namespace httplib::db
      * \n
      * `:name` 占位符既可按名字绑定（`bind("name", v)`），也可按出现顺序做位置绑定（`bind(v)`）；
      * 同一语句内不能混用两种方式，混用会在 `bind()` 时立即抛 \ref error::mixed_parameters。
+     * \n
+     * `{name}` 标识符占位符同理，默认值由 \ref bind_ident_named / \ref bind_ident 提供（这种语句可用
+     * 字符串构造：`sess.stmt("SELECT {c} FROM {t}")`）；`execute(db::bind_ident_named(...))` 则只对
+     * 这一次执行生效。三层顺序为片段预置 → `bind_ident*()` 默认 → 本次，命名同名后者覆盖、
+     * 位置式按顺序追加。
      * \n
      * 绑定值多给不会报错：SQL 里没有出现的命名参数直接忽略；反之，SQL 里的命名占位符没有
      * 绑定值会在执行时抛 \ref error::unbound_parameter，位置参数个数与占位符对不上会抛
@@ -75,21 +81,44 @@ namespace httplib::db
             return bind_param(name, detail::to_param(std::forward<T>(v)));
         }
 
-        /// 清空 `bind()` 追加的默认参数，回到 `stmt()` 创建时的状态（sql_fragment 的预置参数保留）。
+        /** 追加一个默认位置标识符，按 `{name}` 占位符出现顺序消费。
+         *  多个参数表示限定名：`bind_ident("users", "name")` → `"users"."name"`。 */
+        template <typename... Ts>
+            requires(sizeof...(Ts) > 0)
+        prepared_statement&
+        bind_ident(Ts&&... parts)
+        {
+            return bind_ident_impl({}, { std::string_view(std::forward<Ts>(parts))... });
+        }
+
+        /** 设置默认命名标识符（对应 `{name}` 占位符，同名覆盖）。
+         *  多个参数表示限定名：`bind_ident_named("c", "users", "name")` → `"users"."name"`。 */
+        template <typename... Ts>
+            requires(sizeof...(Ts) > 0)
+        prepared_statement&
+        bind_ident_named(std::string_view name, Ts&&... parts)
+        {
+            return bind_ident_impl(name, { std::string_view(std::forward<Ts>(parts))... });
+        }
+
+        /// 清空 `bind()` / `bind_ident*()` 追加的默认参数，回到 `stmt()` 创建时的状态
+        /// （sql_fragment 的预置参数保留）。
         void reset();
 
         /// 用默认参数执行语句。
         net::awaitable<result> execute();
 
         /// 用默认参数 + 本次参数执行语句，并把结果提取到变量。
-        /// 参数里的 `db::bind(...)` 只对本次执行有效，不会写回语句。
+        /// 参数里的 `db::bind(...)` / `db::bind_ident(...)` 只对本次执行有效，不会写回语句。
         template <typename... Ex>
         net::awaitable<result>
         execute(Ex&&... ex)
         {
             std::vector<detail::binder> extra;
+            std::vector<detail::identifier_arg> extra_idents;
             (detail::collect_binder(extra, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_with(std::move(extra));
+            (detail::collect_identifier(extra_idents, std::forward<Ex>(ex)), ...);
+            auto res = co_await execute_with(std::move(extra), std::move(extra_idents));
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }
@@ -104,7 +133,9 @@ namespace httplib::db
       private:
         prepared_statement& bind_param(detail::param v);
         prepared_statement& bind_param(std::string_view name, detail::param v);
-        net::awaitable<result> execute_with(std::vector<detail::binder> extra);
+        prepared_statement& bind_ident_impl(std::string_view name, std::initializer_list<std::string_view> parts);
+        net::awaitable<result> execute_with(std::vector<detail::binder> extra,
+                                            std::vector<detail::identifier_arg> extra_idents);
 
         std::unique_ptr<impl> impl_;
     };

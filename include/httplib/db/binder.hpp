@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -24,6 +25,8 @@ namespace httplib::db
      * \brief 参数绑定声明（bind）：持有参数值，可传给 \ref session::query 或 \ref prepared_statement。
      * \details
      * `bind(v)` 为位置绑定，`bind("name", v)` 为命名绑定（对应 SQL 里的 `:name` 占位符）。
+     * `bind_ident(...)` / `bind_ident_named(...)` 同理绑定 `{name}` 标识符占位符（表名、列名等），
+     * 渲染时按后端方言引用后内联，不进入值参数。
      * \n
      * `std::optional<T>` 可作语法糖：有值 → 绑定值，nullopt → 绑定 NULL。
      * \n
@@ -42,6 +45,14 @@ namespace httplib::db
         {
             std::string name;
             param value;
+        };
+
+        /// 标识符绑定声明：name 为空表示位置绑定，否则为命名绑定；parts 是限定名的各段
+        /// （`users` + `name` → `"users"."name"`），渲染时按方言引用后内联进 SQL。
+        struct identifier_arg
+        {
+            std::string name;
+            std::vector<std::string> parts;
         };
 
         // ---- 值 → param ----
@@ -173,14 +184,67 @@ namespace httplib::db
             out.push_back(std::move(b));
         }
 
+        /// 元素类型为 Element 的 range（用于一次收进 span / vector / array）。
+        template <typename T, typename Element>
+        concept range_of = std::ranges::range<T> && std::is_same_v<std::ranges::range_value_t<T>, Element>;
+
         /// 从混合变参里收集 binder（非 binder 跳过；命名参数同名后者覆盖）。
+        /// 也接受 binder 的 range（`std::span` / `std::vector` 等），用于合并各层参数。
         template <typename E>
         void
         collect_binder(std::vector<binder>& out, E&& e)
         {
-            if constexpr (std::is_same_v<std::decay_t<E>, binder>)
+            using T = std::decay_t<E>;
+            if constexpr (std::is_same_v<T, binder>)
             {
                 append_or_replace(out, std::forward<E>(e));
+            }
+            else if constexpr (range_of<T, binder>)
+            {
+                for (auto const& b : e)
+                {
+                    append_or_replace(out, b);
+                }
+            }
+        }
+
+        /// 追加 identifier_arg；命名标识符同名时替换原位置的值，不留下重复项。
+        inline void
+        append_or_replace(std::vector<identifier_arg>& out, identifier_arg a)
+        {
+            if (a.name.empty())
+            {
+                out.push_back(std::move(a));
+                return;
+            }
+            for (auto& existing : out)
+            {
+                if (existing.name == a.name)
+                {
+                    existing = std::move(a);
+                    return;
+                }
+            }
+            out.push_back(std::move(a));
+        }
+
+        /// 从混合变参里收集标识符绑定（非 identifier_arg 跳过；命名同名后者覆盖）。
+        /// 也接受 identifier_arg 的 range（`std::span` / `std::vector` 等）。
+        template <typename E>
+        void
+        collect_identifier(std::vector<identifier_arg>& out, E&& e)
+        {
+            using T = std::decay_t<E>;
+            if constexpr (std::is_same_v<T, identifier_arg>)
+            {
+                append_or_replace(out, std::forward<E>(e));
+            }
+            else if constexpr (range_of<T, identifier_arg>)
+            {
+                for (auto const& a : e)
+                {
+                    append_or_replace(out, a);
+                }
             }
         }
     } // namespace detail
@@ -203,6 +267,26 @@ namespace httplib::db
     bind(std::string_view name, T&& v)
     {
         return { std::string(name), detail::to_param(std::forward<T>(v)) };
+    }
+
+    /// 位置式标识符绑定（按出现顺序对应 `{name}` 占位符）。
+    /// 多个参数表示限定名：`bind_ident("users", "name")` → `"users"."name"`。
+    template <typename... Ts>
+        requires(sizeof...(Ts) > 0)
+    inline detail::identifier_arg
+    bind_ident(Ts&&... parts)
+    {
+        return { {}, { std::string(std::forward<Ts>(parts))... } };
+    }
+
+    /// 命名式标识符绑定（对应 `{name}` 占位符）。
+    /// 多个参数表示限定名：`bind_ident_named("c", "users", "name")` → `"users"."name"`。
+    template <typename... Ts>
+        requires(sizeof...(Ts) > 0)
+    inline detail::identifier_arg
+    bind_ident_named(std::string_view name, Ts&&... parts)
+    {
+        return { std::string(name), { std::string(std::forward<Ts>(parts))... } };
     }
 
 } // namespace httplib::db

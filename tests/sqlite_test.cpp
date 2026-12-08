@@ -1032,6 +1032,195 @@ TEST_CASE("db(sqlite): identifier binding failures propagate", "[db][sqlite]")
     }
 }
 
+TEST_CASE("db(sqlite): prepared_statement binds identifiers", "[db][sqlite]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=:memory:");
+            co_await sess.query("CREATE TABLE t1 (v INTEGER)");
+            co_await sess.query("INSERT INTO t1 VALUES (42)");
+            co_await sess.query("CREATE TABLE t2 (v INTEGER)");
+            co_await sess.query("INSERT INTO t2 VALUES (7)");
+
+            // 纯字符串语句也能用 {name}：标识符由语句的默认值提供。
+            auto st = sess.stmt("SELECT {col} FROM {tbl}");
+            auto r = co_await st.bind_ident_named("col", "v").bind_ident_named("tbl", "t1").execute();
+            REQUIRE(r.row_count() == 1);
+            REQUIRE(*r[0].as_int64("v") == 42);
+
+            // 改绑命名标识符后复用同一条语句（渲染文本变化，走新的缓存项）。
+            st.bind_ident_named("tbl", "t2");
+            auto r2 = co_await st.execute();
+            REQUIRE(*r2[0].as_int64("v") == 7);
+
+            // reset() 清空 bind_ident*() 的默认值，{name} 重新变成未绑定。
+            st.reset();
+            bool caught = false;
+            try
+            {
+                (void)co_await st.execute();
+            }
+            catch (db::db_exception const& e)
+            {
+                caught = e.code() == db::make_error_code(db::error::unbound_identifier);
+            }
+            REQUIRE(caught);
+
+            // 位置式标识符与值绑定共存。
+            auto st2 = sess.stmt("SELECT {c} FROM {t} WHERE v = :v");
+            auto r3 = co_await st2.bind_ident("v").bind_ident("t1").bind("v", 42).execute();
+            REQUIRE(*r3[0].as_int64("v") == 42);
+
+            // 非法标识符在 bind_ident*() 时就被拒绝。
+            auto st3 = sess.stmt("SELECT {c} FROM t1");
+            try
+            {
+                st3.bind_ident_named("c", "bad name");
+                FAIL("expected db_exception");
+            }
+            catch (db::db_exception const& e)
+            {
+                REQUIRE(e.code() == db::make_error_code(db::error::invalid_identifier));
+            }
+
+            // 标识符的命名/位置混用 → mixed_parameters。
+            auto st4 = sess.stmt("SELECT {a}, {b}");
+            st4.bind_ident("v");
+            try
+            {
+                st4.bind_ident_named("b", "t1");
+                FAIL("expected db_exception");
+            }
+            catch (db::db_exception const& e)
+            {
+                REQUIRE(e.code() == db::make_error_code(db::error::mixed_parameters));
+            }
+
+            // stmt(sql_fragment) 的预置标识符属于「预置」层，reset() 后仍然可用。
+            db::sql_fragment q { "SELECT {c} FROM t1" };
+            q.bind_ident_named("c", "v");
+            auto st5 = sess.stmt(std::move(q));
+            st5.bind_ident_named("c", "v");
+            st5.reset();
+            auto r4 = co_await st5.execute();
+            REQUIRE(*r4[0].as_int64("v") == 42);
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+}
+
+TEST_CASE("db(sqlite): query and execute accept bind_ident arguments", "[db][sqlite]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=:memory:");
+            co_await sess.query("CREATE TABLE t1 (v INTEGER)");
+            co_await sess.query("INSERT INTO t1 VALUES (42)");
+            co_await sess.query("CREATE TABLE t2 (v INTEGER)");
+            co_await sess.query("INSERT INTO t2 VALUES (7)");
+
+            // 命名式标识符与值绑定混在同一个变参列表里。
+            auto r = co_await sess.query("SELECT {c} FROM {t} WHERE v = :v",
+                                         db::bind_ident_named("c", "v"),
+                                         db::bind_ident_named("t", "t1"),
+                                         db::bind("v", 42));
+            REQUIRE(r.row_count() == 1);
+            REQUIRE(*r[0].as_int64("v") == 42);
+
+            // 位置式标识符按 {name} 出现顺序消费。
+            auto r2 = co_await sess.query("SELECT {a} FROM {b}", db::bind_ident("v"), db::bind_ident("t2"));
+            REQUIRE(*r2[0].as_int64("v") == 7);
+
+            // 片段里没绑的 {t} 由本次变参补上。
+            db::sql_fragment q { "SELECT {c} FROM {t}" };
+            q.bind_ident_named("c", "v");
+            auto r3 = co_await sess.query(q, db::bind_ident_named("t", "t2"));
+            REQUIRE(*r3[0].as_int64("v") == 7);
+
+            // 变参与片段同名时后者覆盖（t1 → t2）。
+            db::sql_fragment q2 { "SELECT {c} FROM {t}" };
+            q2.bind_ident_named("c", "v");
+            q2.bind_ident_named("t", "t1");
+            auto r4 = co_await sess.query(q2, db::bind_ident_named("t", "t2"));
+            REQUIRE(*r4[0].as_int64("v") == 7);
+
+            // prepared_statement：本次标识符只对这一次生效，且能覆盖默认值。
+            auto st = sess.stmt("SELECT {c} FROM {t}");
+            st.bind_ident_named("c", "v");
+            auto r5 = co_await st.execute(db::bind_ident_named("t", "t1"));
+            REQUIRE(*r5[0].as_int64("v") == 42);
+
+            st.bind_ident_named("t", "t1");
+            auto r6 = co_await st.execute(db::bind_ident_named("t", "t2"));
+            REQUIRE(*r6[0].as_int64("v") == 7);
+
+            st.reset();
+            bool caught = false;
+            try
+            {
+                (void)co_await st.execute();
+            }
+            catch (db::db_exception const& e)
+            {
+                caught = e.code() == db::make_error_code(db::error::unbound_identifier);
+            }
+            REQUIRE(caught);
+
+            // 片段位置式 + 变参命名式 → mixed_parameters。
+            db::sql_fragment pos { "SELECT {a} FROM {b}" };
+            pos.bind_ident("v");
+            try
+            {
+                (void)co_await sess.query(pos, db::bind_ident_named("b", "t1"));
+                FAIL("expected db_exception");
+            }
+            catch (db::db_exception const& e)
+            {
+                REQUIRE(e.code() == db::make_error_code(db::error::mixed_parameters));
+            }
+
+            // 变参里的非法标识符在渲染期（访问数据库前）拒绝。
+            try
+            {
+                (void)co_await sess.query("SELECT {c} FROM t1", db::bind_ident_named("c", "bad name"));
+                FAIL("expected db_exception");
+            }
+            catch (db::db_exception const& e)
+            {
+                REQUIRE(e.code() == db::make_error_code(db::error::invalid_identifier));
+            }
+
+            // 位置式标识符少于占位符 → identifier_count_mismatch。
+            try
+            {
+                (void)co_await sess.query("SELECT {a}, {b} FROM t1", db::bind_ident("v"));
+                FAIL("expected db_exception");
+            }
+            catch (db::db_exception const& e)
+            {
+                REQUIRE(e.code() == db::make_error_code(db::error::identifier_count_mismatch));
+            }
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+}
+
 TEST_CASE("db(sqlite): execute with bind args", "[db][sqlite]")
 {
     net::io_context ioc;
