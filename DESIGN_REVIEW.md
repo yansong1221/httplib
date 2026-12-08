@@ -637,7 +637,11 @@ last_access 排序的辅助索引，锁内 O(log n) 摘除；或容量满时拒�
 > 一起越过 `max_tracked`。桶满时先解锁所有片，再全局挑最久未访问的桶淘汰，保持
 > 原先 LRU 语义。`tracked_clients()` 返回原子计数。回归：64 个并发客户端 +
 > `max_tracked_clients(8)`，断言全部放行且跟踪数恰好为 8。
-> session store 辅助索引仍未做，见下方优先级表。
+>
+> **✅ session store 已修复（2026-12）**：`memory_session_store` 增加
+> `set<(last_access, id)>` 辅助索引，`load` / `save` / `destroy` / 过期回收同步维护；
+> 容量满时从索引头部 O(log n) 摘除最久未访问的会话，不再持锁全表扫描。回归：
+> `session_cookie_test.cpp` 验证 `load()` 刷新 LRU 后淘汰的是 b 而非 a。
 
 ### 4.3 `when_all` 用 `std::function` 载体 + 无 fail-fast + 左值重载掏空入参【中】
 
@@ -899,7 +903,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | # | 条目 |
 |---|---|
 | §4.1 ✅ | 客户端 ssl::context 按 verify/CA 缓存 |
-| §4.2（部分） | rate_limit 已分片；session store 辅助索引待做 |
+| §4.2 ✅ | rate_limit 分片 + session store LRU 索引 |
 | §4.3 ✅ | when_all 去 function 化 + fail-fast |
 | §4.4 ✅ | request_data 去锁 + 编译期类型哈希键 |
 | §4.5 | 路由匹配收敛单遍 |
