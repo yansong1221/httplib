@@ -242,12 +242,7 @@ TEST_CASE("SSE: client can stop receiving by returning false", "[sse]")
                 {
                     break;
                 }
-                auto& ev = result.value();
-                if (ev.data.empty() && ev.id.empty())
-                {
-                    break;
-                }
-                events.push_back(std::move(ev));
+                events.push_back(std::move(result.value()));
                 if (events.size() >= 2)
                 {
                     co_return;

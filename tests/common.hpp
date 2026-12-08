@@ -351,12 +351,7 @@ collect_sse_events(httplib::client::sse_reader& sse, std::vector<httplib::client
         {
             break;
         }
-        auto& ev = result.value();
-        if (ev.data.empty() && ev.id.empty() && ev.event.empty() && ev.retry == std::chrono::milliseconds { 0 })
-        {
-            break;
-        }
-        events.push_back(std::move(ev));
+        events.push_back(std::move(result.value()));
     }
 }
 
@@ -370,12 +365,7 @@ collect_ndjson_lines(httplib::client::ndjson_reader& ndjson, std::vector<boost::
         {
             break;
         }
-        auto& val = result.value();
-        if (val.is_null())
-        {
-            break;
-        }
-        items.push_back(std::move(val));
+        items.push_back(std::move(result.value()));
     }
 }
 

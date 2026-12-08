@@ -561,7 +561,7 @@ lease 改为持不透明 ticket 而非再字符串匹配，miss 时至少打 deb
 | 3.7 ✅ | downloader 重试策略 | `too_many_redirects`（结论性永久错误）被当可重试错误退避重试满 `max_retries`（`downloader_impl.cpp:505-514`）；预算耗尽兜底码是语义错位的 `errc::timed_out`（:510-543,700） |
 | 3.8 ✅ | 重定向预算耗尽 | `http_client` 拿回最后的 3xx 响应且 client_impl.cpp:280 兜底码**永不可达**；downloader 得到 `error::too_many_redirects`（:315-317）—— 两个实现行为分叉 |
 | 3.9 ✅ | JWT claim getter | 构造号称不抛（jwt.hpp:120-123），`get_issuer()` 等缺 claim 时抛 `out_of_range`（旧 jwt.cpp:302-341） —— 8 个标准 getter + 模板 `get_payload_claim<T>` 均加 `error_code& ec` 不抛异常重载（缺 claim / 类型不符 → `claim_mismatch`，解析失败 → token 自身 `invalid_token`），无 ec 版本内联为抛 `system_error` 薄包装；同时修掉解析失败时 `inner` 空 optional 被直接解引用的 UB。回归：`jwt_test.cpp` 的 "claim getters report errors via error_code without throwing" |
-| 3.10 | 非 SSL 构建 JWT | 签名实现深处抛裸 `std::runtime_error`（jwt.cpp:173-210），不经模块 `error` 枚举 |
+| 3.10 ✅ | 非 SSL 构建 JWT | 签名实现深处抛裸 `std::runtime_error`（jwt.cpp:173-210），不经模块 `error` 枚举 —— JWT 已重写为 jwt-cpp 后端 + 模块 `error` 枚举 + `#ifdef/#else` 失效桩，非启用构建统一经 `error::not_enabled` 收口，无裸 `runtime_error` |
 
 > **✅ 3.1 / 3.6 / 3.7 / 3.8 已修复（2026-10）**：
 > - 3.1：`http_client(url)` 构造失败统一返回 `client::error::invalid_url`，不再抛 `std::invalid_argument`。
@@ -668,7 +668,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 5.2 ✅ | 全局 `use()` 在路由注册**之后**对新路由不生效，无告警 | 已删除注册期 `wrap_global`；`dispatch` 每次请求从 `global_before_`/`global_after_` 现取 | 全局中间件改为请求级管线，天然生效 |
 | 5.3 ✅ | 405/404 响应不经过任何全局中间件 | `session` 未命中也调用 `_router.dispatch`；404/405 与 not-found / post-routing handler 同管线 | 全局 before/after 覆盖所有路由结果 |
 | 5.4 ✅ | accept 循环任何非 EMFILE 错误永久退环，无自愈无上报 | `server_impl.cpp:216-232`（其余错误 `break`） | ECONNABORTED/EINTR 类 continue；异常退出上报 ec |
-| 5.5 | SSE/NDJSON 用「空载荷/空 value」当 EOF 哨兵，与合法数据同形 | `sse_reader_impl.hpp:31-36`（EOF := `sse_event{}`）、`ndjson_reader_impl.hpp:88-91`（EOF := null，而 RFC 7464 keep-alive 就是 null 行） | 返回 `result<std::optional<T>>` 或加 `is_eof` 字段 |
+| 5.5 ✅ | SSE/NDJSON 用「空载荷/空 value」当 EOF 哨兵，与合法数据同形 | `sse_reader_impl.hpp`（EOF := `sse_event{}`）、`ndjson_reader_impl.hpp`（EOF := null） —— 流结尾改为返回 `errc::no_message` 错误码（调用方应先查 `is_done()`，不引入 EOF 错误码、不改公共 API）；空 `sse_event`（retry-only）与 JSON null 均为合法记录正常交付。SSE 的 `:` 注释心跳仍由 parser 内部吞掉（符合规范），NDJSON 的 null 按主流 NDJSON 库语义作为合法记录交给业务层（原依据"RFC 7464 keep-alive 是 null 行"不成立，RFC 7464 是 RS 分帧且未定义 null 心跳）。回归：`sse_test.cpp` retry-only 用例、`ndjson_test.cpp` "null record is delivered, not treated as EOF" |
 | 5.6 ✅ | `Location: //host/path` 协议相对重定向被当相对路径发给原主机 | `client_impl.cpp:216-251`、`http_header_util.hpp:246-261`（两处独立实现，均只判 `http://`/`https://` 前缀） | 抽出共用 `classify_location()` 处理 `//` 分支 |
 | 5.7 ✅ | 重定向 drain 把 body 整体读进内存（OOM 面） | `client_impl.cpp:209-213`（`read_string()`）、`downloader_impl.cpp:304-311,557-563`（`read_body()`） | 提供 `response::drain()`（空 sink） |
 | 5.8 ✅ | disk_cache 只用 64 位 FNV 哈希做 key，冲突即静默返回错误内容 | `disk_cache_impl.cpp`（put 冲突 `remove_all` 别的 entry；get 无 key 比对） —— entry 新增 `key` 文件落盘完整 key，格式版本 1→2（老 entry 无 key 自动淘汰），`get`/`put` 快速路径/`update_metadata`/`remove` 全部加 key 比对，不匹配按 miss；`get`/`update_metadata` 顺带淘汰错位 entry。回归：`downloader_test.cpp` 的 "disk_cache: key mismatch is treated as a miss" |
@@ -832,7 +832,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | §三 ✅ | §3.1 / §3.2 / §3.3 / §3.4 / §3.5 / §3.6 / §3.7 / §3.8 / §3.9 / §3.10 全部完成 |
 | §2.7 | const 收口为只读视图 |
 | §2.8 / §6.5 ✅ | writer 所有权统一（shared_ptr + weak response） |
-| §5.5 | EOF 哨兵歧义 |
+| §5.5 ✅ | EOF 哨兵歧义（改用 no_message 错误码） |
 | §2.9 | request/response 使用窗口文档化 + 失效断言 |
 
 ### P3（性能 / 基建）

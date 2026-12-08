@@ -177,12 +177,7 @@ TEST_CASE("NDJSON: reader stops early", "[ndjson]")
                 {
                     break;
                 }
-                auto& val = result.value();
-                if (val.is_null())
-                {
-                    break;
-                }
-                items.push_back(std::move(val));
+                items.push_back(std::move(result.value()));
             }
 
             REQUIRE(items.size() == 2);
@@ -613,6 +608,48 @@ TEST_CASE("NDJSON: very long single record is delivered", "[ndjson]")
             auto first = co_await ndjson->read();
             REQUIRE(first.has_value());
             REQUIRE(first->at("data").as_string() == std::string(kValueLen, 'A'));
+            REQUIRE(ndjson->is_done());
+
+            co_return;
+        });
+}
+
+// §5.5: JSON null 是合法记录（RFC 7464 keep-alive 行），不能被当 EOF 提前丢弃。
+TEST_CASE("NDJSON: null record is delivered, not treated as EOF", "[ndjson]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/ndjson-null",
+                [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
+                {
+                    auto w = resp.create_ndjson_writer();
+                    co_await w->begin();
+                    co_await w->write(boost::json::value(nullptr), true);
+                    boost::json::value real { { "msg", "after-null" } };
+                    co_await w->write(real, false);
+                });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            httplib::client::request req(httplib::method::get, "/ndjson-null");
+            auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
+            REQUIRE(resp.result() == httplib::status::ok);
+            auto ndjson = resp.create_ndjson_reader();
+
+            auto first = co_await ndjson->read();
+            REQUIRE(first.has_value());
+            REQUIRE(first->is_null());
+
+            auto second = co_await ndjson->read();
+            REQUIRE(second.has_value());
+            REQUIRE(second->at("msg") == "after-null");
+
+            // 流结束不再用 null 哨兵：再读返回 no_message 错误，is_done() 随之成立。
+            auto eof = co_await ndjson->read();
+            REQUIRE(eof.has_error());
+            REQUIRE(eof.error() == boost::system::errc::make_error_code(boost::system::errc::no_message));
             REQUIRE(ndjson->is_done());
 
             co_return;

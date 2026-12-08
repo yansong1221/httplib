@@ -541,11 +541,7 @@ run_http_client_demo(net::any_io_executor ex, std::string host, uint16_t port)
                 {
                     break;
                 }
-                auto& ev = result.value();
-                if (ev.data.empty() && ev.event.empty() && ev.id.empty() && ev.retry == std::chrono::milliseconds { 0 })
-                {
-                    break;
-                }
+                auto const& ev = result.value();
                 spdlog::info("  SSE event: id={} event={} data={}", ev.id, ev.event, ev.data);
             }
             spdlog::info("GET /api/sse -> ok");
@@ -566,11 +562,7 @@ run_http_client_demo(net::any_io_executor ex, std::string host, uint16_t port)
                 {
                     break;
                 }
-                auto& val = result.value();
-                if (val.is_null())
-                {
-                    break;
-                }
+                auto const& val = result.value();
                 spdlog::info("  NDJSON line: {}", boost::json::serialize(val));
             }
             spdlog::info("GET /api/ndjson -> ok");

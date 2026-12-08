@@ -2,6 +2,7 @@
 #include "response_impl.h"
 #include <array>
 #include <boost/json/parse.hpp>
+#include <boost/system/errc.hpp>
 #include <boost/system/result.hpp>
 #include <string>
 #include <string_view>
@@ -68,14 +69,9 @@ namespace httplib::client
         /// is_done() 得以成立。末行不带换行是合法的（RFC 7464 §2 允许最后一行省略结尾
         /// 换行），本库之外的 NDJSON 生产者也很常见这么写。
         ///
-        /// 旧实现在这个位置直接返回空 value，副作用有两个，且都不会报错：
-        ///   1. 残留整段被丢掉——末条记录静默消失。tests/common.hpp 的 collect_ndjson_lines
-        ///      正是 while(!is_done()) + 读到 null 就 break，于是调用方拿到的是一个"干净的"
-        ///      短结果流，无从察觉少了一条。
-        ///   2. buf_ 不清空，于是 is_done()（body 结束且 buf_ 为空）永远为 false：只按
-        ///      is_done() 推进、不检查 null 的调用方会一直读到空 value，停不下来。
-        ///
-        /// 语义对齐同族的 sse_reader：真正没有记录时才返回空 value 作结束信号。
+        /// 流已结束且无残留时返回 no_message —— 调用方应先查 is_done() 再调 read()。
+        /// 不返回空 value：JSON null 是合法记录（RFC 7464 keep-alive 行），与"没有记录"
+        /// 必须区分。
         boost::system::result<boost::json::value>
         finish_tail()
         {
@@ -87,7 +83,7 @@ namespace httplib::client
             }
             if (line.empty())
             {
-                return boost::json::value {};
+                return boost::system::errc::make_error_code(boost::system::errc::no_message);
             }
             // 残留不是完整 JSON（流被截断）就如实报错，不静默当成"没有记录"。
             return parse_line(line);

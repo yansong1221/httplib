@@ -2,6 +2,7 @@
 #include "response_impl.h"
 #include "sse_event_parser.hpp"
 #include <array>
+#include <boost/system/errc.hpp>
 
 namespace httplib::client
 {
@@ -32,7 +33,9 @@ namespace httplib::client
             {
                 co_return parser_.next();
             }
-            co_return sse_event {};
+            // 流的末尾且无待交付事件：调用方应先查 is_done() 再调 read_event()。
+            // 这里不返回空 sse_event —— 空字段是合法事件（retry-only / 空 data）。
+            co_return boost::system::errc::make_error_code(boost::system::errc::no_message);
         }
 
         bool
