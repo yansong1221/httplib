@@ -25,6 +25,9 @@
 - **新增错误码 `duplicate_identifier`**：合并多个 `sql_fragment` 时同名命名标识符不再静默
   后者覆盖，改为与命名值参数一致（`duplicate_parameter`）抛错。
 - 合并只含标识符、无文本的片段时不再丢弃其标识符绑定。
+- **ODBC SQL Server 时间类型读取加校验**：`TIME` / `DATETIMEOFFSET` 仍按 `SQL_C_BINARY` 读取本地
+  复刻的结构体，但尺寸钉在编译期 `static_assert`，读取后校验返回字节数与各字段范围，驱动布局
+  变更时以 `type_mismatch` 报错，不再静默解出错误时间。
 
 ### 已知问题
 

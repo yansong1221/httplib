@@ -45,6 +45,10 @@ struct SQL_SS_TIMESTAMPOFFSET_STRUCT
     SQLSMALLINT timezone_minute;
 };
 #endif
+// 两个结构体是 SQL Server SQL_C_BINARY 的线上布局（取自 msodbcsql.h）。把尺寸钉在编译期，
+// 编译器/平台填充一旦变化就在这里暴露，而不是运行期按错误偏移静默解出错误时间。
+static_assert(sizeof(SQL_SS_TIME2_STRUCT) == 12, "unexpected SQL_SS_TIME2_STRUCT layout");
+static_assert(sizeof(SQL_SS_TIMESTAMPOFFSET_STRUCT) == 20, "unexpected SQL_SS_TIMESTAMPOFFSET_STRUCT layout");
 #include <charconv>
 #include <cstddef>
 #include <cstdio>
@@ -92,6 +96,50 @@ namespace httplib::db::detail
             {
                 throw db_exception(boost::system::error_code {},
                                    "db: " + std::string(what) + ": " + odbc_error_text(handle, handle_type));
+            }
+        }
+
+        // SQL Server 专用结构体的布局取自 msodbcsql.h、由本地手写复刻（DESIGN_REVIEW 6.10）。
+        // 读取后先校验字节数和字段范围：驱动若改变布局，会在这里以 type_mismatch 失败，
+        // 而不是按错误偏移静默解出一个看似合法却错误的时间。
+        static void
+        check_ss_binary_size(SQLLEN ind, size_t expected, std::string_view what)
+        {
+            if (ind < 0 || static_cast<size_t>(ind) != expected)
+            {
+                throw db_exception(make_error_code(error::type_mismatch),
+                                   "db: " + std::string(what) + ": unexpected binary size "
+                                       + std::to_string(static_cast<long long>(ind)) + " (expected "
+                                       + std::to_string(expected) + ")");
+            }
+        }
+
+        static void
+        check_time_fields(SQLUSMALLINT hour,
+                          SQLUSMALLINT minute,
+                          SQLUSMALLINT second,
+                          SQLUINTEGER fraction,
+                          std::string_view what)
+        {
+            // fraction 单位为纳秒，合法区间 [0, 1e9)。
+            if (hour > 23 || minute > 59 || second > 59 || fraction >= 1'000'000'000u)
+            {
+                throw db_exception(make_error_code(error::type_mismatch),
+                                   "db: " + std::string(what) + ": invalid time fields");
+            }
+        }
+
+        static void
+        check_datetimeoffset_fields(SQL_SS_TIMESTAMPOFFSET_STRUCT const& t, std::string_view what)
+        {
+            check_time_fields(t.hour, t.minute, t.second, t.fraction, what);
+            int const tz_hour = static_cast<int>(t.timezone_hour);
+            int const tz_minute = static_cast<int>(t.timezone_minute);
+            if (t.year < 1 || t.year > 9999 || t.month < 1 || t.month > 12 || t.day < 1 || t.day > 31 || tz_hour < -14
+                || tz_hour > 14 || tz_minute < -59 || tz_minute > 59)
+            {
+                throw db_exception(make_error_code(error::type_mismatch),
+                                   "db: " + std::string(what) + ": invalid datetimeoffset fields");
             }
         }
 
@@ -690,6 +738,8 @@ namespace httplib::db::detail
                     {
                         co_return std::monostate {};
                     }
+                    check_ss_binary_size(ind, sizeof(t), "odbc read datetimeoffset");
+                    check_datetimeoffset_fields(t, "odbc read datetimeoffset");
                     datetime dt { static_cast<unsigned>(t.year),
                                   static_cast<unsigned>(t.month),
                                   static_cast<unsigned>(t.day),
@@ -718,6 +768,8 @@ namespace httplib::db::detail
                         {
                             co_return std::monostate {};
                         }
+                        check_ss_binary_size(ind, sizeof(t), "odbc read time2");
+                        check_time_fields(t.hour, t.minute, t.second, t.fraction, "odbc read time2");
                         // fraction 单位纳秒 → 微秒。
                         co_return time { static_cast<unsigned>(t.hour),
                                          static_cast<unsigned>(t.minute),
