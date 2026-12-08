@@ -788,11 +788,10 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 
 复核过程中修正了初步分析的 1 条误报：
 
-- **「set_ws_handler 接收 aspects 并静默丢弃」→ 降级为 API 整洁问题。**
-  实际代码（`include/httplib/server/router.inl:216-227`）声明了尾部参数包
-  `typename... Aspects` 但函数签名未接收任何 aspect 形参；传入额外实参会**在编译期
-  失败**（推导无绑定位置），并非静默丢失。保留此条是因为它说明 WS 管线曾设计过
-  aspects —— 应删除死参数包或真正实现 WS aspect 支持。
+- **「set_ws_handler 接收 aspects 并静默丢弃」→ 已清理的 API 整洁问题。**
+  原代码声明了尾部参数包 `typename... Aspects` 但函数签名未接收任何 aspect 形参；
+  传入额外实参会**在编译期失败**（推导无绑定位置），并非静默丢失。
+  2026-12 已从 `router.hpp` / `router.inl` 删除该死参数包。
 
 另：§2.1 的 `stop()` future 丢弃、§2.2 的死代码、§1.1 的 fail-open 已逐一对照源码确认为实。
 

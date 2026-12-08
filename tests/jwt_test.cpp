@@ -264,7 +264,6 @@ TEST_CASE("JWT: decoded_jwt accessors", "[jwt]")
 TEST_CASE("JWT: decoded_jwt constructor does not throw on malformed token", "[jwt]")
 {
     // base64url 字面量：not json at all / {"alg":"HS256"} / {} / {"alg":123} / [1,2,3] / {{{
-    // （jwt.cpp 里的 base64url_encode 是内部符号，测试用不了，只能写字面量。）
     char const* b64_bad_json = "bm90IGpzb24gYXQgYWxs";
     char const* b64_alg_str = "eyJhbGciOiJIUzI1NiJ9";
     char const* b64_empty_obj = "e30";

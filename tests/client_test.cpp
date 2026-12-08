@@ -104,25 +104,6 @@ namespace
         }
     }
 
-    template <typename Test>
-    void
-    run_error(Test&& test)
-    {
-        net::thread_pool pool { 1 };
-        std::exception_ptr err;
-
-        net::co_spawn(
-            pool.get_executor(),
-            [&]() -> net::awaitable<void> { co_await test(pool); },
-            [&](std::exception_ptr e) { err = e; });
-
-        pool.join();
-        if (err)
-        {
-            std::rethrow_exception(err);
-        }
-    }
-
 #ifdef HTTPLIB_ENABLED_SSL
     template <typename Setup, typename Test>
     void

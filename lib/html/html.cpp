@@ -310,7 +310,6 @@ namespace httplib::html
             return {};
         }
 
-        // auto target_path = detail::make_target_path(target);
         auto escaped_target = detail::html_escape(target);
         std::string head = fmt::format((char const*)detail::head_fmt, escaped_target, escaped_target);
 

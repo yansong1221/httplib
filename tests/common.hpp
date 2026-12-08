@@ -288,11 +288,6 @@ namespace test_common
             workers_.join();
         }
         void
-        join()
-        {
-            workers_.join();
-        }
-        void
         start()
         {
             server.listen("127.0.0.1", 0);
@@ -305,19 +300,6 @@ namespace test_common
             client->set_timeout(std::chrono::seconds(5));
         }
 
-        void
-        start_with_long_timeout()
-        {
-            server.listen("127.0.0.1", 0);
-            endpoint = server.local_endpoint();
-            server.run();
-
-            client = std::make_unique<httplib::client::http_client>(workers_.get_executor(),
-                                                                    endpoint.address().to_string(),
-                                                                    endpoint.port());
-            client->set_timeout(std::chrono::seconds(30));
-        }
-
 #ifdef HTTPLIB_ENABLED_SSL
 
         void
@@ -327,7 +309,6 @@ namespace test_common
             server.listen("127.0.0.1", 0);
             endpoint = server.local_endpoint();
             server.run();
-            ssl_ = true;
 
             client = std::make_unique<httplib::client::http_client>(workers_.get_executor(),
                                                                     "localhost",
@@ -344,27 +325,11 @@ namespace test_common
             return workers_.get_executor();
         }
 
-        std::unique_ptr<httplib::client::http_client>
-        make_client()
-        {
-            auto c = std::make_unique<httplib::client::http_client>(
-                workers_.get_executor(),
-                std::format("{}://{}:{}",
-                            ssl_ ? "https" : "http",
-                            ssl_ ? "localhost" : endpoint.address().to_string(),
-                            endpoint.port()));
-            c->set_timeout(std::chrono::seconds(5));
-            return c;
-        }
-
         auto&
         router()
         {
             return server.router();
         }
-
-      private:
-        bool ssl_ = false;
     };
 
     template <typename R>

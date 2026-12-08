@@ -989,7 +989,7 @@ TEST_CASE("Downloader: config presets", "[downloader]")
     REQUIRE(dl.get_config().max_retries == 5);
     REQUIRE(dl.get_config().resume == false);
 
-    auto cache = std::make_shared<httplib::client::disk_cache>("/tmp/foo");
+    auto cache = std::make_shared<httplib::client::disk_cache>(fs::temp_directory_path() / "httplib_dl_cache_setget");
     dl.set_cache(cache);
     REQUIRE(dl.get_cache() == cache);
 }

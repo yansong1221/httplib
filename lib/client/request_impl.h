@@ -2,6 +2,7 @@
 #include "beast_alias.hpp"
 #include "body/body_writer.hpp"
 #include "client_impl.h"
+#include "compress/compressor.hpp"
 #include "httplib/client/request.hpp"
 #include <boost/algorithm/string/join.hpp>
 #include <boost/beast/version.hpp>

@@ -88,13 +88,11 @@ namespace httplib
             return {};
         }
 
-        // Check whether there is any content
         if (!field->has_data())
         {
             return {};
         }
 
-        // Return content
         return field->content;
     }
 

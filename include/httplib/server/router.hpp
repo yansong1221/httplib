@@ -116,7 +116,7 @@ namespace httplib::server
          *
          * close_handler 签名为 `f(weak_ptr, error_code)`，第二个参数是关闭错误码。
          */
-        template <typename OpenFunc, typename MessageFunc, typename CloseFunc, typename... Aspects>
+        template <typename OpenFunc, typename MessageFunc, typename CloseFunc>
         void set_ws_handler(std::string_view key,
                             OpenFunc&& open_handler,
                             MessageFunc&& message_handler,

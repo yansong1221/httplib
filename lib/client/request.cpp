@@ -1,14 +1,10 @@
 #include "httplib/client/request.hpp"
 #include "beast_alias.hpp"
-#include "compress/compressor.hpp"
 #include "enum_conv.hpp"
 #include "headers_impl.hpp"
 #include "request_impl.h"
 #include "util/mime_types.hpp"
-#include <boost/algorithm/string/join.hpp>
-#include <boost/beast/version.hpp>
 #include <boost/json/value.hpp>
-#include <fmt/format.h>
 #include <fstream>
 
 namespace httplib::client

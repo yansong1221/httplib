@@ -298,7 +298,7 @@ namespace httplib::server
         set_exception_handler_impl(util::make_coro_handler(std::forward<Func>(handler)));
     }
 
-    template <typename OpenFunc, typename MessageFunc, typename CloseFunc, typename... Aspects>
+    template <typename OpenFunc, typename MessageFunc, typename CloseFunc>
     void
     router::set_ws_handler(std::string_view key,
                            OpenFunc&& open_handler,
