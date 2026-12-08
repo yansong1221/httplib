@@ -3,6 +3,7 @@
 #include "httplib/server/router.hpp"
 #include "httplib/util/string_hash.hpp"
 #include <boost/beast/http/verb.hpp>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <regex>
@@ -14,6 +15,13 @@
 
 namespace httplib::server
 {
+
+    namespace detail
+    {
+        /// 单次路由匹配的步数上界。树结构本身保证状态有限，该上界只兜底异常庞大的
+        /// 路由表 / 病态重叠分支，避免请求期出现无界递归。
+        constexpr std::size_t match_step_limit = 1u << 20;
+    } // namespace detail
 
     class router_impl : public router
     {
@@ -57,6 +65,26 @@ namespace httplib::server
             std::unique_ptr<Node> wildcard_children;
         };
 
+        /// 单次匹配的 per-request 上下文；不得作为成员，路由表在请求期只读无锁。
+        struct match_context
+        {
+            std::size_t steps = 0;
+            std::size_t max_steps = detail::match_step_limit;
+            bool exhausted = false;
+            /// 非 null 时，叶子被调用即顺带收集该节点的 method / WS GET。
+            std::set<std::string>* allows = nullptr;
+        };
+
+        using MatchHandlerType = std::function<bool(Node const* node)>;
+
+        /// 内部匹配原语。router_impl 本身是私有实现，公开仅为白盒回归；不影响公共 API。
+        static Node const* match_nodes(Node const* node,
+                                       std::span<std::string const> segments,
+                                       size_t index,
+                                       util::string_map<std::string>& params,
+                                       MatchHandlerType const& handler,
+                                       match_context& ctx);
+
         std::optional<ws_handler_entry> query_ws_handler(request& req) const;
 
         net::awaitable<route_match> pre_routing(request& req) const;
@@ -94,13 +122,5 @@ namespace httplib::server
 
         // 内部函数
         static Node* insert(Node* node, std::vector<std::string_view> const& segments, size_t index);
-
-        using MatchHandlerType = std::function<bool(Node const* node)>;
-
-        Node const* match_nodes(Node const* node,
-                                std::span<std::string const> segments,
-                                size_t index,
-                                util::string_map<std::string>& params,
-                                MatchHandlerType const& handler) const;
     };
 } // namespace httplib::server

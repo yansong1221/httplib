@@ -1,10 +1,13 @@
 #include "common.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
+#include "server/router_impl.h"
 #include <catch2/catch_test_macros.hpp>
+#include <memory>
 #include <regex>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace net = httplib::net;
 
@@ -1126,4 +1129,89 @@ TEST_CASE("Router: global after runs when the handler throws", "[router]")
             REQUIRE(resp["X-After"] == "ran");
             co_return;
         });
+}
+
+TEST_CASE("Router: successful match does not expose collected Allow", "[router]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/pick/42",
+                [](httplib::server::request&, httplib::server::response& resp) { set_text(resp, "static"); });
+            server.router().template set_http_handler<httplib::method::post>(
+                "/pick/:id",
+                [](httplib::server::request&, httplib::server::response& resp) { set_text(resp, "param"); });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            // 单遍匹配会顺带收集 param 分支的 POST，但命中静态 GET 后 Allow 不应泄漏。
+            auto resp = UNWRAP(co_await client.async_get("/pick/42"));
+            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(as_string(resp) == "static");
+            REQUIRE(resp["Allow"].empty());
+            co_return;
+        });
+}
+
+TEST_CASE("Router: 405 Allow includes GET for websocket-only route", "[router]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().set_ws_handler(
+                "/ws-only",
+                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; },
+                [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
+                { co_return; },
+                [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
+                { co_return; });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            // 非升级请求不会走 query_ws_handler，但 pre_routing 的单遍收集仍应看到 WS 的 GET。
+            auto resp = UNWRAP(co_await client.async_get("/ws-only"));
+            REQUIRE(resp.result() == httplib::status::method_not_allowed);
+            REQUIRE(resp["Allow"] == "GET");
+            co_return;
+        });
+}
+
+TEST_CASE("Router: match_nodes respects the step budget", "[router]")
+{
+    using router = httplib::server::router_impl;
+    using node_type = router::Node;
+
+    node_type root;
+    auto n1 = std::make_unique<node_type>();
+    auto n2 = std::make_unique<node_type>();
+    auto n3 = std::make_unique<node_type>();
+    n3->handlers[httplib::method::get] = {};
+    n2->static_children.emplace("c", std::move(n3));
+    n1->static_children.emplace("b", std::move(n2));
+    root.static_children.emplace("a", std::move(n1));
+
+    std::vector<std::string> segments { "a", "b", "c" };
+
+    httplib::util::string_map<std::string> params;
+    router::match_context capped;
+    capped.max_steps = 2;
+    auto const missed = router::match_nodes(
+        &root, segments, 0, params, [](node_type const*) { return false; }, capped);
+    REQUIRE(missed == nullptr);
+    REQUIRE(capped.exhausted);
+    REQUIRE(capped.steps == 3);
+
+    httplib::util::string_map<std::string> ok_params;
+    router::match_context ok_ctx;
+    auto const hit = router::match_nodes(
+        &root,
+        segments,
+        0,
+        ok_params,
+        [](node_type const* node) { return node->handlers.contains(httplib::method::get); },
+        ok_ctx);
+    REQUIRE(hit != nullptr);
+    REQUIRE_FALSE(ok_ctx.exhausted);
+    REQUIRE(ok_ctx.steps == 4);
 }
