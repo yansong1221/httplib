@@ -674,6 +674,14 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 作者注释自己承认（:47-48）「拷贝一次即一次堆分配：遍历时务必用 auto const&」并把责任推给
 调用侧。迭代应产生无所有权的 `header_view`，需要持久化时再升级 owned。
 
+> **✅ 已修复（2026-12）**：`header` 不再持有 `unique_ptr<impl>`，改为单个
+> `void const*` 指向底层字段节点；`name()` / `name_string()` / `value()` 在 lib 内用
+> `decltype(*iterator)` 推导实际元素类型后转发。拷贝 / 移动 / 赋值退化为指针操作，
+> 零堆分配；`fields()` 仍复用协程帧里一个 `header` 并 `rebind` 到各节点。不新增
+> `header_view` 类型：`header` 本身已经是无所有权视图，持久化拷贝也不再分配。
+> 生命周期仍借用底层 `headers`，集合 erase / 销毁后视图失效。回归：`headers_test.cpp`
+> 的 header 字段访问、drain 拷贝与生成器用例。
+
 ### 4.7 杂项
 
 - `async_mutex` waiter 用 `deque<shared_ptr>` + cancel O(n) 摘除（`async_mutex_impl.hpp:512,402-406`）
@@ -869,7 +877,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | §4.3 ✅ | when_all 去 function 化 + fail-fast |
 | §4.4 | request_data 去锁去 typeid |
 | §4.5 | 路由匹配收敛单遍 |
-| §4.6 | header_view 迭代 |
+| §4.6 ✅ | header 视图内联指针，零堆分配 |
 | §六 全部 | API 一致性顺手收敛 |
 
 ---

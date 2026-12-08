@@ -10,22 +10,21 @@
 namespace httplib
 {
 
+    class headers;
+
     /**
      * \brief 单个头字段的只读借用视图。
      * \details
-     * 只能由 \ref headers::fields 产出，内部持有底层集合的一个
-     * \c http::fields::const_iterator，名字与值按需转发给 beast，不切段拷贝字符串。
+     * 只能由 \ref headers::fields 产出，内部只存一个指向底层字段节点的指针；
+     * 名字与值按需转发给底层集合，不切段拷贝字符串。拷贝 / 移动只复制该指针，
+     * 不分配堆内存。
      *
      * \par 生命周期
-     * 视图借用底层集合：集合被 \ref headers::erase 或销毁后，本对象即失效。拷贝一次即
-     * 一次堆分配，故遍历时写 \c auto const& f，让 \ref headers::fields 协程帧里那一个
-     * 复用。
+     * 视图借用底层集合：集合被 \ref headers::erase 或销毁后，本对象即失效。
      */
     class HTTPLIB_API header
     {
       public:
-        class impl;
-
         header(header const& other);
         header(header&& other) noexcept;
         header& operator=(header const& other);
@@ -44,20 +43,12 @@ namespace httplib
         std::string_view value() const noexcept;
 
       private:
-        header() noexcept;
-        std::unique_ptr<impl> impl_;
+        header() noexcept = default;
+        void rebind(void const* element) noexcept;
 
-        friend impl&
-        get_impl(header& h) noexcept
-        {
-            return *h.impl_;
-        }
+        void const* element_ = nullptr;
 
-        friend impl const&
-        get_impl(header const& h) noexcept
-        {
-            return *h.impl_;
-        }
+        friend class headers;
     };
 
     /**

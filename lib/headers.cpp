@@ -44,54 +44,52 @@ namespace httplib
 
     // ---- header ----
 
-    // 只能由 headers::fields 产出，拷贝一次即一次堆分配：遍历时务必用 auto const&，
-    // 让协程帧里那一个复用。
-    header::header() noexcept : impl_(std::make_unique<impl>()) {}
+    // header 只借用一个字段节点指针；拷贝/移动都是指针级操作，没有堆分配。
+    namespace
+    {
+        using field_element = std::remove_reference_t<decltype(*std::declval<http::fields::const_iterator>())>;
 
-    header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)) {}
+        field_element const*
+        element_of(void const* p) noexcept
+        {
+            return static_cast<field_element const*>(p);
+        }
+    } // namespace
 
-    // 移动会掏空 impl，被移走的 header 随即不可用（同 moved-from 容器约定）。
-    header::header(header&& other) noexcept : impl_(std::move(other.impl_)) {}
+    header::header(header const& other) = default;
+
+    header::header(header&& other) noexcept = default;
 
     header&
-    header::operator=(header const& other)
-    {
-        if (this != &other)
-        {
-            impl_ = std::make_unique<impl>(*other.impl_);
-        }
-        return *this;
-    }
+    header::operator=(header const& other) = default;
 
     header&
-    header::operator=(header&& other) noexcept
-    {
-        if (this != &other)
-        {
-            impl_ = std::move(other.impl_);
-        }
-        return *this;
-    }
+    header::operator=(header&& other) noexcept = default;
 
-    // 唯一定义在 lib/ 的原因：unique_ptr<impl> 的析构要求 impl 完整。
     header::~header() = default;
+
+    void
+    header::rebind(void const* element) noexcept
+    {
+        element_ = element;
+    }
 
     field
     header::name() const noexcept
     {
-        return impl_->name();
+        return enum_conv::field_from_name(name_string());
     }
 
     std::string_view
     header::name_string() const noexcept
     {
-        return impl_->name_string();
+        return to_sv(element_of(element_)->name_string());
     }
 
     std::string_view
     header::value() const noexcept
     {
-        return impl_->value();
+        return to_sv(element_of(element_)->value());
     }
 
     // ---- headers ----
@@ -261,10 +259,10 @@ namespace httplib
     {
         auto const& f = get_impl(*this);
 
-        auto h = header::impl::make();
+        header h;
         for (auto it = f.begin(), last = f.end(); it != last; ++it)
         {
-            get_impl(h).rebind(it);
+            h.rebind(std::addressof(*it));
             co_yield h;
         }
     }
