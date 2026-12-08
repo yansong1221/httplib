@@ -637,6 +637,17 @@ last_access 排序的辅助索引，锁内 O(log n) 摘除；或容量满时拒�
 **建议**：接口改 `vector<F>&&` / 可变参数模板（:235-245 已有正确雏形）；
 提供 `wait_for_one_error` 变体；static 去掉、inline 化。
 
+> **✅ 已修复（2026-12）**：`when_all` 改为泛型重载——左值 `vector` 复制 callable、
+> rvalue `vector` 移动 callable / move-only awaitable；载体统一为
+> `std::move_only_function`，去掉 `std::function` + `shared_ptr` 双层包装；公共函数均为
+> 模板（不再 static），唯一非模板的 `detail::run(void)` 标为 inline。新增 `when_all_fail_fast`，
+> 用自定义 `wait_for_one_exception`
+> 取消条件在首个异常后触发 Asio cancellation（取消是否生效取决于被等待操作是否响应）。
+> 结果仍按输入顺序返回，错误从 completion-order 的第一个 exception_ptr 抛出。回归：
+> `tests/when_all_test.cpp` 覆盖左值不掏空、rvalue awaitable、变参、错误传播、fail-fast、
+> void 重载与按移动捕获对象在源对象出作用域后仍存活。`server_impl` 的
+> `when_all(std::move(ops))` 调用保持不变。
+
 ### 4.4 `request_data` 锁 + typeid 字符串 key【中】
 
 **证据**：`include/httplib/server/request_data.hpp:28-29,49,73,86`（每个操作
@@ -855,7 +866,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 |---|---|
 | §4.1 | ssl::context 缓存 |
 | §4.2 | rate_limit / session 分片 |
-| §4.3 | when_all 去 function 化 + fail-fast |
+| §4.3 ✅ | when_all 去 function 化 + fail-fast |
 | §4.4 | request_data 去锁去 typeid |
 | §4.5 | 路由匹配收敛单遍 |
 | §4.6 | header_view 迭代 |

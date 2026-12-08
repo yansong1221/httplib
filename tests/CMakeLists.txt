@@ -67,6 +67,7 @@ add_httplib_test(httplib_test_core core
     stream_response_test.cpp
     ticker_test.cpp
     url_test.cpp
+    when_all_test.cpp
 )
 
 add_httplib_test(httplib_test_http http
