@@ -201,68 +201,32 @@ namespace httplib::jwt
 #include <memory>
 #include <string_view>
 
-#include "unavailable.hpp"
-
 namespace httplib::jwt
 {
-    using detail::unavailable;
-    using detail::unavailable_noexcept;
-
     class verifier::impl
     {
     };
 
-    verifier::verifier() { unavailable(); }
-    verifier::verifier(verifier const&) : impl_(nullptr) { unavailable(); }
+    // 空壳可构造。with_* 静默无操作，verify(ec) 置 not_enabled ——
+    // 校验总是失败（fail-closed），不会误放行。
+    verifier::verifier() : impl_(std::make_unique<impl>()) {}
+    verifier::verifier(verifier const&) : impl_(std::make_unique<impl>()) {}
     verifier&
     verifier::operator=(verifier const&)
     {
-        unavailable();
+        return *this;
     }
-    verifier::verifier(verifier&& other) noexcept : impl_(std::move(other.impl_)) { unavailable_noexcept(); }
-    verifier&
-    verifier::operator=(verifier&&) noexcept
-    {
-        unavailable_noexcept();
-    }
+    verifier::verifier(verifier&&) noexcept = default;
+    verifier& verifier::operator=(verifier&&) noexcept = default;
     verifier::~verifier() = default;
 
-    verifier&
-    verifier::allow_algorithm(algorithm const& alg)
-    {
-        (void)alg;
-        unavailable();
-    }
-    verifier&
-    verifier::with_issuer(std::string_view)
-    {
-        unavailable();
-    }
-    verifier&
-    verifier::with_subject(std::string_view)
-    {
-        unavailable();
-    }
-    verifier&
-    verifier::with_audience(std::string_view)
-    {
-        unavailable();
-    }
-    verifier&
-    verifier::with_id(std::string_view)
-    {
-        unavailable();
-    }
-    verifier&
-    verifier::with_claim(std::string_view, claim_check_fn)
-    {
-        unavailable();
-    }
-    verifier&
-    verifier::with_clock_skew(std::chrono::seconds)
-    {
-        unavailable();
-    }
+    verifier& verifier::allow_algorithm(algorithm const&) { return *this; }
+    verifier& verifier::with_issuer(std::string_view) { return *this; }
+    verifier& verifier::with_subject(std::string_view) { return *this; }
+    verifier& verifier::with_audience(std::string_view) { return *this; }
+    verifier& verifier::with_id(std::string_view) { return *this; }
+    verifier& verifier::with_claim(std::string_view, claim_check_fn) { return *this; }
+    verifier& verifier::with_clock_skew(std::chrono::seconds) { return *this; }
     void
     verifier::verify(decoded_jwt const&, boost::system::error_code& ec) const
     {

@@ -56,20 +56,15 @@ namespace httplib::jwt
 } // namespace httplib::jwt
 
 #else // !HTTPLIB_ENABLED_JWT —— 运行期失效桩：公共头恒定声明本模块 API，
-      // 未启用构建链接本文件，所有入口以 error::not_enabled 快速失败
-      // （noexcept 入口用 std::abort）。
+      // 未启用构建链接本文件，所有入口以 error::not_enabled 快速失败。
 
 #include <boost/system/error_code.hpp>
 #include <memory>
 #include <string>
 #include <string_view>
 
-#include "unavailable.hpp"
-
 namespace httplib::jwt
 {
-    using detail::unavailable;
-
     // HS 家族：name / clone / 构造均为头文件内联，无链接依赖；仅 sign 为
     // out-of-line 定义（vtable 弱符号引用它），此处兜底。
     std::string

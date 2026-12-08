@@ -122,67 +122,39 @@ namespace httplib::server::middleware
 #include "httplib/jwt.hpp"
 #include "httplib/server/middleware/jwt_auth.hpp"
 #include <boost/system/error_code.hpp>
+#include <boost/system/system_error.hpp>
 #include <memory>
-
-#include "jwt/unavailable.hpp"
 
 namespace httplib::server::middleware
 {
-    using jwt::detail::unavailable;
-    using jwt::detail::unavailable_noexcept;
-
     // PIMPL 替身（同 lib/jwt 各文件桩的说明）
+    // 空壳可构造，能力不可用体现在 with_* / before() 入口。
     class jwt_auth_middleware::impl
     {
     };
 
-    jwt_auth_middleware::jwt_auth_middleware(jwt::algorithm const& alg) : impl_(nullptr)
-    {
-        (void)alg;
-        unavailable();
-    }
-    jwt_auth_middleware::jwt_auth_middleware(jwt_auth_middleware const&) : impl_(nullptr) { unavailable(); }
+    jwt_auth_middleware::jwt_auth_middleware(jwt::algorithm const&) : impl_(std::make_unique<impl>()) {}
+    jwt_auth_middleware::jwt_auth_middleware(jwt_auth_middleware const&) : impl_(std::make_unique<impl>()) {}
     jwt_auth_middleware&
     jwt_auth_middleware::operator=(jwt_auth_middleware const&)
     {
-        unavailable();
+        return *this;
     }
-    jwt_auth_middleware::jwt_auth_middleware(jwt_auth_middleware&& other) noexcept : impl_(std::move(other.impl_))
-    {
-        unavailable_noexcept();
-    }
-    jwt_auth_middleware&
-    jwt_auth_middleware::operator=(jwt_auth_middleware&&) noexcept
-    {
-        unavailable_noexcept();
-    }
+    jwt_auth_middleware::jwt_auth_middleware(jwt_auth_middleware&&) noexcept = default;
+    jwt_auth_middleware& jwt_auth_middleware::operator=(jwt_auth_middleware&&) noexcept = default;
     jwt_auth_middleware::~jwt_auth_middleware() = default;
 
-    jwt_auth_middleware&
-    jwt_auth_middleware::with_issuer(std::string_view)
-    {
-        unavailable();
-    }
-    jwt_auth_middleware&
-    jwt_auth_middleware::with_audience(std::string_view)
-    {
-        unavailable();
-    }
-    jwt_auth_middleware&
-    jwt_auth_middleware::with_scheme(std::string_view)
-    {
-        unavailable();
-    }
-    jwt_auth_middleware&
-    jwt_auth_middleware::with_header_name(std::string_view)
-    {
-        unavailable();
-    }
+    // with_* 静默无操作：before() 仍抛 not_enabled 拒绝请求，不会误放行。
+    jwt_auth_middleware& jwt_auth_middleware::with_issuer(std::string_view) { return *this; }
+    jwt_auth_middleware& jwt_auth_middleware::with_audience(std::string_view) { return *this; }
+    jwt_auth_middleware& jwt_auth_middleware::with_scheme(std::string_view) { return *this; }
+    jwt_auth_middleware& jwt_auth_middleware::with_header_name(std::string_view) { return *this; }
 
     bool
     jwt_auth_middleware::before(request&, response&)
     {
-        unavailable();
+        // 必须拒绝：静默返回 true 会放行未鉴权请求（fail-open）。
+        throw boost::system::system_error(jwt::make_error_code(jwt::error::not_enabled));
     }
 
 } // namespace httplib::server::middleware

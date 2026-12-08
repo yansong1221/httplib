@@ -313,104 +313,100 @@ namespace httplib::jwt
 #include <string>
 #include <string_view>
 
-#include "unavailable.hpp"
-
 namespace httplib::jwt
 {
-    using detail::unavailable;
-    using detail::unavailable_noexcept;
-
     // PIMPL 替身：未启用构建里补齐 unique_ptr<impl> 的完整性（真实 impl 定义在
     // impl.hpp，仅启用构建可见）。impl 只以指针形态出现，空类布局兼容；
     // 与真实实现跨构建互斥编译，无 ODR 冲突。
+    //
+    // 对象构造/拷贝/移动本身不失败（空壳）：能力不可用体现在方法入口，
+    // 这样带 error_code 的 getter / verify 才可达；构造即抛会让它们永远用不上。
     class decoded_jwt::impl
     {
     };
 
-    decoded_jwt::decoded_jwt(std::string_view) { unavailable(); }
-    decoded_jwt::decoded_jwt(decoded_jwt const&) : impl_(nullptr) { unavailable(); }
+    decoded_jwt::decoded_jwt(std::string_view) : impl_(std::make_unique<impl>()) {}
+    decoded_jwt::decoded_jwt(decoded_jwt const&) : impl_(std::make_unique<impl>()) {}
     decoded_jwt&
     decoded_jwt::operator=(decoded_jwt const&)
     {
-        unavailable();
+        return *this;
     }
-    decoded_jwt::decoded_jwt(decoded_jwt&& other) noexcept : impl_(std::move(other.impl_)) { unavailable_noexcept(); }
-    decoded_jwt&
-    decoded_jwt::operator=(decoded_jwt&&) noexcept
-    {
-        unavailable_noexcept();
-    }
+    decoded_jwt::decoded_jwt(decoded_jwt&&) noexcept = default;
+    decoded_jwt& decoded_jwt::operator=(decoded_jwt&&) noexcept = default;
     decoded_jwt::~decoded_jwt() = default;
 
     boost::system::error_code
     decoded_jwt::get_error() const
     {
-        unavailable();
+        return make_error_code(error::not_enabled);
     }
+    // 纯查询接口静默返回默认值：get_error() / decode() 已报告能力不可用，
+    // 这里再抛异常只是噪音；has_* 返回 false 是安全的 fail-closed。
     boost::json::value
     decoded_jwt::get_payload() const
     {
-        unavailable();
+        return {};
     }
     boost::json::value
     decoded_jwt::get_header() const
     {
-        unavailable();
+        return {};
     }
     std::string_view
     decoded_jwt::get_token() const
     {
-        unavailable();
+        return {};
     }
     std::string_view
     decoded_jwt::get_signature() const
     {
-        unavailable();
+        return {};
     }
     std::string_view
     decoded_jwt::get_algorithm() const
     {
-        unavailable();
+        return {};
     }
     bool
     decoded_jwt::has_issuer() const
     {
-        unavailable();
+        return false;
     }
     bool
     decoded_jwt::has_subject() const
     {
-        unavailable();
+        return false;
     }
     bool
     decoded_jwt::has_audience() const
     {
-        unavailable();
+        return false;
     }
     bool
     decoded_jwt::has_id() const
     {
-        unavailable();
+        return false;
     }
     bool
     decoded_jwt::has_issued_at() const
     {
-        unavailable();
+        return false;
     }
     bool
     decoded_jwt::has_not_before() const
     {
-        unavailable();
+        return false;
     }
     bool
     decoded_jwt::has_expires_at() const
     {
-        unavailable();
+        return false;
     }
     bool
     decoded_jwt::has_type() const
     {
-        unavailable();
+        return false;
     }
     std::string
     decoded_jwt::get_issuer(boost::system::error_code& ec) const
@@ -463,7 +459,7 @@ namespace httplib::jwt
     bool
     decoded_jwt::verify(algorithm const&) const
     {
-        unavailable();
+        return false;
     }
     bool
     decoded_jwt::verify(algorithm const&, boost::system::error_code& ec) const

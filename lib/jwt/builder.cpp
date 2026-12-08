@@ -132,97 +132,38 @@ namespace httplib::jwt
 #include <string>
 #include <string_view>
 
-#include "unavailable.hpp"
-
 namespace httplib::jwt
 {
-    using detail::unavailable;
-    using detail::unavailable_noexcept;
-
     class builder::impl
     {
     };
 
-    builder::builder() { unavailable(); }
-    builder::builder(builder const&) : impl_(nullptr) { unavailable(); }
+    // 空壳可构造。set_* 静默无操作，最终 sign() 返回 not_enabled ——
+    // 调用方据此判定签发失败，不会误以为拿到了有效 token。
+    builder::builder() : impl_(std::make_unique<impl>()) {}
+    builder::builder(builder const&) : impl_(std::make_unique<impl>()) {}
     builder&
     builder::operator=(builder const&)
     {
-        unavailable();
+        return *this;
     }
-    builder::builder(builder&& other) noexcept : impl_(std::move(other.impl_)) { unavailable_noexcept(); }
-    builder&
-    builder::operator=(builder&&) noexcept
-    {
-        unavailable_noexcept();
-    }
+    builder::builder(builder&&) noexcept = default;
+    builder& builder::operator=(builder&&) noexcept = default;
     builder::~builder() = default;
 
-    builder&
-    builder::set_type(std::string_view)
-    {
-        unavailable();
-    }
-    builder&
-    builder::set_content_type(std::string_view)
-    {
-        unavailable();
-    }
-    builder&
-    builder::set_key_id(std::string_view)
-    {
-        unavailable();
-    }
-    builder&
-    builder::set_header_claim(std::string_view, boost::json::value)
-    {
-        unavailable();
-    }
-    builder&
-    builder::set_issuer(std::string_view)
-    {
-        unavailable();
-    }
-    builder&
-    builder::set_subject(std::string_view)
-    {
-        unavailable();
-    }
-    builder&
-    builder::set_audience(std::string_view)
-    {
-        unavailable();
-    }
-    builder&
-    builder::set_id(std::string_view)
-    {
-        unavailable();
-    }
-    builder&
-    builder::set_issued_at(std::chrono::system_clock::time_point)
-    {
-        unavailable();
-    }
-    builder&
-    builder::set_issued_now()
-    {
-        unavailable();
-    }
-    builder&
-    builder::set_not_before(std::chrono::system_clock::time_point)
-    {
-        unavailable();
-    }
-    builder&
-    builder::set_expires_at(std::chrono::system_clock::time_point)
-    {
-        unavailable();
-    }
-    builder&
-    builder::set_payload_claim(std::string_view, boost::json::value)
-    {
-        unavailable();
-    }
+    builder& builder::set_type(std::string_view) { return *this; }
+    builder& builder::set_content_type(std::string_view) { return *this; }
+    builder& builder::set_key_id(std::string_view) { return *this; }
+    builder& builder::set_header_claim(std::string_view, boost::json::value) { return *this; }
+    builder& builder::set_issuer(std::string_view) { return *this; }
+    builder& builder::set_subject(std::string_view) { return *this; }
+    builder& builder::set_audience(std::string_view) { return *this; }
+    builder& builder::set_id(std::string_view) { return *this; }
+    builder& builder::set_issued_at(std::chrono::system_clock::time_point) { return *this; }
+    builder& builder::set_issued_now() { return *this; }
+    builder& builder::set_not_before(std::chrono::system_clock::time_point) { return *this; }
+    builder& builder::set_expires_at(std::chrono::system_clock::time_point) { return *this; }
+    builder& builder::set_payload_claim(std::string_view, boost::json::value) { return *this; }
     boost::system::result<std::string>
     builder::sign(algorithm const& alg)
     {

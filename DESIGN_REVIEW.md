@@ -777,7 +777,9 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 > 恒定声明 API、零宏；选项经根 `CMakeLists.txt` 汇总后以 `PRIVATE` 编译定义只
 > 注入库自身（测试/示例镜像同一组），宏不进任何导出接口。未启用能力的运行期收口：SSL 抛
 > `protocol_not_supported`；JWT 在各自实现文件内以 `#ifdef/#else` 双段定义，
-> 失效桩段兜底全部公共入口（非 noexcept 抛 `jwt::error::not_enabled` / noexcept `abort`）；
+> 失效桩段兜底全部公共入口——对象构造/移动正常（空壳），查询接口静默返回默认值，
+> 带 `error_code&` 的入口置 `jwt::error::not_enabled`，`sign()` 返回该错误的 result，
+> `jwt_auth_middleware::before()` 抛 `not_enabled` 拒绝请求（fail-closed）；
 > DB 基座常编、注册表返回 `unknown backend` 错误码；COMPRESS 无公共 API。
 
 ---
