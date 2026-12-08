@@ -39,6 +39,7 @@ namespace httplib::db
         {
             detail::throw_mixed_parameters();
         }
+        detail::ensure_idents_merge(idents_, other.idents_);
         for (auto const& b : other.binds_)
         {
             if (!b.name.empty() && detail::has_binder(binds_, b.name))
@@ -49,7 +50,26 @@ namespace httplib::db
 
         text_ += other.text_;
         binds_.insert(binds_.end(), other.binds_.begin(), other.binds_.end());
+        idents_.insert(idents_.end(), other.idents_.begin(), other.idents_.end());
         return *this;
+    }
+
+    void
+    sql_fragment::append_ident(std::string_view name, std::initializer_list<std::string_view> parts)
+    {
+        if ((!name.empty() && detail::has_positional_ident(idents_))
+            || (name.empty() && detail::has_named_ident(idents_)))
+        {
+            detail::throw_mixed_parameters();
+        }
+        detail::identifier_arg arg;
+        arg.name = name;
+        for (auto part : parts)
+        {
+            detail::validate_identifier(part);
+            arg.parts.emplace_back(part);
+        }
+        idents_.push_back(std::move(arg));
     }
 
     std::string const&
@@ -62,6 +82,12 @@ namespace httplib::db
     sql_fragment::binds() const
     {
         return std::span<detail::binder const>(binds_);
+    }
+
+    std::span<detail::identifier_arg const>
+    sql_fragment::identifiers() const
+    {
+        return std::span<detail::identifier_arg const>(idents_);
     }
 
     sql_fragment&

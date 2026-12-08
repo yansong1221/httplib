@@ -109,6 +109,12 @@ namespace httplib::db::detail
             return odbc_lex_rules();
         }
 
+        std::string
+        quote_identifier(std::string_view id) const override
+        {
+            return quote_odbc_identifier(id);
+        }
+
       private:
         /// 已 prepare 的语句 + 关联的异步通知等待器。
         struct odbc_stmt

@@ -89,7 +89,7 @@ namespace httplib::db
                 detail::append_or_replace(binders, b);
             }
             (detail::collect_binder(binders, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_query(s.text(), std::move(binders), false);
+            auto res = co_await execute_query(s.text(), std::move(binders), false, s.identifiers());
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }
@@ -171,9 +171,12 @@ namespace httplib::db
                                                 std::string_view original_sql,
                                                 std::vector<std::string> const& names,
                                                 bool cacheable);
-        /// 内部：收集/渲染参数化 SQL（binders → `?` + 平铺参数）并执行。
-        /// query 与 prepared_statement 共用；数组参数会展开为多个 `?` 并自动跳过缓存。
-        net::awaitable<result> execute_query(std::string_view sql, std::vector<detail::binder> binders, bool cacheable);
+        /// 内部：收集/渲染参数化 SQL（binders → `?` + 平铺参数；identifiers 内联为引用文本）并执行。
+        /// query 与 prepared_statement 共用；identifiers 指向调用方保持存活的列表。
+        net::awaitable<result> execute_query(std::string_view sql,
+                                             std::vector<detail::binder> binders,
+                                             bool cacheable,
+                                             std::span<detail::identifier_arg const> identifiers = {});
 
         /// 析构/移动赋值时把 impl 交给后台协程：异步 close 所有缓存语句后自毁。
         void detach() noexcept;

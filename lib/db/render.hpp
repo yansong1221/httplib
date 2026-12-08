@@ -4,10 +4,12 @@
 #include "bind_utils.hpp"
 #include "httplib/db/binder.hpp"
 #include "httplib/db/exception.hpp"
+#include "httplib/db/sql_fragment.hpp"
 #include "httplib/util/string_hash.hpp"
 #include "sql_placeholders.hpp"
 #include <cctype>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -208,6 +210,22 @@ namespace httplib::db::detail
         params.push_back(*value);
     }
 
+    /// 把一组标识符段各自按方言引用后用 `.` 连接：`{"users","name"}` → `"users"."name"`。
+    inline std::string
+    quote_identifier_parts(std::vector<std::string> const& parts, backend const& b)
+    {
+        std::string out;
+        for (auto const& part : parts)
+        {
+            if (!out.empty())
+            {
+                out.push_back('.');
+            }
+            out += b.quote_identifier(part);
+        }
+        return out;
+    }
+
     /// 渲染结果：重写后的 `?` SQL 与按占位符顺序排列的参数。
     struct rendered_query
     {
@@ -217,16 +235,19 @@ namespace httplib::db::detail
     };
 
     /**
-     * \brief 把 SQL 中的 `:name` 占位符重写为后端占位符，并按出现顺序收集参数。
-     * \details
-     * 占位符文本由后端 \ref backend::placeholder(index, name) 提供，渲染层只维护编号（0 起递增）。
+     * \brief 把 SQL 中的 `:name` 值占位符重写为后端占位符，内联 `{name}` 标识符占位符。
+     * \details 占位符文本由后端 \ref backend::placeholder(index, name) 提供，渲染层只维护编号（0 起递增）。
+     *          命名值绑定按名字查表；位置值绑定按出现顺序消费。
      * \n
-     * 命名绑定按名字查表；位置绑定按占位符出现顺序消费。
-     * \n
-     * 每个占位符（含同名重复出现）都独立编号并收集一次值，后端决定编号如何映射为文本。
+     * 标识符同样支持命名/位置两种形式：命名式按 `{name}` 的名字查表，位置式按出现顺序消费；
+     * 两种形式不能混用。标识符由多个段组成（如 `users` + `name`），各段经后端
+     * \ref backend::quote_identifier 引用后用 `.` 连接，直接内联到 SQL，不进入 params。
      */
     inline rendered_query
-    render_query(std::string_view sql, std::vector<binder> const& binders, backend const& b)
+    render_query(std::string_view sql,
+                 std::vector<binder> const& binders,
+                 backend const& b,
+                 std::span<identifier_arg const> identifiers = {})
     {
         binder_index idx = build_binder_index(binders);
         if (!idx.named.empty() && !idx.pos.empty())
@@ -234,12 +255,29 @@ namespace httplib::db::detail
             throw_mixed_parameters();
         }
 
+        // 拆分位置式 / 命名式标识符，并用公共 helper 检查两者不混用。
+        ensure_idents_not_mixed(identifiers);
+        bool const idents_positional = has_positional_ident(identifiers);
+        std::vector<std::vector<std::string> const*> pos_idents;
+        util::string_map<std::vector<std::string> const*> named_idents;
+        for (auto const& arg : identifiers)
+        {
+            if (arg.name.empty())
+            {
+                pos_idents.push_back(&arg.parts);
+            }
+            else
+            {
+                named_idents[arg.name] = &arg.parts;
+            }
+        }
+
         std::string out;
         out.reserve(sql.size() + 16);
         std::vector<param> params;
         size_t ph = 0; ///< 下一个占位符编号（0 起）
-
         size_t pos_idx = 0;
+        size_t ident_idx = 0;
         std::vector<std::string> names;
         scan_placeholders(
             sql,
@@ -250,7 +288,34 @@ namespace httplib::db::detail
                 param const* p = resolve_param(name, idx.named, idx.pos, pos_idx);
                 emit_placeholder(out, params, ph, b, p, name);
                 names.emplace_back(name);
+            },
+            [&](std::string_view token)
+            {
+                if (!idents_positional)
+                {
+                    // 命名式（或完全没绑定）：按名字查表，查不到即 unbound_identifier。
+                    std::string_view const name = token.substr(1, token.size() - 2);
+                    auto const it = named_idents.find(name);
+                    if (it == named_idents.end())
+                    {
+                        throw_unbound_identifier(name);
+                    }
+                    out += quote_identifier_parts(*it->second, b);
+                }
+                else
+                {
+                    // 全位置式：按 `{name}` 出现顺序消费。
+                    if (ident_idx >= pos_idents.size())
+                    {
+                        throw_too_few_identifiers();
+                    }
+                    out += quote_identifier_parts(*pos_idents[ident_idx++], b);
+                }
             });
+        if (idents_positional && ident_idx != pos_idents.size())
+        {
+            throw_too_many_identifiers();
+        }
         if (idx.named.empty() && pos_idx != idx.pos.size())
         {
             // 位置参数多于占位符：与后端 prepare 的 arity 检查一致，视为数据库层错误。

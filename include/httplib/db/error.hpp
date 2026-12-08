@@ -40,6 +40,12 @@ namespace httplib::db
         pool_closed,
         /// 连接工厂返回空会话，建连未成功。
         connection_failed,
+        /// 标识符（表名 / 列名）不合法或包含不允许的字符。
+        invalid_identifier,
+        /// 位置式标识符的个数与 `{name}` 占位符个数不一致。
+        identifier_count_mismatch,
+        /// `{name}` 命名标识符占位没有对应的 bind_ident_named()。
+        unbound_identifier,
     };
 
     HTTPLIB_API boost::system::error_code make_error_code(error e);

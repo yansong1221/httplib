@@ -43,6 +43,12 @@ namespace httplib::db
                         return "connection pool is shut down";
                     case error::connection_failed:
                         return "connection factory returned no session";
+                    case error::invalid_identifier:
+                        return "invalid SQL identifier";
+                    case error::identifier_count_mismatch:
+                        return "identifier count does not match the named placeholders";
+                    case error::unbound_identifier:
+                        return "a named identifier placeholder has no bound value";
                 }
                 return "unknown error";
             }

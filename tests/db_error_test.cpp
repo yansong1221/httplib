@@ -102,6 +102,9 @@ namespace
         db::error::unknown_backend,
         db::error::pool_closed,
         db::error::connection_failed,
+        db::error::invalid_identifier,
+        db::error::identifier_count_mismatch,
+        db::error::unbound_identifier,
     };
 
     /// 单列一行的 string 列结果，供列访问 / 类型转换用例复用。

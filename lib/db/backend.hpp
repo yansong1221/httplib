@@ -1,5 +1,6 @@
 #pragma once
 
+#include "bind_utils.hpp"
 #include "httplib/config.hpp"
 #include "httplib/db/binder.hpp"
 #include "httplib/db/result.hpp"
@@ -48,6 +49,26 @@ namespace httplib::db::detail
             (void)index;
             (void)name;
             return "?";
+        }
+
+        /// 标识符（表名 / 列名）的引用文本。默认标准 SQL `"name"`，双写内部引号。
+        virtual std::string
+        quote_identifier(std::string_view id) const
+        {
+            validate_identifier(id);
+            std::string out;
+            out.reserve(id.size() + 2);
+            out.push_back('"');
+            for (char c : id)
+            {
+                if (c == '"')
+                {
+                    out.push_back('"');
+                }
+                out.push_back(c);
+            }
+            out.push_back('"');
+            return out;
         }
 
         /// 一次渲染期间使用的 SQL 词法规则快照。默认按 SQL 标准；

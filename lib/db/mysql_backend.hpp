@@ -41,6 +41,12 @@ namespace httplib::db::detail
             return mysql_lex_rules();
         }
 
+        std::string
+        quote_identifier(std::string_view id) const override
+        {
+            return quote_mysql_identifier(id);
+        }
+
         net::awaitable<void> begin() override;
         net::awaitable<void> commit() override;
         net::awaitable<void> rollback() override;
