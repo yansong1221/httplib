@@ -1,4 +1,8 @@
+#include "httplib/client/request.hpp"
+#include "httplib/client/response.hpp"
 #include "httplib/headers.hpp"
+#include "httplib/server/request.hpp"
+#include "httplib/server/response.hpp"
 #include <algorithm>
 #include <catch2/catch_test_macros.hpp>
 #include <iterator>
@@ -11,6 +15,34 @@
 
 namespace
 {
+    static_assert(std::is_same_v<decltype(std::declval<httplib::server::request&>().base()), httplib::headers>);
+    static_assert(std::is_same_v<decltype(std::declval<httplib::server::request const&>().base()), httplib::headers_view>);
+    static_assert(std::is_same_v<decltype(std::declval<httplib::server::response&>().base()), httplib::headers>);
+    static_assert(std::is_same_v<decltype(std::declval<httplib::server::response const&>().base()), httplib::headers_view>);
+    static_assert(std::is_same_v<decltype(std::declval<httplib::client::request&>().base()), httplib::headers>);
+    static_assert(std::is_same_v<decltype(std::declval<httplib::client::request const&>().base()), httplib::headers_view>);
+    static_assert(std::is_same_v<decltype(std::declval<httplib::client::response&>().headers()), httplib::headers>);
+    static_assert(std::is_same_v<decltype(std::declval<httplib::client::response const&>().headers()), httplib::headers_view>);
+    static_assert(std::is_same_v<decltype(std::declval<httplib::client::response const&>().base()), httplib::headers_view>);
+
+    template <typename T>
+    concept has_set = requires(T& v) { v.set(std::string_view {}, std::string_view {}); };
+    template <typename T>
+    concept has_insert = requires(T& v) { v.insert(std::string_view {}, std::string_view {}); };
+    template <typename T>
+    concept has_erase = requires(T& v) { v.erase(std::string_view {}); };
+    template <typename T>
+    concept has_clear = requires(T& v) { v.clear(); };
+    template <typename T>
+    concept has_merge = requires(T& v) { v.merge(std::declval<httplib::headers const&>()); };
+
+    static_assert(!has_set<httplib::headers_view>);
+    static_assert(!has_insert<httplib::headers_view>);
+    static_assert(!has_erase<httplib::headers_view>);
+    static_assert(!has_clear<httplib::headers_view>);
+    static_assert(!has_merge<httplib::headers_view>);
+    static_assert(std::is_same_v<decltype(std::declval<httplib::headers_view const&>().as_headers()), httplib::headers const&>);
+    static_assert(!std::is_convertible_v<httplib::headers_view&, httplib::headers&>);
 
     // 把 headers 按线序拼成 "Name=Value;Name=Value;" 便于断言顺序。
     std::string
@@ -224,4 +256,31 @@ TEST_CASE("headers copy is independent, view writes through")
     // set() 跟随 beast 的位置语义：先删同名再插入，被覆盖的字段移到末尾。
     CHECK(join(h) == "Content-Type=text/plain;Set-Cookie=a=1;Set-Cookie=b=2;");
     CHECK(join(copy) == "Set-Cookie=a=1;Set-Cookie=b=2;Content-Type=application/json;");
+}
+
+TEST_CASE("headers_view exposes only read-only operations")
+{
+    httplib::headers h;
+    h.set("X-Test", "v");
+    h.insert("X-Multi", "a");
+    h.insert("X-Multi", "b");
+
+    httplib::headers_view view(h);
+
+    CHECK(view["X-Test"] == "v");
+    CHECK(view.at("X-Multi") == "a");
+    CHECK(view.has("X-Test"));
+    CHECK(view.count("X-Multi") == 2);
+    CHECK(view.values("X-Multi") == std::vector<std::string_view> { "a", "b" });
+    CHECK(view.size() == 3);
+    CHECK_FALSE(view.empty());
+    CHECK(join(view.as_headers()).find("X-Test=v;") != std::string::npos);
+
+    // 自有来源深拷贝：后续修改原容器不影响视图。
+    h.set("X-Test", "changed");
+    CHECK(view["X-Test"] == "v");
+
+    // 显式取出只读基类引用，拿不到可写引用。
+    httplib::headers const& as_headers = view.as_headers();
+    CHECK(as_headers["X-Test"] == "v");
 }

@@ -53,9 +53,9 @@ namespace httplib::client
 
         void replace(httplib::headers const& fields);
 
-        /// 全部请求头。返回的是「借用」视图：写入直接落到本请求上。
+        /// 全部请求头。非 const 重载返回可写借用视图；const 重载返回只读视图。
         httplib::headers base();
-        httplib::headers base() const;
+        httplib::headers_view base() const;
 
         void content_length(std::uint64_t n);
         bool keep_alive() const;

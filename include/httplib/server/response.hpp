@@ -37,11 +37,11 @@ namespace httplib::server
         response(response const&) = delete;
         response& operator=(response const&) = delete;
 
-        /// \brief 全部响应头。返回的是「借用」视图：写入直接落到本响应上，拷贝它仍指向同一集合。
-        /// 遍历用 \c all()，按名字查用 \c operator[] / \c at / \c count / \c values。
-        /// \returns 响应头的借用视图。
+        /// \brief 全部响应头。非 const 重载返回可写借用视图（写入直接落到本响应）；
+        ///        const 重载返回 \ref httplib::headers_view 只读视图。
+        /// 遍历用 \c fields()，按名字查用 \c operator[] / \c at / \c count / \c values。
         httplib::headers base();
-        httplib::headers base() const;
+        httplib::headers_view base() const;
 
         /// \brief 按名字查找响应头。
         /// \param name 头名字。

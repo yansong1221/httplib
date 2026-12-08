@@ -103,12 +103,12 @@ namespace httplib::client
         return impl_ ? impl_->get().count(name) : 0;
     }
 
-    httplib::headers
+    httplib::headers_view
     response::headers() const
     {
-        // shared_ptr 的 const 不传递到被指对象，impl_ 可变，视图直接借用消息的字段集合。
-        // 空响应没有可借用的集合，返回自有空集合。
-        return impl_ ? httplib::headers::impl::borrow(impl_->get()) : httplib::headers {};
+        // 空响应没有可借用的集合，返回空视图。
+        return impl_ ? httplib::headers_view(httplib::headers::impl::borrow(impl_->get()))
+                     : httplib::headers_view {};
     }
 
     httplib::headers
@@ -117,7 +117,7 @@ namespace httplib::client
         return impl_ ? httplib::headers::impl::borrow(impl_->get()) : httplib::headers {};
     }
 
-    httplib::headers
+    httplib::headers_view
     response::base() const
     {
         return headers();

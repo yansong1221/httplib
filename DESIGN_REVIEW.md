@@ -421,6 +421,15 @@ const 重载与非常量重载**同语义** —— 经过 `const request&` 传�
 
 **建议**：const 版返回只读视图类型（`headers_view`），可写收口到非 const 重载。
 
+> **✅ 已修复（2026-12）**：新增公共 `httplib::headers_view`，私有继承 `headers` 复用
+> 全部查询 / 遍历实现，public 区只 `using` 暴露只读成员；`set` / `insert` / `erase` /
+> `clear` / `merge` 仍是私有基类成员，调用方不可达，也没有转发样板。通过 `as_headers()`
+> 显式取出 `headers const&` 传给只读接口，不能转成 `headers&`。`server::request` /
+> `server::response` / `client::request` 的 `base() const` 与 `client::response` 的
+> `headers() const` / `base() const` 均改返回 `headers_view`，可写重载保持 `headers`。
+> 自有来源深拷贝、消息借用来源继续借用底层集合。回归：`tests/headers_test.cpp`
+> 的四类返回类型断言、mutator 缺失断言与视图查询用例。
+
 ### 2.8 sse/ndjson writer 持有 `stream_writer*` 裸指针 → `response::impl&`【高】
 
 **证据**：
@@ -835,7 +844,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 类别 | 内容 |
 |---|---|
 | §三 ✅ | §3.1 / §3.2 / §3.3 / §3.4 / §3.5 / §3.6 / §3.7 / §3.8 / §3.9 / §3.10 全部完成 |
-| §2.7 | const 收口为只读视图 |
+| §2.7 ✅ | const 收口为 `headers_view` 只读视图 |
 | §2.8 / §6.5 ✅ | writer 所有权统一（shared_ptr + weak response） |
 | §5.5 ✅ | EOF 哨兵歧义（改用 no_message 错误码） |
 | §2.9 ✅（文档） | request/response 使用窗口已文档化；运行期失效断言留作后续 |

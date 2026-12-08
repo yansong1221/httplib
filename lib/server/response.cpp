@@ -24,12 +24,11 @@ namespace httplib::server
         return httplib::headers::impl::borrow(impl_->base());
     }
 
-    httplib::headers
+    httplib::headers_view
     response::base() const
     {
-        // shared_ptr 的 const 不传递到被指对象，故这里无需 const_cast：
-        // 借用视图本身就指向消息自己的字段集合，写入语义与非常量重载一致。
-        return httplib::headers::impl::borrow(impl_->base());
+        // shared_ptr 的 const 不传递到被指对象；这里只借用消息字段集合并封成只读视图。
+        return httplib::headers_view(httplib::headers::impl::borrow(impl_->base()));
     }
 
     void

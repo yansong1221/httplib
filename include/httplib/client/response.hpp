@@ -51,10 +51,10 @@ namespace httplib::client
         /// 该响应头出现的次数（1 = 无重复头）。
         std::size_t count(httplib::field name) const;
         std::size_t count(std::string_view name) const;
-        /// 全部响应头。返回的是「借用」视图，不拥有数据。
-        httplib::headers headers() const;
+        /// 全部响应头。非 const 重载返回可写借用视图；const 重载返回只读视图。
+        httplib::headers_view headers() const;
         httplib::headers headers();
-        httplib::headers base() const;
+        httplib::headers_view base() const;
         httplib::headers base();
 
         /// Content-Length（由 beast 解析所得），无该字段或非法时为空。

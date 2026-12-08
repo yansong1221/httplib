@@ -52,10 +52,11 @@ namespace httplib::server
         std::string_view method_string() const;
         std::string_view target() const;
 
-        /// \brief 全部请求头。返回的是「借用」视图：写入直接落到本请求上，拷贝它仍指向同一集合。
-        /// \note 遍历用 all()，按名字查用 operator[]/at/count/values。
+        /// \brief 全部请求头。非 const 重载返回可写借用视图（写入直接落到本请求）；
+        ///        const 重载返回 \ref httplib::headers_view 只读视图。
+        /// \note 遍历用 fields()，按名字查用 operator[]/at/count/values。
         httplib::headers base();
-        httplib::headers base() const;
+        httplib::headers_view base() const;
 
         /// \name 请求头取值（多值头取第一个）
         /// \c operator[] 不存在时返回空视图；\c at 不存在时抛 \c std::out_of_range。

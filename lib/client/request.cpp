@@ -170,11 +170,11 @@ namespace httplib::client
         return httplib::headers::impl::borrow(impl_->base());
     }
 
-    httplib::headers
+    httplib::headers_view
     request::base() const
     {
-        // shared_ptr 的 const 不传递到被指对象，impl_ 可变，视图直接借用消息的字段集合。
-        return httplib::headers::impl::borrow(impl_->base());
+        // const 重载只暴露只读视图；底层仍借用消息的字段集合。
+        return httplib::headers_view(httplib::headers::impl::borrow(impl_->base()));
     }
 
     void

@@ -176,4 +176,40 @@ namespace httplib
         std::unique_ptr<impl> owned_;
     };
 
+    /**
+     * \brief HTTP 头字段集合的只读视图。
+     * \details
+     * 由 const 消息对象的 `base()` / `headers()` 返回，只暴露查询与遍历，不提供
+     * `set` / `insert` / `erase` / `clear` / `merge`。构造时：来源为消息的借用视图则继续
+     * 借用底层集合；来源为自有 `headers` 则深拷贝一份，因此视图不会悬空到临时容器。
+     * 可通过 `as_headers()` 显式取出 `headers const&` 传给只读接口，但不能取得可写集合。
+     *
+     * \par 生命周期
+     * 借用来源（消息）先于视图销毁则视图失效；`fields()` 生成器借用视图本身，
+     * 视图先于生成器销毁同样失效。与 \ref headers 的借用约束一致。
+     */
+    class HTTPLIB_API headers_view : private headers
+    {
+      public:
+        headers_view();
+        explicit headers_view(headers const& source);
+        headers_view(headers_view const&);
+        headers_view(headers_view&&) noexcept;
+        headers_view& operator=(headers_view const&);
+        headers_view& operator=(headers_view&&) noexcept;
+        ~headers_view();
+
+        /// \brief 显式取出只读的 `headers const&`，便于传给既有只读接口。
+        headers const& as_headers() const noexcept;
+
+        using headers::operator[];
+        using headers::at;
+        using headers::has;
+        using headers::count;
+        using headers::values;
+        using headers::fields;
+        using headers::size;
+        using headers::empty;
+    };
+
 } // namespace httplib

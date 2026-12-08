@@ -297,4 +297,30 @@ namespace httplib
         }
     }
 
+    // ---- headers_view ----
+    // 查询/遍历实现全部复用 headers；私有继承只隐藏 mutator，public 区用 using
+    // 重新暴露只读成员，避免为每个查询接口写一遍转发样板。
+
+    headers_view::headers_view() = default;
+
+    headers_view::headers_view(headers const& source) : headers(source) {}
+
+    headers_view::headers_view(headers_view const&) = default;
+
+    headers_view::headers_view(headers_view&&) noexcept = default;
+
+    headers_view&
+    headers_view::operator=(headers_view const&) = default;
+
+    headers_view&
+    headers_view::operator=(headers_view&&) noexcept = default;
+
+    headers_view::~headers_view() = default;
+
+    headers const&
+    headers_view::as_headers() const noexcept
+    {
+        return static_cast<headers const&>(*this);
+    }
+
 } // namespace httplib
