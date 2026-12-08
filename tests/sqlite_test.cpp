@@ -902,6 +902,136 @@ TEST_CASE("db(sqlite): query(sql_fragment) applies extractors", "[db][sqlite]")
     }
 }
 
+TEST_CASE("db(sqlite): sql_fragment identifiers are quoted", "[db][sqlite]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=:memory:");
+            co_await sess.query("CREATE TABLE t (v INTEGER)");
+            co_await sess.query("INSERT INTO t VALUES (42)");
+
+            // 命名式 bind_ident_named(name, parts...)
+            db::sql_fragment q { "SELECT {col} FROM {tbl}" };
+            q.bind_ident_named("col", "v");
+            q.bind_ident_named("tbl", "t");
+            auto r = co_await sess.query(q);
+            REQUIRE(r.row_count() == 1);
+            REQUIRE(*r[0].as_int64("v") == 42);
+
+            // stmt(sql_fragment) 同样保留标识符占位。
+            auto st = sess.stmt(q);
+            auto r2 = co_await st.execute();
+            REQUIRE(*r2[0].as_int64("v") == 42);
+
+            // 位置式 bind_ident(part) 按 {name} 出现顺序消费。
+            db::sql_fragment positional { "SELECT {c} FROM {t}" };
+            positional.bind_ident("v");
+            positional.bind_ident("t");
+            auto rp = co_await sess.query(positional);
+            REQUIRE(rp.row_count() == 1);
+            REQUIRE(*rp[0].as_int64("v") == 42);
+
+            // 标识符与值绑定共存：{col} 内联、:v 走绑定。
+            db::sql_fragment mixed { "SELECT {col} FROM {tbl} WHERE {col} = :v" };
+            mixed.bind_ident_named("col", "v");
+            mixed.bind_ident_named("tbl", "t");
+            mixed.bind("v", 42);
+            auto r3 = co_await sess.query(mixed);
+            REQUIRE(r3.row_count() == 1);
+            REQUIRE(*r3[0].as_int64("v") == 42);
+
+            db::sql_fragment bad;
+            REQUIRE_THROWS_AS(bad.bind_ident_named("c", "v; DROP TABLE t"), db::db_exception);
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+}
+
+TEST_CASE("db(sqlite): identifier binding failures propagate", "[db][sqlite]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=:memory:");
+            co_await sess.query("CREATE TABLE t (v INTEGER)");
+            co_await sess.query("INSERT INTO t VALUES (42)");
+
+            // 未绑定的 {name} → 执行期抛 unbound_identifier（不是静默生成坏 SQL）。
+            {
+                db::sql_fragment q { "SELECT {missing} FROM t" };
+                bool caught = false;
+                try
+                {
+                    (void)co_await sess.query(q);
+                }
+                catch (db::db_exception const& e)
+                {
+                    caught = true;
+                    REQUIRE(e.code() == db::make_error_code(db::error::unbound_identifier));
+                }
+                REQUIRE(caught);
+            }
+
+            // 标识符有效但值 :missing 没绑定 → unbound_parameter。
+            {
+                db::sql_fragment q { "SELECT {c} FROM t WHERE v = :missing" };
+                q.bind_ident_named("c", "v");
+                bool caught = false;
+                try
+                {
+                    (void)co_await sess.query(q);
+                }
+                catch (db::db_exception const& e)
+                {
+                    caught = true;
+                    REQUIRE(e.code() == db::make_error_code(db::error::unbound_parameter));
+                }
+                REQUIRE(caught);
+            }
+
+            // stmt(sql_fragment) 路径同样传播未绑定错误。
+            {
+                db::sql_fragment q { "SELECT {missing} FROM t" };
+                auto st = sess.stmt(q);
+                bool caught = false;
+                try
+                {
+                    (void)co_await st.execute();
+                }
+                catch (db::db_exception const& e)
+                {
+                    caught = true;
+                    REQUIRE(e.code() == db::make_error_code(db::error::unbound_identifier));
+                }
+                REQUIRE(caught);
+            }
+
+            // 上述失败都发生在渲染期，不毒化会话：后续查询仍能正常执行。
+            db::sql_fragment good { "SELECT {c} FROM t" };
+            good.bind_ident_named("c", "v");
+            auto r = co_await sess.query(good);
+            REQUIRE(r.row_count() == 1);
+            REQUIRE(*r[0].as_int64("v") == 42);
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+}
+
 TEST_CASE("db(sqlite): execute with bind args", "[db][sqlite]")
 {
     net::io_context ioc;

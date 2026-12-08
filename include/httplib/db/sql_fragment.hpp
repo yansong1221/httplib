@@ -13,11 +13,28 @@
 namespace httplib::db
 {
 
+    namespace detail
+    {
+        /// 一次标识符绑定：`name` 为空表示位置式（按 `{name}` 出现顺序消费），
+        /// 非空表示命名式（按名字消费）。`parts` 是组成标识符的段
+        /// （如 `users` + `name` → `"users"."name"`）。两种模式不能混用。
+        struct identifier_arg
+        {
+            std::string name;
+            std::vector<std::string> parts;
+        };
+
+    } // namespace detail
+
     /**
      * \brief 一段可组合的 SQL 文本和它的绑定参数。
      * \details
-     * 文本里的 `:name` 占位符由调用方写在 `+=` 里；`bind()` 只登记值，不改写文本。
-     * 拼好的片段可直接传给 \ref session::query 或 \ref session::stmt，文本与参数会一起绑定。
+     * 文本里的 `:name` 是值占位符，`{name}` 是标识符占位符（MyBatis 风格）；两者词法隔离。
+     * `bind()` 登记值，`bind_ident()` / `bind_ident_named()` 登记标识符（表名、列名等），
+     * 与值绑定一样区分命名/位置两种形式：`bind("n", v)` / `bind(v)` 对应
+     * `bind_ident_named("n", part...)` / `bind_ident(part...)`。
+     * 标识符在渲染时由后端 \ref backend::quote_identifier 按方言引用后内联，
+     * 不进入值参数；标识符的命名/位置两种形式不能混用。
      * \n
      * 构造只接受 `std::string_view`（内部深拷贝成 `std::string`）。`char const*` / `std::string`
      * 转换成 `sql_fragment` 需要两次用户定义转换，因此不会与 `session::query(std::string_view)`
@@ -32,8 +49,8 @@ namespace httplib::db
      * \ref error::unbound_parameter，位置参数个数与占位符对不上会抛
      * \ref error::parameter_count_mismatch；反过来，`bind()` 了但 SQL 里没出现的命名参数会被忽略。
      * \n
-     * \warning 片段只对**绑定值**做参数化；表名/列名等标识符按原文拼接，不会被转义。用外部输入
-     *          拼接标识符时，调用方必须自行校验或加引号（本类型不防标识符注入）。
+     * \warning 片段只对**绑定值**做参数化；直接 `+=` 拼进来的表名/列名仍是原文，不会被转义。
+     *          外部输入请在 SQL 里写 `{name}` 并调用 \ref bind_ident_named（或位置式 \ref bind_ident）。
      * \warning blob 参数以非拥有视图存储，调用方需保证缓冲区在 `query` / `stmt` 返回前有效
      *          （与 \ref bind 一致）。
      */
@@ -50,7 +67,7 @@ namespace httplib::db
         /// 命名/位置混用抛 \ref error::mixed_parameters。
         sql_fragment& operator+=(sql_fragment const& other);
 
-        /// 绑定参数：`name` 非空为命名绑定，空 `name` 为位置绑定（按占位符出现顺序消费）。
+        /// 绑定参数：`name` 非空为命名绑定，空 `name` 为位置绑定（按 `:name` 出现顺序消费）。
         /// 同一个片段内重复绑定同名参数会覆盖旧值；命名/位置混用会立即抛 \ref error::mixed_parameters。
         template <typename T>
         sql_fragment&
@@ -72,12 +89,41 @@ namespace httplib::db
             return bind_positional(detail::to_param(std::forward<T>(value)));
         }
 
+        /// 位置式：登记一个或多个标识符段，按 `{name}` 占位符在 SQL 里的出现顺序消费。
+        /// 一次调用对应一个占位符：`bind_ident("col")` 或 `bind_ident("users", "name")`（限定名）。
+        template <typename... Ts>
+            requires(sizeof...(Ts) > 0)
+        sql_fragment&
+        bind_ident(Ts&&... parts)
+        {
+            append_ident({}, { std::string_view(std::forward<Ts>(parts))... });
+            return *this;
+        }
+
+        /// 命名式：首参数是占位名，其余是要引用的标识符段
+        /// （如 `bind_ident_named("c", "users", "name")` → `{c}` 渲染为 `"users"."name"`）。
+        /// 各段分别按方言引用后用 `.` 连接。两种模式不能混用。
+        /// 只接受字母/数字/下划线，且首字符不能是数字；非法输入抛 \ref error::invalid_identifier。
+        template <typename... Ts>
+            requires(sizeof...(Ts) > 0)
+        sql_fragment&
+        bind_ident_named(std::string_view name, Ts&&... parts)
+        {
+            append_ident(name, { std::string_view(std::forward<Ts>(parts))... });
+            return *this;
+        }
+
         std::string const& text() const;
 
         std::span<detail::binder const> binds() const;
 
+        /// 已登记的标识符绑定（命名式或位置式）。
+        std::span<detail::identifier_arg const> identifiers() const;
+
       private:
         friend class prepared_statement;
+
+        void append_ident(std::string_view name, std::initializer_list<std::string_view> parts);
 
         sql_fragment& bind_positional(detail::param v);
 
@@ -85,6 +131,7 @@ namespace httplib::db
 
         std::string text_;
         std::vector<detail::binder> binds_;
+        std::vector<detail::identifier_arg> idents_;
     };
 
     inline sql_fragment

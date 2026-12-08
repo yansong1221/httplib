@@ -3,9 +3,11 @@
 // MySQL 词法规则：纯函数，不依赖 Boost.MySQL，也不随 HTTPLIB_ENABLED_DATABASE_MYSQL 门控，
 // 便于 mysql_backend 与不需要真实连接的词法测试共用同一份规则。
 
+#include "bind_utils.hpp"
 #include "sql_placeholders.hpp"
 #include <cctype>
 #include <cstddef>
+#include <string>
 #include <string_view>
 
 namespace httplib::db::detail
@@ -74,6 +76,25 @@ namespace httplib::db::detail
             }
         }
         return sql.size();
+    }
+
+    inline std::string
+    quote_mysql_identifier(std::string_view id)
+    {
+        validate_identifier(id);
+        std::string out;
+        out.reserve(id.size() + 2);
+        out.push_back('`');
+        for (char c : id)
+        {
+            if (c == '`')
+            {
+                out.push_back('`');
+            }
+            out.push_back(c);
+        }
+        out.push_back('`');
+        return out;
     }
 
     inline sql_lex_rules

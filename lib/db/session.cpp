@@ -200,13 +200,15 @@ namespace httplib::db
     }
 
     net::awaitable<result>
-    session::execute_query(std::string_view sql, std::vector<detail::binder> binders, bool cacheable)
+    session::execute_query(std::string_view sql,
+                           std::vector<detail::binder> binders,
+                           bool cacheable,
+                           std::span<detail::identifier_arg const> identifiers)
     {
         // 总是渲染：有绑定则替换占位符；无绑定（纯文本）也校验 SQL 中残留的 `:name`，
         // 与 prepared_statement 语义一致（未绑定命名参数 → 抛）。
-        // 反向放宽：多给的命名参数不参与渲染，直接忽略（与 sqlite3 / psycopg2 一致）；
-        // 只有“SQL 里有占位符、却没有对应值”才算错误，由 render_query 抛出。
-        auto rendered = detail::render_query(sql, binders, *impl_->backend);
+        // 标识符占位由 identifiers 提供，渲染期内联为后端引用文本，不进入 binders。
+        auto rendered = detail::render_query(sql, binders, *impl_->backend, identifiers);
 
         // 占位符名字只用于命名绑定时的异常信息；位置绑定保持紧凑渲染（params: [1]）。
         bool all_positional = true;

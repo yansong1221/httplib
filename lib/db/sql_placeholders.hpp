@@ -113,13 +113,14 @@ namespace httplib::db::detail
         quoted,
         line_comment,
         block_comment,
-        placeholder,
+        placeholder,                 ///< `:name` 值占位，text 含前导 ':'
+        named_identifier_placeholder ///< `{name}` 命名标识符占位
     };
 
     struct sql_token
     {
         sql_token_kind kind;
-        std::string_view text; ///< placeholder 的 text 含前导 ':'
+        std::string_view text; ///< 占位 text 含其标记（`:` / `{}`）
     };
 
     /**
@@ -172,6 +173,17 @@ namespace httplib::db::detail
                 i = run - 1;
                 continue;
             }
+            if (c == '{')
+            {
+                // `{name}` 标识符占位：由 bind_ident_named 按名字消费，或 bind_ident 按出现顺序消费。
+                size_t const close = sql.find('}', i + 1);
+                if (close != std::string_view::npos && close > i + 1)
+                {
+                    emit(sql_token_kind::named_identifier_placeholder, i, close + 1);
+                    i = run - 1;
+                    continue;
+                }
+            }
             if (c == ':')
             {
                 // `::` 是类型 / 静态方法限定符（如 SQL Server 的 `geography::Point`），
@@ -196,12 +208,14 @@ namespace httplib::db::detail
         flush(n);
     }
 
-    template <typename OnText, typename OnPlaceholder>
+    /// 三回调版本：文本 / `:name` 值 / `{name}` 命名标识符。
+    template <typename OnText, typename OnPlaceholder, typename OnIdentifier>
     void
     scan_placeholders(std::string_view sql,
                       sql_lex_rules const& rules,
                       OnText&& on_text,
-                      OnPlaceholder&& on_placeholder)
+                      OnPlaceholder&& on_placeholder,
+                      OnIdentifier&& on_identifier)
     {
         scan_sql(sql,
                  rules,
@@ -210,6 +224,10 @@ namespace httplib::db::detail
                      if (token.kind == sql_token_kind::placeholder)
                      {
                          on_placeholder(token.text.substr(1));
+                     }
+                     else if (token.kind == sql_token_kind::named_identifier_placeholder)
+                     {
+                         on_identifier(token.text);
                      }
                      else
                      {

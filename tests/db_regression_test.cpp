@@ -134,11 +134,30 @@ namespace
     struct rules_stub_backend : stub_backend
     {
         detail::sql_lex_rules rules;
+        std::string ident_style = "standard";
 
         detail::sql_lex_rules
         lex_rules() const override
         {
             return rules;
+        }
+
+        std::string
+        quote_identifier(std::string_view id) const override
+        {
+            char const open = ident_style == "mysql" ? '`' : ident_style == "odbc" ? '[' : '"';
+            char const close = ident_style == "odbc" ? ']' : open;
+            std::string out { open };
+            for (char c : id)
+            {
+                if (c == close)
+                {
+                    out.push_back(close);
+                }
+                out.push_back(c);
+            }
+            out.push_back(close);
+            return out;
         }
     };
 
@@ -820,6 +839,226 @@ TEST_CASE("db: lex rules accept capturing callables", "[db][regression]")
     REQUIRE(v.size() == 2);
     REQUIRE(v[0] == "SELECT 1 // ;");
     REQUIRE(v[1] == "SELECT 2");
+}
+
+TEST_CASE("db: sql_fragment identifiers are quoted per backend", "[db][regression]")
+{
+    // `{name}` 是命名标识符占位，`:name` 是值占位；两者词法隔离。
+    // 一个 {name} 对应一次 bind_ident，多个参数表示限定名（"main", "users" → "main"."users"）。
+    db::sql_fragment q { "SELECT {id} FROM {tbl} WHERE {col} = :name" };
+    q.bind_ident_named("id", "id");
+    q.bind_ident_named("tbl", "main", "users");
+    q.bind_ident_named("col", "users", "name");
+    q.bind("name", "alice");
+
+    auto render_with = [&](std::string style)
+    {
+        rules_stub_backend backend;
+        backend.ident_style = std::move(style);
+        std::vector<detail::binder> binders(q.binds().begin(), q.binds().end());
+        return detail::render_query(q.text(), binders, backend, q.identifiers());
+    };
+
+    auto standard = render_with("standard");
+    REQUIRE(standard.sql == "SELECT \"id\" FROM \"main\".\"users\" WHERE \"users\".\"name\" = ?");
+    REQUIRE(standard.params.size() == 1);
+    REQUIRE(standard.names.size() == 1);
+
+    auto mysql = render_with("mysql");
+    REQUIRE(mysql.sql == "SELECT `id` FROM `main`.`users` WHERE `users`.`name` = ?");
+
+    auto odbc = render_with("odbc");
+    REQUIRE(odbc.sql == "SELECT [id] FROM [main].[users] WHERE [users].[name] = ?");
+
+    // 标识符不参与值绑定的位置/命名混用判断，也不进入绑定参数。
+    db::sql_fragment positional { "SELECT {id} = :v" };
+    positional.bind_ident_named("id", "id");
+    positional.bind(1);
+    rules_stub_backend def;
+    std::vector<detail::binder> positional_binders(positional.binds().begin(), positional.binds().end());
+    auto rp = detail::render_query(positional.text(), positional_binders, def, positional.identifiers());
+    REQUIRE(rp.sql == "SELECT \"id\" = ?");
+    REQUIRE(rp.params.size() == 1);
+
+    // 片段合并保留两个不同标识符占位。
+    db::sql_fragment a { "SELECT {c}" };
+    a.bind_ident_named("c", "id");
+    db::sql_fragment b { " FROM {t}" };
+    b.bind_ident_named("t", "users");
+    auto joined = a + b;
+    std::vector<detail::binder> joined_binders(joined.binds().begin(), joined.binds().end());
+    auto rj = detail::render_query(joined.text(), joined_binders, def, joined.identifiers());
+    REQUIRE(rj.sql == "SELECT \"id\" FROM \"users\"");
+    REQUIRE(rj.params.empty());
+
+    // 非法标识符在片段构造期就拒绝。
+    db::sql_fragment bad;
+    REQUIRE_THROWS_AS(bad.bind_ident_named("c", "bad name"), db::db_exception);
+    try
+    {
+        bad.bind_ident_named("c", "id; DROP TABLE users");
+        FAIL("expected db_exception");
+    }
+    catch (db::db_exception const& e)
+    {
+        REQUIRE(e.code() == db::make_error_code(db::error::invalid_identifier));
+    }
+}
+
+TEST_CASE("db: {name} identifiers are bound by name", "[db][regression]")
+{
+    rules_stub_backend backend;
+
+    db::sql_fragment q { "SELECT {col}, {tcol} FROM {tbl} WHERE {col} = :v" };
+    q.bind_ident_named("col", "id");
+    q.bind_ident_named("tcol", "t", "col");
+    q.bind_ident_named("tbl", "users");
+    q.bind("v", 7);
+
+    std::vector<detail::binder> binders(q.binds().begin(), q.binds().end());
+    auto r = detail::render_query(q.text(), binders, backend, q.identifiers());
+    REQUIRE(r.sql == "SELECT \"id\", \"t\".\"col\" FROM \"users\" WHERE \"id\" = ?");
+    REQUIRE(r.params.size() == 1);
+
+    // 字符串/注释里的 `{name}` 不是占位符。
+    auto r2 = detail::render_query("SELECT '{x}' -- {y}\nFROM {t}",
+                                   {
+    },
+                                   backend,
+                                   std::vector<detail::identifier_arg> { { "t", { "tbl" } } });
+    REQUIRE(r2.sql == "SELECT '{x}' -- {y}\nFROM \"tbl\"");
+
+    // 未绑定的命名标识符 → 报错。
+    try
+    {
+        detail::render_query("SELECT {missing}", {}, backend, q.identifiers());
+        FAIL("expected db_exception");
+    }
+    catch (db::db_exception const& e)
+    {
+        REQUIRE(e.code() == db::make_error_code(db::error::unbound_identifier));
+    }
+
+    // {name} 与 :name 词法隔离：名字相同的普通值绑定不受影响。
+    auto r3 = detail::render_query("SELECT {v} = :v",
+                                   {
+                                       db::bind("v", 9)
+    },
+                                   backend,
+                                   std::vector<detail::identifier_arg> { { "v", { "col" } } });
+    REQUIRE(r3.sql == "SELECT \"col\" = ?");
+    REQUIRE(r3.params.size() == 1);
+
+    // 同一个 {c} 出现两次 → 复用同一份绑定。
+    auto r4 = detail::render_query("SELECT {c}, {c} FROM t",
+                                   {
+    },
+                                   backend,
+                                   std::vector<detail::identifier_arg> { { "c", { "col" } } });
+    REQUIRE(r4.sql == "SELECT \"col\", \"col\" FROM t");
+
+    // 同名绑定重复登记 → 后者覆盖（与 bind_named 片段内语义一致）。
+    std::vector<detail::identifier_arg> const dup {
+        { "c", { "a" } },
+        { "c", { "b" } }
+    };
+    auto r5 = detail::render_query("SELECT {c}", {}, backend, dup);
+    REQUIRE(r5.sql == "SELECT \"b\"");
+
+    // `{}` 与未闭合的 `{` 不是占位符，原样保留。
+    auto r6 = detail::render_query("SELECT {}, {x", {}, backend, std::vector<detail::identifier_arg> {});
+    REQUIRE(r6.sql == "SELECT {}, {x");
+
+    // 块注释里的 {name} 不是占位符。
+    auto r7 = detail::render_query("SELECT /* {x} */ {c}",
+                                   {
+    },
+                                   backend,
+                                   std::vector<detail::identifier_arg> { { "c", { "col" } } });
+    REQUIRE(r7.sql == "SELECT /* {x} */ \"col\"");
+
+    // 有标识符绑定但值 :missing 没绑定 → unbound_parameter（标识符不影响值绑定校验）。
+    try
+    {
+        detail::render_query("SELECT {c} = :missing",
+                             {
+        },
+                             backend,
+                             std::vector<detail::identifier_arg> { { "c", { "col" } } });
+        FAIL("expected db_exception");
+    }
+    catch (db::db_exception const& e)
+    {
+        REQUIRE(e.code() == db::make_error_code(db::error::unbound_parameter));
+    }
+
+    // 标识符共存时，值绑定的命名/位置混用仍被拒绝。
+    try
+    {
+        detail::render_query("SELECT {c} = :a, :b",
+                             {
+                                 db::bind(1),
+                                 db::bind("a", 2)
+        },
+                             backend,
+                             std::vector<detail::identifier_arg> { { "c", { "col" } } });
+        FAIL("expected db_exception");
+    }
+    catch (db::db_exception const& e)
+    {
+        REQUIRE(e.code() == db::make_error_code(db::error::mixed_parameters));
+    }
+}
+
+TEST_CASE("db: bind_ident supports positional and named forms", "[db][regression]")
+{
+    rules_stub_backend backend;
+
+    // 位置式：bind_ident(part) 按 {name} 出现顺序消费。
+    db::sql_fragment pos { "SELECT {c} FROM {t} WHERE {k} = :v" };
+    pos.bind_ident("col");
+    pos.bind_ident("users");
+    pos.bind_ident("key");
+    pos.bind("v", 7);
+    std::vector<detail::binder> binders(pos.binds().begin(), pos.binds().end());
+    auto r = detail::render_query(pos.text(), binders, backend, pos.identifiers());
+    REQUIRE(r.sql == "SELECT \"col\" FROM \"users\" WHERE \"key\" = ?");
+    REQUIRE(r.params.size() == 1);
+
+    // 位置式：多参数表示限定名（多段）。
+    db::sql_fragment pos2 { "SELECT {c}" };
+    pos2.bind_ident("users", "name");
+    auto r2 = detail::render_query(pos2.text(), {}, backend, pos2.identifiers());
+    REQUIRE(r2.sql == "SELECT \"users\".\"name\"");
+
+    // 混用位置式与命名式 → 构造期就报错（与值绑定的 bind 混用策略一致）。
+    db::sql_fragment mixed { "SELECT {a}, {b}" };
+    mixed.bind_ident("col");
+    REQUIRE_THROWS_AS(mixed.bind_ident_named("n", "other"), db::db_exception);
+
+    // 片段合并时两份标识符模式不同 → 报错。
+    db::sql_fragment m1 { "SELECT {a}" };
+    m1.bind_ident("col");
+    db::sql_fragment m2 { ", {b}" };
+    m2.bind_ident_named("n", "other");
+    REQUIRE_THROWS_AS(m1 + m2, db::db_exception);
+
+    // 位置式个数与占位符不一致 → 报错。
+    db::sql_fragment too_few { "SELECT {a}, {b}" };
+    too_few.bind_ident("col");
+    try
+    {
+        detail::render_query(too_few.text(), {}, backend, too_few.identifiers());
+        FAIL("expected db_exception");
+    }
+    catch (db::db_exception const& e)
+    {
+        REQUIRE(e.code() == db::make_error_code(db::error::identifier_count_mismatch));
+    }
+    db::sql_fragment too_many { "SELECT {a}" };
+    too_many.bind_ident("x");
+    too_many.bind_ident("y");
+    REQUIRE_THROWS_AS(detail::render_query(too_many.text(), {}, backend, too_many.identifiers()), db::db_exception);
 }
 
 TEST_CASE("db: identifier quote rules come from the backend", "[db][regression]")
