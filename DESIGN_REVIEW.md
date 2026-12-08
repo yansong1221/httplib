@@ -632,6 +632,13 @@ SSL_CTX 初始化（算法表、密码套件、会话缓存）开销大且是会
 **建议**：两处都按 key hash 分片（N 片各一把锁/一个 strand）；session 增加按
 last_access 排序的辅助索引，锁内 O(log n) 摘除；或容量满时拒新（fail-fast）。
 
+> **✅ rate_limit 已修复（2026-12）**：桶表按 IP 哈希分成 32 片，每片独立 mutex，
+> 空闲回收按片节流；全局 `total_tracked` 用原子 CAS 预留名额，跨分片并发请求不会
+> 一起越过 `max_tracked`。桶满时先解锁所有片，再全局挑最久未访问的桶淘汰，保持
+> 原先 LRU 语义。`tracked_clients()` 返回原子计数。回归：64 个并发客户端 +
+> `max_tracked_clients(8)`，断言全部放行且跟踪数恰好为 8。
+> session store 辅助索引仍未做，见下方优先级表。
+
 ### 4.3 `when_all` 用 `std::function` 载体 + 无 fail-fast + 左值重载掏空入参【中】
 
 **证据**：`include/httplib/util/when_all.hpp`
@@ -892,7 +899,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | # | 条目 |
 |---|---|
 | §4.1 ✅ | 客户端 ssl::context 按 verify/CA 缓存 |
-| §4.2 | rate_limit / session 分片 |
+| §4.2（部分） | rate_limit 已分片；session store 辅助索引待做 |
 | §4.3 ✅ | when_all 去 function 化 + fail-fast |
 | §4.4 ✅ | request_data 去锁 + 编译期类型哈希键 |
 | §4.5 | 路由匹配收敛单遍 |
