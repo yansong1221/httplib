@@ -96,6 +96,7 @@ namespace httplib::server
         tcp::endpoint const& remote_endpoint() const;
         bool is_ssl() const;
 
+        /// \brief 请求级类型化数据槽；只能在会话 strand 上访问，内部不加锁。
         request_data& data();
         request_data const& data() const;
 

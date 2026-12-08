@@ -1,11 +1,9 @@
 #include "httplib/server/request_data.hpp"
-#include <atomic>
 #include <catch2/catch_test_macros.hpp>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <type_traits>
 
 using httplib::server::request_data;
@@ -39,7 +37,7 @@ TEST_CASE("request_data fetch distinguishes types and tags", "[request_data]")
     REQUIRE(data.fetch<std::string>().value() == "no-tag");
     REQUIRE(data.fetch<std::string>("tagged").value() == "with-tag");
 
-    // 键里含 typeid：类型不同即视为不存在。
+    // 键里含编译期类型哈希：类型不同即视为不存在。
     REQUIRE(!data.fetch<int>().has_value());
     // tag 不同同样不存在。
     REQUIRE(!data.fetch<std::string>("other").has_value());
@@ -107,49 +105,5 @@ TEST_CASE("request_data fetch sees stores that happen after a failed lookup", "[
     REQUIRE(!data.fetch<int>().has_value());
 }
 
-TEST_CASE("request_data fetch is atomic per call under concurrent erase", "[request_data]")
-{
-    // fetch 的保证范围是**单次调用**：一次加锁内完成查找+取值，所以返回时要么拿到
-    // 一个完整值，要么明确拿到 nullopt，绝不会抛异常、也不会读到撕裂的数据。
-    //
-    // 这与 has()+取值有本质区别：那是两次加锁，中间可被 erase 打断。本测试只断言
-    // fetch 自身不抛、不返回错值——不断言它与 has() 的结果一致，因为那本来就无法
-    // 保证，而那正是需要 fetch 的原因。
-    request_data data;
-    data.store(5);
-
-    constexpr int n_iters = 4000;
-    std::atomic<bool> stop { false };
-    std::atomic<int> bad_reads { 0 };
-    std::atomic<int> hits { 0 };
-
-    std::thread toggler(
-        [&]
-        {
-            for (int i = 0; i < n_iters; ++i)
-            {
-                data.erase<int>();
-                data.store(5);
-            }
-            stop.store(true);
-        });
-
-    for (int i = 0; i < n_iters && !stop.load(); ++i)
-    {
-        // 关键：此处只有 fetch 这一次加锁，不与任何其他调用交错。
-        auto r = data.fetch<int>();
-        if (r.has_value())
-        {
-            if (r.value() != 5)
-            {
-                bad_reads.fetch_add(1); // 读到了非 5：不该发生
-            }
-            hits.fetch_add(1);
-        }
-    }
-    toggler.join();
-
-    REQUIRE(bad_reads.load() == 0);
-    // 确认并发确实发生过，否则本例会退化成单线程空跑。
-    REQUIRE(hits.load() > 0);
-}
+// 并发删改测试已移除：request_data 现在按会话 strand 独占使用，内部不再加锁；
+// 跨线程访问必须由调用方 post/dispatch 回会话 strand，见 request_data.hpp 文档。

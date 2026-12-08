@@ -658,6 +658,12 @@ request 生命周期内单 strand 独占（THREAD_MODEL 拓扑本身就是为此
 
 **建议**：文档化「仅可在会话 strand 上访问」并去锁；key 用编译期 hash 或 MW 注册表 index。
 
+> **✅ 已修复（2026-12）**：`request_data` 去掉 `mutex_`，类文档与 `request::data()`
+> 明确「仅会话 strand 访问，内部不加锁」。键改为编译期 FNV-1a
+> hash（`__FUNCSIG__` / `__PRETTY_FUNCTION__`）+ tag，不再 `typeid(...).name()`；
+> `fetch` / `has` / `erase` 用透明 `key_view` 异构查找，不构造字符串，`store` 才为
+> tag 分配一次。原有类型 / tag / decay 测试保留；不再成立的并发删改测试移除。
+
 ### 4.5 路由匹配与 404 双遍历
 
 已在 §2.11.b 覆盖：有界回溯可统计上界约束，404 是最高频请求却吃补丁式 O(2×树)。
@@ -875,7 +881,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | §4.1 | ssl::context 缓存 |
 | §4.2 | rate_limit / session 分片 |
 | §4.3 ✅ | when_all 去 function 化 + fail-fast |
-| §4.4 | request_data 去锁去 typeid |
+| §4.4 ✅ | request_data 去锁 + 编译期类型哈希键 |
 | §4.5 | 路由匹配收敛单遍 |
 | §4.6 ✅ | header 视图内联指针，零堆分配 |
 | §六 全部 | API 一致性顺手收敛 |
