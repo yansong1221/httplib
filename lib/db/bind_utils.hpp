@@ -14,6 +14,18 @@
 namespace httplib::db::detail
 {
 
+    /// 只保留前 \p limit 个字符，超长补 `...`。错误消息里附带的原始 SQL / 参数来自调用方数据，
+    /// 可能长达数 MB（大文本、BLOB），原样拼进 what() 会让异常消息和日志无限膨胀。
+    inline std::string
+    preview_text(std::string_view s, size_t limit = 256)
+    {
+        if (s.size() <= limit)
+        {
+            return std::string(s);
+        }
+        return std::string(s.substr(0, limit)) + "...";
+    }
+
     /// 绑定列表里是否有命名绑定。
     inline bool
     has_named(std::vector<binder> const& binders)

@@ -2,6 +2,7 @@
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
 #include "httplib/db/binder.hpp"
 #include "httplib/db/exception.hpp"
+#include "httplib/db/retry.hpp"
 #include "httplib/db/session.hpp"
 #include "httplib/db/temporal.hpp"
 #include <atomic>
@@ -460,9 +461,12 @@ TEST_CASE("db(odbc): long error message is clamped", "[db][odbc]")
             REQUIRE(threw);
             // SQL Server 驱动会把诊断消息截到 1023 字节，本用例是防御性钳制守卫：
             // odbc_error_text 内部必须把 msg_len 钳到缓冲大小，否则其他驱动
-            // 报告完整长度时会栈越界读，what() 也可能膨胀到 1500+ 字节。
-            REQUIRE(what.size() < 1300);
+            // 报告完整长度时会栈越界读。
+            // enrich_error 附带的原始 SQL / 参数也只保留短预览，所以即使 SQL 长达
+            // 1500+ 字节，what() 仍被限制在「1024 驱动缓冲 + 256 字符预览」附近。
+            REQUIRE(what.size() < 1500);
             REQUIRE(what.find("httplib_odbc_longerr_") != std::string::npos);
+            REQUIRE(what.find("...") != std::string::npos); // SQL 预览被截断
         },
         [&](std::exception_ptr e) { err = e; });
     ioc.run();
@@ -566,6 +570,67 @@ TEST_CASE("db(odbc): error paths", "[db][odbc]")
             REQUIRE(rn.row_count() == 1);
             REQUIRE(!rn[0].as_string("b").has_value());
             REQUIRE(!rn[0].as_blob("d").has_value());
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    rethrow_or_skip(err);
+}
+TEST_CASE("db(odbc): lock timeout is classified and opt-in retryable", "[db][odbc][retry]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto a
+                = co_await db::session::connect(ioc.get_executor(), "odbc", odbc_test_config().to_connection_string());
+            co_await setup_database(a);
+            co_await a.query("INSERT INTO httplib_odbc_i (v) VALUES (1)");
+
+            auto b
+                = co_await db::session::connect(ioc.get_executor(), "odbc", odbc_test_config().to_connection_string());
+            co_await b.query("USE httplib_odbc_test");
+
+            // A 持有该行的排他锁，B 的扫描会等锁；LOCK_TIMEOUT 100ms 后报 SQL Server 1222。
+            co_await a.begin_transaction();
+            co_await a.query("UPDATE httplib_odbc_i SET v = 2 WHERE v = 1");
+            co_await b.query("SET LOCK_TIMEOUT 100");
+
+            std::vector<db::retry_event> events;
+            auto policy = db::retry_deadlock(2); // 只重试死锁：锁等待超时默认一次都不重试
+            policy.initial_backoff = 0ms;
+            policy.max_backoff = 0ms;
+            policy.max_elapsed = std::chrono::steady_clock::duration::zero();
+            policy.observer = [&](db::retry_event const& ev) { events.push_back(ev); };
+
+            boost::system::error_code code;
+            try
+            {
+                co_await b.query("UPDATE httplib_odbc_i SET v = v + 10 WHERE v = 1", db::retry(policy));
+            }
+            catch (db::db_exception const& ex)
+            {
+                code = ex.code();
+            }
+            // 1222 → lock_timeout（不是 deadlock），死锁策略下不重试。
+            REQUIRE(code == db::make_error_code(db::error::lock_timeout));
+            REQUIRE(events.empty());
+
+            // 显式打开锁超时重试后才会重跑；A 仍持锁，第二次同样超时后放弃。
+            policy.retry_lock_timeout = true;
+            try
+            {
+                co_await b.query("UPDATE httplib_odbc_i SET v = v + 10 WHERE v = 1", db::retry(policy));
+            }
+            catch (db::db_exception const& ex)
+            {
+                code = ex.code();
+            }
+            REQUIRE(code == db::make_error_code(db::error::lock_timeout));
+            REQUIRE(events.size() == 1);
+
+            co_await a.rollback();
         },
         [&](std::exception_ptr e) { err = e; });
     ioc.run();

@@ -50,10 +50,10 @@ namespace httplib::db
         unbound_identifier,
         /// 合并 SQL 片段时出现同名命名标识符（`{name}`）。
         duplicate_identifier,
-        /// 死锁 / 序列化失败（MySQL 1213、SQLSTATE 40001、SQLite BUSY / LOCKED）：
-        /// 服务端已回滚，整条语句或整个事务可以安全重跑。
+        /// 死锁 / 序列化失败（MySQL 1213、SQL Server 1205、SQLSTATE 40001、
+        /// SQLite BUSY / LOCKED）：服务端已回滚，整条语句或整个事务可以安全重跑。
         deadlock,
-        /// 锁等待超时（MySQL 1205 等）：持锁方可能长时间占用，默认不重试。
+        /// 锁等待超时（MySQL 1205、SQL Server 1222 等）：持锁方可能长时间占用，默认不重试。
         lock_timeout,
         /// 传输层断开或连接状态已不可信：语句是否生效未知，重试是 at-least-once。
         connection_lost,

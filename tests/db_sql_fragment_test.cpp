@@ -1,5 +1,5 @@
 #include "db/backend.hpp"
-#include "db/mysql_lex.hpp"
+#include "db/mysql/mysql_lex.hpp"
 #include "db/registry.hpp"
 #include "db/render.hpp"
 #include "httplib/config.hpp"

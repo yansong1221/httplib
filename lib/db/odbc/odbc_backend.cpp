@@ -1,10 +1,10 @@
 #include "httplib/config.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
+#include "db/registry.hpp"
 #include "error_classify.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/exception.hpp"
 #include "odbc_backend.hpp"
-#include "registry.hpp"
 #include <sql.h>
 #include <sqlext.h>
 #ifdef _WIN32
@@ -840,16 +840,16 @@ namespace httplib::db::detail
             live_ = false;
             code = make_error_code(error::connection_lost);
         }
-        else if (sqlstate_is_transient_disconnect(diag.native))
+        else if (odbc_is_transient_disconnect(diag.native))
         {
             live_ = false;
             code = make_error_code(error::connection_lost);
         }
-        else if (sqlstate_is_lock_timeout(state, diag.native))
+        else if (odbc_is_lock_timeout(diag.native))
         {
             code = make_error_code(error::lock_timeout);
         }
-        else if (sqlstate_is_deadlock(state))
+        else if (odbc_is_deadlock(diag.native) || odbc_is_serialization_failure(state))
         {
             code = make_error_code(error::deadlock);
         }

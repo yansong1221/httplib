@@ -53,16 +53,19 @@
   和 `db::bind(...)` 一起传进 `query()` / `prepared_statement::execute()`，或传给
   `with_transaction(f, db::retry(...))` 时才重试。预设 `retry_deadlock()` / `retry_transient()` /
   `no_retry()`；退避为指数 + 总耗时预算，`retry_event` 观测回调随调用点走（不是会话级配置）。
-- **驱动错误归一化**：MySQL 1213 / ODBC SQLSTATE `40001` / SQLite `BUSY`·`LOCKED` 归类为
-  `error::deadlock`；MySQL 1205 归类为 `error::lock_timeout`；连接断开类（MySQL 传输错误、
-  ODBC SQLSTATE `08xxx` 与 Azure 瞬态码）归类为 `error::connection_lost`。死锁不再被当成断连，
-  语句缓存不会被清空。
+- **驱动错误归一化**：MySQL 1213 / SQL Server 1205 / ODBC SQLSTATE `40001` / SQLite `BUSY`·`LOCKED`
+  归类为 `error::deadlock`；MySQL 1205 / SQL Server 1222 归类为 `error::lock_timeout`；连接断开类
+  （MySQL 传输错误、ODBC SQLSTATE `08xxx` 与 Azure 瞬态码）归类为 `error::connection_lost`。
+  死锁不再被当成断连，语句缓存不会被清空。
 - **重试安全规则**：事务内给单条语句加重试会抛 `error::invalid_retry_scope`（整事务重跑请用
   `with_transaction(f, ...)`）；多语句文本 SQL 永不重跑；`operation_aborted` 永不重试；
   `retry_connection_lost` 需显式打开（语义是 at-least-once）；COMMIT 阶段断连改抛
   `error::outcome_unknown` 且不自动重试。
 - **失败的回滚也会复位 `in_transaction`**：服务端已因死锁回滚后再 `ROLLBACK` 会报错，此时事务
   实际已结束，标志位不再停留在 true。
+- **错误消息里的 SQL / 参数只保留短预览**：`db_exception::what()` 附加的原始 SQL 与每个参数
+  最多 256 字符（超出以 `...` 标示），避免大 SQL / BLOB 把异常消息和日志撑到数 MB；驱动诊断
+  文本仍按各自缓冲钳制（ODBC 1024 字节）。
 
 ### 已知问题
 

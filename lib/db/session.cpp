@@ -236,7 +236,7 @@ namespace httplib::db
     {
         // 与带参数的重载共用渲染/校验/日志/错误增强路径；无绑定时 execute_rendered 会
         // 直接走 backend::execute，不会做无意义的 prepare。
-        co_return co_await execute_query(sql, {}, false);
+        co_return co_await execute_query(sql, {}, false, {}, retry_policy {});
     }
 
     net::awaitable<result>
@@ -473,6 +473,12 @@ namespace httplib::db
             }
             throw;
         }
+        catch (...)
+        {
+            // 非 db_exception：后端实现异常，事务同样已经结束，别把标志留在 true。
+            impl_->in_transaction = false;
+            throw;
+        }
         impl_->in_transaction = false;
     }
 
@@ -488,6 +494,11 @@ namespace httplib::db
             impl_->mark_dead_if_needed();
             // 服务端可能已因死锁回滚过，再 ROLLBACK 会报「没有事务」；事务已经结束，标志必须复位，
             // 否则后续 begin 的逻辑会误以为仍处在事务里。
+            impl_->in_transaction = false;
+            throw;
+        }
+        catch (...)
+        {
             impl_->in_transaction = false;
             throw;
         }

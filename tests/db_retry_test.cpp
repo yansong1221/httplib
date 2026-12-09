@@ -1,5 +1,4 @@
 #include "db/backend.hpp"
-#include "db/error_classify.hpp"
 #include "db/registry.hpp"
 #include "httplib/config.hpp"
 #include "httplib/db/binder.hpp"
@@ -8,11 +7,19 @@
 #include "httplib/db/result.hpp"
 #include "httplib/db/retry.hpp"
 #include "httplib/db/session.hpp"
+#ifdef HTTPLIB_ENABLED_DATABASE_ODBC
+#include "db/odbc/error_classify.hpp"
+#endif
+#ifdef HTTPLIB_ENABLED_DATABASE_SQLITE
+#include "db/sqlite/error_classify.hpp"
+#endif
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/error_code.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <chrono>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -59,6 +66,9 @@ namespace
         std::vector<boost::system::error_code> rollback_errors;
 
         bool alive = true;
+
+        /// 让 commit 抛非 db_exception（模拟后端实现缺陷），验证事务标志仍会复位。
+        bool commit_throws_std = false;
 
         int connect_calls = 0;
         int prepare_calls = 0;
@@ -139,6 +149,10 @@ namespace
             auto ec = retry_script::pick(s->statement_errors, s->statement_calls++);
             if (ec)
             {
+                if (ec == db::make_error_code(db::error::connection_lost))
+                {
+                    s->alive = false;
+                }
                 throw db::db_exception(ec, "fake: execute_statement failed");
             }
             co_return db::result {};
@@ -166,6 +180,10 @@ namespace
         commit() override
         {
             auto ec = retry_script::pick(s->commit_errors, s->commit_calls++);
+            if (s->commit_throws_std)
+            {
+                throw std::runtime_error("fake: commit blew up");
+            }
             if (ec)
             {
                 if (ec == db::make_error_code(db::error::connection_lost))
@@ -258,23 +276,79 @@ TEST_CASE("db retry: only the documented error codes are retryable", "[db][retry
     REQUIRE(detail::retryable(db::make_error_code(db::error::lock_timeout), locks));
 }
 
-TEST_CASE("db retry: driver errors map to retryable classes", "[db][retry]")
+#ifdef HTTPLIB_ENABLED_DATABASE_ODBC
+TEST_CASE("db retry: odbc diagnostics map to retryable classes", "[db][retry]")
 {
-    // SQLSTATE 40001 = 序列化失败；native 1205 优先判为锁等待超时。
-    REQUIRE(detail::sqlstate_is_deadlock("40001"));
-    REQUIRE_FALSE(detail::sqlstate_is_deadlock("40002"));
-    REQUIRE(detail::sqlstate_is_lock_timeout("40001", 1205));
-    REQUIRE_FALSE(detail::sqlstate_is_lock_timeout("40001", 2627));
-    REQUIRE(detail::sqlstate_is_transient_disconnect(40613));
-    REQUIRE_FALSE(detail::sqlstate_is_transient_disconnect(208));
+    // SQL Server：1205 = 死锁牺牲者，1222 = 锁等待超时（与 MySQL 的编号相反）。
+    REQUIRE(detail::odbc_is_deadlock(1205));
+    REQUIRE_FALSE(detail::odbc_is_deadlock(1222));
+    REQUIRE(detail::odbc_is_lock_timeout(1222));
+    REQUIRE_FALSE(detail::odbc_is_lock_timeout(1205));
+    REQUIRE_FALSE(detail::odbc_is_lock_timeout(2627)); // 唯一键冲突
 
-    // SQLite 扩展码必须掩码取主码：SQLITE_BUSY_SNAPSHOT = 517 → 5。
+    // SQLSTATE 40001 = 序列化失败（快照隔离冲突等）。
+    REQUIRE(detail::odbc_is_serialization_failure("40001"));
+    REQUIRE_FALSE(detail::odbc_is_serialization_failure("40002"));
+
+    REQUIRE(detail::odbc_is_transient_disconnect(40613));
+    REQUIRE_FALSE(detail::odbc_is_transient_disconnect(208));
+}
+#endif
+
+#ifdef HTTPLIB_ENABLED_DATABASE_SQLITE
+TEST_CASE("db retry: sqlite codes map to retryable classes", "[db][retry]")
+{
+    // 扩展码必须掩码取主码：SQLITE_BUSY_SNAPSHOT = 517 → 5。
     REQUIRE(detail::sqlite_is_deadlock(5));         // SQLITE_BUSY
     REQUIRE(detail::sqlite_is_deadlock(6));         // SQLITE_LOCKED
     REQUIRE(detail::sqlite_is_deadlock(517));       // SQLITE_BUSY_SNAPSHOT
     REQUIRE_FALSE(detail::sqlite_is_deadlock(1));   // SQLITE_ERROR
     REQUIRE_FALSE(detail::sqlite_is_deadlock(101)); // SQLITE_DONE
 }
+
+TEST_CASE("db retry: sqlite write lock contention is classified as deadlock", "[db][retry]")
+{
+    auto const path = (std::filesystem::temp_directory_path() / "httplib_retry_busy.db").string();
+    {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    run_coro(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto a = co_await db::session::connect(ex, "sqlite", "db=" + path);
+            co_await a.query("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)");
+            co_await a.query("DELETE FROM t");
+            co_await a.begin_transaction();
+            co_await a.query("INSERT INTO t VALUES (1)"); // 持有写锁，另一连接写入必然 BUSY
+
+            auto b = co_await db::session::connect(ex, "sqlite", "db=" + path);
+
+            std::vector<db::retry_event> events;
+            auto policy = instant_policy(2);
+            policy.observer = [&](db::retry_event const& ev) { events.push_back(ev); };
+
+            boost::system::error_code code;
+            try
+            {
+                co_await b.query("INSERT INTO t VALUES (2)", db::retry(policy));
+            }
+            catch (db::db_exception const& e)
+            {
+                code = e.code();
+            }
+            // SQLITE_BUSY 被归类为 deadlock（默认可重试），所以确实重试了一次才放弃。
+            REQUIRE(code == deadlock());
+            REQUIRE(events.size() == 1);
+
+            co_await a.rollback();
+        });
+
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+}
+#endif
 
 // ---- 语句级重试 ----
 
@@ -476,6 +550,25 @@ TEST_CASE("db retry: prepared statement keeps its cached handle across retries",
         });
 }
 
+TEST_CASE("db retry: connection loss drops the cached statement before the next attempt", "[db][retry]")
+{
+    auto s = std::make_shared<retry_script>();
+    s->statement_errors = { connection_lost() };
+
+    run_coro(
+        [s](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await connect_scripted(ex, "retry_prepared_conn_lost", s);
+            auto st = sess.stmt("UPDATE t SET v = :v");
+            auto policy = instant_policy(3);
+            policy.retry_connection_lost = true;
+            co_await st.execute(db::bind("v", 1), db::retry(policy));
+            REQUIRE(s->prepare_calls == 2); // 重连后旧句柄作废，必须重新 prepare
+            REQUIRE(s->statement_calls == 2);
+            REQUIRE(s->connect_calls == 2); // 首次建连 + 重连
+        });
+}
+
 TEST_CASE("db retry: observer sees every backoff", "[db][retry]")
 {
     auto s = std::make_shared<retry_script>();
@@ -546,6 +639,34 @@ TEST_CASE("db retry: with_transaction reruns the whole callback", "[db][retry]")
             REQUIRE(s->rollback_calls == 1);
             REQUIRE(s->commit_calls == 1);
             REQUIRE(s->execute_calls == 2);
+            REQUIRE_FALSE(sess.in_transaction());
+        });
+}
+
+TEST_CASE("db retry: with_transaction reconnects before re-running after connection loss", "[db][retry]")
+{
+    auto s = std::make_shared<retry_script>();
+    s->execute_errors = { connection_lost() };
+
+    run_coro(
+        [s](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await connect_scripted(ex, "retry_tx_conn_lost", s);
+            int runs = 0;
+            auto policy = instant_policy(3);
+            policy.retry_connection_lost = true;
+            co_await sess.with_transaction(
+                [&](db::session& tx) -> net::awaitable<void>
+                {
+                    ++runs;
+                    co_await tx.query("UPDATE t SET v = 1");
+                },
+                db::retry(policy));
+
+            REQUIRE(runs == 2);
+            REQUIRE(s->begin_calls == 2);
+            REQUIRE(s->connect_calls == 2); // 首次建连 + 断连后重连
+            REQUIRE(s->commit_calls == 1);
             REQUIRE_FALSE(sess.in_transaction());
         });
 }
@@ -659,6 +780,21 @@ TEST_CASE("db retry: a failed commit still clears the transaction flag", "[db][r
             auto sess = co_await connect_scripted(ex, "retry_tx_commit_flag_reset", s);
             co_await sess.begin_transaction();
             REQUIRE_THROWS_AS(co_await sess.commit(), db::db_exception);
+            REQUIRE_FALSE(sess.in_transaction());
+        });
+}
+
+TEST_CASE("db retry: a commit failing with a non-db error still clears the transaction flag", "[db][retry]")
+{
+    auto s = std::make_shared<retry_script>();
+    s->commit_throws_std = true;
+
+    run_coro(
+        [s](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await connect_scripted(ex, "retry_tx_commit_std", s);
+            co_await sess.begin_transaction();
+            REQUIRE_THROWS_AS(co_await sess.commit(), std::runtime_error);
             REQUIRE_FALSE(sess.in_transaction());
         });
 }

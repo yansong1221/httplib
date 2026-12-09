@@ -15,7 +15,7 @@ namespace httplib::db
     /// 一次重试的观测事件（由 \ref retry_policy::observer 收到）。
     struct retry_event
     {
-        std::string_view sql;                  ///< 原始 SQL（事务级重试为空）
+        std::string_view sql;                  ///< 原始 SQL（事务级重试为空；仅在回调期间有效）
         int attempt = 0;                       ///< 第几次重试（1 起，不含首次执行）
         std::chrono::milliseconds delay { 0 }; ///< 本次重试前的退避时间
         boost::system::error_code cause;       ///< 触发重试的错误码
@@ -96,11 +96,15 @@ namespace httplib::db
     namespace detail
     {
         /// 从混合变参里取出 `retry_arg`（非 retry_arg 跳过，写了多个时最后一个生效）。
+        /// 直接传裸 `retry_policy`（如 `db::retry_deadlock()`）会被静默忽略，这里在编译期拦下。
         template <typename E>
         void
         collect_retry(std::optional<retry_policy>& out, E&& e)
         {
-            if constexpr (std::is_same_v<std::decay_t<E>, retry_arg>)
+            using T = std::decay_t<E>;
+            static_assert(!std::is_same_v<T, retry_policy>,
+                          "wrap the policy with db::retry(...), e.g. db::retry(db::retry_deadlock())");
+            if constexpr (std::is_same_v<T, retry_arg>)
             {
                 out = std::forward<E>(e).policy;
             }

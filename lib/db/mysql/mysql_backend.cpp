@@ -1,9 +1,9 @@
 #include "httplib/config.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_MYSQL
+#include "db/registry.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/exception.hpp"
 #include "mysql_backend.hpp"
-#include "registry.hpp"
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/mysql.hpp>
@@ -326,11 +326,12 @@ namespace httplib::db::detail
             code = make_error_code(error::lock_timeout);
         }
 
+        // SQL / 参数只带短预览：它们来自调用方数据，可能长达数 MB。
         auto what
-            = std::string("[") + std::to_string(ec.value()) + "] " + ec.message() + " (SQL: " + std::string(sql) + ")";
+            = std::string("[") + std::to_string(ec.value()) + "] " + ec.message() + " (SQL: " + preview_text(sql) + ")";
         if (!params.empty())
         {
-            what += " params: " + std::string(params);
+            what += " params: " + preview_text(params);
         }
         auto msg = diag.server_message();
         if (!msg.empty())

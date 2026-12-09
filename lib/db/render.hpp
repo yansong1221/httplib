@@ -112,7 +112,7 @@ namespace httplib::db::detail
     /**
      * \brief 增强后端抛出的 db_exception：附加原始 SQL 与参数渲染。
      * \details 后端拿到的是重写后的 `?` SQL，这里补回原始 `:name` 形式与 `name=value` 参数，
-     *          便于定位问题；保留原 error_code。
+     *          便于定位问题；保留原 error_code。SQL 与每个参数都只保留短预览。
      */
     inline db_exception
     enrich_error(db_exception const& ex,
@@ -121,7 +121,7 @@ namespace httplib::db::detail
                  std::vector<param> const& params)
     {
         std::string what = ex.what();
-        what += " (original: " + std::string(original_sql) + ") params: [";
+        what += " (original: " + preview_text(original_sql) + ") params: [";
         for (size_t i = 0; i < params.size(); ++i)
         {
             if (i > 0)
@@ -133,7 +133,7 @@ namespace httplib::db::detail
                 what += names[i];
                 what += "=";
             }
-            what += format_param(params[i]);
+            what += preview_text(format_param(params[i]));
         }
         what += "]";
         return db_exception(ex.code(), what);

@@ -1,9 +1,9 @@
 #include "httplib/config.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_SQLITE
+#include "db/registry.hpp"
 #include "error_classify.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/exception.hpp"
-#include "registry.hpp"
 #include "sqlite_backend.hpp"
 #include <boost/algorithm/string/predicate.hpp>
 #include <cctype>

@@ -1,6 +1,6 @@
 #include "db/backend.hpp"
-#include "db/mysql_lex.hpp"
-#include "db/odbc_lex.hpp"
+#include "db/mysql/mysql_lex.hpp"
+#include "db/odbc/odbc_lex.hpp"
 #include "db/registry.hpp"
 #include "db/render.hpp"
 #include "httplib/config.hpp"
@@ -640,6 +640,23 @@ TEST_CASE("db: render errors are typed db_exception", "[db][regression]")
 
     // 位置绑定与命名绑定混用 → 禁止
     REQUIRE_THROWS_AS(detail::render_query("SELECT :a AS x", { db::bind(1), db::bind("a", 2) }, def), db::db_exception);
+}
+
+TEST_CASE("db: enriched error keeps only a short SQL / parameter preview", "[db][regression]")
+{
+    db::db_exception const base(boost::system::error_code {}, "backend failed");
+
+    // 原始 SQL 只保留前缀预览，避免错误消息随调用方 SQL 长度无限膨胀。
+    std::string const long_sql(4000, 'x');
+    auto ex = detail::enrich_error(base, long_sql, {}, {});
+    REQUIRE(ex.code() == base.code());
+    std::string const msg = ex.what();
+    REQUIRE(msg.find("...") != std::string::npos);
+    REQUIRE(msg.size() < 1000);
+
+    // 参数（大文本 / BLOB）同样截断。
+    auto ex2 = detail::enrich_error(base, "SELECT 1", { "p" }, { detail::param { db::text(std::string(4000, 'b')) } });
+    REQUIRE(std::string(ex2.what()).size() < 1000);
 }
 
 TEST_CASE("db: row/result access errors are typed db_exception, bounds keep std::out_of_range", "[db][regression]")
