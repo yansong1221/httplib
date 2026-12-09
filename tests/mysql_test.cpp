@@ -1838,6 +1838,125 @@ TEST_CASE("db(mysql): cancelled query does not mark connection dead", "[db][mysq
     }
 }
 
+TEST_CASE("db(mysql): circular lock is reported as error::deadlock", "[db][mysql][retry]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto ex = ioc.get_executor();
+            auto a = co_await db::session::connect(ex, "mysql", make_mysql_cfg().to_connection_string());
+            co_await a.query("CREATE DATABASE IF NOT EXISTS test");
+            co_await a.query("USE test");
+            auto b = co_await db::session::connect(ex, "mysql", make_mysql_cfg().to_connection_string());
+            co_await b.query("USE test");
+
+            co_await a.query("CREATE TABLE IF NOT EXISTS __httplib_deadlock (id INT PRIMARY KEY, v INT NOT NULL)");
+            co_await a.query("REPLACE INTO __httplib_deadlock VALUES (1, 0), (2, 0)");
+
+            // 兜底：万一没构成环，2 秒后以 1205 失败，而不是默认的 50 秒。
+            co_await a.query("SET innodb_lock_wait_timeout = 2");
+            co_await b.query("SET innodb_lock_wait_timeout = 2");
+
+            // 两个事务各自先锁住一行，再交叉更新对方持有的行 → 循环等待。
+            co_await a.begin_transaction();
+            co_await b.begin_transaction();
+            co_await a.query("SELECT * FROM __httplib_deadlock WHERE id = 1 FOR UPDATE");
+            co_await b.query("SELECT * FROM __httplib_deadlock WHERE id = 2 FOR UPDATE");
+
+            std::atomic_bool done_a { false };
+            std::atomic_bool done_b { false };
+            boost::system::error_code code_a;
+            boost::system::error_code code_b;
+            std::exception_ptr unexpected_a;
+            std::exception_ptr unexpected_b;
+
+            // 必须并发发起两条 UPDATE：单协程顺序执行时第一条会一直等到锁超时。
+            net::co_spawn(
+                ex,
+                [&]() -> net::awaitable<void>
+                {
+                    try
+                    {
+                        co_await a.query("UPDATE __httplib_deadlock SET v = v + 1 WHERE id = 2");
+                    }
+                    catch (db::db_exception const& e)
+                    {
+                        code_a = e.code();
+                    }
+                    done_a.store(true);
+                },
+                [&](std::exception_ptr e)
+                {
+                    unexpected_a = e;
+                    done_a.store(true);
+                });
+            net::co_spawn(
+                ex,
+                [&]() -> net::awaitable<void>
+                {
+                    try
+                    {
+                        co_await b.query("UPDATE __httplib_deadlock SET v = v + 1 WHERE id = 1");
+                    }
+                    catch (db::db_exception const& e)
+                    {
+                        code_b = e.code();
+                    }
+                    done_b.store(true);
+                },
+                [&](std::exception_ptr e)
+                {
+                    unexpected_b = e;
+                    done_b.store(true);
+                });
+
+            auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while ((!done_a.load() || !done_b.load()) && std::chrono::steady_clock::now() < deadline)
+            {
+                net::steady_timer poll(ex);
+                poll.expires_after(std::chrono::milliseconds(20));
+                co_await poll.async_wait(net::use_awaitable);
+            }
+            REQUIRE(done_a.load());
+            REQUIRE(done_b.load());
+            REQUIRE(unexpected_a == nullptr);
+            REQUIRE(unexpected_b == nullptr);
+
+            // InnoDB 会挑一方作为牺牲者回滚该事务（1213 → deadlock），另一方拿到锁继续。
+            auto const deadlock = db::make_error_code(db::error::deadlock);
+            REQUIRE((code_a == deadlock) != (code_b == deadlock));
+            // 不应退化成锁等待超时：说明确实是死锁检测生效，而不是等到超时。
+            REQUIRE(code_a != db::make_error_code(db::error::lock_timeout));
+            REQUIRE(code_b != db::make_error_code(db::error::lock_timeout));
+
+            // 清理：牺牲者的事务已被服务端回滚，ROLLBACK 可能是空操作。
+            try
+            {
+                co_await a.rollback();
+            }
+            catch (...)
+            {
+            }
+            try
+            {
+                co_await b.rollback();
+            }
+            catch (...)
+            {
+            }
+            co_await a.query("DROP TABLE IF EXISTS __httplib_deadlock");
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+}
+
 TEST_CASE("db(mysql): into replaced across executes", "[db][mysql]")
 {
     run(

@@ -833,25 +833,21 @@ namespace httplib::db::detail
 
         // 诊断码 → 统一语义码：连接类标记失效，其余供调用点决定是否重试。
         auto const diag = odbc_first_diag(handle, handle_type);
-        std::string_view const state(diag.state);
         boost::system::error_code code;
-        if (state.size() >= 2 && state[0] == '0' && state[1] == '8')
+        switch (odbc_classify(diag.state, diag.native, is_sql_server_))
         {
-            live_ = false;
-            code = make_error_code(error::connection_lost);
-        }
-        else if (odbc_is_transient_disconnect(diag.native))
-        {
-            live_ = false;
-            code = make_error_code(error::connection_lost);
-        }
-        else if (odbc_is_lock_timeout(diag.native))
-        {
-            code = make_error_code(error::lock_timeout);
-        }
-        else if (odbc_is_deadlock(diag.native) || odbc_is_serialization_failure(state))
-        {
-            code = make_error_code(error::deadlock);
+            case odbc_failure::connection_lost:
+                live_ = false;
+                code = make_error_code(error::connection_lost);
+                break;
+            case odbc_failure::lock_timeout:
+                code = make_error_code(error::lock_timeout);
+                break;
+            case odbc_failure::deadlock:
+                code = make_error_code(error::deadlock);
+                break;
+            case odbc_failure::none:
+                break;
         }
 
         throw db_exception(code, "db: " + std::string(what) + ": " + odbc_error_text(handle, handle_type));

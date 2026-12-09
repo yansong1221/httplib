@@ -462,11 +462,12 @@ TEST_CASE("db(odbc): long error message is clamped", "[db][odbc]")
             // SQL Server 驱动会把诊断消息截到 1023 字节，本用例是防御性钳制守卫：
             // odbc_error_text 内部必须把 msg_len 钳到缓冲大小，否则其他驱动
             // 报告完整长度时会栈越界读。
-            // enrich_error 附带的原始 SQL / 参数也只保留短预览，所以即使 SQL 长达
-            // 1500+ 字节，what() 仍被限制在「1024 驱动缓冲 + 256 字符预览」附近。
-            REQUIRE(what.size() < 1500);
+            // enrich_error 附带的原始 SQL / 参数也只保留短预览：完整的长 SQL 不会
+            // 原样出现在 what() 里，整条消息比它描述的 SQL 还短。
             REQUIRE(what.find("httplib_odbc_longerr_") != std::string::npos);
+            REQUIRE(what.find(msg) == std::string::npos);
             REQUIRE(what.find("...") != std::string::npos); // SQL 预览被截断
+            REQUIRE(what.size() < msg.size());
         },
         [&](std::exception_ptr e) { err = e; });
     ioc.run();
@@ -631,6 +632,126 @@ TEST_CASE("db(odbc): lock timeout is classified and opt-in retryable", "[db][odb
             REQUIRE(events.size() == 1);
 
             co_await a.rollback();
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    rethrow_or_skip(err);
+}
+
+TEST_CASE("db(odbc): circular lock is reported as error::deadlock", "[db][odbc][retry]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto ex = ioc.get_executor();
+            auto a = co_await db::session::connect(ex, "odbc", odbc_test_config().to_connection_string());
+            co_await setup_database(a);
+            auto b = co_await db::session::connect(ex, "odbc", odbc_test_config().to_connection_string());
+            co_await b.query("USE httplib_odbc_test");
+
+            co_await a.query("IF OBJECT_ID('httplib_odbc_dl', 'U') IS NOT NULL DROP TABLE httplib_odbc_dl");
+            co_await a.query("CREATE TABLE httplib_odbc_dl (id INT PRIMARY KEY, v INT NOT NULL)");
+            co_await a.query("INSERT INTO httplib_odbc_dl (id, v) VALUES (1, 0), (2, 0)");
+
+            // 兜底：万一没构成环，8 秒后以 1222 失败，而不是等到默认的无限等待。
+            // 必须明显大于 SQL Server 的死锁检测周期（约 5 秒），否则可能先撞上锁等待
+            // 超时而看不到 1205，用例就退化成「两个都是 lock_timeout」。
+            co_await a.query("SET LOCK_TIMEOUT 8000");
+            co_await b.query("SET LOCK_TIMEOUT 8000");
+
+            // 两个事务各自先锁住一行（SQL Server 用 WITH (UPDLOCK) 取并保持更新锁），
+            // 再交叉更新对方持有的行 → 循环等待。
+            co_await a.begin_transaction();
+            co_await b.begin_transaction();
+            co_await a.query("SELECT * FROM httplib_odbc_dl WITH (UPDLOCK, ROWLOCK) WHERE id = 1");
+            co_await b.query("SELECT * FROM httplib_odbc_dl WITH (UPDLOCK, ROWLOCK) WHERE id = 2");
+
+            std::atomic_bool done_a { false };
+            std::atomic_bool done_b { false };
+            boost::system::error_code code_a;
+            boost::system::error_code code_b;
+            std::exception_ptr unexpected_a;
+            std::exception_ptr unexpected_b;
+
+            // 必须并发发起两条 UPDATE：单协程顺序执行时第一条会一直等到锁超时。
+            net::co_spawn(
+                ex,
+                [&]() -> net::awaitable<void>
+                {
+                    try
+                    {
+                        co_await a.query("UPDATE httplib_odbc_dl SET v = v + 1 WHERE id = 2");
+                    }
+                    catch (db::db_exception const& e)
+                    {
+                        code_a = e.code();
+                    }
+                    done_a.store(true);
+                },
+                [&](std::exception_ptr e)
+                {
+                    unexpected_a = e;
+                    done_a.store(true);
+                });
+            net::co_spawn(
+                ex,
+                [&]() -> net::awaitable<void>
+                {
+                    try
+                    {
+                        co_await b.query("UPDATE httplib_odbc_dl SET v = v + 1 WHERE id = 1");
+                    }
+                    catch (db::db_exception const& e)
+                    {
+                        code_b = e.code();
+                    }
+                    done_b.store(true);
+                },
+                [&](std::exception_ptr e)
+                {
+                    unexpected_b = e;
+                    done_b.store(true);
+                });
+
+            auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            while ((!done_a.load() || !done_b.load()) && std::chrono::steady_clock::now() < deadline)
+            {
+                net::steady_timer poll(ex);
+                poll.expires_after(std::chrono::milliseconds(20));
+                co_await poll.async_wait(net::use_awaitable);
+            }
+            REQUIRE(done_a.load());
+            REQUIRE(done_b.load());
+            REQUIRE(unexpected_a == nullptr);
+            REQUIRE(unexpected_b == nullptr);
+
+            // SQL Server 挑一方作为牺牲者回滚该事务（1205 → deadlock），另一方拿到锁继续。
+            auto const deadlock = db::make_error_code(db::error::deadlock);
+            CAPTURE(code_a.value(), code_b.value());
+            REQUIRE((code_a == deadlock) != (code_b == deadlock));
+            // 不应退化成锁等待超时：说明确实是死锁检测生效，而不是等到超时。
+            REQUIRE(code_a != db::make_error_code(db::error::lock_timeout));
+            REQUIRE(code_b != db::make_error_code(db::error::lock_timeout));
+
+            // 清理：牺牲者的事务已被服务端回滚，ROLLBACK 可能是空操作。
+            try
+            {
+                co_await a.rollback();
+            }
+            catch (...)
+            {
+            }
+            try
+            {
+                co_await b.rollback();
+            }
+            catch (...)
+            {
+            }
+            co_await a.query("IF OBJECT_ID('httplib_odbc_dl', 'U') IS NOT NULL DROP TABLE httplib_odbc_dl");
         },
         [&](std::exception_ptr e) { err = e; });
     ioc.run();

@@ -292,6 +292,17 @@ TEST_CASE("db retry: odbc diagnostics map to retryable classes", "[db][retry]")
 
     REQUIRE(detail::odbc_is_transient_disconnect(40613));
     REQUIRE_FALSE(detail::odbc_is_transient_disconnect(208));
+
+    // SQL Server 专有编号只在确认 DBMS 是 SQL Server 时才启用：
+    // 同一编号（如 MySQL 的 1205=锁等待超时）在其它驱动下不能按 SQL Server 语义处理。
+    using detail::odbc_failure;
+    REQUIRE(detail::odbc_classify("40001", 0, false) == odbc_failure::deadlock);
+    REQUIRE(detail::odbc_classify("08S01", 0, false) == odbc_failure::connection_lost);
+    REQUIRE(detail::odbc_classify("", 1205, false) == odbc_failure::none);
+    REQUIRE(detail::odbc_classify("", 1205, true) == odbc_failure::deadlock);
+    REQUIRE(detail::odbc_classify("", 1222, true) == odbc_failure::lock_timeout);
+    REQUIRE(detail::odbc_classify("", 40613, true) == odbc_failure::connection_lost);
+    REQUIRE(detail::odbc_classify("", 2627, true) == odbc_failure::none); // 唯一键冲突
 }
 #endif
 

@@ -644,19 +644,21 @@ TEST_CASE("db: render errors are typed db_exception", "[db][regression]")
 
 TEST_CASE("db: enriched error keeps only a short SQL / parameter preview", "[db][regression]")
 {
+    // 预览固定保留前 256 个字符，超长时截断并补省略号。
+    std::string const long_text(512, 'x');
+    REQUIRE(detail::preview_text(long_text) == std::string(256, 'x') + "...");
+
     db::db_exception const base(boost::system::error_code {}, "backend failed");
-
-    // 原始 SQL 只保留前缀预览，避免错误消息随调用方 SQL 长度无限膨胀。
-    std::string const long_sql(4000, 'x');
-    auto ex = detail::enrich_error(base, long_sql, {}, {});
+    auto ex = detail::enrich_error(base, long_text, {}, {});
     REQUIRE(ex.code() == base.code());
-    std::string const msg = ex.what();
-    REQUIRE(msg.find("...") != std::string::npos);
-    REQUIRE(msg.size() < 1000);
+    // 完整 SQL 不会原样出现在消息里。
+    REQUIRE(std::string(ex.what()).find(long_text) == std::string::npos);
+    REQUIRE(std::string(ex.what()).find("...") != std::string::npos);
 
-    // 参数（大文本 / BLOB）同样截断。
-    auto ex2 = detail::enrich_error(base, "SELECT 1", { "p" }, { detail::param { db::text(std::string(4000, 'b')) } });
-    REQUIRE(std::string(ex2.what()).size() < 1000);
+    // 参数（大文本 / BLOB）同样截断：完整参数不会原样出现在消息里。
+    std::string const long_param(512, 'b');
+    auto ex2 = detail::enrich_error(base, "SELECT 1", { "p" }, { detail::param { db::text(long_param) } });
+    REQUIRE(std::string(ex2.what()).find(long_param) == std::string::npos);
 }
 
 TEST_CASE("db: row/result access errors are typed db_exception, bounds keep std::out_of_range", "[db][regression]")

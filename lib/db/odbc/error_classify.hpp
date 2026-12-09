@@ -46,4 +46,44 @@ namespace httplib::db::detail
                 return false;
         }
     }
+
+    /// 诊断结果 → 可重试语义。
+    enum class odbc_failure
+    {
+        none,
+        connection_lost,
+        lock_timeout,
+        deadlock,
+    };
+
+    /// 组合判定。
+    /// \details SQLSTATE `08xxx` 与 `40001` 是 SQL 标准码，任何驱动都适用；
+    /// 1205 / 1222 与 Azure 瞬态码是 **SQL Server 专有编号**，只有确认目标 DBMS 是
+    /// SQL Server 时才启用。否则其它驱动（如 MySQL 的 1205=锁等待超时）会被按
+    /// SQL Server 语义误判成可重试的死锁。
+    constexpr odbc_failure
+    odbc_classify(std::string_view state, long native, bool is_sql_server) noexcept
+    {
+        if (state.size() >= 2 && state[0] == '0' && state[1] == '8')
+        {
+            return odbc_failure::connection_lost;
+        }
+        if (!is_sql_server)
+        {
+            return odbc_is_serialization_failure(state) ? odbc_failure::deadlock : odbc_failure::none;
+        }
+        if (odbc_is_transient_disconnect(native))
+        {
+            return odbc_failure::connection_lost;
+        }
+        if (odbc_is_lock_timeout(native))
+        {
+            return odbc_failure::lock_timeout;
+        }
+        if (odbc_is_deadlock(native) || odbc_is_serialization_failure(state))
+        {
+            return odbc_failure::deadlock;
+        }
+        return odbc_failure::none;
+    }
 } // namespace httplib::db::detail
