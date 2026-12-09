@@ -876,16 +876,16 @@ co_await sess.with_transaction([](db::session& s) -> net::awaitable<void> {
 });
 
 // Retry is opt-in at the call site (the library never retries implicitly).
-// Single statement: pass db::retry(...) among the variadic args.
+// Single statement: pass a retry policy among the variadic args.
 co_await sess.query("UPDATE t SET n = :n WHERE id = :id",
                     db::bind("n", 10), db::bind("id", 3),
-                    db::retry(db::retry_deadlock()));
+                    db::retry_deadlock());
 
 // Transaction-level retry: rolls back and re-runs the whole callback.
 // The callback must be safe to execute more than once.
 co_await sess.with_transaction([](db::session& s) -> net::awaitable<void> {
     co_await s.query("INSERT INTO t VALUES (4, 'dave', 1)");
-}, db::retry(db::retry_deadlock()));
+}, db::retry_deadlock());
 
 // Connection pool (hand out sessions; returned on handle destruction)
 db::pool_params p;
@@ -899,7 +899,7 @@ co_await handle->query("SELECT 1");
 
 `sess.set_query_logger(cb)` receives a `db::query_log_entry` (SQL, duration, affected rows, ...) per statement, for slow-query metrics and auditing.
 
-**Retries are off by default and only happen where the caller asks for them**: `db::retry_deadlock()` retries deadlocks / serialization failures only (MySQL 1213, SQL Server 1205, SQLSTATE 40001, SQLite BUSY), `db::retry_transient()` additionally retries lost connections (at-least-once, so the statement may run twice), and `retry_policy` exposes `max_attempts` / backoff / total time budget / `observer`. Statement-level retry inside a transaction throws `error::invalid_retry_scope`; use `with_transaction(f, db::retry(...))` to re-run the whole transaction. Multi-statement text SQL is never replayed, and a lost connection during COMMIT raises `error::outcome_unknown` without retrying.
+**Retries are off by default and only happen where the caller asks for them**: `db::retry_deadlock()` retries deadlocks / serialization failures only (MySQL 1213, SQL Server 1205, SQLSTATE 40001, SQLite BUSY), `db::retry_transient()` additionally retries lost connections (at-least-once, so the statement may run twice), and `retry_policy` exposes `max_attempts` / backoff / total time budget / `observer`. Statement-level retry inside a transaction throws `error::invalid_retry_scope`; use `with_transaction(f, db::retry_deadlock())` to re-run the whole transaction. Multi-statement text SQL is never replayed, and a lost connection during COMMIT raises `error::outcome_unknown` without retrying.
 
 Errors are thrown as `db::db_exception` carrying a `boost::system::error_code`. Deadlocks, lock-wait timeouts, lost connections and unknown commit outcomes are normalized to `db::error::deadlock` / `lock_timeout` / `connection_lost` / `outcome_unknown`.
 

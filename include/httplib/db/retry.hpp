@@ -4,7 +4,6 @@
 #include <boost/system/error_code.hpp>
 #include <chrono>
 #include <functional>
-#include <optional>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -25,7 +24,8 @@ namespace httplib::db
     /**
      * \brief 重试策略。
      * \details
-     * 只在调用点显式传入 `db::retry(...)` 时生效，库不会隐式重试任何语句：
+     * 只在调用点显式传入 \ref retry_policy（如 `db::retry_deadlock()`）时生效，
+     * 库不会隐式重试任何语句：
      * 「这条语句能不能再执行一次」只有写业务的人知道（是否幂等、有没有外部副作用）。
      * \n
      * 默认 `max_attempts == 1`，即完全不重试。允许重试的错误只有：
@@ -34,7 +34,7 @@ namespace httplib::db
      * - \ref error::lock_timeout（需显式打开 `retry_lock_timeout`）。
      * \n
      * 事务内不要给单条语句加重试（会抛 \ref error::invalid_retry_scope）：事务级重试请用
-     * `session::with_transaction(f, db::retry(...))`，重跑的是整段回调。
+     * `session::with_transaction(f, db::retry_deadlock())`，重跑的是整段回调。
      */
     struct retry_policy
     {
@@ -54,20 +54,6 @@ namespace httplib::db
         std::function<void(retry_event const&)> observer;
     };
 
-    /// 语句参数标记：把重试策略挂在这一次执行上（见 \ref retry）。
-    struct retry_arg
-    {
-        retry_policy policy;
-    };
-
-    /// 包装一个策略，作为 `query` / `execute` / `with_transaction` 的变参传入。
-    /// \details 例：`sess.query(sql, db::retry(db::retry_deadlock()))`。
-    inline retry_arg
-    retry(retry_policy const& policy)
-    {
-        return retry_arg { policy };
-    }
-
     /// 预设：只重试死锁 / 序列化失败。`max_attempts` 含首次执行（默认 3 次即重试 2 次）。
     inline retry_policy
     retry_deadlock(int max_attempts = 3)
@@ -86,7 +72,7 @@ namespace httplib::db
         return p;
     }
 
-    /// 预设：显式声明不重试（等价于不写 `db::retry`）。
+    /// 预设：显式声明不重试（等价于不传 \ref retry_policy）。
     inline retry_policy
     no_retry()
     {
@@ -95,18 +81,15 @@ namespace httplib::db
 
     namespace detail
     {
-        /// 从混合变参里取出 `retry_arg`（非 retry_arg 跳过，写了多个时最后一个生效）。
-        /// 直接传裸 `retry_policy`（如 `db::retry_deadlock()`）会被静默忽略，这里在编译期拦下。
+        /// 从混合变参里取出 `retry_policy`（其它类型跳过，写了多个时最后一个生效）。
         template <typename E>
         void
-        collect_retry(std::optional<retry_policy>& out, E&& e)
+        collect_retry(retry_policy& out, E&& e)
         {
             using T = std::decay_t<E>;
-            static_assert(!std::is_same_v<T, retry_policy>,
-                          "wrap the policy with db::retry(...), e.g. db::retry(db::retry_deadlock())");
-            if constexpr (std::is_same_v<T, retry_arg>)
+            if constexpr (std::is_same_v<T, retry_policy>)
             {
-                out = std::forward<E>(e).policy;
+                out = std::forward<E>(e);
             }
         }
 

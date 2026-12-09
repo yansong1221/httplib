@@ -49,9 +49,9 @@
 - **ODBC SQL Server 时间类型读取加校验**：`TIME` / `DATETIMEOFFSET` 仍按 `SQL_C_BINARY` 读取本地
   复刻的结构体，但尺寸钉在编译期 `static_assert`，读取后校验返回字节数与各字段范围，驱动布局
   变更时以 `type_mismatch` 报错，不再静默解出错误时间。
-- **新增调用点显式重试 `db::retry(...)`**：库默认**一次都不重试**，只有把 `db::retry(policy)`
+- **新增调用点显式重试**：库默认**一次都不重试**，只有把 `retry_policy`（如 `db::retry_deadlock()`）
   和 `db::bind(...)` 一起传进 `query()` / `prepared_statement::execute()`，或传给
-  `with_transaction(f, db::retry(...))` 时才重试。预设 `retry_deadlock()` / `retry_transient()` /
+  `with_transaction(f, db::retry_deadlock())` 时才重试。预设 `retry_deadlock()` / `retry_transient()` /
   `no_retry()`；退避为指数 + 总耗时预算，`retry_event` 观测回调随调用点走（不是会话级配置）。
 - **驱动错误归一化**：MySQL 1213 / SQL Server 1205 / ODBC SQLSTATE `40001` / SQLite `BUSY`·`LOCKED`
   归类为 `error::deadlock`；MySQL 1205 / SQL Server 1222 归类为 `error::lock_timeout`；连接断开类

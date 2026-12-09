@@ -293,12 +293,12 @@ namespace httplib::db
         }
 
         // 事务内不允许语句级重试：死锁会让服务端回滚整个事务，重跑单条语句没有意义。
-        // 调用方写了 db::retry(...) 就必须知道它没生效，所以显式报错而不是静默忽略。
+        // 调用方传了重试策略就必须知道它没生效，所以显式报错而不是静默忽略。
         if (impl_->in_transaction && policy.max_attempts > 1)
         {
             throw db_exception(make_error_code(error::invalid_retry_scope),
                                "db: statement-level retry is not allowed inside a transaction; "
-                               "use with_transaction(f, db::retry(...)) to retry the whole transaction");
+                               "use with_transaction(f, db::retry_deadlock()) to retry the whole transaction");
         }
 
         int const max_attempts = policy.max_attempts < 1 ? 1 : policy.max_attempts;

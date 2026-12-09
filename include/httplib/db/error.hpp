@@ -60,7 +60,7 @@ namespace httplib::db
         /// 提交（COMMIT）阶段断开连接：无法判断是否已提交，不能自动重试，需调用方核对。
         outcome_unknown,
         /// 在已打开的事务里传入语句级重试策略；事务内请用
-        /// `with_transaction(f, db::retry(...))` 重跑整段事务。
+        /// `with_transaction(f, db::retry_deadlock())` 重跑整段事务。
         invalid_retry_scope,
     };
 

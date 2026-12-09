@@ -14,7 +14,6 @@
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
-#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -112,20 +111,18 @@ namespace httplib::db
 
         /// 用默认参数 + 本次参数执行语句，并把结果提取到变量。
         /// 参数里的 `db::bind(...)` / `db::bind_ident(...)` 只对本次执行有效，不会写回语句；
-        /// 需要重试时再加一个 `db::retry(...)`（默认不重试）。
+        /// 需要重试时再传一个 `db::retry_deadlock()`（默认不重试）。
         template <typename... Ex>
         net::awaitable<result>
         execute(Ex&&... ex)
         {
             std::vector<detail::binder> extra;
             std::vector<detail::identifier_arg> extra_idents;
-            std::optional<retry_policy> retry_options;
+            retry_policy retry_options;
             (detail::collect_binder(extra, std::forward<Ex>(ex)), ...);
             (detail::collect_identifier(extra_idents, std::forward<Ex>(ex)), ...);
             (detail::collect_retry(retry_options, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_with(std::move(extra),
-                                             std::move(extra_idents),
-                                             retry_options.value_or(retry_policy {}));
+            auto res = co_await execute_with(std::move(extra), std::move(extra_idents), std::move(retry_options));
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }

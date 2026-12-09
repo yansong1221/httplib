@@ -17,7 +17,6 @@
 #include <exception>
 #include <functional>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -71,22 +70,18 @@ namespace httplib::db
         ///          同名命名参数按后者覆盖合并；要复用 prepared statement 请用 \ref stmt。
         ///          变参里可同时传 `db::bind(...)`（值）与 `db::bind_ident(...)` /
         ///          `db::bind_ident_named(...)`（标识符，按方言引用后内联）。
-        ///          需要重试时再加一个 `db::retry(...)`（默认不重试）。
+        ///          需要重试时再传一个 `db::retry_deadlock()`（默认不重试）。
         template <typename... Ex>
         net::awaitable<result>
         query(std::string_view sql, Ex&&... ex)
         {
             std::vector<detail::binder> binders;
             std::vector<detail::identifier_arg> idents;
-            std::optional<retry_policy> retry_options;
+            retry_policy retry_options;
             (detail::collect_binder(binders, std::forward<Ex>(ex)), ...);
             (detail::collect_identifier(idents, std::forward<Ex>(ex)), ...);
             (detail::collect_retry(retry_options, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_query(sql,
-                                              std::move(binders),
-                                              false,
-                                              idents,
-                                              retry_options.value_or(retry_policy {}));
+            auto res = co_await execute_query(sql, std::move(binders), false, idents, std::move(retry_options));
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }
@@ -106,13 +101,9 @@ namespace httplib::db
             std::vector<detail::identifier_arg> idents;
             detail::collect_identifier(idents, s.identifiers());
             (detail::collect_identifier(idents, std::forward<Ex>(ex)), ...);
-            std::optional<retry_policy> retry_options;
+            retry_policy retry_options;
             (detail::collect_retry(retry_options, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_query(s.text(),
-                                              std::move(binders),
-                                              false,
-                                              idents,
-                                              retry_options.value_or(retry_policy {}));
+            auto res = co_await execute_query(s.text(), std::move(binders), false, idents, std::move(retry_options));
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }
@@ -137,10 +128,10 @@ namespace httplib::db
         net::awaitable<void>
         with_transaction(F&& f)
         {
-            co_await with_transaction(std::forward<F>(f), retry_arg {});
+            co_await with_transaction(std::forward<F>(f), retry_policy {});
         }
 
-        /// 带重试的事务（`db::retry(...)`）：失败后先回滚，再整段重跑回调。
+        /// 带重试的事务（如 `db::retry_deadlock()`）：失败后先回滚，再整段重跑回调。
         /// \details
         /// 事务内死锁会让服务端回滚整个事务，重跑单条语句没有意义，所以重试放在事务边界：
         /// 每次尝试都重新 `begin` → 重跑回调 → `commit`；只有 \ref retry_policy 允许的
@@ -153,9 +144,8 @@ namespace httplib::db
             requires std::invocable<F, session&>
                      && std::same_as<std::invoke_result_t<F, session&>, net::awaitable<void>>
         net::awaitable<void>
-        with_transaction(F&& f, retry_arg retry_options)
+        with_transaction(F&& f, retry_policy policy)
         {
-            retry_policy const policy = retry_options.policy;
             int const max_attempts = policy.max_attempts < 1 ? 1 : policy.max_attempts;
             auto const started = std::chrono::steady_clock::now();
             int attempts = 0;
@@ -253,7 +243,7 @@ namespace httplib::db
 
         /// 内部：执行已渲染的参数化语句（`?` SQL + 平铺参数），统一错误处理 / touch / 日志。
         /// 参数化语句经统一层 prepared statement 缓存（LRU）执行，cacheable=false 时每次 prepare→close。
-        /// `policy` 只来自调用点的 `db::retry(...)`；默认不重试。
+        /// `policy` 只来自调用点显式传入的 \ref retry_policy；默认不重试。
         net::awaitable<result> execute_rendered(std::string_view sql,
                                                 std::vector<detail::param> params,
                                                 std::string_view original_sql,

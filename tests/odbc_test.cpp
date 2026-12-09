@@ -608,7 +608,7 @@ TEST_CASE("db(odbc): lock timeout is classified and opt-in retryable", "[db][odb
             boost::system::error_code code;
             try
             {
-                co_await b.query("UPDATE httplib_odbc_i SET v = v + 10 WHERE v = 1", db::retry(policy));
+                co_await b.query("UPDATE httplib_odbc_i SET v = v + 10 WHERE v = 1", policy);
             }
             catch (db::db_exception const& ex)
             {
@@ -622,7 +622,7 @@ TEST_CASE("db(odbc): lock timeout is classified and opt-in retryable", "[db][odb
             policy.retry_lock_timeout = true;
             try
             {
-                co_await b.query("UPDATE httplib_odbc_i SET v = v + 10 WHERE v = 1", db::retry(policy));
+                co_await b.query("UPDATE httplib_odbc_i SET v = v + 10 WHERE v = 1", policy);
             }
             catch (db::db_exception const& ex)
             {

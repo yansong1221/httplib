@@ -343,7 +343,7 @@ TEST_CASE("db retry: sqlite write lock contention is classified as deadlock", "[
             boost::system::error_code code;
             try
             {
-                co_await b.query("INSERT INTO t VALUES (2)", db::retry(policy));
+                co_await b.query("INSERT INTO t VALUES (2)", policy);
             }
             catch (db::db_exception const& e)
             {
@@ -372,7 +372,7 @@ TEST_CASE("db retry: deadlock on a statement is retried until success", "[db][re
         [s](net::any_io_executor ex) -> net::awaitable<void>
         {
             auto sess = co_await connect_scripted(ex, "retry_stmt_ok", s);
-            co_await sess.query("UPDATE t SET v = 1", db::retry(instant_policy(3)));
+            co_await sess.query("UPDATE t SET v = 1", instant_policy(3));
             REQUIRE(s->execute_calls == 3);
         });
 }
@@ -389,7 +389,7 @@ TEST_CASE("db retry: retries stop at max_attempts and report the attempt count",
             boost::system::error_code code;
             try
             {
-                co_await sess.query("UPDATE t SET v = 1", db::retry(instant_policy(3)));
+                co_await sess.query("UPDATE t SET v = 1", instant_policy(3));
             }
             catch (db::db_exception const& e)
             {
@@ -413,7 +413,7 @@ TEST_CASE("db retry: non-retryable errors run exactly once", "[db][retry]")
             boost::system::error_code code;
             try
             {
-                co_await sess.query("UPDATE t SET v = 1", db::retry(instant_policy(3)));
+                co_await sess.query("UPDATE t SET v = 1", instant_policy(3));
             }
             catch (db::db_exception const& e)
             {
@@ -450,7 +450,7 @@ TEST_CASE("db retry: statement-level retry inside a transaction is rejected", "[
             boost::system::error_code code;
             try
             {
-                co_await sess.query("UPDATE t SET v = 1", db::retry(instant_policy(3)));
+                co_await sess.query("UPDATE t SET v = 1", instant_policy(3));
             }
             catch (db::db_exception const& e)
             {
@@ -471,9 +471,8 @@ TEST_CASE("db retry: multi-statement text is never replayed", "[db][retry]")
         [s](net::any_io_executor ex) -> net::awaitable<void>
         {
             auto sess = co_await connect_scripted(ex, "retry_stmt_multi", s);
-            REQUIRE_THROWS_AS(
-                co_await sess.query("UPDATE a SET x = 1; UPDATE b SET x = 1", db::retry(instant_policy(3))),
-                db::db_exception);
+            REQUIRE_THROWS_AS(co_await sess.query("UPDATE a SET x = 1; UPDATE b SET x = 1", instant_policy(3)),
+                              db::db_exception);
             REQUIRE(s->execute_calls == 1);
         });
 }
@@ -492,7 +491,7 @@ TEST_CASE("db retry: connection loss needs opt-in and reconnects first", "[db][r
                 boost::system::error_code code;
                 try
                 {
-                    co_await sess.query("UPDATE t SET v = 1", db::retry(instant_policy(3)));
+                    co_await sess.query("UPDATE t SET v = 1", instant_policy(3));
                 }
                 catch (db::db_exception const& e)
                 {
@@ -515,7 +514,7 @@ TEST_CASE("db retry: connection loss needs opt-in and reconnects first", "[db][r
                 auto sess = co_await connect_scripted(ex, "retry_conn_on", s);
                 auto policy = instant_policy(3);
                 policy.retry_connection_lost = true;
-                co_await sess.query("UPDATE t SET v = 1", db::retry(policy));
+                co_await sess.query("UPDATE t SET v = 1", policy);
                 REQUIRE(s->execute_calls == 2);
                 REQUIRE(s->connect_calls == 2); // 首次建连 + 重连
             });
@@ -533,14 +532,13 @@ TEST_CASE("db retry: lock timeout needs its own opt-in", "[db][retry]")
             auto sess = co_await connect_scripted(ex, "retry_locktimeout", s);
 
             // 死锁策略不覆盖锁等待超时。
-            REQUIRE_THROWS_AS(co_await sess.query("UPDATE t SET v = 1", db::retry(instant_policy(3))),
-                              db::db_exception);
+            REQUIRE_THROWS_AS(co_await sess.query("UPDATE t SET v = 1", instant_policy(3)), db::db_exception);
             REQUIRE(s->execute_calls == 1);
 
             s->execute_calls = 0;
             auto policy = instant_policy(3);
             policy.retry_lock_timeout = true;
-            co_await sess.query("UPDATE t SET v = 1", db::retry(policy));
+            co_await sess.query("UPDATE t SET v = 1", policy);
             REQUIRE(s->execute_calls == 2);
         });
 }
@@ -555,7 +553,7 @@ TEST_CASE("db retry: prepared statement keeps its cached handle across retries",
         {
             auto sess = co_await connect_scripted(ex, "retry_prepared", s);
             auto st = sess.stmt("UPDATE t SET v = :v");
-            co_await st.execute(db::bind("v", 1), db::retry(instant_policy(3)));
+            co_await st.execute(db::bind("v", 1), instant_policy(3));
             REQUIRE(s->prepare_calls == 1); // 重试复用缓存，不重新 prepare
             REQUIRE(s->statement_calls == 2);
         });
@@ -573,7 +571,7 @@ TEST_CASE("db retry: connection loss drops the cached statement before the next 
             auto st = sess.stmt("UPDATE t SET v = :v");
             auto policy = instant_policy(3);
             policy.retry_connection_lost = true;
-            co_await st.execute(db::bind("v", 1), db::retry(policy));
+            co_await st.execute(db::bind("v", 1), policy);
             REQUIRE(s->prepare_calls == 2); // 重连后旧句柄作废，必须重新 prepare
             REQUIRE(s->statement_calls == 2);
             REQUIRE(s->connect_calls == 2); // 首次建连 + 重连
@@ -592,7 +590,7 @@ TEST_CASE("db retry: observer sees every backoff", "[db][retry]")
             std::vector<db::retry_event> events;
             auto policy = instant_policy(3);
             policy.observer = [&](db::retry_event const& ev) { events.push_back(ev); };
-            co_await sess.query("UPDATE t SET v = 1", db::retry(policy));
+            co_await sess.query("UPDATE t SET v = 1", policy);
 
             REQUIRE(events.size() == 2);
             REQUIRE(events[0].attempt == 1);
@@ -615,7 +613,7 @@ TEST_CASE("db retry: the total time budget stops further attempts", "[db][retry]
             p.initial_backoff = std::chrono::milliseconds(50);
             p.max_backoff = std::chrono::milliseconds(50);
             p.max_elapsed = std::chrono::milliseconds(1); // 预算小于第一次退避
-            REQUIRE_THROWS_AS(co_await sess.query("UPDATE t SET v = 1", db::retry(p)), db::db_exception);
+            REQUIRE_THROWS_AS(co_await sess.query("UPDATE t SET v = 1", p), db::db_exception);
             REQUIRE(s->execute_calls == 1);
         });
 }
@@ -641,7 +639,7 @@ TEST_CASE("db retry: with_transaction reruns the whole callback", "[db][retry]")
                     ++runs;
                     co_await tx.query("UPDATE t SET v = 1");
                 },
-                db::retry(policy));
+                policy);
 
             REQUIRE(runs == 2);
             REQUIRE(events.size() == 1);
@@ -672,7 +670,7 @@ TEST_CASE("db retry: with_transaction reconnects before re-running after connect
                     ++runs;
                     co_await tx.query("UPDATE t SET v = 1");
                 },
-                db::retry(policy));
+                policy);
 
             REQUIRE(runs == 2);
             REQUIRE(s->begin_calls == 2);
@@ -720,7 +718,7 @@ TEST_CASE("db retry: with_transaction stops on a non-retryable error", "[db][ret
                                       ++runs;
                                       throw std::runtime_error("application bug");
                                   },
-                                  db::retry(instant_policy(5))),
+                                  instant_policy(5)),
                               std::runtime_error);
             REQUIRE(runs == 1);
             REQUIRE(s->rollback_calls == 1);
@@ -744,7 +742,7 @@ TEST_CASE("db retry: with_transaction survives a failing rollback", "[db][retry]
                     ++runs;
                     co_await tx.query("UPDATE t SET v = 1");
                 },
-                db::retry(instant_policy(3)));
+                instant_policy(3));
             REQUIRE(runs == 2);
             REQUIRE(s->commit_calls == 1);
             REQUIRE_FALSE(sess.in_transaction());
@@ -768,7 +766,7 @@ TEST_CASE("db retry: commit-phase disconnect is reported as outcome_unknown", "[
             {
                 co_await sess.with_transaction([](db::session& tx) -> net::awaitable<void>
                                                { co_await tx.query("UPDATE t SET v = 1"); },
-                                               db::retry(policy));
+                                               policy);
             }
             catch (db::db_exception const& e)
             {
