@@ -58,6 +58,23 @@ namespace httplib::server
      *
      * 同一层路径段的匹配优先级为 static > regex > param > wildcard；同类段之间
      * 按注册顺序。
+     *
+     * @par 路由 key 写法
+     * key 按 '/' 分段，每段按以下规则解释：
+     * - **字面段**：如 `users`、`café`、`a b`，按解码后的文本精确匹配。
+     * - **命名参数**：`:name`，如 `/users/:id`，匹配该层任意单段（包括重复斜杠
+     *   产生的空段）。
+     * - **正则参数**：`{name:regex}`，如 `/regex/{id:^\d+$}`。冒号前是参数名，
+     *   不能省略或为空；冒号后是 regex，对整个解码段做 `std::regex_match`
+     *   （不是子串搜索）。pattern 最长 256 字符，带灾难性回溯形态的 pattern
+     *   在注册期抛 `std::invalid_argument`；超过 1024 字符的段不参与正则匹配，
+     *   但仍可能命中命名参数或通配段。
+     * - **通配段**：`*`，只有作为 key 的最后一段时才是通配符，如 `/files/*`，
+     *   匹配该层起的全部剩余段（至少一段）；出现在其它位置按字面段处理。
+     *
+     * 命名参数、正则参数与通配段的值均通过 @ref request::path_param "path_param()"
+     * 读取（通配段的 key 是 `"*"`）。参数值是已解码文本，且同一路径上后匹配的
+     * 同名参数会覆盖先写入的值；当路径/URL 或文件名使用前必须自行校验。
      */
     class HTTPLIB_API router
     {
@@ -84,6 +101,7 @@ namespace httplib::server
          * handler 签名为 `void(request&, response&)` 或 `net::awaitable<void>(request&, response&)`。
          * 尾随的 aspect 只对这条路由生效，语义同 @ref use "use()"。可注册普通或
          * `set_lazy_http_handler` 的 lazy handler；两者的匹配规则一致。
+         * key 的段写法见 router 类注释中的「路由 key 写法」。
          *
          * @note 属于配置阶段，必须在 @ref http_server::run "run()" 之前调用。
          */
@@ -144,6 +162,7 @@ namespace httplib::server
         /**
          * @brief 注册 WebSocket handler。
          *
+         * key 的段写法与 @ref set_http_handler "set_http_handler()" 相同。
          * close_handler 签名为 `f(weak_ptr, error_code)`，第二个参数是关闭错误码。
          */
         template <typename OpenFunc, typename MessageFunc, typename CloseFunc>
