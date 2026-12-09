@@ -1,5 +1,6 @@
 #include "httplib/config.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
+#include "error_classify.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/exception.hpp"
 #include "odbc_backend.hpp"
@@ -80,13 +81,19 @@ namespace httplib::db::detail
                    + std::string(reinterpret_cast<char*>(msg), len) + " (native " + std::to_string(native) + ")";
         }
 
-        /// 诊断记录是否属于连接异常类（SQLSTATE 以 "08" 开头）。
-        static bool
-        odbc_connection_lost(SQLHANDLE handle, SQLSMALLINT handle_type)
+        /// 首个诊断记录（SQLSTATE + native code）。取不到时 state 为空串、native 为 0。
+        struct odbc_diag_state
         {
-            SQLCHAR state[6] = {};
-            SQLGetDiagRec(handle_type, handle, 1, state, nullptr, nullptr, 0, nullptr);
-            return state[0] == '0' && state[1] == '8';
+            char state[6] = {};
+            SQLINTEGER native = 0;
+        };
+
+        static odbc_diag_state
+        odbc_first_diag(SQLHANDLE handle, SQLSMALLINT handle_type)
+        {
+            odbc_diag_state d;
+            SQLGetDiagRec(handle_type, handle, 1, reinterpret_cast<SQLCHAR*>(d.state), &d.native, nullptr, 0, nullptr);
+            return d;
         }
 
         static void
@@ -823,12 +830,31 @@ namespace httplib::db::detail
         {
             return;
         }
-        if (odbc_connection_lost(handle, handle_type))
+
+        // 诊断码 → 统一语义码：连接类标记失效，其余供调用点决定是否重试。
+        auto const diag = odbc_first_diag(handle, handle_type);
+        std::string_view const state(diag.state);
+        boost::system::error_code code;
+        if (state.size() >= 2 && state[0] == '0' && state[1] == '8')
         {
             live_ = false;
+            code = make_error_code(error::connection_lost);
         }
-        throw db_exception(boost::system::error_code {},
-                           "db: " + std::string(what) + ": " + odbc_error_text(handle, handle_type));
+        else if (sqlstate_is_transient_disconnect(diag.native))
+        {
+            live_ = false;
+            code = make_error_code(error::connection_lost);
+        }
+        else if (sqlstate_is_lock_timeout(state, diag.native))
+        {
+            code = make_error_code(error::lock_timeout);
+        }
+        else if (sqlstate_is_deadlock(state))
+        {
+            code = make_error_code(error::deadlock);
+        }
+
+        throw db_exception(code, "db: " + std::string(what) + ": " + odbc_error_text(handle, handle_type));
     }
 
     odbc_backend::odbc_backend(net::any_io_executor ex, odbc_config cfg) : ex_(std::move(ex)), cfg_(std::move(cfg))

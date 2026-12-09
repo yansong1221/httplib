@@ -7,11 +7,13 @@ namespace httplib::db
 {
 
     /// \brief 数据库模块错误码。
-    /// \details 只描述数据层自身的语义错误（SQL/参数绑定、结果集访问、会话状态、
-    /// 连接池），让调用方按 \ref db_exception::code() 分流而不必匹配错误消息。
+    /// \details 描述数据层自身的语义错误（SQL/参数绑定、结果集访问、会话状态、连接池），
+    /// 让调用方按 \ref db_exception::code() 分流而不必匹配错误消息。
     /// \n
-    /// 后端 / 驱动 / 系统层面的错误（MySQL 错误号、SQLite rc、ODBC SQLSTATE、文件 I/O）
-    /// 不在此枚举内，仍按各后端的既有方式报告（大多通过 \ref db_exception::what()）。
+    /// 少数驱动错误会被归类到本枚举（\ref deadlock / \ref lock_timeout /
+    /// \ref connection_lost / \ref outcome_unknown），供重试与故障处理按语义分流；
+    /// 其余后端 / 驱动 / 系统层面的错误（MySQL 错误号、SQLite rc、ODBC SQLSTATE、
+    /// 文件 I/O）仍按各后端既有方式报告（大多通过 \ref db_exception::what()）。
     enum class error
     {
         /// 语句里的占位符没有对应的绑定值：命名参数未绑定，或完全没有绑定。
@@ -48,6 +50,18 @@ namespace httplib::db
         unbound_identifier,
         /// 合并 SQL 片段时出现同名命名标识符（`{name}`）。
         duplicate_identifier,
+        /// 死锁 / 序列化失败（MySQL 1213、SQLSTATE 40001、SQLite BUSY / LOCKED）：
+        /// 服务端已回滚，整条语句或整个事务可以安全重跑。
+        deadlock,
+        /// 锁等待超时（MySQL 1205 等）：持锁方可能长时间占用，默认不重试。
+        lock_timeout,
+        /// 传输层断开或连接状态已不可信：语句是否生效未知，重试是 at-least-once。
+        connection_lost,
+        /// 提交（COMMIT）阶段断开连接：无法判断是否已提交，不能自动重试，需调用方核对。
+        outcome_unknown,
+        /// 在已打开的事务里传入语句级重试策略；事务内请用
+        /// `with_transaction(f, db::retry(...))` 重跑整段事务。
+        invalid_retry_scope,
     };
 
     HTTPLIB_API boost::system::error_code make_error_code(error e);

@@ -1,5 +1,6 @@
 #include "httplib/config.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_SQLITE
+#include "error_classify.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/exception.hpp"
 #include "registry.hpp"
@@ -13,6 +14,11 @@
 
 namespace httplib::db::detail
 {
+    // 分类器用主返回码 (rc & 0xFF)，这里钉住常量，sqlite 版本改动时会立刻暴露。
+    static_assert(sqlite_is_deadlock(SQLITE_BUSY) && sqlite_is_deadlock(SQLITE_LOCKED)
+                      && !sqlite_is_deadlock(SQLITE_ERROR) && !sqlite_is_deadlock(SQLITE_DONE),
+                  "sqlite retryable primary codes drifted");
+
     namespace
     {
         // RAII 语句 owner：析构自动 finalize（借鉴 SQLiteCpp Statement::prepareStatement）。
@@ -411,7 +417,9 @@ namespace httplib::db::detail
             // 直接丢指针会泄漏连接（fd/内存/WAL 锁）。
             db_.reset();
         }
-        throw db_exception(boost::system::error_code {}, std::move(msg));
+        // BUSY / LOCKED 是并发写冲突（服务端未执行或可重跑），归类为可重试的死锁类错误。
+        auto code = sqlite_is_deadlock(rc) ? make_error_code(error::deadlock) : boost::system::error_code {};
+        throw db_exception(code, std::move(msg));
     }
 
     result

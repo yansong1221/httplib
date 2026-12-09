@@ -103,12 +103,13 @@ namespace httplib::db
     net::awaitable<result>
     prepared_statement::execute()
     {
-        co_return co_await execute_with({}, {});
+        co_return co_await execute_with({}, {}, {});
     }
 
     net::awaitable<result>
     prepared_statement::execute_with(std::vector<detail::binder> extra,
-                                     std::vector<detail::identifier_arg> extra_idents)
+                                     std::vector<detail::identifier_arg> extra_idents,
+                                     retry_policy policy)
     {
         // 每次执行临时合并：预置 → 默认 → 本次。命名参数同名时替换原值，不留下重复项；
         // execute 不改变任何一层，因此默认参数可复用、本次参数不累积。
@@ -126,7 +127,11 @@ namespace httplib::db
         detail::collect_identifier(idents, impl_->ident_defaults);
         detail::collect_identifier(idents, extra_idents);
 
-        co_return co_await impl_->owner->execute_query(impl_->original_sql, std::move(binders), true, idents);
+        co_return co_await impl_->owner->execute_query(impl_->original_sql,
+                                                       std::move(binders),
+                                                       true,
+                                                       idents,
+                                                       std::move(policy));
     }
 
 } // namespace httplib::db

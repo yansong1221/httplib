@@ -308,10 +308,24 @@ namespace httplib::db::detail
         {
             return;
         }
+
+        // 把少数驱动错误归类成统一语义码，供调用点按语义决定是否重试；
+        // what() 仍保留驱动原文（错误号 + 消息）。
+        boost::system::error_code code = ec;
         if (is_connection_lost(ec, diag))
         {
             live_ = false;
+            code = make_error_code(error::connection_lost);
         }
+        else if (ec == boost::mysql::common_server_errc::er_lock_deadlock)
+        {
+            code = make_error_code(error::deadlock);
+        }
+        else if (ec == boost::mysql::common_server_errc::er_lock_wait_timeout)
+        {
+            code = make_error_code(error::lock_timeout);
+        }
+
         auto what
             = std::string("[") + std::to_string(ec.value()) + "] " + ec.message() + " (SQL: " + std::string(sql) + ")";
         if (!params.empty())
@@ -323,7 +337,7 @@ namespace httplib::db::detail
         {
             what += ": " + std::string(msg.data(), msg.size());
         }
-        throw db_exception(ec, what);
+        throw db_exception(code, what);
     }
 
     net::awaitable<void>

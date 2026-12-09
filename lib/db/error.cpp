@@ -51,6 +51,16 @@ namespace httplib::db
                         return "a named identifier placeholder has no bound value";
                     case error::duplicate_identifier:
                         return "duplicate named identifier when combining SQL fragments";
+                    case error::deadlock:
+                        return "transaction deadlock or serialization failure";
+                    case error::lock_timeout:
+                        return "lock wait timeout";
+                    case error::connection_lost:
+                        return "connection lost; the statement may or may not have been applied";
+                    case error::outcome_unknown:
+                        return "commit outcome unknown: the connection was lost while committing";
+                    case error::invalid_retry_scope:
+                        return "statement-level retry is not allowed inside a transaction";
                 }
                 return "unknown error";
             }

@@ -105,6 +105,12 @@ namespace
         db::error::invalid_identifier,
         db::error::identifier_count_mismatch,
         db::error::unbound_identifier,
+        db::error::duplicate_identifier,
+        db::error::deadlock,
+        db::error::lock_timeout,
+        db::error::connection_lost,
+        db::error::outcome_unknown,
+        db::error::invalid_retry_scope,
     };
 
     /// 单列一行的 string 列结果，供列访问 / 类型转换用例复用。

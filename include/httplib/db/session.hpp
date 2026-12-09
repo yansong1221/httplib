@@ -2,18 +2,22 @@
 
 #include "binder.hpp"
 #include "config.hpp"
+#include "exception.hpp"
 #include "extractor.hpp"
 #include "httplib/config.hpp"
 #include "prepared_statement.hpp"
 #include "result.hpp"
+#include "retry.hpp"
 #include "sql_fragment.hpp"
 #include <boost/asio/awaitable.hpp>
+#include <boost/system/error_code.hpp>
 #include <chrono>
 #include <concepts>
 #include <cstdint>
 #include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -67,15 +71,22 @@ namespace httplib::db
         ///          同名命名参数按后者覆盖合并；要复用 prepared statement 请用 \ref stmt。
         ///          变参里可同时传 `db::bind(...)`（值）与 `db::bind_ident(...)` /
         ///          `db::bind_ident_named(...)`（标识符，按方言引用后内联）。
+        ///          需要重试时再加一个 `db::retry(...)`（默认不重试）。
         template <typename... Ex>
         net::awaitable<result>
         query(std::string_view sql, Ex&&... ex)
         {
             std::vector<detail::binder> binders;
             std::vector<detail::identifier_arg> idents;
+            std::optional<retry_policy> retry_options;
             (detail::collect_binder(binders, std::forward<Ex>(ex)), ...);
             (detail::collect_identifier(idents, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_query(sql, std::move(binders), false, idents);
+            (detail::collect_retry(retry_options, std::forward<Ex>(ex)), ...);
+            auto res = co_await execute_query(sql,
+                                              std::move(binders),
+                                              false,
+                                              idents,
+                                              retry_options.value_or(retry_policy {}));
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }
@@ -95,7 +106,13 @@ namespace httplib::db
             std::vector<detail::identifier_arg> idents;
             detail::collect_identifier(idents, s.identifiers());
             (detail::collect_identifier(idents, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_query(s.text(), std::move(binders), false, idents);
+            std::optional<retry_policy> retry_options;
+            (detail::collect_retry(retry_options, std::forward<Ex>(ex)), ...);
+            auto res = co_await execute_query(s.text(),
+                                              std::move(binders),
+                                              false,
+                                              idents,
+                                              retry_options.value_or(retry_policy {}));
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }
@@ -113,34 +130,98 @@ namespace httplib::db
         net::awaitable<void> commit();
         net::awaitable<void> rollback();
 
+        /// 在事务中执行回调：成功提交，抛异常则回滚并原样抛出。默认不重试。
         template <typename F>
             requires std::invocable<F, session&>
                      && std::same_as<std::invoke_result_t<F, session&>, net::awaitable<void>>
         net::awaitable<void>
         with_transaction(F&& f)
         {
-            std::exception_ptr e;
-            co_await begin_transaction();
+            co_await with_transaction(std::forward<F>(f), retry_arg {});
+        }
 
-            try
+        /// 带重试的事务（`db::retry(...)`）：失败后先回滚，再整段重跑回调。
+        /// \details
+        /// 事务内死锁会让服务端回滚整个事务，重跑单条语句没有意义，所以重试放在事务边界：
+        /// 每次尝试都重新 `begin` → 重跑回调 → `commit`；只有 \ref retry_policy 允许的
+        /// 错误（默认死锁类）会触发下一次尝试，其余错误原样抛出。
+        /// \n
+        /// 回滚失败不会盖掉原始错误（服务端可能已因死锁回滚，再 ROLLBACK 会报「没有事务」）。
+        /// \n
+        /// \warning 回调必须可重复执行：重跑会再次产生它的所有副作用（发消息、扣外部库存等）。
+        template <typename F>
+            requires std::invocable<F, session&>
+                     && std::same_as<std::invoke_result_t<F, session&>, net::awaitable<void>>
+        net::awaitable<void>
+        with_transaction(F&& f, retry_arg retry_options)
+        {
+            retry_policy const policy = retry_options.policy;
+            int const max_attempts = policy.max_attempts < 1 ? 1 : policy.max_attempts;
+            auto const started = std::chrono::steady_clock::now();
+            int attempts = 0;
+
+            for (;;)
             {
-                co_await std::invoke(std::forward<F>(f), *this);
-                co_await commit();
-            }
-            catch (...)
-            {
-                e = std::current_exception();
-            }
-            if (e)
-            {
+                std::exception_ptr err;
+                bool began = false;
                 try
                 {
-                    co_await rollback();
+                    co_await begin_transaction();
+                    began = true;
+                    // 不 forward：重试时必须能再次调用同一个回调（只允许最后移出一次）。
+                    co_await std::invoke(f, *this);
+                    co_await commit();
+                }
+                catch (...)
+                {
+                    err = std::current_exception();
+                }
+
+                if (!err)
+                {
+                    co_return;
+                }
+
+                if (began)
+                {
+                    try
+                    {
+                        co_await rollback();
+                    }
+                    catch (...)
+                    {
+                        // 原始错误优先；rollback() 已把 in_transaction 复位。
+                    }
+                }
+
+                ++attempts;
+
+                boost::system::error_code cause;
+                try
+                {
+                    std::rethrow_exception(err);
+                }
+                catch (db_exception const& ex)
+                {
+                    cause = ex.code();
                 }
                 catch (...)
                 {
                 }
-                std::rethrow_exception(e);
+
+                if (attempts >= max_attempts || !detail::retryable(cause, policy))
+                {
+                    std::rethrow_exception(err);
+                }
+                if (!co_await retry_backoff(policy, attempts, cause, {}, true, started))
+                {
+                    std::rethrow_exception(err);
+                }
+                // 断连后原连接已不可用：先重连再跑下一次，否则重试必然失败。
+                if (cause == make_error_code(error::connection_lost))
+                {
+                    co_await reconnect();
+                }
             }
         }
 
@@ -172,17 +253,28 @@ namespace httplib::db
 
         /// 内部：执行已渲染的参数化语句（`?` SQL + 平铺参数），统一错误处理 / touch / 日志。
         /// 参数化语句经统一层 prepared statement 缓存（LRU）执行，cacheable=false 时每次 prepare→close。
+        /// `policy` 只来自调用点的 `db::retry(...)`；默认不重试。
         net::awaitable<result> execute_rendered(std::string_view sql,
                                                 std::vector<detail::param> params,
                                                 std::string_view original_sql,
                                                 std::vector<std::string> const& names,
-                                                bool cacheable);
+                                                bool cacheable,
+                                                retry_policy policy);
         /// 内部：收集/渲染参数化 SQL（binders → `?` + 平铺参数；identifiers 内联为引用文本）并执行。
         /// query 与 prepared_statement 共用；identifiers 指向调用方保持存活的列表。
         net::awaitable<result> execute_query(std::string_view sql,
                                              std::vector<detail::binder> binders,
                                              bool cacheable,
-                                             std::span<detail::identifier_arg const> identifiers = {});
+                                             std::span<detail::identifier_arg const> identifiers = {},
+                                             retry_policy policy = {});
+
+        /// 内部：按策略退避并通知 observer；返回 false 表示总预算已耗尽，应放弃重试。
+        net::awaitable<bool> retry_backoff(retry_policy const& policy,
+                                           int retries_done,
+                                           boost::system::error_code const& cause,
+                                           std::string_view sql,
+                                           bool in_transaction,
+                                           std::chrono::steady_clock::time_point started);
 
         /// 析构/移动赋值时把 impl 交给后台协程：异步 close 所有缓存语句后自毁。
         void detach() noexcept;

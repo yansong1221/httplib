@@ -820,6 +820,7 @@ cmake .. -DHTTPLIB_ENABLED_DATABASE_SQLITE=ON
 #include <httplib/db/config.hpp>
 #include <httplib/db/binder.hpp>
 #include <httplib/db/extractor.hpp>
+#include <httplib/db/retry.hpp>
 #include <httplib/db/connection_pool.hpp>
 
 namespace db = httplib::db;
@@ -879,6 +880,16 @@ co_await sess.with_transaction([](db::session& s) -> net::awaitable<void> {
     co_await s.query("INSERT INTO t VALUES (3, 'carol', 9)");
 });
 
+// 重试是调用点的显式选择（默认不重试）：单条语句把 db::retry(...) 放进变参
+co_await sess.query("UPDATE t SET n = :n WHERE id = :id",
+                    db::bind("n", 10), db::bind("id", 3),
+                    db::retry(db::retry_deadlock()));
+
+// 事务级重试：失败后回滚并整段重跑回调（回调必须可重复执行）
+co_await sess.with_transaction([](db::session& s) -> net::awaitable<void> {
+    co_await s.query("INSERT INTO t VALUES (4, 'dave', 1)");
+}, db::retry(db::retry_deadlock()));
+
 // 连接池（借出 session；句柄析构时归还）
 db::pool_params p;
 p.min_connections = 2;
@@ -891,7 +902,9 @@ co_await handle->query("SELECT 1");
 
 `sess.set_query_logger(cb)` 会为每条语句收到一个 `db::query_log_entry`（SQL、耗时、影响行数等），可用于慢查询统计与审计。
 
-错误以 `db::db_exception` 抛出，其中携带 `boost::system::error_code`。
+**重试默认关闭，且只在调用点声明**：`db::retry_deadlock()` 只重试死锁 / 序列化失败（MySQL 1213、SQLSTATE 40001、SQLite BUSY），`db::retry_transient()` 额外重试连接断开（at-least-once，语句可能被重复执行），`retry_policy` 可配 `max_attempts` / 退避 / 总耗时预算 / `observer`。事务内不要给单条语句加重试（会抛 `error::invalid_retry_scope`），要重跑请用 `with_transaction(f, db::retry(...))`；多语句文本 SQL 永不重跑，COMMIT 阶段断连会抛 `error::outcome_unknown` 且不自动重试。
+
+错误以 `db::db_exception` 抛出，其中携带 `boost::system::error_code`；死锁、锁等待超时、连接断开、提交结果未知分别归一化为 `db::error::deadlock` / `lock_timeout` / `connection_lost` / `outcome_unknown`。
 
 ## URL 工具
 
