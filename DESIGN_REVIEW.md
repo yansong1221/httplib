@@ -480,7 +480,11 @@ request/response 持有 `shared_ptr<http_task>`；而 `http_task::read_header/re
 > **✅ 文档已明确（2026-12）**：`request.hpp` / `response.hpp` 类文档与 `THREAD_MODEL.md`
 > §2.5 写明使用窗口：request/response 及其 lazy reader / writer 必须在 handler 协程
 > 返回前用完，不得带出到 detached / 延迟协程；handler 返回后 `http_task::buffer_` /
-> parser 会复用于下一请求。运行期失效断言未做，留作后续可选项。
+> parser 会复用于下一请求。
+> 运行期断言经评估后不实现（2026-12）：它只能拦住「把 req/resp 存起来再调访问器」这类
+> 误用，拦不住 §2.9 真正的风险——lazy reader 已挂起在 `async_read` 后才失效窗口，
+> 恢复时仍与下一请求竞争同一 `buffer_`，而守卫不会二次触发。徒增每个访问器的维护成本
+> 与虚假安全感，故以文档 + 代码评审约束此契约。
 
 ### 2.10 `set_reverse_proxy`/`set_ws_forward` 的 location 惯例陷阱【中】
 

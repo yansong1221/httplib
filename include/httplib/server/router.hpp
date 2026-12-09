@@ -36,6 +36,15 @@ namespace httplib::server
      *       框架会自动清空路由表。若同一个 @ref http_server 实例要再次
      *       @ref http_server::run "run()"，需在此之前重新注册路由。
      *
+     * @par handler 使用窗口
+     * 传给 @ref set_http_handler "set_http_handler()" / @ref
+     * set_lazy_http_handler "set_lazy_http_handler()" 的 handler，以及全局切面
+     * （@ref use "use()"），收到的 `request` / `response`（含 headers 视图、query_params、
+     * lazy body reader 与 writer）只能在 handler 协程返回前用完：不得移入 detached /
+     * 延迟协程，也不得在返回后继续读写。连接进入下一请求时会复用同一读取缓冲，
+     * 跨窗口读写会与下一请求竞争。若需 handler 返回后继续推流，目前不支持，
+     * 需 session 侧增加流结束握手。
+     *
      * @par aspect 所有权
      * 每路由与全局 aspect 都在注册时按值拥有：rvalue 被 move，lvalue 被拷贝，
      * 因此调用方的局部对象在注册后即可析构。需要让多条路由共享同一个有状态、
@@ -56,12 +65,32 @@ namespace httplib::server
         virtual ~router() = default;
 
       public:
+        /**
+         * @brief 注册全局 aspect，对所有路由生效。
+         *
+         * 每个 aspect 可提供 `before(request&, response&)` 和/或 `after(request&, response&)`，
+         * 返回 `bool` 或 `net::awaitable<bool>`。`before` 按注册顺序执行，返回 false 跳过
+         * 路由 handler；`after` 在 handler 与异常处理器之后执行，即使短路或抛错也不会跳过，
+         * 看到的是最终状态码与响应体。
+         *
+         * @note 属于配置阶段，必须在 @ref http_server::run "run()" 之前调用。
+         */
         template <typename... Aspects>
         void use(Aspects&&... asps);
 
+        /**
+         * @brief 为指定方法与路径注册 HTTP handler。
+         *
+         * handler 签名为 `void(request&, response&)` 或 `net::awaitable<void>(request&, response&)`。
+         * 尾随的 aspect 只对这条路由生效，语义同 @ref use "use()"。可注册普通或
+         * `set_lazy_http_handler` 的 lazy handler；两者的匹配规则一致。
+         *
+         * @note 属于配置阶段，必须在 @ref http_server::run "run()" 之前调用。
+         */
         template <typename Func, typename... Aspects>
         void set_http_handler(httplib::method method, std::string_view key, Func&& handler, Aspects&&... asps);
 
+        /// @brief 一次为多个方法注册同一个 handler，等价于逐个调用单方法版本。
         template <httplib::method... method, typename Func, typename... Aspects>
         void
         set_http_handler(std::string_view key, Func handler, Aspects&&... asps)
@@ -69,6 +98,7 @@ namespace httplib::server
             static_assert(sizeof...(method) >= 1, "must set method");
             (set_http_handler(method, key, handler, std::forward<Aspects>(asps)...), ...);
         }
+        /// @brief 注册成员函数指针形式的 handler，`owner` 必须比 router 活得久。
         template <httplib::method... method, typename Func, typename... Aspects>
             requires std::is_member_function_pointer_v<Func>
         void set_http_handler(std::string_view key, Func handler, util::class_type_t<Func>& owner, Aspects&&... asps);
@@ -122,14 +152,34 @@ namespace httplib::server
                             MessageFunc&& message_handler,
                             CloseFunc&& close_handler);
 
+        /**
+         * @brief 把本地目录挂载到 URL 前缀，提供 GET / HEAD 静态文件服务。
+         *
+         * 同时注册 `mount_point/*` 通配路径与不带尾斜杠的裸路径（裸路径 301 重定向到
+         * 带斜杠形式）。`entry` 版本可配置目录索引、缓存与上传文件清理等细节。
+         * 尾随 aspect 只作用于这条静态路由。
+         *
+         * @note 属于配置阶段，必须在 @ref http_server::run "run()" 之前调用。
+         */
         template <typename... Aspects>
         void set_static_mount_point(std::string const& mount_point, fs::path const& dir, Aspects&&... asps);
+        /// @copydoc set_static_mount_point
         template <typename... Aspects>
         void set_static_mount_point(mount_point_entry&& entry, Aspects&&... asps);
 
+        /**
+         * @brief 注册 lazy handler：框架不预先读完请求体，由 handler 自行流式读取。
+         *
+         * 签名与 @ref set_http_handler "set_http_handler()" 相同，区别是框架跳过
+         * 自动 `read_body()`；需要 body 时通过 `request::read_body()` /
+         * `read_some_raw()` / `read_some_decoded()` 按需消费。适合大文件或边读边处理。
+         *
+         * @note 属于配置阶段，必须在 @ref http_server::run "run()" 之前调用。
+         */
         template <typename Func, typename... Aspects>
         void set_lazy_http_handler(httplib::method method, std::string_view key, Func&& handler, Aspects... asps);
 
+        /// @brief 一次为多个方法注册同一个 lazy handler。
         template <httplib::method... method, typename Func, typename... Aspects>
         void
         set_lazy_http_handler(std::string_view key, Func handler, Aspects&&... asps)
@@ -137,6 +187,7 @@ namespace httplib::server
             static_assert(sizeof...(method) >= 1, "must set method");
             (set_lazy_http_handler(method, key, handler, std::forward<Aspects>(asps)...), ...);
         }
+        /// @brief 注册成员函数指针形式的 lazy handler，`owner` 必须比 router 活得久。
         template <httplib::method... method, typename Func, typename... Aspects>
             requires std::is_member_function_pointer_v<Func>
         void set_lazy_http_handler(std::string_view key,
@@ -144,9 +195,26 @@ namespace httplib::server
                                    util::class_type_t<Func>& owner,
                                    Aspects&&... asps);
 
+        /**
+         * @brief 注册全局后置处理器，在路由 handler、404 处理器与全局 `after()` 之后执行。
+         *
+         * 是响应写出前的最后一个钩子，可统一改写状态码与响应体；响应头已发送
+         * （流式响应）时不再介入。它的异常不经过 @ref set_exception_handler
+         * "set_exception_handler()"，而是直接上行由框架回 500。
+         *
+         * @note 属于配置阶段，必须在 @ref http_server::run "run()" 之前调用。
+         */
         template <typename Func>
         void set_post_routing_handler(Func&& handler);
 
+        /**
+         * @brief 为 CONNECT 方法注册处理器，语义与普通 HTTP handler 一致。
+         *
+         * CONNECT 在路由表中是普通动词，共用匹配、中间件与异常管线。返回小于 300
+         * 的状态码时升级为隧道任务，之后由 handler 负责两端字节转发。
+         *
+         * @note 属于配置阶段，必须在 @ref http_server::run "run()" 之前调用。
+         */
         template <typename Func, typename... Aspects>
         void set_connect_handler(std::string_view key, Func&& handler, Aspects&&... asps);
 
