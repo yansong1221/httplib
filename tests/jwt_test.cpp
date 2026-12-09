@@ -402,6 +402,11 @@ TEST_CASE("JWT: claim getters report errors via error_code without throwing", "[
         boost::system::error_code ec;
         REQUIRE(d.get_issuer(ec).empty());
         REQUIRE(ec == make_error_code(httplib::jwt::error::invalid_token));
+
+        // 模板 getter 与标准 getter 走同一条错误映射：解析失败不是 claim 缺失。
+        ec.clear();
+        REQUIRE(d.get_payload_claim<int>("x", ec) == 0);
+        REQUIRE(ec == make_error_code(httplib::jwt::error::invalid_token));
     }
 
     SECTION("no-ec overload remains a throwing thin wrapper")

@@ -33,6 +33,15 @@ namespace httplib::client
             {
                 co_return parser_.next();
             }
+            if (impl_->is_body_done())
+            {
+                // 流结束：补发没有空行结尾的最后一个事件（flush_at_eof 幂等）。
+                parser_.flush_at_eof();
+                if (parser_.has_event())
+                {
+                    co_return parser_.next();
+                }
+            }
             // 流的末尾且无待交付事件：调用方应先查 is_done() 再调 read_event()。
             // 这里不返回空 sse_event —— 空字段是合法事件（retry-only / 空 data）。
             co_return boost::system::errc::make_error_code(boost::system::errc::no_message);
@@ -41,7 +50,7 @@ namespace httplib::client
         bool
         is_done() const override
         {
-            return impl_->is_body_done() && !parser_.has_event();
+            return impl_->is_body_done() && !parser_.has_event() && !parser_.has_pending();
         }
 
       private:

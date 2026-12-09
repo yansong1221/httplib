@@ -15,6 +15,24 @@
 - **`set_http_not_found_handler()` 覆盖所有 404 响应**：不再只对「未命中路由」生效，路由 handler
   自己产出的 404（静态挂载文件缺失、handler 显式返回 `status::not_found` 等）同样会执行，
   且在 `global_after` 之前运行；405 等非 404 响应不触发。
+- **请求读取接口统一 `error_code` 重载**：`read_string` / `read_json` / `read_form_data` /
+  `read_form_urlencoded` / `read_some_raw` / `read_some_decoded` / `read_body` 都提供带
+  `error_code&` 的不抛异常版本，无 `ec` 版本内联为抛 `system_error` 的薄包装。
+  **`read_body()` 的返回类型由 `awaitable<error_code>` 改为 `awaitable<void>`**。
+- **const 消息的 `base()` / `headers()` 返回只读视图 `headers_view`**：不再返回可写的
+  `headers` 借用；需要在旧接口里传 `headers const&` 时用 `as_headers()`。
+  `httplib::headers h = resp.base();` 这类隐式转换不再成立。
+- **`url_encode` / `url_decode` 改为 RFC 3986 语义**：空格编码为 `%20`、`+` 编码为 `%2B`，
+  解码时 `+` 保持原样；query / form 场景改用新增的 `form_urlencode` / `form_urldecode`。
+- **SSE / NDJSON 读取器用 `errc::no_message` 表示流结束**：空 `sse_event`（retry-only）与
+  JSON `null` 现在是合法记录，不再充当 EOF 哨兵；循环条件应使用 `is_done()`。SSE 流结束时
+  会补发最后一个没有空行结尾的事件。
+- **`request_data` 改为会话 strand 独占**：去掉内部 mutex，跨线程访问需自行
+  `post` / `dispatch` 回该请求的 strand；单次调用的原子性不再保证。
+- **JWT `get_payload_claim<T>(key, ec)` 错误码与其余 getter 对齐**：token 解析失败报
+  `invalid_token`、JWT 未启用报 `not_enabled`，只有缺 claim / 类型不符才是
+  `claim_mismatch`；`std::bad_alloc` 原样透出。无 `ec` 重载仍抛
+  `boost::system::system_error`（此前文档误写为抛 boost::json 异常）。
 
 ### 数据库
 

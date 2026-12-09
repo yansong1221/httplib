@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "client/sse_event_parser.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/server/sse_writer.hpp"
@@ -320,6 +321,55 @@ TEST_CASE("SSE: lazy response reader", "[sse]")
             REQUIRE(events.size() == 1);
             REQUIRE(events[0].data == "lazy-event");
         });
+}
+
+// ===========================================================================
+// SSE parser EOF
+// ===========================================================================
+
+TEST_CASE("SSE parser: EOF flushes an event with no trailing blank line", "[sse]")
+{
+    httplib::client::detail::sse_event_parser parser;
+    parser.feed("event: tick\nid: 7\ndata: tail");
+
+    CHECK_FALSE(parser.has_event());
+    CHECK(parser.has_pending());
+
+    parser.flush_at_eof();
+
+    REQUIRE(parser.has_event());
+    auto ev = parser.next();
+    CHECK(ev.event == "tick");
+    CHECK(ev.id == "7");
+    CHECK(ev.data == "tail");
+    CHECK_FALSE(parser.has_pending());
+    CHECK_FALSE(parser.has_event());
+
+    // 幂等：再 flush 一次不会产出重复事件。
+    parser.flush_at_eof();
+    CHECK_FALSE(parser.has_event());
+}
+
+TEST_CASE("SSE parser: EOF does not emit an event for a trailing comment", "[sse]")
+{
+    httplib::client::detail::sse_event_parser parser;
+    parser.feed(": keep-alive");
+    parser.flush_at_eof();
+    CHECK_FALSE(parser.has_event());
+    CHECK_FALSE(parser.has_pending());
+}
+
+TEST_CASE("SSE parser: CRLF lines are trimmed, including the last line", "[sse]")
+{
+    httplib::client::detail::sse_event_parser parser;
+    parser.feed("data: x\r\n\r\ndata: y\r");
+
+    REQUIRE(parser.has_event());
+    CHECK(parser.next().data == "x");
+
+    parser.flush_at_eof();
+    REQUIRE(parser.has_event());
+    CHECK(parser.next().data == "y");
 }
 
 #ifdef HTTPLIB_ENABLED_COMPRESS

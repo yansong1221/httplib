@@ -5,8 +5,11 @@
 #include <memory>
 #include <new>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace httplib
 {
@@ -283,9 +286,25 @@ namespace httplib
     headers::merge(headers const& other)
     {
         auto& dst = get_impl(*this);
-        // 遍历 other 自己的 beast 迭代器。merge 只做 insert（不删节点），故自合并
-        // （other == *this）也安全：list 的 end 哨兵节点在插入时不动。
         auto const& src = get_impl(other);
+
+        // 自合并必须先快照：beast 的 insert 追加在 end 之前，遍历时 ++it 会再次走到
+        // 刚插入的节点，边遍历边追加会无限循环。
+        if (&dst == &src)
+        {
+            std::vector<std::pair<std::string, std::string>> snapshot;
+            snapshot.reserve(src.field_count());
+            for (auto it = src.begin(), last = src.end(); it != last; ++it)
+            {
+                snapshot.emplace_back(to_sv(it->name_string()), to_sv(it->value()));
+            }
+            for (auto const& [name, value] : snapshot)
+            {
+                dst.insert(name, value);
+            }
+            return;
+        }
+
         for (auto it = src.begin(), last = src.end(); it != last; ++it)
         {
             // 必须用 name_string()：非标准头的 name() 是 field::unknown，传给

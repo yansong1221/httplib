@@ -26,72 +26,12 @@ namespace httplib::client::detail
                     break;
                 }
 
-                auto line_len = lf - start_;
-                if (line_len > 0 && buf_[lf - 1] == '\r')
-                {
-                    --line_len;
-                }
-
-                auto line = std::string_view(buf_).substr(start_, line_len);
+                auto line = std::string_view(buf_).substr(start_, lf - start_);
                 start_ = lf + 1;
                 scan_ = start_;
                 pos = start_;
 
-                if (line_len == 0)
-                {
-                    if (has_any_field())
-                    {
-                        events_.push_back(emit());
-                    }
-                    continue;
-                }
-
-                if (line[0] == ':')
-                {
-                    continue;
-                }
-
-                auto colon = line.find(':');
-                if (colon == std::string_view::npos)
-                {
-                    continue;
-                }
-
-                auto field = line.substr(0, colon);
-                auto value = line.substr(colon + 1);
-                if (!value.empty() && value[0] == ' ')
-                {
-                    value = value.substr(1);
-                }
-
-                if (field == "id")
-                {
-                    id_ = value;
-                }
-                else if (field == "event")
-                {
-                    event_ = value;
-                }
-                else if (field == "data")
-                {
-                    if (!data_.empty())
-                    {
-                        data_ += '\n';
-                    }
-                    data_.append(value.data(), value.size());
-                }
-                else if (field == "retry")
-                {
-                    if (!value.empty())
-                    {
-                        unsigned long long n = 0;
-                        auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(), n);
-                        if (ec == std::errc {} && ptr == value.data() + value.size())
-                        {
-                            retry_ = std::chrono::milliseconds(n);
-                        }
-                    }
-                }
+                handle_line(line);
             }
 
             if (start_ >= compact_threshold_)
@@ -102,10 +42,40 @@ namespace httplib::client::detail
             }
         }
 
+        /// 流结束时调用：把没有换行结尾的最后一行当成完整行处理，并补发尚未被空行
+        /// 终止的事件（SSE 规范要求 EOF 时 dispatch pending event）。幂等。
+        void
+        flush_at_eof()
+        {
+            if (start_ < buf_.size())
+            {
+                auto line = std::string_view(buf_).substr(start_);
+                start_ = buf_.size();
+                scan_ = start_;
+                handle_line(line);
+            }
+            buf_.clear();
+            start_ = 0;
+            scan_ = 0;
+
+            if (has_any_field())
+            {
+                events_.push_back(emit());
+            }
+        }
+
         bool
         has_event() const
         {
             return !events_.empty();
+        }
+
+        /// 是否还有未交付的数据（已解析但未发空行的事件，或还没处理完的最后一行）。
+        /// is_done() 必须把它算进去，否则调用方会在最后一个事件交付前就停下。
+        bool
+        has_pending() const
+        {
+            return has_any_field() || start_ < buf_.size();
         }
 
         sse_reader::sse_event
@@ -117,6 +87,72 @@ namespace httplib::client::detail
         }
 
       private:
+        /// 处理一行（不含换行符，可能带尾部 '\r'）。
+        void
+        handle_line(std::string_view line)
+        {
+            if (!line.empty() && line.back() == '\r')
+            {
+                line.remove_suffix(1);
+            }
+
+            if (line.empty())
+            {
+                if (has_any_field())
+                {
+                    events_.push_back(emit());
+                }
+                return;
+            }
+
+            if (line[0] == ':')
+            {
+                return;
+            }
+
+            auto colon = line.find(':');
+            if (colon == std::string_view::npos)
+            {
+                return;
+            }
+
+            auto field = line.substr(0, colon);
+            auto value = line.substr(colon + 1);
+            if (!value.empty() && value[0] == ' ')
+            {
+                value = value.substr(1);
+            }
+
+            if (field == "id")
+            {
+                id_ = value;
+            }
+            else if (field == "event")
+            {
+                event_ = value;
+            }
+            else if (field == "data")
+            {
+                if (!data_.empty())
+                {
+                    data_ += '\n';
+                }
+                data_.append(value.data(), value.size());
+            }
+            else if (field == "retry")
+            {
+                if (!value.empty())
+                {
+                    unsigned long long n = 0;
+                    auto [ptr, ec] = std::from_chars(value.data(), value.data() + value.size(), n);
+                    if (ec == std::errc {} && ptr == value.data() + value.size())
+                    {
+                        retry_ = std::chrono::milliseconds(n);
+                    }
+                }
+            }
+        }
+
         sse_reader::sse_event
         emit()
         {

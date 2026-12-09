@@ -258,6 +258,38 @@ TEST_CASE("headers copy is independent, view writes through")
     CHECK(join(copy) == "Set-Cookie=a=1;Set-Cookie=b=2;Content-Type=application/json;");
 }
 
+TEST_CASE("headers merge duplicates another collection in wire order")
+{
+    httplib::headers h;
+    h.insert(httplib::field::content_type, "text/plain");
+    h.insert(httplib::field::set_cookie, "a=1");
+
+    httplib::headers other;
+    other.insert(httplib::field::accept, "*/*");
+    other.insert("X-Custom", "v");
+
+    h.merge(other);
+
+    CHECK(h.size() == 4);
+    CHECK(join(h) == "Content-Type=text/plain;Set-Cookie=a=1;Accept=*/*;X-Custom=v;");
+}
+
+TEST_CASE("headers merge handles self-merge without looping")
+{
+    // merge 的实现是边遍历边插入；自合并时必须先快照，否则新节点会被同一次遍历
+    // 再访问一遍，导致无限增长。
+    httplib::headers h;
+    h.insert(httplib::field::set_cookie, "a=1");
+    h.insert("X-Custom", "v");
+
+    h.merge(h);
+
+    // beast 的 insert 把同名字段放在一起（"keep duplicate fields together"），
+    // 所以副本紧跟在原字段后面，而不是整段追加到末尾。
+    CHECK(h.size() == 4);
+    CHECK(join(h) == "Set-Cookie=a=1;Set-Cookie=a=1;X-Custom=v;X-Custom=v;");
+}
+
 TEST_CASE("headers_view exposes only read-only operations")
 {
     httplib::headers h;

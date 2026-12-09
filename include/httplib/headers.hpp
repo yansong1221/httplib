@@ -135,6 +135,7 @@ namespace httplib
         bool empty() const;
 
         /// \brief 把 \p other 的字段全部追加进来，同名字段共存。
+        /// \note 允许 `h.merge(h)`：等价于先把 \p other 复制一份再合并（每个字段出现两次）。
         void merge(headers const& other);
 
       private:
