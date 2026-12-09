@@ -133,11 +133,10 @@ namespace httplib::client::detail
             }
             else if (field == "data")
             {
-                if (!data_.empty())
-                {
-                    data_ += '\n';
-                }
+                // 每条 data 行都追加换行（SSE 规范的做法）；emit() 时剥掉末尾那一个。
+                // 因此空 data 行也会留下 '\n'，不会被 has_any_field() 误判为「无字段」。
                 data_.append(value.data(), value.size());
+                data_ += '\n';
             }
             else if (field == "retry")
             {
@@ -156,6 +155,12 @@ namespace httplib::client::detail
         sse_reader::sse_event
         emit()
         {
+            // 剥掉最后一个 data 行追加的换行；中间的换行保留为多行 data 的分隔。
+            if (!data_.empty() && data_.back() == '\n')
+            {
+                data_.pop_back();
+            }
+
             sse_reader::sse_event ev;
             ev.id = std::move(id_);
             ev.event = std::move(event_);

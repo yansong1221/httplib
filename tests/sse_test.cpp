@@ -323,9 +323,58 @@ TEST_CASE("SSE: lazy response reader", "[sse]")
         });
 }
 
+TEST_CASE("SSE: reader flushes final event without trailing blank line", "[sse]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/events",
+                [](httplib::server::request&, httplib::server::response& resp)
+                {
+                    // 原始 SSE 字节：第一个事件有空行结尾，第二个没有 —— EOF 时必须补发。
+                    resp.set_string_content(std::string("data: first\n\ndata: tail"), "text/event-stream");
+                });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            httplib::client::request req(httplib::method::get, "/events");
+            auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
+            REQUIRE(resp.result() == httplib::status::ok);
+            auto sse = resp.create_sse_reader();
+
+            std::vector<httplib::client::sse_reader::sse_event> events;
+            co_await collect_sse_events(*sse, events);
+
+            REQUIRE(events.size() == 2);
+            CHECK(events[0].data == "first");
+            CHECK(events[1].data == "tail");
+            CHECK(sse->is_done());
+            co_return;
+        });
+}
+
 // ===========================================================================
 // SSE parser EOF
 // ===========================================================================
+
+TEST_CASE("SSE parser: empty data line is a deliverable event", "[sse]")
+{
+    httplib::client::detail::sse_event_parser parser;
+    parser.feed("data:\n\n");
+
+    REQUIRE(parser.has_event());
+    auto ev = parser.next();
+    CHECK(ev.data.empty());
+    CHECK(ev.id.empty());
+    CHECK(ev.event.empty());
+    CHECK_FALSE(parser.has_pending());
+
+    // 多行 data 中夹一个空行：data 内容应保留中间的换行。
+    parser.feed("data: a\ndata:\ndata: b\n\n");
+    REQUIRE(parser.has_event());
+    CHECK(parser.next().data == "a\n\nb");
+}
 
 TEST_CASE("SSE parser: EOF flushes an event with no trailing blank line", "[sse]")
 {
