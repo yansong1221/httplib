@@ -32,7 +32,8 @@ namespace httplib::server
         ///
         /// 拒绝的结构（经典 ReDoS 形态）：
         /// - 量词嵌套：`(a+)+`、`(a*)*`、`(a{2,})+` …；
-        /// - 被量词作用且内部含交替的分组：`(a|aa)+` …。
+        /// - 被量词作用且内部含交替的分组：`(a|aa)+` …；
+        /// - 上述结构被额外括号包裹：`((a+))+`、`(((a+)))+`、`((a|aa))+` …。
         ///
         /// 这是一层启发式防线，不等价于线性时间保证；未覆盖的形态（例如不带分组的
         /// 多重无界量词 `a*a*a*b`）由 regex_subject_max 限制最坏输入规模来兜底。
@@ -80,6 +81,12 @@ namespace httplib::server
                         // 用 auto 承接会得到一个指向内部存储的悬垂代理。
                         bool const risky = groups.back();
                         groups.pop_back();
+                        // 内层分组的风险必须向上传递：`((a+))+` 这类形态的危险量词
+                        // 跟在外层分组之后，只看紧邻的 ')' 会漏检。
+                        if (risky && !groups.empty())
+                        {
+                            groups.back() = true;
+                        }
                         if (risky && i + 1 < pattern.size())
                         {
                             auto q = pattern[i + 1];

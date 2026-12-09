@@ -158,6 +158,18 @@ TEST_CASE("Router: regex pattern with catastrophic backtracking shape is rejecte
     REQUIRE_THROWS_AS(server.router().set_http_handler<httplib::method::get>("/f/{id:^(a|a?)+$}", noop),
                       std::invalid_argument);
 
+    // 额外括号包裹不应绕过检测：内层分组的风险要向上传递。
+    REQUIRE_THROWS_AS(server.router().set_http_handler<httplib::method::get>("/g/{id:((a+))+}", noop),
+                      std::invalid_argument);
+    REQUIRE_THROWS_AS(server.router().set_http_handler<httplib::method::get>("/h/{id:((a*))*}", noop),
+                      std::invalid_argument);
+    REQUIRE_THROWS_AS(server.router().set_http_handler<httplib::method::get>("/i/{id:((a|aa))+}", noop),
+                      std::invalid_argument);
+    REQUIRE_THROWS_AS(server.router().set_http_handler<httplib::method::get>("/j/{id:((a+)){2,}}", noop),
+                      std::invalid_argument);
+    REQUIRE_THROWS_AS(server.router().set_http_handler<httplib::method::get>("/k/{id:(((a+)))+}", noop),
+                      std::invalid_argument);
+
     pool.join();
 }
 
@@ -195,6 +207,8 @@ TEST_CASE("Router: safe regex patterns are still accepted", "[router]")
     REQUIRE_NOTHROW(server.router().set_http_handler<httplib::method::get>("/h/{id:^[()+*]{3}$}", noop));
     REQUIRE_NOTHROW(server.router().set_http_handler<httplib::method::get>("/i/{id:^\\(\\)\\*$}", noop));
     REQUIRE_NOTHROW(server.router().set_http_handler<httplib::method::get>("/j/{id:^(?:ab)+$}", noop));
+    // 嵌套分组但无外层量词，仍应放行。
+    REQUIRE_NOTHROW(server.router().set_http_handler<httplib::method::get>("/k/{id:^(([0-9]+))$}", noop));
 
     pool.join();
 }
