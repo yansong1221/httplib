@@ -14,6 +14,7 @@
 #include <chrono>
 #include <concepts>
 #include <memory>
+#include <new>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -161,13 +162,20 @@ namespace httplib::jwt
         /// @}
 
         /// \brief 按 key 取 payload claim 并解析为 T。
-        /// 带 \p ec 的重载失败时不抛异常：把错误码写入 \p ec 并返回默认构造值；
-        /// 无 \p ec 的重载失败抛 boost::json 的对应异常。
+        /// 带 \p ec 的重载失败时不抛异常：把错误码写入 \p ec 并返回默认构造值——
+        /// token 解析失败时写 token 自身的错误（如 \c invalid_token，JWT 能力未启用时
+        /// 为 \c not_enabled），缺 claim / 类型不符写 \c claim_mismatch。
+        /// 无 \p ec 的重载失败抛 \c boost::system::system_error，错误码与 \p ec 重载一致。
         template <typename T>
         T
         get_payload_claim(std::string_view key, boost::system::error_code& ec) const
         {
             ec.clear();
+            if (auto token_error = get_error())
+            {
+                ec = token_error;
+                return T {};
+            }
             auto payload = get_payload();
             if (!payload.is_object() || !payload.as_object().contains(key))
             {
@@ -177,6 +185,10 @@ namespace httplib::jwt
             try
             {
                 return boost::json::value_to<T>(payload.at(key));
+            }
+            catch (std::bad_alloc const&)
+            {
+                throw;
             }
             catch (std::exception const&)
             {
