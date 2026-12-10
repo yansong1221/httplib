@@ -922,7 +922,7 @@ TEST_CASE("db(mysql): values_clause bulk insert", "[db][mysql]")
             using row = std::tuple<int64_t, std::string>;
             std::vector<row> rows { { 1, "alice" }, { 2, "o'reilly" } };
             auto values = db::values_clause(
-                rows, db::make_identifier_parts("id"), db::make_identifier_parts("name"));
+                rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
             auto ins = db::fragment { "INSERT INTO __httplib_values" } + values;
 
             auto inserted = co_await sess.query(ins);

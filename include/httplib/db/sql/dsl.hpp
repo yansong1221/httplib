@@ -62,7 +62,7 @@ namespace httplib::db
         cmp_op_text(cmp_op op);
     } // namespace detail
 
-    /// 生成 `{col} = :v` 条件片段；列用 identifier_parts 传入（如 `make_identifier_parts("t", "col")`）。
+    /// 生成 `{col} = :v` 条件片段；列用 identifier_parts 传入（如 `identifier_parts{"t", "col"}`）。
     /// 标识符与值都用唯一名字登记，可直接放进 \ref and_ 合并。
     template <typename T>
     fragment
@@ -177,7 +177,7 @@ namespace httplib::db
     /// 生成 `({col}, ...) VALUES (:v, ...), (...)` 批量插入片段。
     /// `rows` 的元素必须是 std::tuple，列数必须等于传入的 identifier_parts 个数；
     /// 空集合返回空片段。每列用一个 identifier_parts 表示其标识符段列表，
-    /// 如 `db::make_identifier_parts("t", "id")`；每行每列各占一个绑定参数，
+    /// 如 `db::identifier_parts{"t", "id"}`；每行每列各占一个绑定参数，
     /// 行数受后端单语句参数上限约束，调用方需自行分批。
     template <typename Rows, typename... Cols>
         requires(sizeof...(Cols) > 0 && (std::is_same_v<std::decay_t<Cols>, identifier_parts> && ...))

@@ -83,7 +83,7 @@ namespace httplib::db
         }
 
         /** 追加一个默认位置标识符，按 `{name}` 占位符出现顺序消费。
-         *  只接受一个 identifier_parts：`bind_ident(db::make_identifier_parts("users", "name"))`。 */
+         *  只接受一个 identifier_parts：`bind_ident(db::identifier_parts{"users", "name"})`。 */
         prepared_statement&
         bind_ident(identifier_parts parts)
         {
@@ -92,7 +92,7 @@ namespace httplib::db
 
         /** 设置默认命名标识符（对应 `{name}` 占位符，同名覆盖）。
          *  只接受一个 identifier_parts：
-         *  `bind_ident("c", db::make_identifier_parts("users", "name"))`。 */
+         *  `bind_ident("c", db::identifier_parts{"users", "name"})`。 */
         prepared_statement&
         bind_ident(std::string_view name, identifier_parts parts)
         {

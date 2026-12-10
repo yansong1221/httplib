@@ -33,27 +33,31 @@ namespace httplib::db
     using param = field;
 
     /// 参数绑定声明：name 为空表示位置绑定，否则为命名绑定。
+    /// 构造入口即类型本身：所有 param_arg 都经下述构造生成，避免聚合初始化绕过语义。
     struct param_arg
     {
         std::string name;
         param value;
+
+        /// 位置绑定。
+        explicit param_arg(param v)
+            : value(std::move(v))
+        {
+        }
+
+        /// 命名绑定；name 为空时与位置式等价。
+        param_arg(std::string_view n, param v)
+            : name(n), value(std::move(v))
+        {
+        }
+
+        /// 是否命名绑定（name 非空）。
+        bool
+        is_named() const noexcept
+        {
+            return !name.empty();
+        }
     };
-
-    // ---- 构造 ----
-
-    /// 构造一次值绑定：所有 param_arg 都应经此入口生成，空 name 表示位置绑定。
-    inline param_arg
-    make_param_arg(param value)
-    {
-        return param_arg { {}, std::move(value) };
-    }
-
-    /// 构造一次命名值绑定；name 为空时与位置式等价。
-    inline param_arg
-    make_param_arg(std::string_view name, param value)
-    {
-        return param_arg { std::string(name), std::move(value) };
-    }
 
     // ---- 值 → param ----
 

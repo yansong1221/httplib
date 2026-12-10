@@ -53,10 +53,10 @@ namespace httplib::db::detail
         return std::any_of(idents.begin(), idents.end(), [&](identifier_arg const& a) { return a.name == name; });
     }
 
-    // 标识符形态判断、validate_identifier 与 make_identifier_arg 统一定义在 binder.hpp，
-    // 保证自由 bind_ident 与成员绑定共用同一构造入口。
+    // 标识符形态判断与 validate_identifier 统一定义在 identifier.hpp，
+    // identifier_arg 构造时即校验，自由 bind_ident 与成员绑定共用同一入口。
 
-    // throw_mixed_parameters 统一定义在 binder.hpp，collect 与各收集入口共用。
+    // throw_mixed_parameters 统一定义在 bind.hpp，collect 与各收集入口共用。
 
     /// SQL 里有 `:name` 占位符，但没有对应的绑定值。
     [[noreturn]] inline void

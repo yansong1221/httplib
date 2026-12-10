@@ -54,7 +54,7 @@ namespace httplib::db
         {
             detail::throw_mixed_parameters();
         }
-        detail::collect(impl_->defaults, make_param_arg(std::move(v)));
+        detail::collect(impl_->defaults, param_arg(std::move(v)));
         return *this;
     }
 
@@ -65,7 +65,7 @@ namespace httplib::db
         {
             detail::throw_mixed_parameters();
         }
-        detail::collect(impl_->defaults, make_param_arg(name, std::move(v)));
+        detail::collect(impl_->defaults, param_arg(name, std::move(v)));
         return *this;
     }
 
@@ -80,7 +80,7 @@ namespace httplib::db
             detail::throw_mixed_parameters();
         }
         // 与 bind(name, v) 一致：命名同名覆盖，不留重复项。
-        detail::collect(impl_->ident_defaults, make_identifier_arg(name, std::move(parts)));
+        detail::collect(impl_->ident_defaults, identifier_arg(name, std::move(parts)));
         return *this;
     }
 

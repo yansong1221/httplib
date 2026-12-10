@@ -61,13 +61,16 @@
   空集合返回空片段，调用方按后端参数上限分批。
 - **`identifier_parts` 与构造入口统一**：标识符段列表统一为 `db::identifier_parts`
   （`std::vector<std::string>` 别名），
-  `identifier_arg::parts` 与 `values_clause` 的列参数都用它；所有 `bind_ident()` 入口
-  与成员绑定共用 `make_identifier_arg()`；自由、片段成员与 `prepared_statement`
-  的 `bind_ident()` 都只接 `identifier_parts`，段列表统一由公开的
-  `db::make_identifier_parts()` 构造（内部结构可替换），标识符绑定由
-  `db::make_identifier_arg()` 构造；标识符段在**构造时**
-  逐段按白名单校验；非法段（含点号、空格、数字开头）由原来的渲染期提前到绑定期抛
+  `identifier_arg::parts` 与 `values_clause` 的列参数都用它；自由、片段成员与
+  `prepared_statement` 的 `bind_ident()` 都只接 `identifier_parts`，段列表直接由
+  `db::identifier_parts{"a", "b"}` 构造，不再提供 `make_identifier_parts()` 工厂；
+  标识符绑定由 `db::identifier_arg` 构造——构造时即逐段按白名单校验，也不再另设工厂；
+  非法段（含点号、空格、数字开头）由原来的渲染期提前到构造期抛
   `error::invalid_identifier`。
+- **绑定声明类型化**：`param_arg` / `identifier_arg` 从聚合 struct 改为带构造的完整类型，
+  位置绑定与命名绑定各由构造重载表达，`make_param_arg()` / `make_identifier_arg()`
+  两个纯转发工厂随之删除；`is_named()` 显式表达「name 非空 = 命名绑定」，不再到处写
+  `!name.empty()`。
 - **`{...}` 兼容 ODBC 转义**：只有 `{}` 内是标识符形态（字母/下划线开头，仅含字母/数字/下划线）
   才当占位符；`{fn NOW()}`、`{call p(?)}`、`{d '...'}` 等含空格/引号的花括号原样交给驱动。
   标识符形态但未绑定会抛 `unbound_identifier`。

@@ -859,8 +859,8 @@ tail.bind("name", "alice");
 auto q = "SELECT * FROM t WHERE "_sql + db::join(" AND ", { cond, tail });
 
 // eq / in_clause: static fragment factories; identifiers and values get unique names, ready to merge
-auto c1 = db::eq(std::string("NG"), db::make_identifier_parts("state"));
-auto c2 = db::eq(std::string("OK"), db::make_identifier_parts("state"));
+auto c1 = db::eq(std::string("NG"), db::identifier_parts{"state"});
+auto c2 = db::eq(std::string("OK"), db::identifier_parts{"state"});
 
 // and_/or_: skip empty fragments, parenthesize multiple parts and join with AND / OR
 auto where = db::and_({ c1, c2 }); // ({col_0} = :v_1 AND {col_2} = :v_3)
@@ -868,14 +868,14 @@ auto same = c1 && c2;                            // equivalent; c1 || c2 and c1 
 // note: && / || are overloaded operators and do not short-circuit
 
 // in_clause: empty range -> '1 = 0', otherwise '{col} IN (:v0, :v1, ...)'
-auto in = db::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::make_identifier_parts("id"));
-auto in2 = db::in_clause(std::vector<int64_t> { 4 }, db::make_identifier_parts("t", "id"));
+auto in = db::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
+auto in2 = db::in_clause(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
 
 // values_clause: bulk INSERT VALUES from std::tuple rows; empty range returns an empty fragment
 // one identifier_parts per column, and the count must match the tuple size
 std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
 auto values = db::values_clause(
-    rows, db::make_identifier_parts("id"), db::make_identifier_parts("name"));
+    rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
 auto ins = "INSERT INTO t"_sql + values;
 
 // placeholders are resolved with the backend's lexical rules before execution:
@@ -889,11 +889,10 @@ co_await s2.execute();
 // each part is validated at bind time (letters/digits/underscore, not starting with a digit)
 // and quoted by the backend instead of being pasted verbatim; invalid parts throw
 // db::error::invalid_identifier.
-// bind_ident only takes identifier_parts; build the list with db::make_identifier_parts
-// when building from string parts directly.
+// bind_ident only takes identifier_parts; build the list with db::identifier_parts{"a", "b"}.
 co_await sess.query("SELECT {col} FROM {tbl} WHERE id = :id",
-                    db::bind_ident("col", db::make_identifier_parts("name")),
-                    db::bind_ident("tbl", db::make_identifier_parts("t")),
+                    db::bind_ident("col", db::identifier_parts{"name"}),
+                    db::bind_ident("tbl", db::identifier_parts{"t"}),
                     db::bind("id", 1));
 
 // Transactions

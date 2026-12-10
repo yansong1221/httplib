@@ -19,7 +19,7 @@ namespace httplib::db
      * 文本里的 `:name` 是值占位符，`{name}` 是标识符占位符（MyBatis 风格）；两者词法隔离。
      * `bind()` 登记值，`bind_ident()` 登记标识符（表名、列名等），
      * 与值绑定一样区分命名/位置两种形式：`bind("n", v)` / `bind(v)` 对应
-     * `bind_ident("n", db::make_identifier_parts( ... ))` / `bind_ident(db::make_identifier_parts( ... ))`。
+     * `bind_ident("n", {"users", "name"})` / `bind_ident({"users", "name"})`。
      * 标识符在渲染时由后端 `quote_identifier` 按方言引用后内联，不进入值参数；
      * 标识符的命名/位置两种形式不能混用。`{}` 内不是标识符形态（含空格、引号等）
      * 时按普通文本处理，ODBC 转义序列（`{fn NOW()}`、`{call p(?)}`）因此仍原样传给驱动。
@@ -69,7 +69,7 @@ namespace httplib::db
         fragment&
         bind(std::string_view name, T&& value)
         {
-            detail::collect(binds_, make_param_arg(name, to_param(std::forward<T>(value))));
+            detail::collect(binds_, param_arg(name, to_param(std::forward<T>(value))));
             return *this;
         }
 
@@ -78,30 +78,30 @@ namespace httplib::db
         fragment&
         bind(T&& value)
         {
-            detail::collect(binds_, make_param_arg(to_param(std::forward<T>(value))));
+            detail::collect(binds_, param_arg(to_param(std::forward<T>(value))));
             return *this;
         }
 
         /// 位置式：登记一个标识符段列表，按 `{name}` 占位符在 SQL 里的出现顺序消费。
-        /// 一次调用对应一个占位符：`bind_ident(db::make_identifier_parts("col"))` 或
-        /// `bind_ident(db::make_identifier_parts("users", "name"))`（限定名）；
+        /// 一次调用对应一个占位符：`bind_ident(db::identifier_parts{"col"})` 或
+        /// `bind_ident(db::identifier_parts{"users", "name"})`（限定名）；
         /// 点分字符串可隐式转换，`bind_ident("t.user")` 等价按 '.' 拆段。
         fragment&
         bind_ident(identifier_parts parts)
         {
-            detail::collect(idents_, make_identifier_arg({}, std::move(parts)));
+            detail::collect(idents_, identifier_arg(std::move(parts)));
             return *this;
         }
 
         /// 命名式：首参数是占位名，第二个参数是标识符段列表
-        /// （如 `bind_ident("c", db::make_identifier_parts("users", "name"))`）。
+        /// （如 `bind_ident("c", db::identifier_parts{"users", "name"})`）。
         /// 点分字符串可隐式转换，`bind_ident("c", "t.user")` 等价按 '.' 拆段。
         /// 各段分别按方言引用后用 `.` 连接。两种模式不能混用。
         /// 只接受字母/数字/下划线，且首字符不能是数字；非法输入抛 \ref error::invalid_identifier。
         fragment&
         bind_ident(std::string_view name, identifier_parts parts)
         {
-            detail::collect(idents_, make_identifier_arg(name, std::move(parts)));
+            detail::collect(idents_, identifier_arg(name, std::move(parts)));
             return *this;
         }
 

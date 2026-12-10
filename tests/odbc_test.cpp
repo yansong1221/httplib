@@ -222,7 +222,7 @@ TEST_CASE("db(odbc): values_clause bulk insert", "[db][odbc]")
             using row = std::tuple<int64_t, std::string>;
             std::vector<row> rows { { 1, "alice" }, { 2, "o'reilly" } };
             auto values = db::values_clause(
-                rows, db::make_identifier_parts("a"), db::make_identifier_parts("b"));
+                rows, db::identifier_parts{"a"}, db::identifier_parts{"b"});
             auto ins = db::fragment { "INSERT INTO httplib_odbc_t" } + values;
 
             auto inserted = co_await sess.query(ins);

@@ -863,8 +863,8 @@ tail.bind("name", "alice");
 auto q = "SELECT * FROM t WHERE "_sql + db::join(" AND ", { cond, tail });
 
 // eq / in_clause：静态片段工厂，标识符与值都用唯一名字登记，可直接合并
-auto c1 = db::eq(std::string("NG"), db::make_identifier_parts("state"));
-auto c2 = db::eq(std::string("OK"), db::make_identifier_parts("state"));
+auto c1 = db::eq(std::string("NG"), db::identifier_parts{"state"});
+auto c2 = db::eq(std::string("OK"), db::identifier_parts{"state"});
 
 // and_/or_：跳过空片段，多个片段自动加括号并用 AND / OR 连接
 auto where = db::and_({ c1, c2 }); // ({col_0} = :v_1 AND {col_2} = :v_3)
@@ -872,14 +872,14 @@ auto same = c1 && c2;                            // 等价写法；也支持 c1 
 // 注意：&& / || 是重载运算符，不短路，两侧都会求值
 
 // in_clause：空集合生成 '1 = 0'，普通集合生成 '{col} IN (:v0, :v1, ...)'
-auto in = db::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::make_identifier_parts("id"));
-auto in2 = db::in_clause(std::vector<int64_t> { 4 }, db::make_identifier_parts("t", "id"));
+auto in = db::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
+auto in2 = db::in_clause(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
 
 // values_clause：批量 INSERT 的 VALUES 片段，行是 std::tuple，空集合返回空片段
 // 每列用一个 identifier_parts 表示标识符段列表，列数必须与 tuple 大小一致
 std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
 auto values = db::values_clause(
-    rows, db::make_identifier_parts("id"), db::make_identifier_parts("name"));
+    rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
 auto ins = "INSERT INTO t"_sql + values;
 
 // 执行前按后端词法规则解析占位符：缺参数会抛错，多余的命名参数忽略（不访问数据库）
@@ -891,10 +891,10 @@ co_await s2.execute();
 // 表名/列名用 {name} 占位：bind_ident(parts) / bind_ident(name, parts) 登记，由后端按方言引用后内联（不进入参数）
 // 值占位符 :name 与标识符占位符 {name} 词法隔离，可同时使用；标识符同样区分命名/位置两种形式
 // 标识符段在登记时校验：只含字母/数字/下划线且首字符非数字；非法输入抛 db::error::invalid_identifier
-// bind_ident 只接 identifier_parts；用 db::make_identifier_parts 构造段列表
+// bind_ident 只接 identifier_parts；段列表直接写 db::identifier_parts{"a", "b"}
 co_await sess.query("SELECT {col} FROM {tbl} WHERE id = :id",
-                    db::bind_ident("col", db::make_identifier_parts("name")),
-                    db::bind_ident("tbl", db::make_identifier_parts("t")),
+                    db::bind_ident("col", db::identifier_parts{"name"}),
+                    db::bind_ident("tbl", db::identifier_parts{"t"}),
                     db::bind("id", 1));
 // 事务
 co_await sess.with_transaction([](db::session& s) -> net::awaitable<void> {

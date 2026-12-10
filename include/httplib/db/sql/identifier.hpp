@@ -12,14 +12,49 @@
 #include <utility>
 #include <vector>
 
-/// \brief 标识符：段列表类型 \ref identifier_parts、绑定声明 \ref identifier_arg、
-/// 构造工厂 \ref make_identifier_parts / \ref make_identifier_arg 与校验。
+/// \brief 标识符：段列表类型 \ref identifier_parts、绑定声明 \ref identifier_arg 与校验。
 /// \details
 /// 收集机制（append_or_replace / collect）与自由函数 bind / bind_ident 在 bind.hpp；
 /// 值封送（param / param_arg / to_param）在 param.hpp。
 
 namespace httplib::db
 {
+
+    namespace detail
+    {
+        // ---- 校验 ----
+
+        /// 是否标识符形态：字母/下划线开头，其余字母/数字/下划线。
+        /// 绑定侧用它校验标识符；SQL 扫描器也复用同一判断，
+        /// 区分 `{name}` 占位与普通花括号文本（ODBC 转义 `{fn NOW()}` 等）。
+        inline bool
+        is_identifier_text(std::string_view text) noexcept
+        {
+            if (text.empty() || (std::isalpha(static_cast<unsigned char>(text[0])) == 0 && text[0] != '_'))
+            {
+                return false;
+            }
+            for (char c : text)
+            {
+                if (std::isalnum(static_cast<unsigned char>(c)) == 0 && c != '_')
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// 保守的标识符校验：必须符合标识符形态（见 \ref is_identifier_text）。
+        inline void
+        validate_identifier(std::string_view id)
+        {
+            if (!is_identifier_text(id))
+            {
+                throw db_exception(make_error_code(error::invalid_identifier),
+                                   "db: invalid SQL identifier '" + std::string(id) + "'");
+            }
+        }
+    } // namespace detail
 
     /// 标识符段列表：限定名的各段，渲染时每段按方言引用后用 `.` 连接。
     /// 两种构造：
@@ -28,8 +63,7 @@ namespace httplib::db
     ///   构造时即抛 invalid_identifier；
     /// - 段列表：`identifier_parts{"t", "user"}`；列表形式不拆点号，
     ///   段里出现点号会在绑定时抛 invalid_identifier。
-    /// 也可继续用 \ref make_identifier_parts 工厂；只读访问与
-    /// `std::vector<std::string>` 同形（begin / size / empty / operator[]）。
+    /// 只读访问与 `std::vector<std::string>` 同形（begin / size / empty / operator[]）。
     class identifier_parts
     {
       public:
@@ -150,77 +184,37 @@ namespace httplib::db
     {
         std::string name;
         identifier_parts parts;
+
+        /// 位置绑定：逐段校验，段非法抛 \ref error::invalid_identifier。
+        explicit identifier_arg(identifier_parts p)
+            : parts(std::move(p))
+        {
+            validate();
+        }
+
+        /// 命名绑定；name 为空时与位置式等价。
+        identifier_arg(std::string_view n, identifier_parts p)
+            : name(n), parts(std::move(p))
+        {
+            validate();
+        }
+
+        /// 是否命名绑定（name 非空）。
+        bool
+        is_named() const noexcept
+        {
+            return !name.empty();
+        }
+
+      private:
+        void
+        validate() const
+        {
+            for (auto const& part : parts)
+            {
+                detail::validate_identifier(part);
+            }
+        }
     };
-
-    namespace detail
-    {
-        // ---- 校验 ----
-
-        /// 是否标识符形态：字母/下划线开头，其余字母/数字/下划线。
-        /// 绑定侧用它校验标识符；SQL 扫描器也复用同一判断，
-        /// 区分 `{name}` 占位与普通花括号文本（ODBC 转义 `{fn NOW()}` 等）。
-        inline bool
-        is_identifier_text(std::string_view text) noexcept
-        {
-            if (text.empty() || (std::isalpha(static_cast<unsigned char>(text[0])) == 0 && text[0] != '_'))
-            {
-                return false;
-            }
-            for (char c : text)
-            {
-                if (std::isalnum(static_cast<unsigned char>(c)) == 0 && c != '_')
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        /// 保守的标识符校验：必须符合标识符形态（见 \ref is_identifier_text）。
-        inline void
-        validate_identifier(std::string_view id)
-        {
-            if (!is_identifier_text(id))
-            {
-                throw db_exception(make_error_code(error::invalid_identifier),
-                                   "db: invalid SQL identifier '" + std::string(id) + "'");
-            }
-        }
-    } // namespace detail
-
-    // ---- 构造 ----
-
-    /// 构造标识符段列表；以后替换 identifier_parts 的内部结构时只需改这里。
-    inline identifier_parts
-    make_identifier_parts(std::initializer_list<std::string_view> parts)
-    {
-        return identifier_parts(parts);
-    }
-
-    template <typename... Ts>
-        requires(sizeof...(Ts) > 0)
-    inline identifier_parts
-    make_identifier_parts(Ts&&... parts)
-    {
-        return make_identifier_parts({ std::string_view(std::forward<Ts>(parts))... });
-    }
-
-    /// 构造一次标识符绑定：所有 identifier_arg 都应经此入口生成，逐段校验。
-    inline identifier_arg
-    make_identifier_arg(std::string_view name, identifier_parts parts)
-    {
-        for (auto const& part : parts)
-        {
-            detail::validate_identifier(part);
-        }
-        return identifier_arg { std::string(name), std::move(parts) };
-    }
-
-    /// 从字符串段构造，与 \ref make_identifier_arg(name, identifier_parts) 共用校验。
-    inline identifier_arg
-    make_identifier_arg(std::string_view name, std::initializer_list<std::string_view> parts)
-    {
-        return make_identifier_arg(name, make_identifier_parts(parts));
-    }
 
 } // namespace httplib::db
