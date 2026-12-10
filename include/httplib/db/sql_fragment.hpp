@@ -108,20 +108,23 @@ namespace httplib::db
             return *this;
         }
 
-        /// 位置式单段便捷重载：`bind_ident("col")` 等价于
-        /// `bind_ident(db::make_identifier_parts("col"))`；段校验与多段版本一致。
+        /// 位置式便捷重载：`bind_ident("t.user")` 按点号拆段，等价于
+        /// `bind_ident(db::make_identifier_parts("t", "user"))`；
+        /// 段校验与多段版本一致。含反引号等特殊写法的标识符请直接传 identifier_parts。
         sql_fragment&
-        bind_ident(std::string_view segment)
+        bind_ident(std::string_view dotted)
         {
-            return bind_ident(make_identifier_parts({ segment }));
+            detail::collect(idents_, detail::make_identifier_arg({}, detail::split_identifier(dotted)));
+            return *this;
         }
 
-        /// 命名式单段便捷重载：`bind_ident("c", "col")` 等价于
-        /// `bind_ident("c", db::make_identifier_parts("col"))`。
+        /// 命名式便捷重载：`bind_ident("c", "t.user")` 按点号拆段，等价于
+        /// `bind_ident("c", db::make_identifier_parts("t", "user"))`。
         sql_fragment&
-        bind_ident(std::string_view name, std::string_view segment)
+        bind_ident(std::string_view name, std::string_view dotted)
         {
-            return bind_ident(name, make_identifier_parts({ segment }));
+            detail::collect(idents_, detail::make_identifier_arg(name, detail::split_identifier(dotted)));
+            return *this;
         }
 
         /// 片段是否为空（文本、值绑定、标识符绑定都没有）。

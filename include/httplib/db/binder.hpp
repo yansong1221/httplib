@@ -4,9 +4,11 @@
 #include "httplib/config.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/exception.hpp"
+#include "httplib/util/misc.hpp"
 #include "temporal.hpp"
 #include <boost/json/serialize.hpp>
 #include <boost/json/value.hpp>
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstddef>
@@ -139,6 +141,33 @@ namespace httplib::db
                 validate_identifier(part);
             }
             return identifier_arg { std::string(name), std::move(parts) };
+        }
+
+        /// 把点分限定名拆成段（`t.user` → ["t", "user"]），供 bind_ident 的单字符串
+        /// 便捷重载使用；复用 \ref util::split（compress=false，不 trim）。
+        /// 注意 util::split 会静默丢弃开头/结尾的分隔符，这里用
+        /// "段数 == 点号数 + 1" 的一致性校验兜住，保证 `t.` / `.t` / `t..u` 这类
+        /// 畸形输入抛 invalid_identifier 而不是被静默截断；
+        /// 每段的合法性仍由 make_identifier_arg 统一校验。
+        /// 含反引号等特殊写法的标识符请直接传 identifier_parts，不走拆分。
+        inline identifier_parts
+        split_identifier(std::string_view dotted)
+        {
+            auto const parts = httplib::util::split(dotted, ".", false);
+            auto const dots = static_cast<std::size_t>(
+                std::count(dotted.begin(), dotted.end(), '.'));
+            if (parts.empty() || parts.size() != dots + 1)
+            {
+                throw db_exception(make_error_code(error::invalid_identifier),
+                                   "db: invalid SQL identifier '" + std::string(dotted) + "'");
+            }
+            identifier_parts out;
+            out.reserve(parts.size());
+            for (auto const part : parts)
+            {
+                out.emplace_back(part);
+            }
+            return out;
         }
 
         /// 从字符串段构造，与 \ref make_identifier_arg(name, identifier_parts) 共用校验。
@@ -365,20 +394,21 @@ namespace httplib::db
         return detail::make_identifier_arg(name, std::move(parts));
     }
 
-    /// 位置式单段便捷重载：`bind_ident("col")` 等价于
-    /// `bind_ident(db::make_identifier_parts("col"))`；段校验与多段版本一致。
+    /// 位置式便捷重载：`bind_ident("t.user")` 按点号拆段，等价于
+    /// `bind_ident(db::make_identifier_parts("t", "user"))`；
+    /// 段校验与多段版本一致。含反引号等特殊写法的标识符请直接传 identifier_parts。
     inline detail::identifier_arg
-    bind_ident(std::string_view segment)
+    bind_ident(std::string_view dotted)
     {
-        return detail::make_identifier_arg({}, make_identifier_parts({ segment }));
+        return detail::make_identifier_arg({}, detail::split_identifier(dotted));
     }
 
-    /// 命名式单段便捷重载：`bind_ident("c", "col")` 等价于
-    /// `bind_ident("c", db::make_identifier_parts("col"))`。
+    /// 命名式便捷重载：`bind_ident("c", "t.user")` 按点号拆段，等价于
+    /// `bind_ident("c", db::make_identifier_parts("t", "user"))`。
     inline detail::identifier_arg
-    bind_ident(std::string_view name, std::string_view segment)
+    bind_ident(std::string_view name, std::string_view dotted)
     {
-        return detail::make_identifier_arg(name, make_identifier_parts({ segment }));
+        return detail::make_identifier_arg(name, detail::split_identifier(dotted));
     }
 
 } // namespace httplib::db

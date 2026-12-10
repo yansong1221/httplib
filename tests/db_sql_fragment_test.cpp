@@ -765,33 +765,42 @@ TEST_CASE("db(sql): like factory binds pattern and emits ESCAPE", "[db][sql]")
                       std::invalid_argument);
 }
 
-TEST_CASE("db(sql): bind_ident single-segment overloads", "[db][sql]")
+TEST_CASE("db(sql): bind_ident single-string overloads split dotted names", "[db][sql]")
 {
-    db::sql_fragment f { "{a} IS NOT NULL" };
-    f.bind_ident("state");
+    db::sql_fragment f { "{a}.{b}" };
+    f.bind_ident("t.state");
     REQUIRE(f.identifiers().size() == 1);
     REQUIRE(f.identifiers()[0].name.empty());
-    REQUIRE(f.identifiers()[0].parts == db::make_identifier_parts("state"));
+    REQUIRE(f.identifiers()[0].parts == db::make_identifier_parts("t", "state"));
 
     db::sql_fragment g { "{c} LIKE :v" };
-    g.bind_ident("c", "name");
+    g.bind_ident("c", "t.name");
     g.bind("v", std::string("kw"));
     REQUIRE(g.identifiers().size() == 1);
     REQUIRE(g.identifiers()[0].name == "c");
-    REQUIRE(g.identifiers()[0].parts == db::make_identifier_parts("name"));
+    REQUIRE(g.identifiers()[0].parts == db::make_identifier_parts("t", "name"));
     REQUIRE(g.binds().size() == 1);
 
-    // 段校验与多段版本一致
-    REQUIRE_THROWS_AS(db::sql_fragment { "{}" }.bind_ident("bad name"), db::db_exception);
-    REQUIRE_THROWS_AS((void)db::bind_ident("bad name"), db::db_exception);
-    REQUIRE_THROWS_AS((void)db::bind_ident("c", "bad name"), db::db_exception);
+    // 无点号时与单段等价
+    db::sql_fragment h { "{a}" };
+    h.bind_ident("state");
+    REQUIRE(h.identifiers()[0].parts == db::make_identifier_parts("state"));
 
-    auto positional = db::bind_ident("col");
+    // 畸形输入：空段 / 空串 / 空白，一律 invalid_identifier
+    REQUIRE_THROWS_AS(db::sql_fragment { "{}" }.bind_ident("bad name"), db::db_exception);
+    REQUIRE_THROWS_AS(db::sql_fragment { "{}" }.bind_ident("t."), db::db_exception);
+    REQUIRE_THROWS_AS(db::sql_fragment { "{}" }.bind_ident(".t"), db::db_exception);
+    REQUIRE_THROWS_AS(db::sql_fragment { "{}" }.bind_ident("t..u"), db::db_exception);
+    REQUIRE_THROWS_AS(db::sql_fragment { "{}" }.bind_ident(""), db::db_exception);
+    REQUIRE_THROWS_AS((void)db::bind_ident("t."), db::db_exception);
+    REQUIRE_THROWS_AS((void)db::bind_ident("c", ".t"), db::db_exception);
+
+    auto positional = db::bind_ident("t.col");
     REQUIRE(positional.name.empty());
-    REQUIRE(positional.parts == db::make_identifier_parts("col"));
-    auto named = db::bind_ident("c", "col");
+    REQUIRE(positional.parts == db::make_identifier_parts("t", "col"));
+    auto named = db::bind_ident("c", "t.col");
     REQUIRE(named.name == "c");
-    REQUIRE(named.parts == db::make_identifier_parts("col"));
+    REQUIRE(named.parts == db::make_identifier_parts("t", "col"));
 }
 
 TEST_CASE("db(sql): and_/or_ combine fragments and detect conflicts", "[db][sql]")
