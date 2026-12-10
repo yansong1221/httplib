@@ -27,6 +27,18 @@ namespace httplib::client
         }
     } // namespace
 
+    response::impl&
+    get_impl(response& self)
+    {
+        return *self.impl_;
+    }
+
+    response::impl const&
+    get_impl(response const& self)
+    {
+        return *self.impl_;
+    }
+
     response::response() = default;
 
     response::response(response&&) noexcept = default;
@@ -107,8 +119,7 @@ namespace httplib::client
     response::headers() const
     {
         // 空响应没有可借用的集合，返回空视图。
-        return impl_ ? httplib::headers_view(httplib::headers::impl::borrow(impl_->get()))
-                     : httplib::headers_view {};
+        return impl_ ? httplib::headers_view(httplib::headers::impl::borrow(impl_->get())) : httplib::headers_view {};
     }
 
     httplib::headers

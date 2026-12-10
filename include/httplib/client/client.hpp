@@ -279,16 +279,8 @@ namespace httplib::client
         friend class ::httplib::client::response::impl;
         friend class ::httplib::client::request::impl;
 
-        friend std::shared_ptr<impl>&
-        get_impl(http_client& self)
-        {
-            return self.impl_;
-        }
-        friend std::shared_ptr<impl> const&
-        get_impl(http_client const& self)
-        {
-            return self.impl_;
-        }
+        friend std::shared_ptr<impl>& get_impl(http_client& self);
+        friend std::shared_ptr<impl> const& get_impl(http_client const& self);
     };
 
 } // namespace httplib::client

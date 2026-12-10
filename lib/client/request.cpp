@@ -26,6 +26,18 @@ namespace httplib::client
 
     } // namespace detail
 
+    request::impl&
+    get_impl(request& self)
+    {
+        return *self.impl_;
+    }
+
+    request::impl const&
+    get_impl(request const& self)
+    {
+        return *self.impl_;
+    }
+
     request::request(httplib::method method, std::string_view target, httplib::headers const& headers)
         : impl_(std::make_shared<impl>(enum_conv::to_verb(method), target))
     {

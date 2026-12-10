@@ -33,6 +33,18 @@
 namespace httplib::client
 {
 
+    std::shared_ptr<http_client::impl>&
+    get_impl(http_client& self)
+    {
+        return self.impl_;
+    }
+
+    std::shared_ptr<http_client::impl> const&
+    get_impl(http_client const& self)
+    {
+        return self.impl_;
+    }
+
     http_client::impl::impl(net::any_io_executor const& ex,
                             std::string_view host,
                             uint16_t port,

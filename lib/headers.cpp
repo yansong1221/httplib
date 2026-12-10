@@ -63,11 +63,9 @@ namespace httplib
 
     header::header(header&& other) noexcept = default;
 
-    header&
-    header::operator=(header const& other) = default;
+    header& header::operator=(header const& other) = default;
 
-    header&
-    header::operator=(header&& other) noexcept = default;
+    header& header::operator=(header&& other) noexcept = default;
 
     header::~header() = default;
 
@@ -96,6 +94,18 @@ namespace httplib
     }
 
     // ---- headers ----
+
+    headers::impl&
+    get_impl(headers& self) noexcept
+    {
+        return *self.p_;
+    }
+
+    headers::impl const&
+    get_impl(headers const& self) noexcept
+    {
+        return *self.p_;
+    }
 
     headers::headers(borrowed_tag, impl& borrowed) noexcept : p_(&borrowed), owned_(nullptr) {}
 
@@ -326,11 +336,9 @@ namespace httplib
 
     headers_view::headers_view(headers_view&&) noexcept = default;
 
-    headers_view&
-    headers_view::operator=(headers_view const&) = default;
+    headers_view& headers_view::operator=(headers_view const&) = default;
 
-    headers_view&
-    headers_view::operator=(headers_view&&) noexcept = default;
+    headers_view& headers_view::operator=(headers_view&&) noexcept = default;
 
     headers_view::~headers_view() = default;
 

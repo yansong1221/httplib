@@ -20,6 +20,15 @@
 namespace httplib::client
 {
 
+    /// \brief 客户端收到的 HTTP 响应。
+    /// \details 由 http_client 返回（见 \ref http_client::body_mode）。eager 模式下 body
+    /// 已在返回前读完，可直接用 as_* 同步取；lazy 模式下只有响应头已解析，body 需用
+    /// read_* / 流式 reader 消费。
+    /// \note response 析构时若 body 仍未读完，会关闭底层连接而不是归还连接池；想保留
+    /// 连接就先把 body 读完（或用 \ref drain 读空）。
+    /// \par 线程安全
+    /// 读取 body 的入口会把 I/O 投递到所属 client 的 strand，但 response 自身状态不做
+    /// 重入保护：同一个 response 同一时刻只允许一个读操作。
     class HTTPLIB_API response
     {
       public:
@@ -29,56 +38,71 @@ namespace httplib::client
         ~response();
 
         /// \brief 是否绑定到真实响应。
-        ///
-        /// 默认构造或已移出的对象返回 @c false；此时所有成员仍有定义行为：
-        /// 查询类返回空值（@c status::unknown / 空头集合 / @c body_type::none），
-        /// 读取类返回 @c error::not_initialized，@c as_* 与流式 reader 工厂抛
-        /// @c boost::system::system_error。
+        /// \details 默认构造或已移出的对象返回 \c false；此时所有成员仍有定义行为：
+        /// 查询类返回空值（\c status::unknown / 空头集合 / \c body_type::none），
+        /// 读取类返回 \c error::not_initialized，\c as_* 与流式 reader 工厂抛
+        /// \c boost::system::system_error。
         bool
         valid() const noexcept
         {
             return impl_ != nullptr;
         }
 
+        /// \brief 已识别的状态码；自定义码退化为 \c status::unknown，用 result_int() 取原值。
         httplib::status result() const;
+        /// \brief 状态码整数值，保留未识别的自定义码。
         unsigned result_int() const;
+
+        /// \name 响应头取值（多值头取第一个）
+        /// \c operator[] 不存在时返回空视图；\c at 不存在时抛 \c std::out_of_range。
+        /// @{
         std::string_view operator[](httplib::field name) const;
         std::string_view operator[](std::string_view name) const;
         std::string_view at(httplib::field name) const;
         std::string_view at(std::string_view name) const;
+        /// @}
+
+        /// \brief 是否存在指定响应头。
         bool has(httplib::field name) const;
         bool has(std::string_view name) const;
-        /// 该响应头出现的次数（1 = 无重复头）。
+        /// \brief 该响应头出现的次数（1 = 无重复头）。
         std::size_t count(httplib::field name) const;
         std::size_t count(std::string_view name) const;
-        /// 全部响应头。非 const 重载返回可写借用视图；const 重载返回只读视图。
+        /// \brief 全部响应头。非 const 重载返回可写借用视图；const 重载返回只读视图。
         httplib::headers_view headers() const;
         httplib::headers headers();
         httplib::headers_view base() const;
         httplib::headers base();
 
-        /// Content-Length（由 beast 解析所得），无该字段或非法时为空。
+        /// \brief \c Content-Length（由 Beast 解析所得），无该字段或非法时为空。
         std::optional<std::uint64_t> content_length() const;
 
-        // ---- 已读完 body（eager）：同步转换 ----
-        // 按内容类型取响应体（引用，不拷贝）；body 为显式空（HEAD / 204 等）时返回空值，
-        // body 非该类型或尚未读取时抛 std::bad_variant_access
+        /// \name 已读完 body（eager）：同步转换
+        /// 按内容类型取响应体（引用，不拷贝）；body 为显式空（HEAD / 204 等）时返回空值，
+        /// body 非该类型或尚未读取时抛 \c std::bad_variant_access。
+        /// @{
         std::string const& as_string() const;
         boost::json::value const& as_json() const;
         httplib::form_data const& as_form_data() const;
-        /// `application/x-www-form-urlencoded` body。
+        /// \brief \c application/x-www-form-urlencoded body。
         httplib::query_params const& as_form_urlencoded() const;
+        /// @}
 
-        /// 已物化 body 的类型（未读取时为 body_type::none）。
+        /// \brief 已物化 body 的类型（未读取时为 \c body_type::none）。
         body_type type() const;
 
-        // ---- 未读完 body（lazy）：异步读取 ----
+        /// \name 未读完 body（lazy）：异步读取
+        /// 读取剩余 body 并按指定类型物化后移动返回，本响应不再持有该 body（只能读一次）；
+        /// 失败时返回错误码而非抛异常，类型不匹配为 \c error::type_mismatch。
+        /// @{
         net::awaitable<boost::system::result<std::string>> read_string();
         net::awaitable<boost::system::result<boost::json::value>> read_json();
         net::awaitable<boost::system::result<httplib::form_data>> read_form_data();
         net::awaitable<boost::system::result<httplib::query_params>> read_form_urlencoded();
+        /// @}
 
-        // 读取剩余 body 并物化到本响应（eager）
+        /// \brief 读取剩余 body 并物化到本响应（eager），之后用 as_* 取引用。
+        /// \details 只读一次：body 已物化时直接返回成功，不重复读取。
         net::awaitable<boost::system::error_code> read_body();
 
         /// \brief 逐块读取并丢弃剩余 body，不物化到本响应。
@@ -87,21 +111,28 @@ namespace httplib::client
         /// read_* / as_* / 流式读取接口。
         net::awaitable<boost::system::error_code> drain();
 
-        // 流式读取器（接管本响应的 body）
+        /// \name 流式读取器（接管本响应的 body）
+        /// 创建后不得再调用其他读取接口，且 reader 只能在响应存活期内使用。
+        /// @{
         std::unique_ptr<sse_reader> create_sse_reader();
         std::unique_ptr<ndjson_reader> create_ndjson_reader();
+        /// @}
 
-        // 流式读 body 写入文件（含 content-encoding 解压）
+        /// \brief 流式读 body 写入文件（含 \c Content-Encoding 解压）。
+        /// \param save_path 目标文件路径，已存在则截断。
         net::awaitable<boost::system::error_code> read_to_file(fs::path const& save_path);
 
-        // 低层流式读（供需要边读边处理的场景）；返回未解压的（原始）body 字节
+        /// \name 低层流式读（供需要边读边处理的场景）
+        /// \c raw 版返回未解压的原始字节，\c decoded 版返回 content-encoding 解码后的字节；
+        /// 带 \p ec 的重载失败时置 \p ec，无 ec 重载失败抛 \c boost::system::system_error。
+        /// @{
         net::awaitable<std::size_t> read_some_raw(net::mutable_buffer const& buffer, boost::system::error_code& ec);
         net::awaitable<std::size_t> read_some_raw(net::mutable_buffer const& buffer);
-
-        // 低层流式读：返回解压后的（content-encoding 已解码）body 字节
         net::awaitable<std::size_t> read_some_decoded(net::mutable_buffer const& buffer, boost::system::error_code& ec);
         net::awaitable<std::size_t> read_some_decoded(net::mutable_buffer const& buffer);
+        /// @}
 
+        /// \brief body 是否已读到底（已物化、已读尽或本就无 body）。
         bool is_body_done() const;
 
         class impl;
@@ -110,16 +141,8 @@ namespace httplib::client
         response(std::shared_ptr<impl> impl);
         std::shared_ptr<impl> impl_;
 
-        friend impl&
-        get_impl(response& self)
-        {
-            return *self.impl_;
-        }
-        friend impl const&
-        get_impl(response const& self)
-        {
-            return *self.impl_;
-        }
+        friend impl& get_impl(response& self);
+        friend impl const& get_impl(response const& self);
     };
 
 } // namespace httplib::client

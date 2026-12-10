@@ -14,6 +14,18 @@
 namespace httplib::server
 {
 
+    response::impl&
+    get_impl(response& self)
+    {
+        return *self.impl_;
+    }
+
+    response::impl const&
+    get_impl(response const& self)
+    {
+        return *self.impl_;
+    }
+
     response::response(std::shared_ptr<impl> _impl) : impl_(std::move(_impl)) {}
 
     response::~response() {}

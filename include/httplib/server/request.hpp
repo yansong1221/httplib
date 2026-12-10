@@ -48,8 +48,11 @@ namespace httplib::server
         ~request();
 
       public:
+        /// \brief 已识别的请求方法枚举；自定义方法退化为 \c unknown，用 method_string() 取原文。
         httplib::method method() const;
+        /// \brief 请求方法原文（保留大小写与自定义方法）。
         std::string_view method_string() const;
+        /// \brief 请求行 target 原文（含 \c '?' 与 query），保留百分号编码。
         std::string_view target() const;
 
         /// \brief 全部请求头。非 const 重载返回可写借用视图（写入直接落到本请求）；
@@ -67,8 +70,10 @@ namespace httplib::server
         std::string_view at(std::string_view name) const;
         /// @}
 
+        /// \brief 是否存在指定请求头。
         bool has(httplib::field name) const;
         bool has(std::string_view name) const;
+        /// \brief 该请求头出现的次数（1 = 无重复头）。
         std::size_t count(httplib::field name) const;
         std::size_t count(std::string_view name) const;
 
@@ -92,8 +97,12 @@ namespace httplib::server
 
         /// \brief 客户端 IP（依 \c trusted_proxies 决定是否采信 X-Forwarded-For）。
         net::ip::address get_client_ip() const;
+        /// \brief 本地 socket 地址（accept 侧），未启用 TLS 不影响。
         tcp::endpoint const& local_endpoint() const;
+        /// \brief 对端 socket 地址，即 TCP 层地址；被代理时仍是代理地址，
+        ///        判断真实客户端请用 \ref get_client_ip。
         tcp::endpoint const& remote_endpoint() const;
+        /// \brief 本请求是否经 TLS 传输。
         bool is_ssl() const;
 
         /// \brief 请求级类型化数据槽；只能在会话 strand 上访问，内部不加锁。
@@ -123,7 +132,8 @@ namespace httplib::server
         /// 失败时把错误码写入 \p ec 并返回默认构造值，不抛异常。
         /// \throws boost::system::system_error 无 ec 重载失败时抛出，错误码为 \ref body_error。
         /// @{
-        net::awaitable<std::string> read_string()
+        net::awaitable<std::string>
+        read_string()
         {
             boost::system::error_code ec;
             auto body = co_await read_string(ec);
@@ -135,7 +145,8 @@ namespace httplib::server
         }
         net::awaitable<std::string> read_string(boost::system::error_code& ec);
 
-        net::awaitable<boost::json::value> read_json()
+        net::awaitable<boost::json::value>
+        read_json()
         {
             boost::system::error_code ec;
             auto body = co_await read_json(ec);
@@ -147,7 +158,8 @@ namespace httplib::server
         }
         net::awaitable<boost::json::value> read_json(boost::system::error_code& ec);
 
-        net::awaitable<httplib::form_data> read_form_data()
+        net::awaitable<httplib::form_data>
+        read_form_data()
         {
             boost::system::error_code ec;
             auto body = co_await read_form_data(ec);
@@ -159,7 +171,8 @@ namespace httplib::server
         }
         net::awaitable<httplib::form_data> read_form_data(boost::system::error_code& ec);
 
-        net::awaitable<httplib::query_params> read_form_urlencoded()
+        net::awaitable<httplib::query_params>
+        read_form_urlencoded()
         {
             boost::system::error_code ec;
             auto body = co_await read_form_urlencoded(ec);
@@ -176,7 +189,8 @@ namespace httplib::server
         /// \note 幂等：已物化时直接返回成功，不覆盖现有 body。
         /// 带 \p ec 的重载失败时把错误码写入 \p ec，不抛异常；无 ec 重载失败抛
         /// boost::system::system_error，错误码为 \ref body_error。
-        net::awaitable<void> read_body()
+        net::awaitable<void>
+        read_body()
         {
             boost::system::error_code ec;
             co_await read_body(ec);
@@ -191,7 +205,8 @@ namespace httplib::server
         /// 带 \p ec 的重载失败时置 \p ec，不抛异常；无 ec 重载失败抛 \c boost::system::system_error。
         /// @{
         net::awaitable<std::size_t> read_some_raw(net::mutable_buffer const& buffer, boost::system::error_code& ec);
-        net::awaitable<std::size_t> read_some_raw(net::mutable_buffer const& buffer)
+        net::awaitable<std::size_t>
+        read_some_raw(net::mutable_buffer const& buffer)
         {
             boost::system::error_code ec;
             auto bytes = co_await read_some_raw(buffer, ec);
@@ -207,7 +222,8 @@ namespace httplib::server
         /// \copydetails read_some_raw
         /// @{
         net::awaitable<std::size_t> read_some_decoded(net::mutable_buffer const& buffer, boost::system::error_code& ec);
-        net::awaitable<std::size_t> read_some_decoded(net::mutable_buffer const& buffer)
+        net::awaitable<std::size_t>
+        read_some_decoded(net::mutable_buffer const& buffer)
         {
             boost::system::error_code ec;
             auto bytes = co_await read_some_decoded(buffer, ec);
@@ -219,6 +235,7 @@ namespace httplib::server
         }
         /// @}
 
+        /// \brief body 是否已读到底（已物化、已读尽或本就无 body）。
         bool is_body_done() const;
 
         /// \brief 取路径参数并转换为 \p T（默认 \c std::string_view）。

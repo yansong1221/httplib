@@ -169,16 +169,8 @@ namespace httplib::server
         response(std::shared_ptr<impl> _impl);
 
       private:
-        friend impl&
-        get_impl(response& self)
-        {
-            return *self.impl_;
-        }
-        friend impl const&
-        get_impl(response const& self)
-        {
-            return *self.impl_;
-        }
+        friend impl& get_impl(response& self);
+        friend impl const& get_impl(response const& self);
         std::shared_ptr<impl> impl_;
     };
 

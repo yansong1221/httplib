@@ -150,16 +150,8 @@ namespace httplib
         /// 库内部用：参数是不完整的 impl，调用方拿不到它，故只有库内能调用。
         static headers borrow(impl& borrowed) noexcept;
 
-        friend impl&
-        get_impl(headers& self) noexcept
-        {
-            return *self.p_;
-        }
-        friend impl const&
-        get_impl(headers const& self) noexcept
-        {
-            return *self.p_;
-        }
+        friend impl& get_impl(headers& self) noexcept;
+        friend impl const& get_impl(headers const& self) noexcept;
 
         // 不变式（二者必居其一，移动后源两者皆空）：
         //   自有：owned_ != nullptr 且 p_ == owned_.get()
@@ -196,12 +188,12 @@ namespace httplib
 
         using headers::operator[];
         using headers::at;
-        using headers::has;
         using headers::count;
-        using headers::values;
-        using headers::fields;
-        using headers::size;
         using headers::empty;
+        using headers::fields;
+        using headers::has;
+        using headers::size;
+        using headers::values;
     };
 
 } // namespace httplib
