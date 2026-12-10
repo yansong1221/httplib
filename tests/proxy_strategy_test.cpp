@@ -6,11 +6,13 @@
 #include "server/request_impl.hpp"
 #include "server/upstream_group.hpp"
 #include <atomic>
+#include <barrier>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <map>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 using namespace httplib;
 using namespace httplib::server;
@@ -233,6 +235,44 @@ TEST_CASE("upstream_group: least_connections ties go to first found")
     {
         CHECK(group->resolve_url() == "http://a:80");
     }
+}
+
+TEST_CASE("upstream_group: least_conn selection reserves atomically")
+{
+    auto group = std::make_shared<upstream_group>(
+        make_backends({ upstream_backend { "http://a:80" }, upstream_backend { "http://b:80" } }),
+        upstream_locator::least_connections);
+
+    constexpr int n = 64;
+    std::barrier gate(n);
+    std::vector<std::uint64_t> tickets(n, 0);
+    std::vector<std::thread> threads;
+    threads.reserve(n);
+    for (int i = 0; i < n; ++i)
+    {
+        threads.emplace_back(
+            [&, i]
+            {
+                gate.arrive_and_wait();
+                tickets[i] = group->acquire_least_conn_ticket();
+            });
+    }
+    for (auto& t : threads)
+    {
+        t.join();
+    }
+
+    auto const a0 = group->at(0).active.load();
+    auto const a1 = group->at(1).active.load();
+    CHECK(a0 + a1 == n);
+    CHECK((a0 >= a1 ? a0 - a1 : a1 - a0) <= 1);
+
+    for (auto ticket : tickets)
+    {
+        group->release_ticket(ticket);
+    }
+    CHECK(group->at(0).active.load() == 0);
+    CHECK(group->at(1).active.load() == 0);
 }
 
 TEST_CASE("upstream_group: on_acquired/on_released track in-flight load")

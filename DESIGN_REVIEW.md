@@ -480,7 +480,11 @@ request/response 持有 `shared_ptr<http_task>`；而 `http_task::read_header/re
 > **✅ 文档已明确（2026-12）**：`request.hpp` / `response.hpp` 类文档与 `THREAD_MODEL.md`
 > §2.5 写明使用窗口：request/response 及其 lazy reader / writer 必须在 handler 协程
 > 返回前用完，不得带出到 detached / 延迟协程；handler 返回后 `http_task::buffer_` /
-> parser 会复用于下一请求。运行期失效断言未做，留作后续可选项。
+> parser 会复用于下一请求。
+> 运行期断言经评估后不实现（2026-12）：它只能拦住「把 req/resp 存起来再调访问器」这类
+> 误用，拦不住 §2.9 真正的风险——lazy reader 已挂起在 `async_read` 后才失效窗口，
+> 恢复时仍与下一请求竞争同一 `buffer_`，而守卫不会二次触发。徒增每个访问器的维护成本
+> 与虚假安全感，故以文档 + 代码评审约束此契约。
 
 ### 2.10 `set_reverse_proxy`/`set_ws_forward` 的 location 惯例陷阱【中】
 
@@ -529,11 +533,15 @@ c) 注册时把尾斜杠归一（或 301 重定向），split 不要 trim 路径
 > `decoded_segments()`：目录存在时无尾 `/` 补 301，段内 `%2F` 返回 400。回归用例覆盖
 > `/api%2Fsecret`、`:id = "a/b"`、`%252F` 单次解码、mount point 的 `%2F` 段数与 `..` 校验。
 >
-> **b) / c) 现状（2026-10）**：c) 已采用严格字面分段，尾斜杠精确匹配、不 trim
+> **b) / c) 现状（2026-12 更新）**：c) 已采用严格字面分段，尾斜杠精确匹配、不 trim
 > 路径段，测试覆盖单路由不回落、空格段、重复 `/`；b) 的优先级是设计契约
 > （static→regex→param→wildcard，同类按注册序），`router_test.cpp` 的
 > `regex route wins over param route` 与 `dynamic route priority is class-ordered`
-> 锁定该契约；仍待处理的是结构性回溯成本与 404 allows 二次遍历。
+> 锁定该契约；结构性回溯与 404 allows 二次遍历已收口：allows 在单遍匹配的叶子处
+> 顺带收集，`match_context` 以步数上界兜底异常庞大的重叠分支。回归：
+> `router_test.cpp` 的 `405 collects methods from all matching branches`、
+> `successful match does not expose collected Allow`、
+> `405 Allow includes GET for websocket-only route` 与 `match_nodes respects the step budget`。
 
 ### 2.12 `upstream_group` 健康机制是死代码；on_acquired/on_released 按字符串配对【中】
 
@@ -632,6 +640,17 @@ SSL_CTX 初始化（算法表、密码套件、会话缓存）开销大且是会
 **建议**：两处都按 key hash 分片（N 片各一把锁/一个 strand）；session 增加按
 last_access 排序的辅助索引，锁内 O(log n) 摘除；或容量满时拒新（fail-fast）。
 
+> **✅ rate_limit 已修复（2026-12）**：桶表按 IP 哈希分成 32 片，每片独立 mutex，
+> 空闲回收按片节流；全局 `total_tracked` 用原子 CAS 预留名额，跨分片并发请求不会
+> 一起越过 `max_tracked`。桶满时先解锁所有片，再全局挑最久未访问的桶淘汰，保持
+> 原先 LRU 语义。`tracked_clients()` 返回原子计数。回归：64 个并发客户端 +
+> `max_tracked_clients(8)`，断言全部放行且跟踪数恰好为 8。
+>
+> **✅ session store 已修复（2026-12）**：`memory_session_store` 增加
+> `set<(last_access, id)>` 辅助索引，`load` / `save` / `destroy` / 过期回收同步维护；
+> 容量满时从索引头部 O(log n) 摘除最久未访问的会话，不再持锁全表扫描。回归：
+> `session_cookie_test.cpp` 验证 `load()` 刷新 LRU 后淘汰的是 b 而非 a。
+
 ### 4.3 `when_all` 用 `std::function` 载体 + 无 fail-fast + 左值重载掏空入参【中】
 
 **证据**：`include/httplib/util/when_all.hpp`
@@ -674,8 +693,12 @@ request 生命周期内单 strand 独占（THREAD_MODEL 拓扑本身就是为此
 
 ### 4.5 路由匹配与 404 双遍历
 
-已在 §2.11.b 覆盖：有界回溯可统计上界约束，404 是最高频请求却吃补丁式 O(2×树)。
-建议 allows 收集并入单遍匹配。
+> **✅ 已修复（2026-12）**：`pre_routing` 不再对整棵树做第二遍 `match_nodes`。
+> `match_nodes` 新增 per-request `match_context`：每个叶子先由 `collect_allows`
+> 汇总 method / WS GET，再由 handler 决定是否继续；命中时 allows 不被使用，
+> 未命中时已经完整，405 / 404 语义不变。`ctx.steps` 对递归入口计数，
+> 超过 `detail::match_step_limit` 即停止展开，params 在所有回溯路径上同步擦除。
+> 回归见 `router_test.cpp` 的 405 多分支、命中不泄漏 Allow、WS-only Allow 与步数上界用例。
 
 ### 4.6 headers 每字段一次堆分配【低】
 
@@ -701,6 +724,11 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 - `async_mutex` waiter 用 `deque<shared_ptr>` + cancel O(n) 摘除（`async_mutex_impl.hpp:512,402-406`）
   —— 建议 intrusive hook。
 - `least_conn` 选择无原子性：并发请求同选最小后端的窗口（upstream_group.cpp:221-245）。
+  ✅ **已修复（2026-12）**：新增 `acquire_least_conn_ticket()`，在同一临界区内完成
+  「选最小 active + active+1」；`url(req)` 对 least_conn 走该路径并把 ticket 通过
+  `request_data` 留给 `upstream_lease`，lease 不再通过 URL 二次计数。`resolve_url()`
+  旧路径保持不变。回归：`proxy_strategy_test.cpp` 的 64 线程并发选路，断言 active
+  总和等于请求数且两台后端差值不超过 1。
 - base64 当前仅 `auth.cpp` 有一份本地实现，JWT 走 jwt-cpp；仓库内已不存在“三种实现并存”。
 
 ---
@@ -863,13 +891,13 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 |---|---|
 | §2.1 ✅ | 析构不等待 stop（文档与实现矛盾） |
 | §2.2 ✅ | proxy_client 读失败死代码 |
-| §2.3（契约化） | pool 归还 detached spawn（Asio 语义，文档化停止顺序） |
+| §2.3 ✅（契约化） | pool 归还 detached spawn（Asio 语义，文档化停止顺序） |
 | §2.4 ✅ | writer 存活即占用连接（必要语义）/ create_lazy_request 工厂化 + 单飞裁决 |
 | §2.5 ✅ | 默认构造 response 半数 UB |
 | §2.6 ✅ | per-route aspects 所有权 |
 | §2.10 ✅（文档） | reverse_proxy / ws_forward location 的 `/*` 契约已在头文件与 README 明确 |
 | §2.11a ✅ | `%2F` 逐段解码；`path()` raw + `decoded_segments()` / `decoded_path()` |
-| §2.11b（c ✅） | 仅剩结构性回溯 / 404 allows 双遍历；优先级为 static→regex→param→wildcard 契约 |
+| §2.11b ✅ | allows 单遍收集 + 回溯步数上界；优先级为 static→regex→param→wildcard 契约 |
 | §2.12 ✅ | 上游健康机制已接入：失败标脏 + 被动半开探测；ticket 替代字符串配对 |
 
 ### P2（契约整理）
@@ -887,12 +915,12 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | # | 条目 |
 |---|---|
 | §4.1 ✅ | 客户端 ssl::context 按 verify/CA 缓存 |
-| §4.2 | rate_limit / session 分片 |
+| §4.2 ✅ | rate_limit 分片 + session store LRU 索引 |
 | §4.3 ✅ | when_all 去 function 化 + fail-fast |
 | §4.4 ✅ | request_data 去锁 + 编译期类型哈希键 |
-| §4.5 | 路由匹配收敛单遍 |
+| §4.5 ✅ | allows 收集并入单遍匹配 + 回溯步数上界（与 §2.11.b 同批） |
 | §4.6 ✅ | header 视图内联指针，零堆分配 |
-| §六 全部 | API 一致性顺手收敛 |
+| §六 全部 ✅ | API 一致性顺手收敛 |
 
 ---
 

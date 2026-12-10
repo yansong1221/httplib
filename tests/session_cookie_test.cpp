@@ -431,6 +431,27 @@ TEST_CASE("Session store: max_sessions does not drop existing ids on update", "[
     REQUIRE(loaded->get("k") == "1");
 }
 
+TEST_CASE("Session store: load refreshes LRU before eviction", "[session]")
+{
+    mw::memory_session_store store(std::chrono::seconds(600));
+    store.set_max_sessions(2);
+
+    store.save("a", mw::session_writes {});
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    store.save("b", mw::session_writes {});
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+
+    // load() 也算一次访问，应把 a 变成最近使用的会话。
+    REQUIRE(store.load("a").has_value());
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    store.save("c", mw::session_writes {});
+
+    REQUIRE(store.size() == 2);
+    REQUIRE_FALSE(store.load("b").has_value());
+    REQUIRE(store.load("a").has_value());
+    REQUIRE(store.load("c").has_value());
+}
+
 TEST_CASE("Session store: expired sessions are reclaimed on save", "[session]")
 {
     // TTL 1s：窗口远短于测试时长，过期回收只能来自 save() 里的顺带清扫。

@@ -4,10 +4,14 @@
 #include "httplib/server/middleware/data.hpp"
 #include "httplib/server/middleware/rate_limit.hpp"
 #include "httplib/server/response.hpp"
+#include "httplib/util/when_all.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
+#include <functional>
+#include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace mw = httplib::server::middleware;
 namespace net = httplib::net;
@@ -960,6 +964,53 @@ TEST_CASE("Rate Limit: reject policy refuses new clients when the table is full"
             REQUIRE(limiter.tracked_clients() == 1);
             co_await call("10.0.2.2", httplib::status::too_many_requests);
             REQUIRE(limiter.tracked_clients() == 1);
+        });
+}
+
+TEST_CASE("Rate Limit: sharded table keeps global cap under concurrent clients", "[middleware]")
+{
+    mw::rate_limit_middleware limiter(1, std::chrono::seconds(60));
+    limiter.max_tracked_clients(8);
+
+    run_with_ep(
+        [&](auto& server)
+        {
+            server.set_trusted_proxies({ "127.0.0.1" });
+            server.router().template set_http_handler<httplib::method::get>(
+                "/limited",
+                [](httplib::server::request&, httplib::server::response& resp)
+                { resp.set_string_content("ok"sv, "text/plain"sv); },
+                limiter);
+        },
+        [&](auto&, auto& ep, net::thread_pool& pool) -> net::awaitable<void>
+        {
+            std::vector<std::function<net::awaitable<httplib::status>()>> ops;
+            for (int i = 0; i < 64; ++i)
+            {
+                ops.emplace_back(
+                    [&, i]() -> net::awaitable<httplib::status>
+                    {
+                        auto c = std::make_unique<httplib::client::http_client>(
+                            pool.get_executor(), ep.address().to_string(), ep.port());
+                        c->set_timeout(std::chrono::seconds(5));
+
+                        auto hdrs = httplib::headers();
+                        hdrs.set("X-Forwarded-For", std::string("10.2.0.") + std::to_string(i));
+                        httplib::client::request req(httplib::method::get, "/limited", hdrs);
+                        auto resp = UNWRAP(co_await c->async_send_request(req));
+                        c->close();
+                        co_return resp.result();
+                    });
+            }
+
+            auto const results = co_await httplib::util::when_all(std::move(ops));
+            REQUIRE(results.size() == 64);
+            for (auto status : results)
+            {
+                CHECK(status == httplib::status::ok);
+            }
+            CHECK(limiter.tracked_clients() == 8);
+            co_return;
         });
 }
 

@@ -117,7 +117,7 @@ namespace httplib::server::detail
         // selected backend, and a bad URL still releases/re-arms it.
         if (provider_ && !result.value.raw_url.empty())
         {
-            lease_ = std::make_shared<upstream_lease>(provider_, result.value.raw_url);
+            lease_ = std::make_shared<upstream_lease>(provider_, result.value.raw_url, result.ticket);
             lease_->begin();
         }
 

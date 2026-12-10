@@ -9,6 +9,8 @@
 #include <boost/uuid/uuid_generators.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include <mutex>
+#include <set>
+#include <string>
 #include <utility>
 
 namespace httplib::server::middleware
@@ -206,10 +208,28 @@ namespace httplib::server::middleware
         std::size_t max_sessions_ = 8192;
         time_point last_sweep_ {};
 
+        /// (last_access, id) 排序索引：最小元素即最久未访问的会话。
+        using lru_key = std::pair<time_point, std::string>;
+        std::set<lru_key> lru_;
+
         bool
         is_expired(entry const& e, time_point now) const
         {
             return (now - e.last_access) > ttl_;
+        }
+
+        /// 调用方必须持有 mutex_。
+        void
+        index_add(time_point t, std::string_view id)
+        {
+            lru_.emplace(t, std::string(id));
+        }
+
+        /// 调用方必须持有 mutex_。
+        void
+        index_erase(time_point t, std::string_view id)
+        {
+            lru_.erase(lru_key(t, std::string(id)));
         }
 
         /// 回收扫描的节流间隔：TTL 的四分之一，下限 1s。
@@ -241,6 +261,7 @@ namespace httplib::server::middleware
             {
                 if (is_expired(it->second, now))
                 {
+                    index_erase(it->second.last_access, it->first);
                     it = sessions_.erase(it);
                 }
                 else
@@ -254,18 +275,13 @@ namespace httplib::server::middleware
         void
         evict_oldest()
         {
-            auto victim = sessions_.end();
-            for (auto it = sessions_.begin(); it != sessions_.end(); ++it)
+            if (lru_.empty())
             {
-                if (victim == sessions_.end() || it->second.last_access < victim->second.last_access)
-                {
-                    victim = it;
-                }
+                return;
             }
-            if (victim != sessions_.end())
-            {
-                sessions_.erase(victim);
-            }
+            auto const victim_id = lru_.begin()->second;
+            lru_.erase(lru_.begin());
+            sessions_.erase(victim_id);
         }
 
         /// 调用方必须持有 mutex_。只应用补丁里出现的键：存量里没被本次补丁提到的键
@@ -311,10 +327,13 @@ namespace httplib::server::middleware
         auto& stored = it->second;
         if (impl_->is_expired(stored, now))
         {
+            impl_->index_erase(stored.last_access, it->first);
             impl_->sessions_.erase(it);
             return std::nullopt;
         }
+        impl_->index_erase(stored.last_access, it->first);
         stored.last_access = now;
+        impl_->index_add(now, it->first);
 
         // 返回**值**：别名会让两个携带同一 session_id 的并发请求拿到同一份可变数据，
         // 而 handler 里的 set/remove 不持有 store 的锁，于是同一张 unordered_map
@@ -344,21 +363,32 @@ namespace httplib::server::middleware
             // 先构造条目再插入：两处都用到 id 时，直接写 emplace(key, entry{std::move(key), ...})
             // 会因实参求值顺序未指定而把键 move 成空串。
             auto key = std::string(id);
+            impl_->index_add(now, key);
             impl::entry fresh { key, now, now, {} };
             it = impl_->sessions_.emplace(std::move(key), std::move(fresh)).first;
+        }
+        else
+        {
+            impl_->index_erase(it->second.last_access, it->first);
+            it->second.last_access = now;
+            impl_->index_add(now, it->first);
         }
 
         // 增量应用而非整体替换：本次请求基于 load() 的基线快照，期间可能已有另一个
         // 请求保存了同一 id，整体替换会把对方的写入整块丢掉（last-writer-wins）。
         impl_->apply(it->second, writes);
-        it->second.last_access = now;
     }
 
     void
     memory_session_store::destroy(std::string_view id)
     {
         std::lock_guard lock(impl_->mutex_);
-        impl_->sessions_.erase(std::string(id));
+        auto it = impl_->sessions_.find(id);
+        if (it != impl_->sessions_.end())
+        {
+            impl_->index_erase(it->second.last_access, it->first);
+            impl_->sessions_.erase(it);
+        }
     }
 
     void

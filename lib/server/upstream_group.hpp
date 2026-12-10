@@ -83,6 +83,10 @@ namespace httplib::server
         /// Throws when there are no healthy backends.
         std::string const& resolve_url();
 
+        /// \brief lib-internal: atomically select a least-connection backend and reserve it.
+        /// \return ticket to be released with release_ticket(); 0 never returned.
+        std::uint64_t acquire_least_conn_ticket();
+
         /// Return all healthy backends.
         std::vector<group_backend*> healthy_backends();
 

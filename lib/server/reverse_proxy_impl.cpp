@@ -184,7 +184,7 @@ namespace httplib::server::detail
         // releases the selected backend (and re-arms a half-open probe).
         if (provider_ && !result.value.raw_url.empty())
         {
-            lease_ = std::make_unique<upstream_lease>(provider_, result.value.raw_url);
+            lease_ = std::make_unique<upstream_lease>(provider_, result.value.raw_url, result.ticket);
             lease_->begin();
         }
 

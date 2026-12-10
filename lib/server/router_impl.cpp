@@ -32,7 +32,8 @@ namespace httplib::server
         ///
         /// 拒绝的结构（经典 ReDoS 形态）：
         /// - 量词嵌套：`(a+)+`、`(a*)*`、`(a{2,})+` …；
-        /// - 被量词作用且内部含交替的分组：`(a|aa)+` …。
+        /// - 被量词作用且内部含交替的分组：`(a|aa)+` …；
+        /// - 上述结构被额外括号包裹：`((a+))+`、`(((a+)))+`、`((a|aa))+` …。
         ///
         /// 这是一层启发式防线，不等价于线性时间保证；未覆盖的形态（例如不带分组的
         /// 多重无界量词 `a*a*a*b`）由 regex_subject_max 限制最坏输入规模来兜底。
@@ -80,6 +81,12 @@ namespace httplib::server
                         // 用 auto 承接会得到一个指向内部存储的悬垂代理。
                         bool const risky = groups.back();
                         groups.pop_back();
+                        // 内层分组的风险必须向上传递：`((a+))+` 这类形态的危险量词
+                        // 跟在外层分组之后，只看紧邻的 ')' 会漏检。
+                        if (risky && !groups.empty())
+                        {
+                            groups.back() = true;
+                        }
                         if (risky && i + 1 < pattern.size())
                         {
                             auto q = pattern[i + 1];
@@ -104,6 +111,20 @@ namespace httplib::server
                 }
             }
             return false;
+        }
+
+        /// 单遍匹配在叶子处顺带收集 Allow；与原先第二遍收集完全同构。
+        void
+        collect_allows(router_impl::Node const* node, std::set<std::string>& allows)
+        {
+            for (auto const& entry : node->handlers)
+            {
+                allows.insert(to_string(enum_conv::to_verb(entry.first)));
+            }
+            if (node->ws_handler)
+            {
+                allows.insert(to_string(http::verb::get));
+            }
         }
 
     } // namespace detail
@@ -355,11 +376,13 @@ namespace httplib::server
         auto const segments = get_impl(req).decoded_segments();
 
         util::string_map<std::string> params;
+        match_context ctx;
         auto node = match_nodes(root_.get(),
                                 segments,
                                 0,
                                 params,
-                                [&](Node const* node) { return node->ws_handler.has_value(); });
+                                [&](Node const* node) { return node->ws_handler.has_value(); },
+                                ctx);
 
         if (!node)
         {
@@ -375,6 +398,10 @@ namespace httplib::server
 
         auto const segments = get_impl(req).decoded_segments();
 
+        // allows 与命中判定合并为一遍：每个被访问的叶子先贡献 method，再由 handler
+        // 决定是否继续。命中时允许集不再被使用，未命中时则已完整收集。
+        match_context ctx;
+        ctx.allows = &result.allows;
         result.node = match_nodes(root_.get(),
                                   segments,
                                   0,
@@ -389,26 +416,8 @@ namespace httplib::server
                                           return true;
                                       }
                                       return false;
-                                  });
-        if (!result.node)
-        {
-            match_nodes(root_.get(),
-                        segments,
-                        0,
-                        result.params,
-                        [&](Node const* node)
-                        {
-                            for (auto const& v : node->handlers)
-                            {
-                                result.allows.insert(to_string(enum_conv::to_verb(v.first)));
-                            }
-                            if (node->ws_handler)
-                            {
-                                result.allows.insert(to_string(http::verb::get));
-                            }
-                            return false;
-                        });
-        }
+                                  },
+                                  ctx);
 
         co_return result;
     }
@@ -418,67 +427,81 @@ namespace httplib::server
                              std::span<std::string const> segments,
                              size_t index,
                              util::string_map<std::string>& params,
-                             MatchHandlerType const& handler) const
+                             MatchHandlerType const& handler,
+                             match_context& ctx)
     {
-        if (!parent)
+        if (!parent || ctx.exhausted)
         {
+            return nullptr;
+        }
+
+        if (++ctx.steps > ctx.max_steps)
+        {
+            ctx.exhausted = true;
             return nullptr;
         }
 
         if (index == segments.size())
         {
-            if (!handler(parent))
+            if (ctx.allows)
             {
-                return nullptr;
+                detail::collect_allows(parent, *ctx.allows);
             }
-            return parent;
+            return handler(parent) ? parent : nullptr;
         }
 
         auto const& seg = segments[index];
+        Node const* matched = nullptr;
 
         // 1) static
+        if (auto iter = parent->static_children.find(seg); iter != parent->static_children.end())
         {
-            auto iter = parent->static_children.find(seg);
-            if (iter != parent->static_children.end())
-            {
-                if (auto node = match_nodes(iter->second.get(), segments, index + 1, params, handler); node)
-                {
-                    return node;
-                }
-            }
+            matched = match_nodes(iter->second.get(), segments, index + 1, params, handler, ctx);
         }
 
         // 2) regex
-        if (seg.size() <= detail::regex_subject_max)
+        if (!matched && !ctx.exhausted && seg.size() <= detail::regex_subject_max)
         {
             for (auto& child : parent->regex_children)
             {
                 if (std::regex_match(seg.data(), seg.data() + seg.length(), child->regex))
                 {
                     params[child->param_name] = std::string(seg);
-                    if (auto node = match_nodes(child.get(), segments, index + 1, params, handler); node)
+                    matched = match_nodes(child.get(), segments, index + 1, params, handler, ctx);
+                    if (matched || ctx.exhausted)
                     {
-                        return node;
+                        if (!matched)
+                        {
+                            params.erase(child->param_name);
+                        }
+                        break;
                     }
-
                     params.erase(child->param_name);
                 }
             }
         }
 
         // 3) param
-        for (auto& child : parent->param_children)
+        if (!matched && !ctx.exhausted)
         {
-            params[child->param_name] = std::string(seg);
-            if (auto node = match_nodes(child.get(), segments, index + 1, params, handler); node)
+            for (auto& child : parent->param_children)
             {
-                return node;
+                params[child->param_name] = std::string(seg);
+                matched = match_nodes(child.get(), segments, index + 1, params, handler, ctx);
+                if (matched || ctx.exhausted)
+                {
+                    if (!matched)
+                    {
+                        params.erase(child->param_name);
+                    }
+                    break;
+                }
+                params.erase(child->param_name);
             }
-            params.erase(child->param_name);
         }
 
         // 4) wildcard
-        if (parent->wildcard_children)
+        if (!matched && !ctx.exhausted && parent->wildcard_children)
         {
             std::string rest;
             for (size_t i = index; i < segments.size(); ++i)
@@ -490,14 +513,14 @@ namespace httplib::server
                 rest += segments[i];
             }
             params["*"] = std::move(rest);
-            if (auto node = match_nodes(parent->wildcard_children.get(), segments, segments.size(), params, handler);
-                node)
+            matched = match_nodes(parent->wildcard_children.get(), segments, segments.size(), params, handler, ctx);
+            if (!matched || ctx.exhausted)
             {
-                return node;
+                params.erase("*");
             }
-            params.erase("*");
         }
-        return nullptr;
+
+        return matched;
     }
 
     void

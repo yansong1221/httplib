@@ -3,6 +3,7 @@
 #include "httplib/server/server.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
+#include "upstream_ticket.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <cstdint>
 #include <memory>
@@ -102,6 +103,7 @@ namespace httplib::server::detail
     {
         upstream_resolve_rc rc = upstream_resolve_rc::ok;
         parsed_upstream value;
+        std::uint64_t ticket = 0; // provider 在选路阶段已原子预留的 ticket（若为 least_conn）
     };
 
     /// Resolves the upstream URL by asking the provider and parses it in one step.
@@ -124,6 +126,11 @@ namespace httplib::server::detail
 
         auto url = co_await provider->url(req);
         out.value.raw_url = url;
+        if (auto reserved = req.data().fetch<detail::reserved_upstream_ticket>(detail::reserved_upstream_ticket_tag))
+        {
+            out.ticket = reserved->value;
+            req.data().erase<detail::reserved_upstream_ticket>(detail::reserved_upstream_ticket_tag);
+        }
 
         auto r = url::parse_url(url);
         if (!r)

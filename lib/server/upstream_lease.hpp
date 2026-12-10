@@ -41,9 +41,10 @@ namespace httplib::server::detail
     class upstream_lease
     {
       public:
-        upstream_lease(std::shared_ptr<upstream_provider> provider, std::string url)
+        upstream_lease(std::shared_ptr<upstream_provider> provider, std::string url, std::uint64_t reserved_ticket = 0)
             : provider_(std::move(provider))
             , url_(std::move(url))
+            , reserved_ticket_(reserved_ticket)
         {
         }
 
@@ -77,7 +78,8 @@ namespace httplib::server::detail
                 return;
             }
             started_ = true;
-            ticket_ = provider_->acquire_ticket(url_);
+            // 非 0 表示 provider 在选路时已原子预留，不能再通过 URL 重复计数。
+            ticket_ = reserved_ticket_ != 0 ? reserved_ticket_ : provider_->acquire_ticket(url_);
         }
 
         /// \brief Start the legacy on_acquired() hook at the old point in the request.
@@ -127,6 +129,7 @@ namespace httplib::server::detail
       private:
         std::shared_ptr<upstream_provider> provider_;
         std::string url_;
+        std::uint64_t reserved_ticket_ = 0;
         std::uint64_t ticket_ = 0;
         bool started_ = false;
         bool legacy_started_ = false;

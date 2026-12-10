@@ -3,11 +3,20 @@
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/util/string_hash.hpp"
+#include <array>
+#include <atomic>
 #include <mutex>
-#include <unordered_map>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace httplib::server::middleware
 {
+
+    namespace
+    {
+        constexpr std::size_t kShardCount = 32;
+    }
 
     class rate_limit_middleware::impl
     {
@@ -23,36 +32,51 @@ namespace httplib::server::middleware
             time_point last_seen;
         };
 
+        struct shard
+        {
+            std::mutex mutex;
+            util::string_map<bucket> buckets;
+            time_point last_sweep {};
+        };
+
         uint32_t max_requests;
         duration window;
-        std::mutex mutex;
-        util::string_map<bucket> buckets;
+        std::array<shard, kShardCount> shards;
+        std::atomic<std::size_t> total_tracked { 0 };
 
         std::size_t max_tracked = 8192;
         duration idle_expiration;
-        time_point last_sweep {};
         capacity_action action = capacity_action::evict_oldest;
 
-        /// 顺带回收空闲桶：按 idle_expiration 节流，因此单次请求的额外成本是
-        /// 均摊的 O(桶数)，不需要后台线程，也不会在高频请求下反复全表扫描。
+        impl(uint32_t max, duration w) : max_requests(max), window(w), idle_expiration(w) {}
+
+        shard&
+        shard_for(std::string_view ip) noexcept
+        {
+            auto const h = util::string_view_hash {}(ip);
+            return shards[h & (kShardCount - 1)];
+        }
+
+        /// 在已持有 s.mutex 时调用；按 idle_expiration 节流回收空闲桶。
         void
-        sweep(time_point now)
+        sweep(shard& s, time_point now)
         {
             if (idle_expiration <= duration::zero())
             {
                 return;
             }
-            if (last_sweep != time_point {} && now - last_sweep < idle_expiration)
+            if (s.last_sweep != time_point {} && now - s.last_sweep < idle_expiration)
             {
                 return;
             }
-            last_sweep = now;
+            s.last_sweep = now;
 
-            for (auto it = buckets.begin(); it != buckets.end();)
+            for (auto it = s.buckets.begin(); it != s.buckets.end();)
             {
                 if (now - it->second.last_seen > idle_expiration)
                 {
-                    it = buckets.erase(it);
+                    it = s.buckets.erase(it);
+                    total_tracked.fetch_sub(1, std::memory_order_release);
                 }
                 else
                 {
@@ -61,25 +85,43 @@ namespace httplib::server::middleware
             }
         }
 
-        /// 淘汰最久未访问的桶给新客户端腾位。只在桶满且 sweep 已回收过之后调用，
-        /// 因此 O(桶数) 的扫描不会出现在高频路径上。
-        void
-        evict_oldest()
+        /// 全表淘汰最久未访问的桶。调用方不得持有任何 shard mutex。
+        bool
+        evict_oldest_global()
         {
-            auto oldest = buckets.begin();
-            for (auto it = buckets.begin(); it != buckets.end(); ++it)
+            std::vector<std::unique_lock<std::mutex>> locks;
+            locks.reserve(shards.size());
+            for (auto& s : shards)
             {
-                if (it->second.last_seen < oldest->second.last_seen)
+                locks.emplace_back(s.mutex);
+            }
+
+            shard* victim_shard = nullptr;
+            util::string_map<bucket>::iterator victim;
+            for (auto& s : shards)
+            {
+                for (auto it = s.buckets.begin(); it != s.buckets.end(); ++it)
                 {
-                    oldest = it;
+                    if (!victim_shard || it->second.last_seen < victim->second.last_seen)
+                    {
+                        victim_shard = &s;
+                        victim = it;
+                    }
                 }
             }
-            buckets.erase(oldest);
+            if (!victim_shard)
+            {
+                return false;
+            }
+
+            victim_shard->buckets.erase(victim);
+            total_tracked.fetch_sub(1, std::memory_order_release);
+            return true;
         }
     };
 
     rate_limit_middleware::rate_limit_middleware(uint32_t max_requests, std::chrono::steady_clock::duration window)
-        : impl_(new impl { max_requests, window, {}, {}, 8192, window, {}, capacity_action::evict_oldest })
+        : impl_(std::make_shared<impl>(max_requests, window))
     {
     }
 
@@ -109,8 +151,7 @@ namespace httplib::server::middleware
     std::size_t
     rate_limit_middleware::tracked_clients() const
     {
-        std::lock_guard lock(impl_->mutex);
-        return impl_->buckets.size();
+        return impl_->total_tracked.load(std::memory_order_acquire);
     }
 
     bool
@@ -118,15 +159,24 @@ namespace httplib::server::middleware
     {
         auto ip = req.get_client_ip().to_string();
         auto now = std::chrono::steady_clock::now();
+        auto& s = impl_->shard_for(ip);
+        std::unique_lock lock(s.mutex);
+        impl_->sweep(s, now);
 
-        std::lock_guard lock(impl_->mutex);
-        impl_->sweep(now);
-
-        auto iter = impl_->buckets.find(ip);
-        if (iter == impl_->buckets.end())
+        auto iter = s.buckets.find(ip);
+        if (iter == s.buckets.end())
         {
-            if (impl_->buckets.size() >= impl_->max_tracked)
+            // 先原子预留一个全局名额，命中不同分片的请求不会一起越过 max_tracked。
+            for (;;)
             {
+                auto count = impl_->total_tracked.load(std::memory_order_acquire);
+                if (count < impl_->max_tracked
+                    && impl_->total_tracked.compare_exchange_weak(
+                           count, count + 1, std::memory_order_acq_rel, std::memory_order_acquire))
+                {
+                    break;
+                }
+
                 if (impl_->action == capacity_action::reject)
                 {
                     auto retry_after = std::chrono::duration_cast<std::chrono::seconds>(impl_->window).count();
@@ -138,11 +188,13 @@ namespace httplib::server::middleware
                         status::too_many_requests);
                     return false;
                 }
-                // 腾位而不是放行：否则 IP 轮换的攻击者能完全绕过限流，
-                // 限流在最需要它的时刻（桶表被占满）反而失效。
-                impl_->evict_oldest();
+
+                // 腾位而不是放行：否则 IP 轮换的攻击者能完全绕过限流。
+                lock.unlock();
+                impl_->evict_oldest_global();
+                lock.lock();
             }
-            iter = impl_->buckets.emplace(ip, impl::bucket { 0, now, now }).first;
+            iter = s.buckets.emplace(ip, impl::bucket { 0, now, now }).first;
         }
 
         auto& b = iter->second;
