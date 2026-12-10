@@ -765,6 +765,35 @@ TEST_CASE("db(sql): like factory binds pattern and emits ESCAPE", "[db][sql]")
                       std::invalid_argument);
 }
 
+TEST_CASE("db(sql): bind_ident single-segment overloads", "[db][sql]")
+{
+    db::sql_fragment f { "{a} IS NOT NULL" };
+    f.bind_ident("state");
+    REQUIRE(f.identifiers().size() == 1);
+    REQUIRE(f.identifiers()[0].name.empty());
+    REQUIRE(f.identifiers()[0].parts == db::make_identifier_parts("state"));
+
+    db::sql_fragment g { "{c} LIKE :v" };
+    g.bind_ident("c", "name");
+    g.bind("v", std::string("kw"));
+    REQUIRE(g.identifiers().size() == 1);
+    REQUIRE(g.identifiers()[0].name == "c");
+    REQUIRE(g.identifiers()[0].parts == db::make_identifier_parts("name"));
+    REQUIRE(g.binds().size() == 1);
+
+    // 段校验与多段版本一致
+    REQUIRE_THROWS_AS(db::sql_fragment { "{}" }.bind_ident("bad name"), db::db_exception);
+    REQUIRE_THROWS_AS((void)db::bind_ident("bad name"), db::db_exception);
+    REQUIRE_THROWS_AS((void)db::bind_ident("c", "bad name"), db::db_exception);
+
+    auto positional = db::bind_ident("col");
+    REQUIRE(positional.name.empty());
+    REQUIRE(positional.parts == db::make_identifier_parts("col"));
+    auto named = db::bind_ident("c", "col");
+    REQUIRE(named.name == "c");
+    REQUIRE(named.parts == db::make_identifier_parts("col"));
+}
+
 TEST_CASE("db(sql): and_/or_ combine fragments and detect conflicts", "[db][sql]")
 {
     auto a = db::sql_fragment { "a = :a" }.bind("a", 1);

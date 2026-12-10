@@ -108,6 +108,22 @@ namespace httplib::db
             return *this;
         }
 
+        /// 位置式单段便捷重载：`bind_ident("col")` 等价于
+        /// `bind_ident(db::make_identifier_parts("col"))`；段校验与多段版本一致。
+        sql_fragment&
+        bind_ident(std::string_view segment)
+        {
+            return bind_ident(make_identifier_parts({ segment }));
+        }
+
+        /// 命名式单段便捷重载：`bind_ident("c", "col")` 等价于
+        /// `bind_ident("c", db::make_identifier_parts("col"))`。
+        sql_fragment&
+        bind_ident(std::string_view name, std::string_view segment)
+        {
+            return bind_ident(name, make_identifier_parts({ segment }));
+        }
+
         /// 片段是否为空（文本、值绑定、标识符绑定都没有）。
         bool
         empty() const noexcept;

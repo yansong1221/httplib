@@ -357,11 +357,28 @@ namespace httplib::db
     }
 
     /// 命名式标识符绑定（对应 `{name}` 占位符），与位置式共用 \ref bind_ident 名字。
-    /// 只接受一个 identifier_parts；要从字符串段构造请直接用 \ref make_identifier_arg。
+    /// 只接受一个 identifier_parts；要从字符串段构造请直接用 \ref make_identifier_arg
+    /// 或下面的单段便捷重载。
     inline detail::identifier_arg
     bind_ident(std::string_view name, identifier_parts parts)
     {
         return detail::make_identifier_arg(name, std::move(parts));
+    }
+
+    /// 位置式单段便捷重载：`bind_ident("col")` 等价于
+    /// `bind_ident(db::make_identifier_parts("col"))`；段校验与多段版本一致。
+    inline detail::identifier_arg
+    bind_ident(std::string_view segment)
+    {
+        return detail::make_identifier_arg({}, make_identifier_parts({ segment }));
+    }
+
+    /// 命名式单段便捷重载：`bind_ident("c", "col")` 等价于
+    /// `bind_ident("c", db::make_identifier_parts("col"))`。
+    inline detail::identifier_arg
+    bind_ident(std::string_view name, std::string_view segment)
+    {
+        return detail::make_identifier_arg(name, make_identifier_parts({ segment }));
     }
 
 } // namespace httplib::db
