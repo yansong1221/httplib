@@ -2,7 +2,7 @@
 
 #include "field.hpp"
 #include "fwd.hpp"
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
 #include "row.hpp"
 #include <chrono>
 #include <cstddef>

@@ -2,7 +2,6 @@
 #ifdef HTTPLIB_ENABLED_DATABASE_MYSQL
 #include "db/registry.hpp"
 #include "httplib/db/error.hpp"
-#include "httplib/db/exception.hpp"
 #include "mysql_backend.hpp"
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>

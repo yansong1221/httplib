@@ -1,6 +1,5 @@
 #pragma once
 
-#include "httplib/config.hpp"
 #include "temporal.hpp"
 #include <chrono>
 #include <cstddef>

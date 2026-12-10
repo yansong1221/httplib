@@ -1,6 +1,5 @@
 #include "httplib/db/result.hpp"
 #include "httplib/db/error.hpp"
-#include "httplib/db/exception.hpp"
 #include <stdexcept>
 
 namespace httplib::db

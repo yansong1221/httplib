@@ -1,11 +1,10 @@
 #pragma once
 
 #include "error.hpp"
-#include "exception.hpp"
-#include "httplib/config.hpp"
 #include "result.hpp"
 #include <boost/json/value.hpp>
 #include <chrono>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -57,25 +56,82 @@ namespace httplib::db
         inline constexpr bool is_scalar_into_type_v = is_optional_into_type_v<T>;
 
         /**
+         * \brief 列寻址方式：下标 / 列名 / 按声明顺序（位置式）。
+         * \details 三种写法只在 resolve 阶段有区别，之后统一按列号取值。
+         *          列名必须在这里解析一次——extractor::apply 只拿到行，逐行查名会退化成
+         *          每行一次字符串查找。
+         */
+        struct column_ref
+        {
+            enum class kind
+            {
+                index,     ///< 显式列号
+                named,     ///< 列名，resolve 时解析成列号
+                sequential ///< 按提取器声明顺序取下一列
+            };
+
+            kind how = kind::sequential;
+            std::size_t index = 0;
+            /// 列名（named 时使用）；按值持有，避免调用方临时量在 execute 前析构。
+            std::string name;
+
+            column_ref() = default;
+
+            /// 整数按列号、字符串按列名；两者只差一个参数位置，故用同一个转换构造收口。
+            template <typename A>
+                requires std::integral<std::decay_t<A>> || std::constructible_from<std::string_view, A&&>
+            column_ref(A&& a)
+            {
+                if constexpr (std::integral<std::decay_t<A>>)
+                {
+                    how = kind::index;
+                    index = static_cast<std::size_t>(a);
+                }
+                else
+                {
+                    how = kind::named;
+                    name = std::string(std::string_view(std::forward<A>(a)));
+                }
+            }
+        };
+
+        /// 把寻址方式解析成具体列号；列名不存在时由 result::column_index 抛 column_not_found。
+        inline std::size_t
+        resolve_column(column_ref const& ref, result const& res, std::size_t& next_col)
+        {
+            switch (ref.how)
+            {
+                case column_ref::kind::index:
+                    return ref.index;
+                case column_ref::kind::named:
+                    return res.column_index(ref.name);
+                case column_ref::kind::sequential:
+                    return next_col++;
+            }
+            return next_col++;
+        }
+
+        /**
          * \brief 提取器：先解析目标列，再按行填充。
          * \details 多提取器场景下由 apply_extractors 先统一 resolve 所有列，再一次性遍历结果集，
          * 每个提取器只处理当前行的目标列。
          */
         struct extractor
         {
-            std::function<size_t(size_t& next_col)> resolve_col; ///< 解析目标列（位置序按声明顺序递增）。
-            size_t col = 0;                                      ///< 解析出的列号，供 apply 使用。
+            /// 解析目标列：index/named 忽略 next_col，sequential 取下一个。
+            std::function<std::size_t(result const&, std::size_t& next_col)> resolve_col;
+            size_t col = 0; ///< 解析出的列号，供 apply 使用。
             std::function<void(row const&, size_t col, size_t row_count)> apply;
             std::function<void()> on_empty; ///< 结果集为空时回调（如 vector 提取清空已有数据）。
         };
 
         template <typename E>
         void
-        resolve_one(size_t& next_col, E&& e)
+        resolve_one(result const& res, size_t& next_col, E&& e)
         {
             if constexpr (std::is_same_v<std::decay_t<E>, extractor>)
             {
-                e.col = e.resolve_col(next_col);
+                e.col = e.resolve_col(res, next_col);
             }
         }
 
@@ -108,7 +164,7 @@ namespace httplib::db
         {
             size_t const n = res.row_count();
             size_t next_col = 0;
-            (static_cast<void>(resolve_one(next_col, std::forward<Ex>(ex))), ...);
+            (static_cast<void>(resolve_one(res, next_col, std::forward<Ex>(ex))), ...);
             if (n == 0)
             {
                 // 空结果：仍要让 vector 提取器清空已有数据，避免残留上一批结果。
@@ -123,47 +179,13 @@ namespace httplib::db
         }
     } // namespace detail
 
-    /// 把第一行指定列提取到 optional（NULL → nullopt）。
+    /// 把第一行指定列提取到 optional（NULL → nullopt）；列由 \ref detail::column_ref 指定。
     template <typename T>
     detail::extractor
-    into(std::optional<T>& v, size_t col)
+    into(std::optional<T>& v, detail::column_ref ref = {})
     {
         static_assert(detail::is_optional_into_type_v<T>, "db: unsupported type for into(std::optional)");
-        return { [col](size_t&) { return col; },
-                 col,
-                 [&v, first = true](row const& r, size_t c, size_t) mutable
-                 {
-                     if (first)
-                     {
-                         v = r.get<T>(c);
-                         first = false;
-                     }
-                 } };
-    }
-
-    template <typename T>
-    detail::extractor
-    into(std::optional<T>& v, std::string_view name)
-    {
-        static_assert(detail::is_optional_into_type_v<T>, "db: unsupported type for into(std::optional)");
-        return { [](size_t&) { return 0; },
-                 0,
-                 [&v, n = std::string(name), first = true](row const& r, size_t, size_t) mutable
-                 {
-                     if (first)
-                     {
-                         v = r.get<T>(n);
-                         first = false;
-                     }
-                 } };
-    }
-
-    template <typename T>
-    detail::extractor
-    into(std::optional<T>& v)
-    {
-        static_assert(detail::is_optional_into_type_v<T>, "db: unsupported type for into(std::optional)");
-        return { [](size_t& next_col) { return next_col++; },
+        return { [ref](result const& res, size_t& next_col) { return detail::resolve_column(ref, res, next_col); },
                  0,
                  [&v, first = true](row const& r, size_t c, size_t) mutable
                  {
@@ -175,65 +197,13 @@ namespace httplib::db
                  } };
     }
 
-    /// 把所有行指定列提取到 vector（先 clear；含 NULL 抛异常）。
+    /// 把所有行指定列提取到 vector（先 clear；含 NULL 抛异常）；列由 \ref detail::column_ref 指定。
     template <typename T>
     detail::extractor
-    into(std::vector<T>& v, size_t col)
+    into(std::vector<T>& v, detail::column_ref ref = {})
     {
         static_assert(detail::is_vector_into_type_v<T>, "db: unsupported type for into(std::vector)");
-        return { [col](size_t&) { return col; },
-                 col,
-                 [&v, first = true](row const& r, size_t c, size_t row_count) mutable
-                 {
-                     if (first)
-                     {
-                         v.clear();
-                         v.reserve(row_count);
-                         first = false;
-                     }
-                     auto val = r.get<T>(c);
-                     if (!val)
-                     {
-                         throw db_exception(make_error_code(error::null_value),
-                                            "db: NULL value when extracting into vector");
-                     }
-                     v.push_back(std::move(*val));
-                 },
-                 [&v] { v.clear(); } };
-    }
-
-    template <typename T>
-    detail::extractor
-    into(std::vector<T>& v, std::string_view name)
-    {
-        static_assert(detail::is_vector_into_type_v<T>, "db: unsupported type for into(std::vector)");
-        return { [](size_t&) { return 0; },
-                 0,
-                 [&v, n = std::string(name), first = true](row const& r, size_t, size_t row_count) mutable
-                 {
-                     if (first)
-                     {
-                         v.clear();
-                         v.reserve(row_count);
-                         first = false;
-                     }
-                     auto val = r.get<T>(n);
-                     if (!val)
-                     {
-                         throw db_exception(make_error_code(error::null_value),
-                                            "db: NULL value when extracting into vector");
-                     }
-                     v.push_back(std::move(*val));
-                 },
-                 [&v] { v.clear(); } };
-    }
-
-    template <typename T>
-    detail::extractor
-    into(std::vector<T>& v)
-    {
-        static_assert(detail::is_vector_into_type_v<T>, "db: unsupported type for into(std::vector)");
-        return { [](size_t& next_col) { return next_col++; },
+        return { [ref](result const& res, size_t& next_col) { return detail::resolve_column(ref, res, next_col); },
                  0,
                  [&v, first = true](row const& r, size_t c, size_t row_count) mutable
                  {
@@ -254,59 +224,13 @@ namespace httplib::db
                  [&v] { v.clear(); } };
     }
 
-    /// 把第一行指定列提取到裸标量（NULL 抛异常）。
+    /// 把第一行指定列提取到裸标量（NULL 抛异常）；列由 \ref detail::column_ref 指定。
     template <typename T>
     detail::extractor
-    into(T& v, size_t col)
+    into(T& v, detail::column_ref ref = {})
     {
         static_assert(detail::is_scalar_into_type_v<T>, "db: unsupported type for into(scalar)");
-        return { [col](size_t&) { return col; },
-                 col,
-                 [&v, first = true](row const& r, size_t c, size_t) mutable
-                 {
-                     if (first)
-                     {
-                         auto val = r.get<T>(c);
-                         if (!val)
-                         {
-                             throw db_exception(make_error_code(error::null_value),
-                                                "db: NULL value when extracting into scalar");
-                         }
-                         v = std::move(*val);
-                         first = false;
-                     }
-                 } };
-    }
-
-    template <typename T>
-    detail::extractor
-    into(T& v, std::string_view name)
-    {
-        static_assert(detail::is_scalar_into_type_v<T>, "db: unsupported type for into(scalar)");
-        return { [](size_t&) { return 0; },
-                 0,
-                 [&v, n = std::string(name), first = true](row const& r, size_t, size_t) mutable
-                 {
-                     if (first)
-                     {
-                         auto val = r.get<T>(n);
-                         if (!val)
-                         {
-                             throw db_exception(make_error_code(error::null_value),
-                                                "db: NULL value when extracting into scalar");
-                         }
-                         v = std::move(*val);
-                         first = false;
-                     }
-                 } };
-    }
-
-    template <typename T>
-    detail::extractor
-    into(T& v)
-    {
-        static_assert(detail::is_scalar_into_type_v<T>, "db: unsupported type for into(scalar)");
-        return { [](size_t& next_col) { return next_col++; },
+        return { [ref](result const& res, size_t& next_col) { return detail::resolve_column(ref, res, next_col); },
                  0,
                  [&v, first = true](row const& r, size_t c, size_t) mutable
                  {

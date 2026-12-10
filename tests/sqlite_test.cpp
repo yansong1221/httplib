@@ -3,10 +3,10 @@
 #include "db/render.hpp"
 #include "httplib/db/binder.hpp"
 #include "httplib/db/connection_pool.hpp"
-#include "httplib/db/exception.hpp"
+#include "httplib/db/error.hpp"
 #include "httplib/db/extractor.hpp"
 #include "httplib/db/session.hpp"
-#include "httplib/db/sql_fragment.hpp"
+#include "httplib/db/sql_conditions.hpp"
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
@@ -138,7 +138,7 @@ TEST_CASE("db(sqlite): values_clause bulk insert", "[db][sqlite]")
 
             using row = std::tuple<int64_t, std::string>;
             std::vector<row> rows { { 1, "alice" }, { 2, "o'reilly" } };
-            auto values = db::sql_fragment::values_clause(
+            auto values = db::values_clause(
                 rows, db::make_identifier_parts("id"), db::make_identifier_parts("name"));
             auto ins = db::sql_fragment { "INSERT INTO t" } + values;
 

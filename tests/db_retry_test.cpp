@@ -3,7 +3,6 @@
 #include "httplib/config.hpp"
 #include "httplib/db/binder.hpp"
 #include "httplib/db/error.hpp"
-#include "httplib/db/exception.hpp"
 #include "httplib/db/result.hpp"
 #include "httplib/db/retry.hpp"
 #include "httplib/db/session.hpp"

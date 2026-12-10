@@ -3,7 +3,6 @@
 #include "db/registry.hpp"
 #include "error_classify.hpp"
 #include "httplib/db/error.hpp"
-#include "httplib/db/exception.hpp"
 #include "odbc_backend.hpp"
 #include <sql.h>
 #include <sqlext.h>

@@ -3,11 +3,11 @@
 #include "common.hpp"
 #include "httplib/db/config.hpp"
 #include "httplib/db/connection_pool.hpp"
-#include "httplib/db/exception.hpp"
+#include "httplib/db/error.hpp"
 #include "httplib/db/options.hpp"
 #include "httplib/db/result.hpp"
 #include "httplib/db/session.hpp"
-#include "httplib/db/sql_fragment.hpp"
+#include "httplib/db/sql_conditions.hpp"
 #include <atomic>
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_signal.hpp>
@@ -921,7 +921,7 @@ TEST_CASE("db(mysql): values_clause bulk insert", "[db][mysql]")
 
             using row = std::tuple<int64_t, std::string>;
             std::vector<row> rows { { 1, "alice" }, { 2, "o'reilly" } };
-            auto values = db::sql_fragment::values_clause(
+            auto values = db::values_clause(
                 rows, db::make_identifier_parts("id"), db::make_identifier_parts("name"));
             auto ins = db::sql_fragment { "INSERT INTO __httplib_values" } + values;
 
@@ -2917,16 +2917,8 @@ TEST_CASE("db: date/time/datetime utilities", "[db][unit]")
 {
     using namespace std::chrono;
 
-    static_assert(db::date { 2024, 2, 29 }.is_valid());
-    static_assert(!db::date { 2023, 2, 29 }.is_valid());
-    static_assert(db::date { 2024, 2, 29 }.is_leap_year());
-    static_assert(db::date { 2024, 2, 29 }.days_in_month() == 29);
-    static_assert(db::date::from_sys_days(db::date { 2024, 1, 2 }.to_sys_days()) == db::date { 2024, 1, 2 });
-    static_assert(db::time { 1, 2, 3, 456789 }.to_duration() == microseconds { 3723456789LL });
-    static_assert(db::time { 1, 2, 3, 456789 }.total_microseconds() == 3723456789LL);
-    static_assert(db::time::from_duration(microseconds { -1 }) == db::time { 0, 0, 0, 1, true });
-    static_assert(db::datetime { 2024, 1, 15, 12, 34, 56 }.is_valid());
-
+    // 本轮放弃 temporal 的 constexpr（实现下沉到 lib/db/temporal.cpp，头文件只留声明），
+    // 原先在此常量求值的 static_assert 由下面的运行期 REQUIRE 覆盖同样的事实。
     db::date d { 2024, 2, 29 };
     REQUIRE(d.is_valid());
     REQUIRE(d.is_leap_year());

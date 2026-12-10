@@ -2,7 +2,6 @@
 
 #include "httplib/db/binder.hpp"
 #include "httplib/db/error.hpp"
-#include "httplib/db/exception.hpp"
 #include "httplib/db/sql_fragment.hpp"
 #include <algorithm>
 #include <cctype>

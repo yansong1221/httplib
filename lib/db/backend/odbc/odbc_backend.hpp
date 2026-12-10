@@ -4,7 +4,7 @@
 
 #include "db/backend.hpp"
 #include "httplib/db/config.hpp"
-#include "httplib/db/exception.hpp"
+#include "httplib/db/error.hpp"
 #include "odbc_lex.hpp"
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/use_awaitable.hpp>

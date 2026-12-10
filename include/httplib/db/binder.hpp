@@ -1,6 +1,6 @@
 #pragma once
 
-#include "httplib/db/exception.hpp"
+#include "httplib/db/error.hpp"
 #include "httplib/db/identifier.hpp"
 #include "httplib/db/param.hpp"
 #include <ranges>

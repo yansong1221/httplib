@@ -3,7 +3,7 @@
 #include "backend.hpp"
 #include "bind_utils.hpp"
 #include "httplib/db/binder.hpp"
-#include "httplib/db/exception.hpp"
+#include "httplib/db/error.hpp"
 #include "httplib/db/sql_fragment.hpp"
 #include "httplib/util/string_hash.hpp"
 #include "sql_placeholders.hpp"

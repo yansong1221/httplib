@@ -1,9 +1,10 @@
-﻿#include "httplib/config.hpp"
+#include "httplib/config.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
 #include "httplib/db/binder.hpp"
-#include "httplib/db/exception.hpp"
+#include "httplib/db/error.hpp"
 #include "httplib/db/retry.hpp"
 #include "httplib/db/session.hpp"
+#include "httplib/db/sql_conditions.hpp"
 #include "httplib/db/temporal.hpp"
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>
@@ -220,7 +221,7 @@ TEST_CASE("db(odbc): values_clause bulk insert", "[db][odbc]")
 
             using row = std::tuple<int64_t, std::string>;
             std::vector<row> rows { { 1, "alice" }, { 2, "o'reilly" } };
-            auto values = db::sql_fragment::values_clause(
+            auto values = db::values_clause(
                 rows, db::make_identifier_parts("a"), db::make_identifier_parts("b"));
             auto ins = db::sql_fragment { "INSERT INTO httplib_odbc_t" } + values;
 

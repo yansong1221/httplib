@@ -2,7 +2,7 @@
 
 #include "binder.hpp"
 #include "config.hpp"
-#include "exception.hpp"
+#include "error.hpp"
 #include "extractor.hpp"
 #include "httplib/config.hpp"
 #include "prepared_statement.hpp"

@@ -1,14 +1,12 @@
 #pragma once
 #include "httplib/config.hpp"
+#include "httplib/util/string_util.hpp"
 #include "httplib/util/type_traits.h"
-#include <charconv>
-#include <cstdint>
 #include <functional>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace httplib::util
 {
@@ -60,23 +58,4 @@ namespace httplib::util
             };
         }
     }
-    template <typename T>
-        requires std::integral<T> || std::floating_point<T>
-    T
-    from_chars_strict(std::string_view sv)
-    {
-        T val {};
-        auto [p, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), val);
-        if (ec != std::errc {} || p != sv.data() + sv.size())
-        {
-            throw std::runtime_error("cannot convert '" + std::string(sv) + "'");
-        }
-        return val;
-    }
-    /** 按 delimiter 切分字符串；compress=true 时对每段做 trim，并跳过空段。
-     */
-    HTTPLIB_API std::vector<std::string_view> split(std::string_view str,
-                                                    std::string_view delimiter,
-                                                    bool compress = true);
-
 } // namespace httplib::util

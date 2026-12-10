@@ -7,7 +7,6 @@
 #include "httplib/db/binder.hpp"
 #include "httplib/db/connection_pool.hpp"
 #include "httplib/db/error.hpp"
-#include "httplib/db/exception.hpp"
 #include "httplib/db/extractor.hpp"
 #include "httplib/db/options.hpp"
 #include "httplib/db/result.hpp"
@@ -263,6 +262,44 @@ TEST_CASE("db: into(vector) is cleared on empty result", "[db][regression]")
     std::vector<int64_t> vals { 1 };
     db::detail::apply_extractors(one, db::into(vals));
     REQUIRE(vals == std::vector<int64_t> { 9 });
+}
+
+// ---- 增强：列名只在 resolve 阶段解析一次，空结果也能报出拼错的列名 ----
+
+TEST_CASE("db: into resolves a named column once at resolve stage", "[db][regression]")
+{
+    // 两列同类型，以便用列名 / 下标 / 位置三种寻址各取一列，互不干扰。
+    db::result two({ db::result::resultset {
+        { { db::field { static_cast<int64_t>(10) }, db::field { static_cast<int64_t>(20) } } },
+        { "a", "b" },
+        { db::column_type::int64, db::column_type::int64 } } });
+
+    std::optional<int64_t> by_index;
+    std::optional<int64_t> by_name;
+    std::optional<int64_t> by_seq;
+    auto named = db::into(by_name, "b");
+    db::detail::apply_extractors(two, db::into(by_index, 1), named, db::into(by_seq));
+
+    REQUIRE(by_index == 20);
+    REQUIRE(by_name == 20);
+    REQUIRE(by_seq == 10); // 位置式独立计数：第一个 sequential 取第 0 列
+    // 列名在 resolve 阶段解析成列号；修复前 named 版绕过 resolve，每行都按名字再查一次。
+    REQUIRE(named.col == 1);
+
+    // 空结果 + 不存在的列名：resolve 阶段即报 column_not_found。
+    // 修复前逐行查名，没有行就静默通过，拼错的列名发现不了。
+    std::optional<int64_t> untouched = 7;
+    db::result empty(std::vector<db::result::resultset> {});
+    try
+    {
+        db::detail::apply_extractors(empty, db::into(untouched, "nope"));
+        FAIL("expected column_not_found for a misspelled column on an empty result");
+    }
+    catch (db::db_exception const& e)
+    {
+        CHECK(e.code() == db::make_error_code(db::error::column_not_found));
+    }
+    CHECK(untouched == 7); // 报错发生在写入之前
 }
 
 // ---- bug 6（低）：to_connection_string 未对含换行的值加引号，round-trip 截断 ----

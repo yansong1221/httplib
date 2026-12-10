@@ -1,8 +1,7 @@
 #pragma once
 
 #include "httplib/db/error.hpp"
-#include "httplib/db/exception.hpp"
-#include "httplib/util/misc.hpp"
+#include "httplib/util/string_util.hpp"
 #include <algorithm>
 #include <cctype>
 #include <concepts>

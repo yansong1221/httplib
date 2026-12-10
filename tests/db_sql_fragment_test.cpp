@@ -5,11 +5,10 @@
 #include "httplib/config.hpp"
 #include "httplib/db/binder.hpp"
 #include "httplib/db/error.hpp"
-#include "httplib/db/exception.hpp"
 #include "httplib/db/prepared_statement.hpp"
 #include "httplib/db/result.hpp"
 #include "httplib/db/session.hpp"
-#include "httplib/db/sql_fragment.hpp"
+#include "httplib/db/sql_conditions.hpp"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -635,8 +634,8 @@ TEST_CASE("db(sql): string_view still takes the plain query/stmt path", "[db][sq
 
 TEST_CASE("db(sql): eq factory generates unique placeholders", "[db][sql]")
 {
-    auto c1 = db::sql_fragment::eq(std::string("NG"), db::make_identifier_parts("state"));
-    auto c2 = db::sql_fragment::eq(std::string("OK"), db::make_identifier_parts("state"));
+    auto c1 = db::eq(std::string("NG"), db::make_identifier_parts("state"));
+    auto c2 = db::eq(std::string("OK"), db::make_identifier_parts("state"));
     REQUIRE(c1.binds().size() == 1);
     REQUIRE(c1.identifiers().size() == 1);
     REQUIRE(c1.text().find("{col_") != std::string::npos);
@@ -645,20 +644,20 @@ TEST_CASE("db(sql): eq factory generates unique placeholders", "[db][sql]")
     REQUIRE(c1.binds()[0].name != c2.binds()[0].name);
     REQUIRE(c1.identifiers()[0].name != c2.identifiers()[0].name);
 
-    auto both = db::sql_fragment::and_({ c1, c2 });
+    auto both = db::and_({ c1, c2 });
     REQUIRE(both.binds().size() == 2);
     REQUIRE(both.text().find(" AND ") != std::string::npos);
 
-    auto q = db::sql_fragment { "WHERE 1 = 1" } + db::sql_fragment::eq(1, db::make_identifier_parts("t", "state"));
+    auto q = db::sql_fragment { "WHERE 1 = 1" } + db::eq(1, db::make_identifier_parts("t", "state"));
     REQUIRE(q.identifiers()[0].parts == db::make_identifier_parts("t", "state"));
 }
 
 TEST_CASE("db(sql): unique_ident/unique_param generate reusable placeholder tokens", "[db][sql]")
 {
-    auto ident = db::sql_fragment::unique_ident();
-    auto ord = db::sql_fragment::unique_ident("ord");
-    auto limit = db::sql_fragment::unique_param("limit");
-    auto val = db::sql_fragment::unique_param();
+    auto ident = db::unique_ident();
+    auto ord = db::unique_ident("ord");
+    auto limit = db::unique_param("limit");
+    auto val = db::unique_param();
 
     REQUIRE(ident.name != ord.name);
     REQUIRE(limit.name != val.name);
@@ -682,12 +681,12 @@ TEST_CASE("db(sql): unique_ident/unique_param generate reusable placeholder toke
 
 TEST_CASE("db(sql): in_clause handles empty range and qualified names", "[db][sql]")
 {
-    auto empty = db::sql_fragment::in_clause(std::vector<int> {}, db::make_identifier_parts("id"));
+    auto empty = db::in_clause(std::vector<int> {}, db::make_identifier_parts("id"));
     REQUIRE(empty.text() == "1 = 0");
     REQUIRE(empty.binds().empty());
     REQUIRE(empty.identifiers().empty());
 
-    auto ids = db::sql_fragment::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::make_identifier_parts("id"));
+    auto ids = db::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::make_identifier_parts("id"));
     REQUIRE(ids.binds().size() == 3);
     REQUIRE(ids.text().find("{col_") != std::string::npos);
     REQUIRE(ids.text().find(" IN (") != std::string::npos);
@@ -697,7 +696,7 @@ TEST_CASE("db(sql): in_clause handles empty range and qualified names", "[db][sq
     }
     REQUIRE(ids.identifiers().size() == 1);
 
-    auto names = db::sql_fragment::in_clause(std::vector<int64_t> { 4 }, db::make_identifier_parts("t", "id"));
+    auto names = db::in_clause(std::vector<int64_t> { 4 }, db::make_identifier_parts("t", "id"));
     REQUIRE(names.identifiers().size() == 1);
     REQUIRE(names.identifiers()[0].parts == db::make_identifier_parts("t", "id"));
     REQUIRE(names.binds().size() == 1);
@@ -705,18 +704,18 @@ TEST_CASE("db(sql): in_clause handles empty range and qualified names", "[db][sq
 
 TEST_CASE("db(sql): is_null/is_not_null build null-check fragments", "[db][sql]")
 {
-    auto null_f = db::sql_fragment::is_null(db::make_identifier_parts("state"));
+    auto null_f = db::is_null(db::make_identifier_parts("state"));
     REQUIRE(null_f.identifiers().size() == 1);
     REQUIRE(null_f.binds().empty());
     REQUIRE(null_f.text() == "{" + null_f.identifiers()[0].name + "} IS NULL");
 
-    auto not_null = db::sql_fragment::is_not_null(db::make_identifier_parts("t", "state"));
+    auto not_null = db::is_not_null(db::make_identifier_parts("t", "state"));
     REQUIRE(not_null.identifiers().size() == 1);
     REQUIRE(not_null.identifiers()[0].parts == db::make_identifier_parts("t", "state"));
     REQUIRE(not_null.text() == "{" + not_null.identifiers()[0].name + "} IS NOT NULL");
 
     // 两个工厂生成的占位名互不冲突，可直接 and_ 合并
-    auto both = db::sql_fragment::and_({ null_f, not_null });
+    auto both = db::and_({ null_f, not_null });
     REQUIRE(both.identifiers().size() == 2);
     REQUIRE(both.identifiers()[0].name != both.identifiers()[1].name);
     REQUIRE(both.text().find(" IS NULL") != std::string::npos);
@@ -736,32 +735,32 @@ TEST_CASE("db(sql): escape_like escapes wildcards and escape char", "[db][sql]")
 
 TEST_CASE("db(sql): like factory binds pattern and emits ESCAPE", "[db][sql]")
 {
-    auto f = db::sql_fragment::like(db::escape_like("k_w%"), db::make_identifier_parts("name"));
+    auto f = db::like(db::escape_like("k_w%"), db::make_identifier_parts("name"));
     REQUIRE(f.binds().size() == 1);
     REQUIRE(f.identifiers().size() == 1);
     REQUIRE(f.binds()[0].name.rfind("v_", 0) == 0);
     REQUIRE(f.identifiers()[0].parts == db::make_identifier_parts("name"));
     REQUIRE(f.text() == "{" + f.identifiers()[0].name + "} LIKE :" + f.binds()[0].name + " ESCAPE '~'");
 
-    auto qualified = db::sql_fragment::like("kw%", db::make_identifier_parts("t", "name"));
+    auto qualified = db::like("kw%", db::make_identifier_parts("t", "name"));
     REQUIRE(qualified.identifiers()[0].parts == db::make_identifier_parts("t", "name"));
     REQUIRE(qualified.binds().size() == 1);
 
     // 自定义转义符：ESCAPE 子句与 pattern 转义必须一致
-    auto pipe = db::sql_fragment::like(db::escape_like("k_w", '|') + "%",
+    auto pipe = db::like(db::escape_like("k_w", '|') + "%",
                                        db::make_identifier_parts("name"), '|');
     REQUIRE(pipe.text() == "{" + pipe.identifiers()[0].name + "} LIKE :" + pipe.binds()[0].name
                                + " ESCAPE '|'");
     REQUIRE(pipe.binds().size() == 1);
 
     // 非法转义符：破坏 SQL 字面量的 ' 与 \，以及不可见字符
-    REQUIRE_THROWS_AS(db::sql_fragment::like("a", db::make_identifier_parts("c"), '\''),
+    REQUIRE_THROWS_AS(db::like("a", db::make_identifier_parts("c"), '\''),
                       std::invalid_argument);
-    REQUIRE_THROWS_AS(db::sql_fragment::like("a", db::make_identifier_parts("c"), '\\'),
+    REQUIRE_THROWS_AS(db::like("a", db::make_identifier_parts("c"), '\\'),
                       std::invalid_argument);
-    REQUIRE_THROWS_AS(db::sql_fragment::like("a", db::make_identifier_parts("c"), '\n'),
+    REQUIRE_THROWS_AS(db::like("a", db::make_identifier_parts("c"), '\n'),
                       std::invalid_argument);
-    REQUIRE_THROWS_AS(db::sql_fragment::like("a", db::make_identifier_parts("c"), '\0'),
+    REQUIRE_THROWS_AS(db::like("a", db::make_identifier_parts("c"), '\0'),
                       std::invalid_argument);
 }
 
@@ -841,13 +840,13 @@ TEST_CASE("db(sql): identifier_parts dotted and list construction", "[db][sql]")
 
 TEST_CASE("db(sql): order_clause builds single-key order fragments", "[db][sql]")
 {
-    auto asc = db::sql_fragment::order_clause(db::make_identifier_parts("t", "create_time"));
+    auto asc = db::order_clause(db::make_identifier_parts("t", "create_time"));
     REQUIRE(asc.identifiers().size() == 1);
     REQUIRE(asc.binds().empty());
     REQUIRE(asc.text() == "{" + asc.identifiers()[0].name + "}");
     REQUIRE(asc.identifiers()[0].parts == db::make_identifier_parts("t", "create_time"));
 
-    auto desc = db::sql_fragment::order_clause(db::make_identifier_parts("id"), true);
+    auto desc = db::order_clause(db::make_identifier_parts("id"), true);
     REQUIRE(desc.text() == "{" + desc.identifiers()[0].name + "} DESC");
 
     // 多列排序：前缀与分隔由调用方组合
@@ -860,10 +859,10 @@ TEST_CASE("db(sql): order_clause builds single-key order fragments", "[db][sql]"
 
 TEST_CASE("db(sql): order_by builds full order clause", "[db][sql]")
 {
-    REQUIRE(db::sql_fragment::order_by({}).empty());
+    REQUIRE(db::order_by({}).empty());
 
     // 排序键可直接传点分字符串（identifier_parts 隐式转换），也可显式分段
-    auto clause = db::sql_fragment::order_by({
+    auto clause = db::order_by({
         { db::make_identifier_parts("t", "a") },
         { "t.b", true },
     });
@@ -875,8 +874,8 @@ TEST_CASE("db(sql): order_by builds full order clause", "[db][sql]")
     REQUIRE(clause.identifiers()[1].parts == db::make_identifier_parts("t", "b"));
 
     // 链式追加与聚合初始化产出同构片段（占位名各自唯一，不能比较全文）
-    auto chained = db::sql_fragment::order_by(
-        db::sql_fragment::order_keys {}.add("t.a").add("t.b", true));
+    auto chained = db::order_by(
+        db::order_keys {}.add("t.a").add("t.b", true));
     REQUIRE(chained.identifiers().size() == 2);
     REQUIRE(chained.identifiers()[0].parts == db::make_identifier_parts("t", "a"));
     REQUIRE(chained.identifiers()[1].parts == db::make_identifier_parts("t", "b"));
@@ -890,37 +889,37 @@ TEST_CASE("db(sql): and_/or_ combine fragments and detect conflicts", "[db][sql]
     auto b = db::sql_fragment { "b = :b" }.bind("b", 2);
     db::sql_fragment nil;
 
-    auto one = db::sql_fragment::and_({ nil, a, nil });
+    auto one = db::and_({ nil, a, nil });
     REQUIRE(one.text() == a.text());
     REQUIRE(one.binds().size() == 1);
 
-    auto both = db::sql_fragment::and_({ a, nil, b });
+    auto both = db::and_({ a, nil, b });
     REQUIRE(both.text() == "(a = :a AND b = :b)");
     REQUIRE(both.binds().size() == 2);
 
-    auto either = db::sql_fragment::or_({ a, b });
+    auto either = db::or_({ a, b });
     REQUIRE(either.text() == "(a = :a OR b = :b)");
-    REQUIRE(db::sql_fragment::and_({ nil, nil }).empty());
+    REQUIRE(db::and_({ nil, nil }).empty());
 
-    REQUIRE_THROWS_AS(db::sql_fragment::and_({ a, a }), db::db_exception);
+    REQUIRE_THROWS_AS(db::and_({ a, a }), db::db_exception);
 }
 
 TEST_CASE("db(sql): && and || operators combine conditions", "[db][sql]")
 {
     using db::sql_fragment;
 
-    auto a = sql_fragment::eq(1, db::make_identifier_parts("a"));
-    auto b = sql_fragment::eq(2, db::make_identifier_parts("b"));
-    auto c = sql_fragment::eq(3, db::make_identifier_parts("c"));
+    auto a = db::eq(1, db::make_identifier_parts("a"));
+    auto b = db::eq(2, db::make_identifier_parts("b"));
+    auto c = db::eq(3, db::make_identifier_parts("c"));
     sql_fragment nil;
 
     REQUIRE((nil && a).text() == a.text());
-    REQUIRE((a && b).text() == sql_fragment::and_({ a, b }).text());
-    REQUIRE((a || b).text() == sql_fragment::or_({ a, b }).text());
+    REQUIRE((a && b).text() == db::and_({ a, b }).text());
+    REQUIRE((a || b).text() == db::or_({ a, b }).text());
 
     // && 优先级高于 ||：a && b || c 等价于 (a && b) || c。
     auto nested = a && b || c;
-    REQUIRE(nested.text() == sql_fragment::or_({ a && b, c }).text());
+    REQUIRE(nested.text() == db::or_({ a && b, c }).text());
     REQUIRE(nested.binds().size() == 3);
 
     // 两侧都求值，与 and_/or_ 一样做重名检查。
@@ -931,7 +930,7 @@ TEST_CASE("db(sql): values_clause builds a bulk insert fragment", "[db][sql]")
 {
     using row = std::tuple<int64_t, int64_t, std::string>;
 
-    auto empty = db::sql_fragment::values_clause(
+    auto empty = db::values_clause(
         std::vector<row> {}, db::make_identifier_parts("point_id"), db::make_identifier_parts("image_id"),
         db::make_identifier_parts("reason"));
     REQUIRE(empty.empty());
@@ -940,7 +939,7 @@ TEST_CASE("db(sql): values_clause builds a bulk insert fragment", "[db][sql]")
     REQUIRE(empty.identifiers().empty());
 
     std::vector<row> rows { { 1, 100, "src" }, { 2, 200, "dst" } };
-    auto frag = db::sql_fragment::values_clause(
+    auto frag = db::values_clause(
         rows, db::make_identifier_parts("point_id"), db::make_identifier_parts("image_id"), db::make_identifier_parts("reason"));
 
     REQUIRE(frag.text().rfind("({col_", 0) == 0);
@@ -1001,7 +1000,7 @@ TEST_CASE("db(sql): values_clause builds a bulk insert fragment", "[db][sql]")
     REQUIRE(ins.identifiers().size() == frag.identifiers().size());
 
     // 跨调用也不会复用名字，便于多个片段合并。
-    auto again = db::sql_fragment::values_clause(
+    auto again = db::values_clause(
         rows, db::make_identifier_parts("point_id"), db::make_identifier_parts("image_id"), db::make_identifier_parts("reason"));
     REQUIRE(again.binds()[0].name != frag.binds()[0].name);
     REQUIRE(again.identifiers()[0].name != frag.identifiers()[0].name);
@@ -1011,7 +1010,7 @@ TEST_CASE("db(sql): values_clause handles qualified names and generic row ranges
 {
     using db::sql_fragment;
 
-    auto single = sql_fragment::values_clause(
+    auto single = db::values_clause(
         std::vector<std::tuple<int64_t>> { { 7 } }, db::make_identifier_parts("id"));
     REQUIRE(single.text().find("(") == 0);
     REQUIRE(single.text().find(") VALUES (") != std::string::npos);
@@ -1021,7 +1020,7 @@ TEST_CASE("db(sql): values_clause handles qualified names and generic row ranges
     REQUIRE(fmt_param(single.binds()[0].value) == "7");
 
     // 每列的标识符由 identifier_parts 显式给出，可以是多段限定名。
-    auto qual = sql_fragment::values_clause(
+    auto qual = db::values_clause(
         std::vector<std::tuple<int, int>> { { 1, 2 } },
         db::make_identifier_parts("t", "a"), db::make_identifier_parts("t", "b"));
     REQUIRE(qual.identifiers().size() == 2);
@@ -1033,7 +1032,7 @@ TEST_CASE("db(sql): values_clause handles qualified names and generic row ranges
 
     // Rows 不限于 std::vector。
     std::array<std::tuple<int64_t>, 2> arr { std::tuple<int64_t> { 3 }, std::tuple<int64_t> { 4 } };
-    auto from_array = sql_fragment::values_clause(arr, db::make_identifier_parts("id"));
+    auto from_array = db::values_clause(arr, db::make_identifier_parts("id"));
     REQUIRE(from_array.binds().size() == 2);
     REQUIRE(fmt_param(from_array.binds()[0].value) == "3");
     REQUIRE(fmt_param(from_array.binds()[1].value) == "4");
@@ -1043,7 +1042,7 @@ TEST_CASE("db(sql): values_clause binds NULL and validates identifiers", "[db][s
 {
     using nullable = std::tuple<std::optional<int64_t>, std::string_view>;
     std::vector<nullable> rows { { std::nullopt, "a" }, { int64_t { 3 }, "b" } };
-    auto frag = db::sql_fragment::values_clause(
+    auto frag = db::values_clause(
         rows, db::make_identifier_parts("v"), db::make_identifier_parts("s"));
     REQUIRE(fmt_param(frag.binds()[0].value) == "NULL");
     REQUIRE(fmt_param(frag.binds()[1].value) == "'a'");
@@ -1052,7 +1051,7 @@ TEST_CASE("db(sql): values_clause binds NULL and validates identifiers", "[db][s
 
     try
     {
-        (void)db::sql_fragment::values_clause(
+        (void)db::values_clause(
             std::vector<std::tuple<int>> { { 1 } }, db::make_identifier_parts("bad name"));
         FAIL("values_clause must reject invalid identifiers");
     }
@@ -1091,7 +1090,7 @@ TEST_CASE("db(sql): bind_ident uses the shared identifier factory", "[db][sql]")
     member.bind_ident(db::make_identifier_parts("t", "user"));
     REQUIRE(member.identifiers()[0].parts == free.parts);
 
-    auto cond = sql_fragment::eq(1, db::make_identifier_parts("t", "user"));
+    auto cond = db::eq(1, db::make_identifier_parts("t", "user"));
     REQUIRE(cond.identifiers()[0].parts == free.parts);
 
     try
@@ -1117,12 +1116,12 @@ TEST_CASE("db(sql): bind_ident uses the shared identifier factory", "[db][sql]")
 
 TEST_CASE("db(sql): cmp builds comparison fragment", "[db][sql]")
 {
-    auto eq = db::sql_fragment::cmp(db::sql_fragment::cmp_op::eq, 1, db::make_identifier_parts("a"));
-    auto ne = db::sql_fragment::cmp(db::sql_fragment::cmp_op::ne, 2, db::make_identifier_parts("a"));
-    auto lt = db::sql_fragment::cmp(db::sql_fragment::cmp_op::lt, 3, db::make_identifier_parts("a"));
-    auto le = db::sql_fragment::cmp(db::sql_fragment::cmp_op::le, 4, db::make_identifier_parts("a"));
-    auto gt = db::sql_fragment::cmp(db::sql_fragment::cmp_op::gt, 5, db::make_identifier_parts("a"));
-    auto ge = db::sql_fragment::cmp(db::sql_fragment::cmp_op::ge, 6, db::make_identifier_parts("a"));
+    auto eq = db::cmp(db::cmp_op::eq, 1, db::make_identifier_parts("a"));
+    auto ne = db::cmp(db::cmp_op::ne, 2, db::make_identifier_parts("a"));
+    auto lt = db::cmp(db::cmp_op::lt, 3, db::make_identifier_parts("a"));
+    auto le = db::cmp(db::cmp_op::le, 4, db::make_identifier_parts("a"));
+    auto gt = db::cmp(db::cmp_op::gt, 5, db::make_identifier_parts("a"));
+    auto ge = db::cmp(db::cmp_op::ge, 6, db::make_identifier_parts("a"));
 
     REQUIRE(eq.text().find(" = :") != std::string::npos);
     REQUIRE(ne.text().find(" <> :") != std::string::npos);
@@ -1142,6 +1141,6 @@ TEST_CASE("db(sql): cmp builds comparison fragment", "[db][sql]")
     REQUIRE(eq.identifiers()[0].name != ne.identifiers()[0].name);
 
     REQUIRE_THROWS_AS(
-        db::sql_fragment::cmp(db::sql_fragment::cmp_op::gt, 1, db::make_identifier_parts("bad name")),
+        db::cmp(db::cmp_op::gt, 1, db::make_identifier_parts("bad name")),
         db::db_exception);
 }

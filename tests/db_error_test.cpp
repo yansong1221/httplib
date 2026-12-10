@@ -4,7 +4,6 @@
 #include "httplib/db/binder.hpp"
 #include "httplib/db/connection_pool.hpp"
 #include "httplib/db/error.hpp"
-#include "httplib/db/exception.hpp"
 #include "httplib/db/result.hpp"
 #include <boost/asio/io_context.hpp>
 #include <boost/system/error_code.hpp>

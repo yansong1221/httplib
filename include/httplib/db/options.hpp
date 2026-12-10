@@ -1,6 +1,6 @@
 #pragma once
 
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
 #include <chrono>
 #include <cstdint>
 #include <map>
