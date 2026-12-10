@@ -176,7 +176,7 @@ namespace httplib::db::detail
             }
             if (c == '{')
             {
-                // `{name}` 标识符占位：由 bind_ident_named 按名字消费，或 bind_ident 按出现顺序消费。
+                // `{name}` 标识符占位：由 bind_ident(name, parts) 按名字消费，或 bind_ident(parts) 按出现顺序消费。
                 // 只认标识符形态的内容；带空格/引号的花括号原样当文本，ODBC 的 `{fn NOW()}`、
                 // `{call p(?)}`、`{d '2024-01-01'}` 等转义序列因此仍原样交给驱动。
                 size_t const close = sql.find('}', i + 1);

@@ -2,12 +2,16 @@
 
 #include "field.hpp"
 #include "httplib/config.hpp"
+#include "httplib/db/error.hpp"
+#include "httplib/db/exception.hpp"
 #include "temporal.hpp"
 #include <boost/json/serialize.hpp>
 #include <boost/json/value.hpp>
+#include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <optional>
 #include <ranges>
 #include <span>
@@ -25,7 +29,7 @@ namespace httplib::db
      * \brief 参数绑定声明（bind）：持有参数值，可传给 \ref session::query 或 \ref prepared_statement。
      * \details
      * `bind(v)` 为位置绑定，`bind("name", v)` 为命名绑定（对应 SQL 里的 `:name` 占位符）。
-     * `bind_ident(...)` / `bind_ident_named(...)` 同理绑定 `{name}` 标识符占位符（表名、列名等），
+     * `bind_ident(parts)` / `bind_ident(name, parts)` 同理绑定 `{name}` 标识符占位符（表名、列名等），
      * 渲染时按后端方言引用后内联，不进入值参数。
      * \n
      * `std::optional<T>` 可作语法糖：有值 → 绑定值，nullopt → 绑定 NULL。
@@ -33,6 +37,11 @@ namespace httplib::db
      * \warning blob（std::span<const std::byte>）以非拥有视图存储，调用方需保证缓冲区在 `query`/`execute`
      *          返回前有效。
      */
+
+    /// 标识符段列表（`std::vector<std::string>` 别名）：限定名按段传入，
+    /// 如 `identifier_parts { "users", "name" }` 渲染为 `"users"."name"`；
+    /// 每段必须是单个标识符，点号不是分隔符。
+    using identifier_parts = std::vector<std::string>;
 
     namespace detail
     {
@@ -52,8 +61,63 @@ namespace httplib::db
         struct identifier_arg
         {
             std::string name;
-            std::vector<std::string> parts;
+            identifier_parts parts;
         };
+
+        /// 是否标识符形态：字母/下划线开头，其余字母/数字/下划线。
+        /// 绑定侧用它校验标识符；SQL 扫描器也复用同一判断，
+        /// 区分 `{name}` 占位与普通花括号文本（ODBC 转义 `{fn NOW()}` 等）。
+        inline bool
+        is_identifier_text(std::string_view text) noexcept
+        {
+            if (text.empty() || (std::isalpha(static_cast<unsigned char>(text[0])) == 0 && text[0] != '_'))
+            {
+                return false;
+            }
+            for (char c : text)
+            {
+                if (std::isalnum(static_cast<unsigned char>(c)) == 0 && c != '_')
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /// 保守的标识符校验：必须符合标识符形态（见 \ref is_identifier_text）。
+        inline void
+        validate_identifier(std::string_view id)
+        {
+            if (!is_identifier_text(id))
+            {
+                throw db_exception(make_error_code(error::invalid_identifier),
+                                   "db: invalid SQL identifier '" + std::string(id) + "'");
+            }
+        }
+
+        /// 构造一次标识符绑定：所有 identifier_arg 都应经此入口生成，逐段校验。
+        inline identifier_arg
+        make_identifier_arg(std::string_view name, identifier_parts parts)
+        {
+            for (auto const& part : parts)
+            {
+                validate_identifier(part);
+            }
+            return identifier_arg { std::string(name), std::move(parts) };
+        }
+
+        /// 从字符串段构造，与 \ref make_identifier_arg(name, identifier_parts) 共用校验。
+        inline identifier_arg
+        make_identifier_arg(std::string_view name, std::initializer_list<std::string_view> parts)
+        {
+            identifier_parts ps;
+            ps.reserve(parts.size());
+            for (auto part : parts)
+            {
+                ps.emplace_back(part);
+            }
+            return make_identifier_arg(name, std::move(ps));
+        }
 
         // ---- 值 → param ----
         inline param
@@ -164,9 +228,10 @@ namespace httplib::db
             return std::monostate {};
         }
 
-        /// 追加 binder；命名参数同名时替换原位置的值，不留下重复项。
+        /// 追加 binder / identifier_arg；命名项同名时替换原位置的值，不留下重复项。
+        template <typename T>
         inline void
-        append_or_replace(std::vector<binder>& out, binder b)
+        append_or_replace(std::vector<T>& out, T b)
         {
             if (b.name.empty())
             {
@@ -188,8 +253,16 @@ namespace httplib::db
         template <typename T, typename Element>
         concept range_of = std::ranges::range<T> && std::is_same_v<std::ranges::range_value_t<T>, Element>;
 
+        /// 命名参数与位置参数混用：统一错误码与文案。
+        [[noreturn]] inline void
+        throw_mixed_parameters()
+        {
+            throw db_exception(make_error_code(error::mixed_parameters), "db: cannot mix positional and named parameters");
+        }
+
         /// 从混合变参里收集 binder（非 binder 跳过；命名参数同名后者覆盖）。
-        /// 也接受 binder 的 range（`std::span` / `std::vector` 等），用于合并各层参数。
+        /// 也接受 binder 的 range（`std::span` / `std::vector` 等），逐个元素复用单元素分支。
+        /// 命名式与位置式不能混用，这一校验在单元素分支统一完成。
         template <typename E>
         void
         collect_binder(std::vector<binder>& out, E&& e)
@@ -197,39 +270,27 @@ namespace httplib::db
             using T = std::decay_t<E>;
             if constexpr (std::is_same_v<T, binder>)
             {
+                bool const incoming_named = !e.name.empty();
+                bool const out_named = std::ranges::any_of(out, [](auto const& b) { return !b.name.empty(); });
+                bool const out_positional = std::ranges::any_of(out, [](auto const& b) { return b.name.empty(); });
+                if ((incoming_named && out_positional) || (!incoming_named && out_named))
+                {
+                    throw_mixed_parameters();
+                }
                 append_or_replace(out, std::forward<E>(e));
             }
             else if constexpr (range_of<T, binder>)
             {
                 for (auto const& b : e)
                 {
-                    append_or_replace(out, b);
+                    collect_binder(out, b);
                 }
             }
-        }
-
-        /// 追加 identifier_arg；命名标识符同名时替换原位置的值，不留下重复项。
-        inline void
-        append_or_replace(std::vector<identifier_arg>& out, identifier_arg a)
-        {
-            if (a.name.empty())
-            {
-                out.push_back(std::move(a));
-                return;
-            }
-            for (auto& existing : out)
-            {
-                if (existing.name == a.name)
-                {
-                    existing = std::move(a);
-                    return;
-                }
-            }
-            out.push_back(std::move(a));
         }
 
         /// 从混合变参里收集标识符绑定（非 identifier_arg 跳过；命名同名后者覆盖）。
-        /// 也接受 identifier_arg 的 range（`std::span` / `std::vector` 等）。
+        /// 也接受 identifier_arg 的 range（`std::span` / `std::vector` 等），逐个元素复用单元素分支。
+        /// 命名式与位置式不能混用，这一校验在单元素分支统一完成。
         template <typename E>
         void
         collect_identifier(std::vector<identifier_arg>& out, E&& e)
@@ -237,21 +298,29 @@ namespace httplib::db
             using T = std::decay_t<E>;
             if constexpr (std::is_same_v<T, identifier_arg>)
             {
+                bool const incoming_named = !e.name.empty();
+                bool const out_named = std::ranges::any_of(out, [](auto const& a) { return !a.name.empty(); });
+                bool const out_positional = std::ranges::any_of(out, [](auto const& a) { return a.name.empty(); });
+                if ((incoming_named && out_positional) || (!incoming_named && out_named))
+                {
+                    throw_mixed_parameters();
+                }
                 append_or_replace(out, std::forward<E>(e));
             }
             else if constexpr (range_of<T, identifier_arg>)
             {
                 for (auto const& a : e)
                 {
-                    append_or_replace(out, a);
+                    collect_identifier(out, a);
                 }
             }
         }
     } // namespace detail
 
-    /// 公共别名：参数类型与转换函数（构造异构数组绑定时可显式使用）。
+    /// 公共别名：参数类型、转换函数与标识符构造工厂（用户可直接用 make_identifier_arg 构造命名标识符）。
     using detail::param;
     using detail::to_param;
+    using detail::make_identifier_arg;
 
     /// 位置式参数绑定（按出现顺序对应 `:name` 占位符）。
     template <typename T>
@@ -270,23 +339,21 @@ namespace httplib::db
     }
 
     /// 位置式标识符绑定（按出现顺序对应 `{name}` 占位符）。
-    /// 多个参数表示限定名：`bind_ident("users", "name")` → `"users"."name"`。
-    template <typename... Ts>
-        requires(sizeof...(Ts) > 0)
+    /// 只接受一个 identifier_parts；限定名按段传入，如
+    /// `bind_ident(identifier_parts { "users", "name" })` → `"users"."name"`。
+    /// 每段必须是单个标识符，点号不是分隔符；字符串段请直接用 \ref make_identifier_arg。
     inline detail::identifier_arg
-    bind_ident(Ts&&... parts)
+    bind_ident(identifier_parts parts)
     {
-        return { {}, { std::string(std::forward<Ts>(parts))... } };
+        return detail::make_identifier_arg({}, std::move(parts));
     }
 
-    /// 命名式标识符绑定（对应 `{name}` 占位符）。
-    /// 多个参数表示限定名：`bind_ident_named("c", "users", "name")` → `"users"."name"`。
-    template <typename... Ts>
-        requires(sizeof...(Ts) > 0)
+    /// 命名式标识符绑定（对应 `{name}` 占位符），与位置式共用 \ref bind_ident 名字。
+    /// 只接受一个 identifier_parts；要从字符串段构造请直接用 \ref make_identifier_arg。
     inline detail::identifier_arg
-    bind_ident_named(std::string_view name, Ts&&... parts)
+    bind_ident(std::string_view name, identifier_parts parts)
     {
-        return { std::string(name), { std::string(std::forward<Ts>(parts))... } };
+        return detail::make_identifier_arg(name, std::move(parts));
     }
 
 } // namespace httplib::db

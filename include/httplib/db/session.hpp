@@ -68,8 +68,7 @@ namespace httplib::db
         /// 执行一条 SQL 语句，可带参数绑定与结果提取（不缓存）。
         /// \details 每次调用都 prepare → 执行 → close，不进入 session 的 LRU 缓存。
         ///          同名命名参数按后者覆盖合并；要复用 prepared statement 请用 \ref stmt。
-        ///          变参里可同时传 `db::bind(...)`（值）与 `db::bind_ident(...)` /
-        ///          `db::bind_ident_named(...)`（标识符，按方言引用后内联）。
+        ///          变参里可同时传 `db::bind(...)`（值）与 `db::bind_ident(...)`（标识符，按方言引用后内联）。
         ///          需要重试时再传一个 `db::retry_deadlock()`（默认不重试）。
         template <typename... Ex>
         net::awaitable<result>

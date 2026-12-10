@@ -43,8 +43,8 @@ namespace httplib::db
      * `:name` 占位符既可按名字绑定（`bind("name", v)`），也可按出现顺序做位置绑定（`bind(v)`）；
      * 同一语句内不能混用两种方式，混用会在 `bind()` 时立即抛 \ref error::mixed_parameters。
      * \n
-     * `{name}` 标识符占位符同理，默认值由 \ref bind_ident_named / \ref bind_ident 提供（这种语句可用
-     * 字符串构造：`sess.stmt("SELECT {c} FROM {t}")`）；`execute(db::bind_ident_named(...))` 则只对
+     * `{name}` 标识符占位符同理，默认值由 \ref bind_ident 提供（这种语句可用
+     * 字符串构造：`sess.stmt("SELECT {c} FROM {t}")`）；`execute(db::bind_ident(...))` 则只对
      * 这一次执行生效。三层顺序为片段预置 → `bind_ident*()` 默认 → 本次，命名同名后者覆盖、
      * 位置式按顺序追加。
      * \n
@@ -83,23 +83,20 @@ namespace httplib::db
         }
 
         /** 追加一个默认位置标识符，按 `{name}` 占位符出现顺序消费。
-         *  多个参数表示限定名：`bind_ident("users", "name")` → `"users"."name"`。 */
-        template <typename... Ts>
-            requires(sizeof...(Ts) > 0)
+         *  只接受一个 identifier_parts：`bind_ident(identifier_parts { "users", "name" })`。 */
         prepared_statement&
-        bind_ident(Ts&&... parts)
+        bind_ident(identifier_parts parts)
         {
-            return bind_ident_impl({}, { std::string_view(std::forward<Ts>(parts))... });
+            return bind_ident_impl({}, std::move(parts));
         }
 
         /** 设置默认命名标识符（对应 `{name}` 占位符，同名覆盖）。
-         *  多个参数表示限定名：`bind_ident_named("c", "users", "name")` → `"users"."name"`。 */
-        template <typename... Ts>
-            requires(sizeof...(Ts) > 0)
+         *  只接受一个 identifier_parts：
+         *  `bind_ident("c", identifier_parts { "users", "name" })`。 */
         prepared_statement&
-        bind_ident_named(std::string_view name, Ts&&... parts)
+        bind_ident(std::string_view name, identifier_parts parts)
         {
-            return bind_ident_impl(name, { std::string_view(std::forward<Ts>(parts))... });
+            return bind_ident_impl(name, std::move(parts));
         }
 
         /// 清空 `bind()` / `bind_ident*()` 追加的默认参数，回到 `stmt()` 创建时的状态
@@ -137,7 +134,7 @@ namespace httplib::db
       private:
         prepared_statement& bind_param(detail::param v);
         prepared_statement& bind_param(std::string_view name, detail::param v);
-        prepared_statement& bind_ident_impl(std::string_view name, std::initializer_list<std::string_view> parts);
+        prepared_statement& bind_ident_impl(std::string_view name, identifier_parts parts);
         net::awaitable<result> execute_with(std::vector<detail::binder> extra,
                                             std::vector<detail::identifier_arg> extra_idents,
                                             retry_policy policy);

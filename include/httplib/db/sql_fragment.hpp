@@ -23,14 +23,14 @@ namespace httplib::db
      * \brief 一段可组合的 SQL 文本和它的绑定参数。
      * \details
      * 文本里的 `:name` 是值占位符，`{name}` 是标识符占位符（MyBatis 风格）；两者词法隔离。
-     * `bind()` 登记值，`bind_ident()` / `bind_ident_named()` 登记标识符（表名、列名等），
+     * `bind()` 登记值，`bind_ident()` 登记标识符（表名、列名等），
      * 与值绑定一样区分命名/位置两种形式：`bind("n", v)` / `bind(v)` 对应
-     * `bind_ident_named("n", part...)` / `bind_ident(part...)`。
+     * `bind_ident("n", identifier_parts { ... })` / `bind_ident(identifier_parts { ... })`。
      * 标识符在渲染时由后端 \ref backend::quote_identifier 按方言引用后内联，
      * 不进入值参数；标识符的命名/位置两种形式不能混用。`{}` 内不是标识符形态（含空格、引号等）
      * 时按普通文本处理，ODBC 转义序列（`{fn NOW()}`、`{call p(?)}`）因此仍原样传给驱动。
      * \n
-     * 也可以不建片段，直接把 \ref bind_ident / \ref bind_ident_named 作为
+     * 也可以不建片段，直接把 \ref bind_ident 作为
      * `session::query(...)` / `prepared_statement::execute(...)` 的变参传入。
      * \n
      * 构造只接受 `std::string_view`（内部深拷贝成 `std::string`）。`char const*` / `std::string`
@@ -47,7 +47,7 @@ namespace httplib::db
      * \ref error::parameter_count_mismatch；反过来，`bind()` 了但 SQL 里没出现的命名参数会被忽略。
      * \n
      * \warning 片段只对**绑定值**做参数化；直接 `+=` 拼进来的表名/列名仍是原文，不会被转义。
-     *          外部输入请在 SQL 里写 `{name}` 并调用 \ref bind_ident_named（或位置式 \ref bind_ident）。
+     *          外部输入请在 SQL 里写 `{name}` 并调用 \ref bind_ident（命名式传 name，位置式只传 parts）。
      * \warning blob 参数以非拥有视图存储，调用方需保证缓冲区在 `query` / `stmt` 返回前有效
      *          （与 \ref bind 一致）。
      */
@@ -87,27 +87,24 @@ namespace httplib::db
             return bind_positional(detail::to_param(std::forward<T>(value)));
         }
 
-        /// 位置式：登记一个或多个标识符段，按 `{name}` 占位符在 SQL 里的出现顺序消费。
-        /// 一次调用对应一个占位符：`bind_ident("col")` 或 `bind_ident("users", "name")`（限定名）。
-        template <typename... Ts>
-            requires(sizeof...(Ts) > 0)
+        /// 位置式：登记一个标识符段列表，按 `{name}` 占位符在 SQL 里的出现顺序消费。
+        /// 一次调用对应一个占位符：`bind_ident(identifier_parts { "col" })` 或
+        /// `bind_ident(identifier_parts { "users", "name" })`（限定名）。
         sql_fragment&
-        bind_ident(Ts&&... parts)
+        bind_ident(identifier_parts parts)
         {
-            append_ident({}, { std::string_view(std::forward<Ts>(parts))... });
+            detail::collect_identifier(idents_, detail::make_identifier_arg({}, std::move(parts)));
             return *this;
         }
 
-        /// 命名式：首参数是占位名，其余是要引用的标识符段
-        /// （如 `bind_ident_named("c", "users", "name")` → `{c}` 渲染为 `"users"."name"`）。
+        /// 命名式：首参数是占位名，第二个参数是标识符段列表
+        /// （如 `bind_ident("c", identifier_parts { "users", "name" })`）。
         /// 各段分别按方言引用后用 `.` 连接。两种模式不能混用。
         /// 只接受字母/数字/下划线，且首字符不能是数字；非法输入抛 \ref error::invalid_identifier。
-        template <typename... Ts>
-            requires(sizeof...(Ts) > 0)
         sql_fragment&
-        bind_ident_named(std::string_view name, Ts&&... parts)
+        bind_ident(std::string_view name, identifier_parts parts)
         {
-            append_ident(name, { std::string_view(std::forward<Ts>(parts))... });
+            detail::collect_identifier(idents_, detail::make_identifier_arg(name, std::move(parts)));
             return *this;
         }
 
@@ -132,11 +129,12 @@ namespace httplib::db
         in_clause(Range const& values, Cols&&... columns);
 
         /// 生成 `({col}, ...) VALUES (:v, ...), (...)` 批量插入片段。
-        /// `rows` 的元素必须是 std::tuple，大小决定列数；空集合返回空片段。
-        /// 列名参数按列数均分：3 列配 3 个名字，1 列配 `("t", "id")` 表示限定名。
-        /// 每行每列各占一个绑定参数，行数受后端单语句参数上限约束，调用方需自行分批。
+        /// `rows` 的元素必须是 std::tuple，列数必须等于传入的 identifier_parts 个数；
+        /// 空集合返回空片段。每列用一个 identifier_parts 表示其标识符段列表，
+        /// 如 `identifier_parts { "t", "id" }`；每行每列各占一个绑定参数，
+        /// 行数受后端单语句参数上限约束，调用方需自行分批。
         template <typename Rows, typename... Cols>
-            requires(sizeof...(Cols) > 0)
+            requires(sizeof...(Cols) > 0 && (std::is_same_v<std::decay_t<Cols>, identifier_parts> && ...))
         static sql_fragment
         values_clause(Rows const& rows, Cols&&... columns);
 
@@ -175,8 +173,6 @@ namespace httplib::db
         static bind_token
         unique_param();
 
-        void append_ident(std::string_view name, std::initializer_list<std::string_view> parts);
-
         sql_fragment& bind_positional(detail::param v);
 
         sql_fragment& bind_named(std::string_view name, detail::param v);
@@ -194,7 +190,7 @@ namespace httplib::db
         sql_fragment q;
         auto const ident = unique_ident();
         auto const param = unique_param();
-        q.append_ident(ident.name, { std::string_view(std::forward<Cols>(columns))... });
+        q.bind_ident(ident.name, identifier_parts { std::string(std::forward<Cols>(columns))... });
         q.text_ = ident.text + " = " + param.text;
         q.bind_named(param.name, detail::to_param(std::forward<T>(value)));
         return q;
@@ -217,7 +213,7 @@ namespace httplib::db
 
         sql_fragment q;
         auto const ident = unique_ident();
-        q.append_ident(ident.name, { std::string_view(std::forward<Cols>(columns))... });
+        q.bind_ident(ident.name, identifier_parts { std::string(std::forward<Cols>(columns))... });
         std::string text = ident.text + " IN (";
         for (std::size_t i = 0; i < params.size(); ++i)
         {
@@ -235,7 +231,7 @@ namespace httplib::db
     }
 
     template <typename Rows, typename... Cols>
-        requires(sizeof...(Cols) > 0)
+        requires(sizeof...(Cols) > 0 && (std::is_same_v<std::decay_t<Cols>, identifier_parts> && ...))
     sql_fragment
     sql_fragment::values_clause(Rows const& rows, Cols&&... columns)
     {
@@ -245,11 +241,8 @@ namespace httplib::db
         constexpr std::size_t ncols = std::tuple_size_v<row_type>;
         static_assert(ncols > 0,
                       "sql_fragment::values_clause: row must have at least one column");
-        static_assert(sizeof...(Cols) >= ncols,
-                      "sql_fragment::values_clause: too few column name parts");
-        static_assert(sizeof...(Cols) % ncols == 0,
-                      "sql_fragment::values_clause: column name parts must be evenly divided");
-        constexpr std::size_t parts_per_col = sizeof...(Cols) / ncols;
+        static_assert(sizeof...(Cols) == ncols,
+                      "sql_fragment::values_clause: one identifier_parts per column is required");
 
         if (std::begin(rows) == std::end(rows))
         {
@@ -261,15 +254,12 @@ namespace httplib::db
         {
             ((idents[Is] = unique_ident()), ...);
         }(std::make_index_sequence<ncols> {});
-        std::array<std::string_view, sizeof...(Cols)> names { std::string_view(std::forward<Cols>(columns))... };
+        std::array<identifier_parts, ncols> cols { std::forward<Cols>(columns)... };
 
         sql_fragment q;
         for (std::size_t i = 0; i < ncols; ++i)
         {
-            [&]<std::size_t... Js>(std::index_sequence<Js...>)
-            {
-                q.append_ident(idents[i].name, { names[i * parts_per_col + Js]... });
-            }(std::make_index_sequence<parts_per_col> {});
+            q.bind_ident(idents[i].name, std::move(cols[i]));
         }
 
         std::string text = "(";

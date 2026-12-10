@@ -49,37 +49,28 @@ namespace httplib::db
     prepared_statement&
     prepared_statement::bind_param(detail::param v)
     {
-        if (detail::has_named(impl_->presets) || detail::has_named(impl_->defaults))
+        // 预置层不在 collect_binder 的目标容器里，仍需前置检查以保留绑定期报错。
+        if (detail::has_named(impl_->presets))
         {
             detail::throw_mixed_parameters();
         }
-        impl_->defaults.push_back({ {}, std::move(v) });
+        detail::collect_binder(impl_->defaults, detail::binder { {}, std::move(v) });
         return *this;
     }
 
     prepared_statement&
     prepared_statement::bind_param(std::string_view name, detail::param v)
     {
-        if (detail::has_positional(impl_->presets) || detail::has_positional(impl_->defaults))
+        if (detail::has_positional(impl_->presets))
         {
             detail::throw_mixed_parameters();
         }
-        auto it = std::find_if(impl_->defaults.begin(),
-                               impl_->defaults.end(),
-                               [&](detail::binder const& b) { return b.name == name; });
-        if (it != impl_->defaults.end())
-        {
-            it->value = std::move(v);
-        }
-        else
-        {
-            impl_->defaults.push_back({ std::string(name), std::move(v) });
-        }
+        detail::collect_binder(impl_->defaults, detail::binder { std::string(name), std::move(v) });
         return *this;
     }
 
     prepared_statement&
-    prepared_statement::bind_ident_impl(std::string_view name, std::initializer_list<std::string_view> parts)
+    prepared_statement::bind_ident_impl(std::string_view name, identifier_parts parts)
     {
         bool const named = !name.empty();
         if (named ? (detail::has_positional_ident(impl_->identifiers)
@@ -89,7 +80,7 @@ namespace httplib::db
             detail::throw_mixed_parameters();
         }
         // 与 bind(name, v) 一致：命名同名覆盖，不留重复项。
-        detail::collect_identifier(impl_->ident_defaults, detail::make_identifier_arg(name, parts));
+        detail::collect_identifier(impl_->ident_defaults, detail::make_identifier_arg(name, std::move(parts)));
         return *this;
     }
 
@@ -118,7 +109,6 @@ namespace httplib::db
         detail::collect_binder(binders, impl_->presets);
         detail::collect_binder(binders, impl_->defaults);
         detail::collect_binder(binders, extra);
-        detail::ensure_not_mixed(binders);
 
         // 标识符同样三层合并：命名同名替换原值，位置式按顺序追加。
         std::vector<detail::identifier_arg> idents;

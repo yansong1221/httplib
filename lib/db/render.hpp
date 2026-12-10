@@ -212,7 +212,7 @@ namespace httplib::db::detail
 
     /// 把一组标识符段各自按方言引用后用 `.` 连接：`{"users","name"}` → `"users"."name"`。
     inline std::string
-    quote_identifier_parts(std::vector<std::string> const& parts, backend const& b)
+    quote_identifier_parts(identifier_parts const& parts, backend const& b)
     {
         std::string out;
         for (auto const& part : parts)
@@ -258,8 +258,8 @@ namespace httplib::db::detail
         // 拆分位置式 / 命名式标识符，并用公共 helper 检查两者不混用。
         ensure_idents_not_mixed(identifiers);
         bool const idents_positional = has_positional_ident(identifiers);
-        std::vector<std::vector<std::string> const*> pos_idents;
-        util::string_map<std::vector<std::string> const*> named_idents;
+        std::vector<identifier_parts const*> pos_idents;
+        util::string_map<identifier_parts const*> named_idents;
         for (auto const& arg : identifiers)
         {
             if (arg.name.empty())

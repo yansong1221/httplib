@@ -872,8 +872,10 @@ auto in = db::sql_fragment::in_clause(std::vector<int64_t> { 1, 2, 3 }, "id");
 auto in2 = db::sql_fragment::in_clause(std::vector<int64_t> { 4 }, "t", "id");
 
 // values_clause: bulk INSERT VALUES from std::tuple rows; empty range returns an empty fragment
+// one identifier_parts per column, and the count must match the tuple size
 std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
-auto values = db::sql_fragment::values_clause(rows, "id", "name");
+auto values = db::sql_fragment::values_clause(
+    rows, db::identifier_parts { "id" }, db::identifier_parts { "name" });
 auto ins = "INSERT INTO t"_sql + values;
 
 // placeholders are resolved with the backend's lexical rules before execution:
@@ -883,8 +885,16 @@ co_await sess.query(q);                         // text and binds take effect to
 auto s2 = sess.stmt(std::move(q));              // rvalue overload takes the fragment over, no copy
 co_await s2.execute();
 
-// Note: only bound values are parameterized; table/column identifiers are pasted verbatim
-// and must be validated by the caller.
+// Table/column identifiers use {name} placeholders via bind_ident(parts) / bind_ident(name, parts);
+// each part is validated at bind time (letters/digits/underscore, not starting with a digit)
+// and quoted by the backend instead of being pasted verbatim; invalid parts throw
+// db::error::invalid_identifier.
+// bind_ident only takes identifier_parts; use db::make_identifier_arg
+// when building from string parts directly.
+co_await sess.query("SELECT {col} FROM {tbl} WHERE id = :id",
+                    db::bind_ident("col", db::identifier_parts { "name" }),
+                    db::bind_ident("tbl", db::identifier_parts { "t" }),
+                    db::bind("id", 1));
 
 // Transactions
 co_await sess.with_transaction([](db::session& s) -> net::awaitable<void> {

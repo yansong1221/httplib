@@ -54,58 +54,10 @@ namespace httplib::db::detail
         return std::any_of(idents.begin(), idents.end(), [&](identifier_arg const& a) { return a.name == name; });
     }
 
-    /// 是否标识符形态：字母/下划线开头，其余字母/数字/下划线。
-    /// 绑定侧用它校验标识符；SQL 扫描器（sql_placeholders.hpp）也复用同一判断，
-    /// 区分 `{name}` 占位与普通花括号文本（ODBC 转义 `{fn NOW()}`、`{call p(?)}` 等）。
-    inline bool
-    is_identifier_text(std::string_view text) noexcept
-    {
-        if (text.empty() || (std::isalpha(static_cast<unsigned char>(text[0])) == 0 && text[0] != '_'))
-        {
-            return false;
-        }
-        for (char c : text)
-        {
-            if (std::isalnum(static_cast<unsigned char>(c)) == 0 && c != '_')
-            {
-                return false;
-            }
-        }
-        return true;
-    }
+    // 标识符形态判断、validate_identifier 与 make_identifier_arg 统一定义在 binder.hpp，
+    // 保证自由 bind_ident 与成员绑定共用同一构造入口。
 
-    /// 保守的标识符校验：必须符合标识符形态（见 \ref is_identifier_text）。
-    /// 后续后端可在 \c quote_identifier 里放宽（如 MySQL `$`）。
-    inline void
-    validate_identifier(std::string_view id)
-    {
-        if (!is_identifier_text(id))
-        {
-            throw db_exception(make_error_code(error::invalid_identifier),
-                               "db: invalid SQL identifier '" + std::string(id) + "'");
-        }
-    }
-
-    /// 校验各段后构造一次标识符绑定（sql_fragment / prepared_statement 的成员绑定共用）。
-    inline identifier_arg
-    make_identifier_arg(std::string_view name, std::initializer_list<std::string_view> parts)
-    {
-        identifier_arg arg;
-        arg.name = name;
-        for (auto part : parts)
-        {
-            validate_identifier(part);
-            arg.parts.emplace_back(part);
-        }
-        return arg;
-    }
-
-    /// 命名参数与位置参数混用：统一错误码与文案。
-    [[noreturn]] inline void
-    throw_mixed_parameters()
-    {
-        throw db_exception(make_error_code(error::mixed_parameters), "db: cannot mix positional and named parameters");
-    }
+    // throw_mixed_parameters 统一定义在 binder.hpp，collect_identifier 与各收集入口共用。
 
     /// SQL 里有 `:name` 占位符，但没有对应的绑定值。
     [[noreturn]] inline void
@@ -162,7 +114,7 @@ namespace httplib::db::detail
                            "db: too many identifiers for named placeholders");
     }
 
-    /// `{name}` 命名标识符占位没有对应的 bind_ident_named()。
+    /// `{name}` 命名标识符占位没有对应的 bind_ident(name, parts)。
     [[noreturn]] inline void
     throw_unbound_identifier(std::string_view name)
     {

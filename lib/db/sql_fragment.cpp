@@ -138,17 +138,6 @@ namespace httplib::db
         return *this;
     }
 
-    void
-    sql_fragment::append_ident(std::string_view name, std::initializer_list<std::string_view> parts)
-    {
-        if ((!name.empty() && detail::has_positional_ident(idents_))
-            || (name.empty() && detail::has_named_ident(idents_)))
-        {
-            detail::throw_mixed_parameters();
-        }
-        detail::collect_identifier(idents_, detail::make_identifier_arg(name, parts));
-    }
-
     bool
     sql_fragment::empty() const noexcept
     {
@@ -188,30 +177,14 @@ namespace httplib::db
     sql_fragment&
     sql_fragment::bind_positional(detail::param v)
     {
-        if (detail::has_named(binds_))
-        {
-            detail::throw_mixed_parameters();
-        }
-        binds_.push_back({ {}, std::move(v) });
+        detail::collect_binder(binds_, detail::binder { {}, std::move(v) });
         return *this;
     }
 
     sql_fragment&
     sql_fragment::bind_named(std::string_view name, detail::param v)
     {
-        if (detail::has_positional(binds_))
-        {
-            detail::throw_mixed_parameters();
-        }
-        auto it = std::find_if(binds_.begin(), binds_.end(), [&](detail::binder const& b) { return b.name == name; });
-        if (it != binds_.end())
-        {
-            it->value = std::move(v);
-        }
-        else
-        {
-            binds_.push_back({ std::string(name), std::move(v) });
-        }
+        detail::collect_binder(binds_, detail::binder { std::string(name), std::move(v) });
         return *this;
     }
 
