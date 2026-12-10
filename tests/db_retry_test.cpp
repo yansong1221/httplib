@@ -8,10 +8,10 @@
 #include "httplib/db/retry.hpp"
 #include "httplib/db/session.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
-#include "db/odbc/error_classify.hpp"
+#include "db/backend/odbc/error_classify.hpp"
 #endif
 #ifdef HTTPLIB_ENABLED_DATABASE_SQLITE
-#include "db/sqlite/error_classify.hpp"
+#include "db/backend/sqlite/error_classify.hpp"
 #endif
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>

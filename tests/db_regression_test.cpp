@@ -1,6 +1,6 @@
 #include "db/backend.hpp"
-#include "db/mysql/mysql_lex.hpp"
-#include "db/odbc/odbc_lex.hpp"
+#include "db/backend/mysql/mysql_lex.hpp"
+#include "db/backend/odbc/odbc_lex.hpp"
 #include "db/registry.hpp"
 #include "db/render.hpp"
 #include "httplib/config.hpp"
