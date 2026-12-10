@@ -89,7 +89,8 @@ namespace httplib::db
 
         /// 位置式：登记一个标识符段列表，按 `{name}` 占位符在 SQL 里的出现顺序消费。
         /// 一次调用对应一个占位符：`bind_ident(db::make_identifier_parts("col"))` 或
-        /// `bind_ident(db::make_identifier_parts("users", "name"))`（限定名）。
+        /// `bind_ident(db::make_identifier_parts("users", "name"))`（限定名）；
+        /// 点分字符串可隐式转换，`bind_ident("t.user")` 等价按 '.' 拆段。
         sql_fragment&
         bind_ident(identifier_parts parts)
         {
@@ -99,31 +100,13 @@ namespace httplib::db
 
         /// 命名式：首参数是占位名，第二个参数是标识符段列表
         /// （如 `bind_ident("c", db::make_identifier_parts("users", "name"))`）。
+        /// 点分字符串可隐式转换，`bind_ident("c", "t.user")` 等价按 '.' 拆段。
         /// 各段分别按方言引用后用 `.` 连接。两种模式不能混用。
         /// 只接受字母/数字/下划线，且首字符不能是数字；非法输入抛 \ref error::invalid_identifier。
         sql_fragment&
         bind_ident(std::string_view name, identifier_parts parts)
         {
             detail::collect(idents_, detail::make_identifier_arg(name, std::move(parts)));
-            return *this;
-        }
-
-        /// 位置式便捷重载：`bind_ident("t.user")` 按点号拆段，等价于
-        /// `bind_ident(db::make_identifier_parts("t", "user"))`；
-        /// 段校验与多段版本一致。含反引号等特殊写法的标识符请直接传 identifier_parts。
-        sql_fragment&
-        bind_ident(std::string_view dotted)
-        {
-            detail::collect(idents_, detail::make_identifier_arg({}, detail::split_identifier(dotted)));
-            return *this;
-        }
-
-        /// 命名式便捷重载：`bind_ident("c", "t.user")` 按点号拆段，等价于
-        /// `bind_ident("c", db::make_identifier_parts("t", "user"))`。
-        sql_fragment&
-        bind_ident(std::string_view name, std::string_view dotted)
-        {
-            detail::collect(idents_, detail::make_identifier_arg(name, detail::split_identifier(dotted)));
             return *this;
         }
 
@@ -179,6 +162,82 @@ namespace httplib::db
         /// 非法值抛 std::invalid_argument。
         static sql_fragment
         like(std::string_view pattern, identifier_parts parts, char escape = like_escape);
+
+        /// 生成 `{col}[ DESC]` 单列排序片段；列用 identifier_parts 传入，方向缺省为升序。
+        /// 完整 ORDER BY 子句请用 \ref order_by；只封装标准语法（排序键 + 方向），
+        /// 不含 NULLS FIRST/LAST、COLLATE 等方言扩展；
+        /// 分页（LIMIT/OFFSET）语法有方言差异，同样不在此提供。
+        static sql_fragment
+        order_clause(identifier_parts parts, bool desc = false);
+
+        /// 排序键列表：\ref order_by 的键集合。支持聚合初始化
+        /// `order_keys{{"t.a"}, {"t.b", true}}`，也支持链式追加
+        /// `order_keys{}.add("t.a").add("t.b", true)`（列可直接传点分字符串，
+        /// 升序可省略方向）。
+        class order_keys
+        {
+          public:
+            struct order_key; ///< 排序键：列 + 方向，完整定义见私有区。
+
+            order_keys() = default;
+
+            order_keys(std::initializer_list<order_key> keys)
+            {
+                keys_.reserve(keys.size());
+                for (auto const& key : keys)
+                {
+                    keys_.push_back(key);
+                }
+            }
+
+            /// 追加一个排序键；desc 缺省为升序。
+            order_keys&
+            add(identifier_parts parts, bool desc = false)
+            {
+                keys_.push_back({ std::move(parts), desc });
+                return *this;
+            }
+
+            auto
+            begin() const noexcept
+            {
+                return keys_.begin();
+            }
+
+            auto
+            end() const noexcept
+            {
+                return keys_.end();
+            }
+
+            std::size_t
+            size() const noexcept
+            {
+                return keys_.size();
+            }
+
+            bool
+            empty() const noexcept
+            {
+                return keys_.empty();
+            }
+
+          private:
+            /// 排序键：列 + 方向；列可直接传点分字符串（identifier_parts 隐式转换）。
+            struct order_key
+            {
+                identifier_parts parts;
+                bool desc = false;
+            };
+
+            std::vector<order_key> keys_;
+        };
+
+        /// 生成完整 ` ORDER BY {col}[ DESC], ...` 子句片段；键按传入顺序以 ", " 连接，
+        /// 空列表返回空片段（不输出子句）。
+        /// 只封装标准语法，方言扩展与分页见 \ref order_clause 说明。
+        static sql_fragment
+        order_by(order_keys keys);
 
         /// 生成 `({col}, ...) VALUES (:v, ...), (...)` 批量插入片段。
         /// `rows` 的元素必须是 std::tuple，列数必须等于传入的 identifier_parts 个数；

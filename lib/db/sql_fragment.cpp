@@ -210,6 +210,32 @@ namespace httplib::db
         return q;
     }
 
+    sql_fragment
+    sql_fragment::order_clause(identifier_parts parts, bool desc)
+    {
+        sql_fragment q;
+        auto const ident = unique_ident("ord");
+        q.bind_ident(ident.name, std::move(parts));
+        q.text_ = ident.text + (desc ? " DESC" : "");
+        return q;
+    }
+
+    sql_fragment
+    sql_fragment::order_by(order_keys keys)
+    {
+        if (keys.empty())
+        {
+            return {};
+        }
+        std::vector<sql_fragment> columns;
+        columns.reserve(keys.size());
+        for (auto& key : keys)
+        {
+            columns.push_back(order_clause(std::move(key.parts), key.desc));
+        }
+        return sql_fragment { " ORDER BY " } + join(", ", columns);
+    }
+
     std::string const&
     sql_fragment::text() const
     {

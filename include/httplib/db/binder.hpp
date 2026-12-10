@@ -114,9 +114,9 @@ namespace httplib::db
     }
 
     /// 位置式标识符绑定（按出现顺序对应 `{name}` 占位符）。
-    /// 只接受一个 identifier_parts；限定名按段传入，如
-    /// `bind_ident(db::make_identifier_parts("users", "name"))` → `"users"."name"`。
-    /// 每段必须是单个标识符，点号不是分隔符；段列表请用 \ref make_identifier_parts 构造。
+    /// 限定名按段传入，如 `bind_ident(db::make_identifier_parts("users", "name"))`
+    /// → `"users"."name"`；点分字符串可隐式转换，`bind_ident("t.user")` 等价按 '.' 拆段。
+    /// 每段必须是单个标识符；段合法性在绑定时校验。
     inline detail::identifier_arg
     bind_ident(identifier_parts parts)
     {
@@ -124,29 +124,12 @@ namespace httplib::db
     }
 
     /// 命名式标识符绑定（对应 `{name}` 占位符），与位置式共用 \ref bind_ident 名字。
-    /// 只接受一个 identifier_parts；要从字符串段构造请直接用 \ref make_identifier_arg
-    /// 或下面的单字符串便捷重载。
+    /// 第二个参数收 identifier_parts，点分字符串可隐式转换，
+    /// `bind_ident("c", "t.user")` 等价按 '.' 拆段；段合法性在绑定时校验。
     inline detail::identifier_arg
     bind_ident(std::string_view name, identifier_parts parts)
     {
         return detail::make_identifier_arg(name, std::move(parts));
-    }
-
-    /// 位置式便捷重载：`bind_ident("t.user")` 按点号拆段，等价于
-    /// `bind_ident(db::make_identifier_parts("t", "user"))`；
-    /// 段校验与多段版本一致。含反引号等特殊写法的标识符请直接传 identifier_parts。
-    inline detail::identifier_arg
-    bind_ident(std::string_view dotted)
-    {
-        return detail::make_identifier_arg({}, detail::split_identifier(dotted));
-    }
-
-    /// 命名式便捷重载：`bind_ident("c", "t.user")` 按点号拆段，等价于
-    /// `bind_ident("c", db::make_identifier_parts("t", "user"))`。
-    inline detail::identifier_arg
-    bind_ident(std::string_view name, std::string_view dotted)
-    {
-        return detail::make_identifier_arg(name, detail::split_identifier(dotted));
     }
 
 } // namespace httplib::db

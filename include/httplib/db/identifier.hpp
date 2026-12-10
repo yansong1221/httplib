@@ -5,6 +5,7 @@
 #include "httplib/util/misc.hpp"
 #include <algorithm>
 #include <cctype>
+#include <concepts>
 #include <cstddef>
 #include <initializer_list>
 #include <string>
@@ -13,7 +14,7 @@
 #include <vector>
 
 /// \brief 标识符：段列表类型 \ref identifier_parts、绑定声明 \ref identifier_arg、
-/// 构造工厂 \ref make_identifier_parts / \ref make_identifier_arg 与校验、点分拆分。
+/// 构造工厂 \ref make_identifier_parts / \ref make_identifier_arg 与校验。
 /// \details
 /// 收集机制（append_or_replace / collect）与自由函数 bind / bind_ident 在 binder.hpp；
 /// 值封送（param / param_arg / to_param）在 param.hpp。
@@ -25,10 +26,128 @@ namespace httplib::db
     {
         // ---- 类型 ----
 
-        /// 标识符段列表：限定名按段传入，如 `make_identifier_parts("users", "name")`
-        /// 渲染为 `"users"."name"`；每段必须是单个标识符，点号不是分隔符。
-        /// 调用方统一用 \ref make_identifier_parts 构造，避免依赖内部结构。
-        using identifier_parts = std::vector<std::string>;
+        /// 标识符段列表：限定名的各段，渲染时每段按方言引用后用 `.` 连接。
+        /// 两种构造：
+        /// - 点分字符串（隐式转换）：任何收 identifier_parts 的地方都可直接传
+        ///   `"t.user"` → ["t", "user"]；空串或空段（`"t."` / `".t"` / `"t..u"`）
+        ///   构造时即抛 invalid_identifier；
+        /// - 段列表：`identifier_parts{"t", "user"}`；列表形式不拆点号，
+        ///   段里出现点号会在绑定时抛 invalid_identifier。
+        /// 也可继续用 \ref make_identifier_parts 工厂；只读访问与
+        /// `std::vector<std::string>` 同形（begin / size / empty / operator[]）。
+        class identifier_parts
+        {
+          public:
+            identifier_parts() = default;
+
+            /// 点分字符串构造（主版本）：按 '.' 拆段；空串或空段抛 invalid_identifier。
+            identifier_parts(std::string_view dotted)
+            {
+                // util::split 会静默丢弃开头/结尾的分隔符，用
+                // "段数 == 点号数 + 1" 的一致性校验兜住畸形输入。
+                auto const raw = httplib::util::split(dotted, ".", false);
+                auto const dots = static_cast<std::size_t>(
+                    std::count(dotted.begin(), dotted.end(), '.'));
+                if (raw.empty() || raw.size() != dots + 1)
+                {
+                    throw db_exception(make_error_code(error::invalid_identifier),
+                                       "db: invalid SQL identifier '" + std::string(dotted) + "'");
+                }
+                parts_.reserve(raw.size());
+                for (auto const part : raw)
+                {
+                    if (part.empty())
+                    {
+                        // 中间空段（"t..u"）不会触发上面的段数校验，这里兜住
+                        throw db_exception(make_error_code(error::invalid_identifier),
+                                           "db: invalid SQL identifier '" + std::string(dotted) + "'");
+                    }
+                    parts_.emplace_back(part);
+                }
+            }
+
+            /// 字符串隐式转换构造：const char* / std::string / string_view 到此
+            /// 都只经过一次用户定义转换（若经由 string_view 中转会变成两次，
+            /// 字面量将无法隐式转换到 identifier_parts）。
+            template <typename S>
+                requires(std::convertible_to<S const&, std::string_view>
+                         && !std::same_as<std::decay_t<S>, identifier_parts>)
+            identifier_parts(S&& dotted)
+                : identifier_parts(std::string_view(dotted))
+            {
+            }
+
+            /// 段列表构造：各段即限定名的各段，不做点号拆分。
+            identifier_parts(std::initializer_list<std::string_view> parts)
+            {
+                parts_.reserve(parts.size());
+                for (auto part : parts)
+                {
+                    parts_.emplace_back(part);
+                }
+            }
+
+            // ---- 只读访问（与 std::vector<std::string> 同形）----
+
+            auto
+            begin() const noexcept
+            {
+                return parts_.begin();
+            }
+
+            auto
+            end() const noexcept
+            {
+                return parts_.end();
+            }
+
+            std::size_t
+            size() const noexcept
+            {
+                return parts_.size();
+            }
+
+            bool
+            empty() const noexcept
+            {
+                return parts_.empty();
+            }
+
+            std::string const&
+            operator[](std::size_t index) const
+            {
+                return parts_[index];
+            }
+
+            // ---- 构建（工厂与内部拆分用）----
+
+            void
+            push_back(std::string_view part)
+            {
+                parts_.emplace_back(part);
+            }
+
+            void
+            reserve(std::size_t n)
+            {
+                parts_.reserve(n);
+            }
+
+            friend bool
+            operator==(identifier_parts const& lhs, identifier_parts const& rhs)
+            {
+                return lhs.parts_ == rhs.parts_;
+            }
+
+            friend bool
+            operator!=(identifier_parts const& lhs, identifier_parts const& rhs)
+            {
+                return lhs.parts_ != rhs.parts_;
+            }
+
+          private:
+            std::vector<std::string> parts_;
+        };
 
         /// 标识符绑定声明：name 为空表示位置绑定，否则为命名绑定；parts 是限定名的各段
         /// （`users` + `name` → `"users"."name"`），渲染时按方言引用后内联进 SQL。
@@ -77,13 +196,7 @@ namespace httplib::db
         inline identifier_parts
         make_identifier_parts(std::initializer_list<std::string_view> parts)
         {
-            identifier_parts ps;
-            ps.reserve(parts.size());
-            for (auto part : parts)
-            {
-                ps.emplace_back(part);
-            }
-            return ps;
+            return identifier_parts(parts);
         }
 
         template <typename... Ts>
@@ -110,33 +223,6 @@ namespace httplib::db
         make_identifier_arg(std::string_view name, std::initializer_list<std::string_view> parts)
         {
             return make_identifier_arg(name, make_identifier_parts(parts));
-        }
-
-        /// 把点分限定名拆成段（`t.user` → ["t", "user"]），供 bind_ident 的单字符串
-        /// 便捷重载使用；复用 \ref util::split（compress=false，不 trim）。
-        /// 注意 util::split 会静默丢弃开头/结尾的分隔符，这里用
-        /// "段数 == 点号数 + 1" 的一致性校验兜住，保证 `t.` / `.t` / `t..u` 这类
-        /// 畸形输入抛 invalid_identifier 而不是被静默截断；
-        /// 每段的合法性仍由 make_identifier_arg 统一校验。
-        /// 含反引号等特殊写法的标识符请直接传 identifier_parts，不走拆分。
-        inline identifier_parts
-        split_identifier(std::string_view dotted)
-        {
-            auto const parts = httplib::util::split(dotted, ".", false);
-            auto const dots = static_cast<std::size_t>(
-                std::count(dotted.begin(), dotted.end(), '.'));
-            if (parts.empty() || parts.size() != dots + 1)
-            {
-                throw db_exception(make_error_code(error::invalid_identifier),
-                                   "db: invalid SQL identifier '" + std::string(dotted) + "'");
-            }
-            identifier_parts out;
-            out.reserve(parts.size());
-            for (auto const part : parts)
-            {
-                out.emplace_back(part);
-            }
-            return out;
         }
     } // namespace detail
 

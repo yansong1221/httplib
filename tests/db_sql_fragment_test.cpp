@@ -765,7 +765,7 @@ TEST_CASE("db(sql): like factory binds pattern and emits ESCAPE", "[db][sql]")
                       std::invalid_argument);
 }
 
-TEST_CASE("db(sql): bind_ident single-string overloads split dotted names", "[db][sql]")
+TEST_CASE("db(sql): bind_ident accepts dotted strings via implicit conversion", "[db][sql]")
 {
     db::sql_fragment f { "{a}.{b}" };
     f.bind_ident("t.state");
@@ -801,6 +801,87 @@ TEST_CASE("db(sql): bind_ident single-string overloads split dotted names", "[db
     auto named = db::bind_ident("c", "t.col");
     REQUIRE(named.name == "c");
     REQUIRE(named.parts == db::make_identifier_parts("t", "col"));
+}
+
+TEST_CASE("db(sql): identifier_parts dotted and list construction", "[db][sql]")
+{
+    auto dotted = db::identifier_parts("t.user");
+    REQUIRE(dotted == db::make_identifier_parts("t", "user"));
+    REQUIRE(dotted.size() == 2);
+    REQUIRE(!dotted.empty());
+    REQUIRE(dotted[0] == "t");
+    REQUIRE(dotted[1] == "user");
+
+    auto list = db::identifier_parts { "t", "user" };
+    REQUIRE(list == dotted);
+    REQUIRE(!(list != dotted));
+
+    // 单段点分与列表形式等价
+    REQUIRE(db::identifier_parts("col") == db::make_identifier_parts("col"));
+
+    // 段列表不拆点号：点号在段里非法，绑定时报错
+    auto literal = db::identifier_parts { "t.user" };
+    REQUIRE(literal.size() == 1);
+    REQUIRE_THROWS_AS((void)db::bind_ident(literal), db::db_exception);
+
+    // 点分构造的畸形输入：构造时即抛
+    REQUIRE_THROWS_AS((void)db::identifier_parts("t."), db::db_exception);
+    REQUIRE_THROWS_AS((void)db::identifier_parts(".t"), db::db_exception);
+    REQUIRE_THROWS_AS((void)db::identifier_parts("t..u"), db::db_exception);
+    REQUIRE_THROWS_AS((void)db::identifier_parts(""), db::db_exception);
+
+    // 空对象与只读访问
+    db::identifier_parts none;
+    REQUIRE(none.empty());
+    for (auto const& part : dotted)
+    {
+        REQUIRE(!part.empty());
+    }
+}
+
+TEST_CASE("db(sql): order_clause builds single-key order fragments", "[db][sql]")
+{
+    auto asc = db::sql_fragment::order_clause(db::make_identifier_parts("t", "create_time"));
+    REQUIRE(asc.identifiers().size() == 1);
+    REQUIRE(asc.binds().empty());
+    REQUIRE(asc.text() == "{" + asc.identifiers()[0].name + "}");
+    REQUIRE(asc.identifiers()[0].parts == db::make_identifier_parts("t", "create_time"));
+
+    auto desc = db::sql_fragment::order_clause(db::make_identifier_parts("id"), true);
+    REQUIRE(desc.text() == "{" + desc.identifiers()[0].name + "} DESC");
+
+    // 多列排序：前缀与分隔由调用方组合
+    auto multi = db::sql_fragment { " ORDER BY " }
+                 + db::join(", ", std::vector<db::sql_fragment> { asc, desc });
+    REQUIRE(multi.text() == " ORDER BY {" + asc.identifiers()[0].name + "}, {"
+                                + desc.identifiers()[0].name + "} DESC");
+    REQUIRE(multi.identifiers().size() == 2);
+}
+
+TEST_CASE("db(sql): order_by builds full order clause", "[db][sql]")
+{
+    REQUIRE(db::sql_fragment::order_by({}).empty());
+
+    // 排序键可直接传点分字符串（identifier_parts 隐式转换），也可显式分段
+    auto clause = db::sql_fragment::order_by({
+        { db::make_identifier_parts("t", "a") },
+        { "t.b", true },
+    });
+    REQUIRE(clause.identifiers().size() == 2);
+    REQUIRE(clause.binds().empty());
+    REQUIRE(clause.text() == " ORDER BY {" + clause.identifiers()[0].name + "}, {"
+                                 + clause.identifiers()[1].name + "} DESC");
+    REQUIRE(clause.identifiers()[0].parts == db::make_identifier_parts("t", "a"));
+    REQUIRE(clause.identifiers()[1].parts == db::make_identifier_parts("t", "b"));
+
+    // 链式追加与聚合初始化产出同构片段（占位名各自唯一，不能比较全文）
+    auto chained = db::sql_fragment::order_by(
+        db::sql_fragment::order_keys {}.add("t.a").add("t.b", true));
+    REQUIRE(chained.identifiers().size() == 2);
+    REQUIRE(chained.identifiers()[0].parts == db::make_identifier_parts("t", "a"));
+    REQUIRE(chained.identifiers()[1].parts == db::make_identifier_parts("t", "b"));
+    REQUIRE(chained.text() == " ORDER BY {" + chained.identifiers()[0].name + "}, {"
+                                 + chained.identifiers()[1].name + "} DESC");
 }
 
 TEST_CASE("db(sql): and_/or_ combine fragments and detect conflicts", "[db][sql]")
@@ -985,7 +1066,10 @@ TEST_CASE("db(sql): bind_ident uses the shared identifier factory", "[db][sql]")
 {
     using db::sql_fragment;
 
-    STATIC_REQUIRE(std::is_same_v<db::identifier_parts, std::vector<std::string>>);
+    // identifier_parts 已升级为自定义类：支持点分字符串与段列表两种构造，
+    // 不再是 std::vector<std::string> 的别名，但绑定侧 API 形态不变。
+    STATIC_REQUIRE(!std::is_same_v<db::identifier_parts, std::vector<std::string>>);
+    STATIC_REQUIRE(std::is_default_constructible_v<db::identifier_parts>);
     STATIC_REQUIRE(std::is_same_v<decltype(db::detail::identifier_arg::parts), db::identifier_parts>);
 
     auto parts = db::make_identifier_parts("t", "user");
