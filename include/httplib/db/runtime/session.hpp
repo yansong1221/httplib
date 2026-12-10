@@ -85,13 +85,13 @@ namespace httplib::db
             co_return res;
         }
 
-        /// 执行 \ref sql_fragment 构建的文本与参数（可再附加 `db::bind(...)` / `db::into(...)`，不缓存）。
+        /// 执行 \ref fragment 构建的文本与参数（可再附加 `db::bind(...)` / `db::into(...)`，不缓存）。
         /// \details 按值接收：协程参数在调用时即拷贝进帧，`query(q)` 之后修改或销毁 `q` 不影响执行。
         ///          与别的 `query` 重载一样，每次 prepare/close；要复用缓存请用 \ref stmt。
         ///          变参里的标识符绑定追加在片段自带的后面（命名同名后者覆盖）。
         template <typename... Ex>
         net::awaitable<result>
-        query(sql_fragment s, Ex&&... ex)
+        query(fragment s, Ex&&... ex)
         {
             std::vector<param_arg> param_args;
             detail::collect(param_args, s.binds());
@@ -110,11 +110,11 @@ namespace httplib::db
         /// 创建一个 prepared statement。其 execute() 会复用 session 的 LRU 语句缓存。
         prepared_statement stmt(std::string_view sql);
 
-        /// 用 \ref sql_fragment 的文本与参数创建 prepared statement。
-        prepared_statement stmt(sql_fragment const& s);
+        /// 用 \ref fragment 的文本与参数创建 prepared statement。
+        prepared_statement stmt(fragment const& s);
 
         /// 同上，接管片段的文本与参数（避免拷贝）。
-        prepared_statement stmt(sql_fragment&& s);
+        prepared_statement stmt(fragment&& s);
 
         net::awaitable<void> begin_transaction();
         net::awaitable<void> commit();

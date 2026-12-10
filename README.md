@@ -857,7 +857,7 @@ co_await stmt.execute(db::bind("id", 3)); // 本次覆盖 id，name/n 仍用默�
 // 可组合的 SQL 片段：文本与参数一起传递，join() 拼列表
 // #include <httplib/db/sql/fragment.hpp>（文本 + 绑定）；条件 DSL 另含 <httplib/db/sql/dsl.hpp>
 using namespace httplib::db::literals;
-auto cond = db::sql_fragment { "id = :id" }.bind("id", 1);
+auto cond = db::fragment { "id = :id" }.bind("id", 1);
 auto tail = " AND name = :name"_sql;
 tail.bind("name", "alice");
 auto q = "SELECT * FROM t WHERE "_sql + db::join(" AND ", { cond, tail });

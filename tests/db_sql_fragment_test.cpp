@@ -163,7 +163,7 @@ namespace
 
 TEST_CASE("db(sql): compose text and named params", "[db][sql]")
 {
-    db::sql_fragment q { "SELECT * FROM t" };
+    db::fragment q { "SELECT * FROM t" };
     q += " WHERE id = :id";
     q.bind("id", 7);
 
@@ -178,7 +178,7 @@ TEST_CASE("db(sql): compose text and named params", "[db][sql]")
     REQUIRE(fmt_param(q.binds()[0].value) == "8");
 
     // 位置参数按登记顺序追加。
-    db::sql_fragment pos { "SELECT :a, :b" };
+    db::fragment pos { "SELECT :a, :b" };
     pos.bind(9).bind(10);
     REQUIRE(pos.binds().size() == 2);
     REQUIRE(pos.binds()[0].name.empty());
@@ -206,7 +206,7 @@ TEST_CASE("db(sql): operator+ and _sql literal", "[db][sql]")
     REQUIRE(prefixed.text() == "EXPLAIN SELECT * FROM t WHERE a = :a AND b = :b");
     REQUIRE(prefixed.binds().size() == 2);
 
-    auto suffixed = q + db::sql_fragment { " ORDER BY 1" };
+    auto suffixed = q + db::fragment { " ORDER BY 1" };
     REQUIRE(suffixed.text() == "SELECT * FROM t WHERE a = :a AND b = :b ORDER BY 1");
     REQUIRE(suffixed.binds().size() == 2);
 }
@@ -215,9 +215,9 @@ TEST_CASE("db(sql): combining fragments rejects conflicts", "[db][sql]")
 {
     SECTION("duplicate named parameter")
     {
-        auto a = db::sql_fragment { " a = :x" };
+        auto a = db::fragment { " a = :x" };
         a.bind("x", 1);
-        auto b = db::sql_fragment { " b = :x" };
+        auto b = db::fragment { " b = :x" };
         b.bind("x", 2);
 
         try
@@ -236,9 +236,9 @@ TEST_CASE("db(sql): combining fragments rejects conflicts", "[db][sql]")
 
     SECTION("mixed named and positional")
     {
-        auto named = db::sql_fragment { " a = :x" };
+        auto named = db::fragment { " a = :x" };
         named.bind("x", 1);
-        auto positional = db::sql_fragment { " b = :y" };
+        auto positional = db::fragment { " b = :y" };
         positional.bind(2);
 
         try
@@ -255,9 +255,9 @@ TEST_CASE("db(sql): combining fragments rejects conflicts", "[db][sql]")
 
     SECTION("duplicate named identifier")
     {
-        auto a = db::sql_fragment { "SELECT {c} FROM t" };
+        auto a = db::fragment { "SELECT {c} FROM t" };
         a.bind_ident("c", db::make_identifier_parts("v1"));
-        auto b = db::sql_fragment { " JOIN {c} ON 1" };
+        auto b = db::fragment { " JOIN {c} ON 1" };
         b.bind_ident("c", db::make_identifier_parts("v2"));
 
         try
@@ -276,8 +276,8 @@ TEST_CASE("db(sql): combining fragments rejects conflicts", "[db][sql]")
 
     SECTION("identifier-only fragment is not dropped")
     {
-        auto a = db::sql_fragment { "SELECT {c} FROM t" };
-        auto b = db::sql_fragment {}; // 无文本、无值参数，只有标识符
+        auto a = db::fragment { "SELECT {c} FROM t" };
+        auto b = db::fragment {}; // 无文本、无值参数，只有标识符
         b.bind_ident("c", db::make_identifier_parts("v"));
         a += b;
         REQUIRE(a.text() == "SELECT {c} FROM t");
@@ -287,38 +287,38 @@ TEST_CASE("db(sql): combining fragments rejects conflicts", "[db][sql]")
 
 TEST_CASE("db(sql): join fragments", "[db][sql]")
 {
-    db::sql_fragment a { "a = :a" };
+    db::fragment a { "a = :a" };
     a.bind("a", 1);
-    db::sql_fragment b { "b = :b" };
+    db::fragment b { "b = :b" };
     b.bind("b", 2);
 
     auto all = db::join(" AND ", { a, b });
     REQUIRE(all.text() == "a = :a AND b = :b");
     REQUIRE(all.binds().size() == 2);
 
-    std::vector<db::sql_fragment> parts { a, b };
+    std::vector<db::fragment> parts { a, b };
     auto same = db::join(" OR ", parts);
     REQUIRE(same.text() == "a = :a OR b = :b");
 
-    REQUIRE(db::join(", ", std::vector<db::sql_fragment> {}).text().empty());
+    REQUIRE(db::join(", ", std::vector<db::fragment> {}).text().empty());
 
     // 命名片段与位置片段混合：合并时立即抛错。
-    db::sql_fragment pos { "c = :c" };
+    db::fragment pos { "c = :c" };
     pos.bind(3);
     REQUIRE_THROWS_AS(db::join(" AND ", { a, pos }), db::db_exception);
 
     // 不同名的命名标识符可以一起合并。
-    db::sql_fragment ida { "SELECT {c} FROM {ta}" };
+    db::fragment ida { "SELECT {c} FROM {ta}" };
     ida.bind_ident("c", db::make_identifier_parts("x")).bind_ident("ta", db::make_identifier_parts("t1"));
-    db::sql_fragment idb { " WHERE {d} = 1" };
+    db::fragment idb { " WHERE {d} = 1" };
     idb.bind_ident("d", db::make_identifier_parts("y"));
     auto joined = db::join(" AND ", { ida, idb });
     REQUIRE(joined.identifiers().size() == 3);
 
     // 同名命名标识符在 join 合并时抛 duplicate_identifier。
-    db::sql_fragment id1 { "SELECT {c} FROM t1" };
+    db::fragment id1 { "SELECT {c} FROM t1" };
     id1.bind_ident("c", db::make_identifier_parts("a"));
-    db::sql_fragment id2 { "SELECT {c} FROM t2" };
+    db::fragment id2 { "SELECT {c} FROM t2" };
     id2.bind_ident("c", db::make_identifier_parts("b"));
     try
     {
@@ -340,7 +340,7 @@ TEST_CASE("db(sql): missing binds throw, unused named binds are ignored", "[db][
             auto sess = co_await db::session::connect(ex, fx.name, "");
 
             // SQL 里没有出现的命名参数被忽略（方便共用一份参数字典）。
-            auto extra = db::sql_fragment { "SELECT :a AS x" };
+            auto extra = db::fragment { "SELECT :a AS x" };
             extra.bind("a", 1).bind("b", 2);
             co_await sess.query(extra);
             REQUIRE(fx.rec->prepared.size() == 1);
@@ -348,7 +348,7 @@ TEST_CASE("db(sql): missing binds throw, unused named binds are ignored", "[db][
             REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "1" });
 
             // SQL 里的占位符没有绑定值 → 执行前抛错，不 prepare。
-            auto missing = db::sql_fragment { "SELECT :a AS x, :b AS y" };
+            auto missing = db::fragment { "SELECT :a AS x, :b AS y" };
             missing.bind("a", 1);
             try
             {
@@ -362,7 +362,7 @@ TEST_CASE("db(sql): missing binds throw, unused named binds are ignored", "[db][
             }
 
             // 位置参数少于占位符 → 同样抛错。
-            auto too_few = db::sql_fragment { "SELECT :a AS x, :b AS y" };
+            auto too_few = db::fragment { "SELECT :a AS x, :b AS y" };
             too_few.bind(1);
             try
             {
@@ -375,7 +375,7 @@ TEST_CASE("db(sql): missing binds throw, unused named binds are ignored", "[db][
             }
 
             // 位置参数多于占位符 → 同样抛错。
-            auto too_many = db::sql_fragment { "SELECT :a AS x" };
+            auto too_many = db::fragment { "SELECT :a AS x" };
             too_many.bind(1).bind(2);
             try
             {
@@ -391,7 +391,7 @@ TEST_CASE("db(sql): missing binds throw, unused named binds are ignored", "[db][
             REQUIRE(fx.rec->prepared.size() == 1);
 
             // 引号里的 `:name` 不是占位符。
-            auto quoted = db::sql_fragment { "SELECT ':b' AS s, :a AS x" };
+            auto quoted = db::fragment { "SELECT ':b' AS s, :a AS x" };
             quoted.bind("a", 1);
             co_await sess.query(quoted);
             REQUIRE(fx.rec->prepared.size() == 2);
@@ -403,7 +403,7 @@ TEST_CASE("db(sql): placeholder parsing follows the backend's comment rules", "[
     // MySQL 的 `#` 行注释：注释里的 `:tmp` 不是占位符。
     auto const mysql = db::detail::mysql_lex_rules();
 
-    auto q = db::sql_fragment { "SELECT :a AS x # :tmp\n" };
+    auto q = db::fragment { "SELECT :a AS x # :tmp\n" };
     q.bind("a", 1);
 
     auto fx = make_fixture(mysql);
@@ -429,13 +429,13 @@ TEST_CASE("db(sql): placeholder parsing follows the backend's comment rules", "[
 
 TEST_CASE("db(sql): self-merge is safe", "[db][sql]")
 {
-    auto p = db::sql_fragment { "SELECT :a" };
+    auto p = db::fragment { "SELECT :a" };
     p.bind(1);
     p += p;
     REQUIRE(p.text() == "SELECT :aSELECT :a");
     REQUIRE(p.binds().size() == 2);
 
-    auto named = db::sql_fragment { " a = :x" };
+    auto named = db::fragment { " a = :x" };
     named.bind("x", 1);
     REQUIRE_THROWS_AS(named += named, db::db_exception);
     REQUIRE(named.text() == " a = :x");
@@ -450,7 +450,7 @@ TEST_CASE("db(sql): query(sql) binds params without caching", "[db][sql]")
         {
             auto sess = co_await db::session::connect(ex, fx.name, "");
 
-            db::sql_fragment q { "SELECT * FROM t WHERE id = :id AND name = :name" };
+            db::fragment q { "SELECT * FROM t WHERE id = :id AND name = :name" };
             q.bind("id", 1).bind("name", "alice");
 
             co_await sess.query(q);
@@ -479,7 +479,7 @@ TEST_CASE("db(sql): stmt(sql) presets are defaults for per-call binds", "[db][sq
         {
             auto sess = co_await db::session::connect(ex, fx.name, "");
 
-            db::sql_fragment q { "SELECT :a, :b, :c" };
+            db::fragment q { "SELECT :a, :b, :c" };
             q.bind(1).bind(2); // 两个位置参数，第三个留给调用方
             auto st = sess.stmt(std::move(q));
 
@@ -577,8 +577,8 @@ TEST_CASE("db(sql): named overrides are merged without duplicates", "[db][sql]")
         {
             auto sess = co_await db::session::connect(ex, fx.name, "");
 
-            // query(sql_fragment) + 本次 bind：同名参数替换，不留下两个值。
-            db::sql_fragment q { "SELECT :id AS x, :n AS y" };
+            // query(fragment) + 本次 bind：同名参数替换，不留下两个值。
+            db::fragment q { "SELECT :id AS x, :n AS y" };
             q.bind("id", 1).bind("n", 2);
             co_await sess.query(q, db::bind("id", 9));
             REQUIRE(fx.rec->executed[0].size() == 2);
@@ -589,7 +589,7 @@ TEST_CASE("db(sql): named overrides are merged without duplicates", "[db][sql]")
             REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "8" });
 
             // stmt 的三层参数：preset → bind() 默认 → 本次 bind，最终只留一个值。
-            db::sql_fragment frag { "SELECT :a AS x" };
+            db::fragment frag { "SELECT :a AS x" };
             frag.bind("a", 1);
             auto st = sess.stmt(std::move(frag));
             st.bind("a", 2);
@@ -648,7 +648,7 @@ TEST_CASE("db(sql): eq factory generates unique placeholders", "[db][sql]")
     REQUIRE(both.binds().size() == 2);
     REQUIRE(both.text().find(" AND ") != std::string::npos);
 
-    auto q = db::sql_fragment { "WHERE 1 = 1" } + db::eq(1, db::make_identifier_parts("t", "state"));
+    auto q = db::fragment { "WHERE 1 = 1" } + db::eq(1, db::make_identifier_parts("t", "state"));
     REQUIRE(q.identifiers()[0].parts == db::make_identifier_parts("t", "state"));
 }
 
@@ -671,7 +671,7 @@ TEST_CASE("db(sql): unique_ident/unique_param generate reusable placeholder toke
     REQUIRE(val.name.rfind("v_", 0) == 0);
 
     // 生成的 token 可直接手工拼装条件并登记绑定
-    db::sql_fragment f { ord.text + " IS NOT NULL" };
+    db::fragment f { ord.text + " IS NOT NULL" };
     f.bind_ident(ord.name, db::make_identifier_parts("t", "c"));
     REQUIRE(f.text() == ord.text + " IS NOT NULL");
     REQUIRE(f.identifiers().size() == 1);
@@ -766,13 +766,13 @@ TEST_CASE("db(sql): like factory binds pattern and emits ESCAPE", "[db][sql]")
 
 TEST_CASE("db(sql): bind_ident accepts dotted strings via implicit conversion", "[db][sql]")
 {
-    db::sql_fragment f { "{a}.{b}" };
+    db::fragment f { "{a}.{b}" };
     f.bind_ident("t.state");
     REQUIRE(f.identifiers().size() == 1);
     REQUIRE(f.identifiers()[0].name.empty());
     REQUIRE(f.identifiers()[0].parts == db::make_identifier_parts("t", "state"));
 
-    db::sql_fragment g { "{c} LIKE :v" };
+    db::fragment g { "{c} LIKE :v" };
     g.bind_ident("c", "t.name");
     g.bind("v", std::string("kw"));
     REQUIRE(g.identifiers().size() == 1);
@@ -781,16 +781,16 @@ TEST_CASE("db(sql): bind_ident accepts dotted strings via implicit conversion", 
     REQUIRE(g.binds().size() == 1);
 
     // 无点号时与单段等价
-    db::sql_fragment h { "{a}" };
+    db::fragment h { "{a}" };
     h.bind_ident("state");
     REQUIRE(h.identifiers()[0].parts == db::make_identifier_parts("state"));
 
     // 畸形输入：空段 / 空串 / 空白，一律 invalid_identifier
-    REQUIRE_THROWS_AS(db::sql_fragment { "{}" }.bind_ident("bad name"), db::db_exception);
-    REQUIRE_THROWS_AS(db::sql_fragment { "{}" }.bind_ident("t."), db::db_exception);
-    REQUIRE_THROWS_AS(db::sql_fragment { "{}" }.bind_ident(".t"), db::db_exception);
-    REQUIRE_THROWS_AS(db::sql_fragment { "{}" }.bind_ident("t..u"), db::db_exception);
-    REQUIRE_THROWS_AS(db::sql_fragment { "{}" }.bind_ident(""), db::db_exception);
+    REQUIRE_THROWS_AS(db::fragment { "{}" }.bind_ident("bad name"), db::db_exception);
+    REQUIRE_THROWS_AS(db::fragment { "{}" }.bind_ident("t."), db::db_exception);
+    REQUIRE_THROWS_AS(db::fragment { "{}" }.bind_ident(".t"), db::db_exception);
+    REQUIRE_THROWS_AS(db::fragment { "{}" }.bind_ident("t..u"), db::db_exception);
+    REQUIRE_THROWS_AS(db::fragment { "{}" }.bind_ident(""), db::db_exception);
     REQUIRE_THROWS_AS((void)db::bind_ident("t."), db::db_exception);
     REQUIRE_THROWS_AS((void)db::bind_ident("c", ".t"), db::db_exception);
 
@@ -850,8 +850,8 @@ TEST_CASE("db(sql): order_clause builds single-key order fragments", "[db][sql]"
     REQUIRE(desc.text() == "{" + desc.identifiers()[0].name + "} DESC");
 
     // 多列排序：前缀与分隔由调用方组合
-    auto multi = db::sql_fragment { " ORDER BY " }
-                 + db::join(", ", std::vector<db::sql_fragment> { asc, desc });
+    auto multi = db::fragment { " ORDER BY " }
+                 + db::join(", ", std::vector<db::fragment> { asc, desc });
     REQUIRE(multi.text() == " ORDER BY {" + asc.identifiers()[0].name + "}, {"
                                 + desc.identifiers()[0].name + "} DESC");
     REQUIRE(multi.identifiers().size() == 2);
@@ -885,9 +885,9 @@ TEST_CASE("db(sql): order_by builds full order clause", "[db][sql]")
 
 TEST_CASE("db(sql): and_/or_ combine fragments and detect conflicts", "[db][sql]")
 {
-    auto a = db::sql_fragment { "a = :a" }.bind("a", 1);
-    auto b = db::sql_fragment { "b = :b" }.bind("b", 2);
-    db::sql_fragment nil;
+    auto a = db::fragment { "a = :a" }.bind("a", 1);
+    auto b = db::fragment { "b = :b" }.bind("b", 2);
+    db::fragment nil;
 
     auto one = db::and_({ nil, a, nil });
     REQUIRE(one.text() == a.text());
@@ -906,12 +906,12 @@ TEST_CASE("db(sql): and_/or_ combine fragments and detect conflicts", "[db][sql]
 
 TEST_CASE("db(sql): && and || operators combine conditions", "[db][sql]")
 {
-    using db::sql_fragment;
+    using db::fragment;
 
     auto a = db::eq(1, db::make_identifier_parts("a"));
     auto b = db::eq(2, db::make_identifier_parts("b"));
     auto c = db::eq(3, db::make_identifier_parts("c"));
-    sql_fragment nil;
+    fragment nil;
 
     REQUIRE((nil && a).text() == a.text());
     REQUIRE((a && b).text() == db::and_({ a, b }).text());
@@ -994,7 +994,7 @@ TEST_CASE("db(sql): values_clause builds a bulk insert fragment", "[db][sql]")
     }
 
     // 与 INSERT 前缀合并后，文本和参数一起保留。
-    auto ins = db::sql_fragment { "INSERT INTO t" } + frag;
+    auto ins = db::fragment { "INSERT INTO t" } + frag;
     REQUIRE(ins.text().rfind("INSERT INTO t(", 0) == 0);
     REQUIRE(ins.binds().size() == frag.binds().size());
     REQUIRE(ins.identifiers().size() == frag.identifiers().size());
@@ -1008,7 +1008,7 @@ TEST_CASE("db(sql): values_clause builds a bulk insert fragment", "[db][sql]")
 
 TEST_CASE("db(sql): values_clause handles qualified names and generic row ranges", "[db][sql]")
 {
-    using db::sql_fragment;
+    using db::fragment;
 
     auto single = db::values_clause(
         std::vector<std::tuple<int64_t>> { { 7 } }, db::make_identifier_parts("id"));
@@ -1063,7 +1063,7 @@ TEST_CASE("db(sql): values_clause binds NULL and validates identifiers", "[db][s
 
 TEST_CASE("db(sql): bind_ident uses the shared identifier factory", "[db][sql]")
 {
-    using db::sql_fragment;
+    using db::fragment;
 
     // identifier_parts 已升级为自定义类：支持点分字符串与段列表两种构造，
     // 不再是 std::vector<std::string> 的别名，但绑定侧 API 形态不变。
@@ -1086,7 +1086,7 @@ TEST_CASE("db(sql): bind_ident uses the shared identifier factory", "[db][sql]")
     REQUIRE(made.name == "c");
     REQUIRE(made.parts == db::make_identifier_parts("t", "user"));
 
-    sql_fragment member;
+    fragment member;
     member.bind_ident(db::make_identifier_parts("t", "user"));
     REQUIRE(member.identifiers()[0].parts == free.parts);
 
@@ -1130,7 +1130,7 @@ TEST_CASE("db(sql): cmp builds comparison fragment", "[db][sql]")
     REQUIRE(gt.text().find(" > :") != std::string::npos);
     REQUIRE(ge.text().find(" >= :") != std::string::npos);
 
-    std::vector<db::sql_fragment> all { eq, ne, lt, le, gt, ge };
+    std::vector<db::fragment> all { eq, ne, lt, le, gt, ge };
     for (auto const& q : all)
     {
         REQUIRE(q.binds().size() == 1);

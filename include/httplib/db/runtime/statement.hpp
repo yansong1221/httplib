@@ -35,10 +35,10 @@ namespace httplib::db
      * - `bind(...)` / `bind_ident(...)` 设置「默认参数」，对后续每次 `execute()` 都生效；
      * - `execute(db::bind(...), ...)` 传入「本次参数」，只对这一次执行生效，不写回语句。
      * \n
-     * 合并顺序为 `stmt(sql_fragment)` 的预置参数 → `bind()` 默认参数 → 本次参数；命名参数同名时
+     * 合并顺序为 `stmt(fragment)` 的预置参数 → `bind()` 默认参数 → 本次参数；命名参数同名时
      * 在合并阶段替换原值，不留下重复项，位置参数按顺序追加。`execute()` 不会消费或复位参数；
      * 要重新开始一组默认参数，调用 \ref reset() 清空 `bind()` 追加的部分
-     * （`stmt(sql_fragment)` 的预置参数保留）。
+     * （`stmt(fragment)` 的预置参数保留）。
      * \n
      * `:name` 占位符既可按名字绑定（`bind("name", v)`），也可按出现顺序做位置绑定（`bind(v)`）；
      * 同一语句内不能混用两种方式，混用会在 `bind()` 时立即抛 \ref error::mixed_parameters。
@@ -100,7 +100,7 @@ namespace httplib::db
         }
 
         /// 清空 `bind()` / `bind_ident*()` 追加的默认参数，回到 `stmt()` 创建时的状态
-        /// （sql_fragment 的预置参数保留）。
+        /// （fragment 的预置参数保留）。
         void reset();
 
         /// 用默认参数执行语句。
@@ -126,10 +126,10 @@ namespace httplib::db
 
         struct impl;
         explicit prepared_statement(session& sess, std::string sql);
-        /// 用 \ref sql_fragment 的文本与参数创建语句（参数作为语句的默认值，reset() 保留）。
-        prepared_statement(session& sess, sql_fragment const& q);
+        /// 用 \ref fragment 的文本与参数创建语句（参数作为语句的默认值，reset() 保留）。
+        prepared_statement(session& sess, fragment const& q);
         /// 同上，接管片段的文本与参数（避免拷贝）。
-        prepared_statement(session& sess, sql_fragment&& q);
+        prepared_statement(session& sess, fragment&& q);
 
       private:
         prepared_statement& bind_param(param v);

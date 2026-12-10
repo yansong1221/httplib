@@ -14,9 +14,9 @@ namespace httplib::db
     {
         session* owner = nullptr;
         std::string original_sql;                           ///< 原始 `:name` SQL（日志与渲染用）
-        std::vector<param_arg> presets;                ///< stmt(sql_fragment) 的预置参数，reset() 保留
+        std::vector<param_arg> presets;                ///< stmt(fragment) 的预置参数，reset() 保留
         std::vector<param_arg> defaults;               ///< bind() 追加的默认参数，reset() 清空
-        std::vector<identifier_arg> identifiers;    ///< stmt(sql_fragment) 的标识符绑定，reset() 保留
+        std::vector<identifier_arg> identifiers;    ///< stmt(fragment) 的标识符绑定，reset() 保留
         std::vector<identifier_arg> ident_defaults; ///< bind_ident*() 追加的标识符默认值，reset() 清空
     };
 
@@ -26,7 +26,7 @@ namespace httplib::db
         impl_->original_sql = std::move(sql);
     }
 
-    prepared_statement::prepared_statement(session& sess, sql_fragment const& q) : impl_(std::make_unique<impl>())
+    prepared_statement::prepared_statement(session& sess, fragment const& q) : impl_(std::make_unique<impl>())
     {
         impl_->owner = &sess;
         impl_->original_sql = std::string(q.text());
@@ -34,7 +34,7 @@ namespace httplib::db
         impl_->identifiers.assign(q.idents_.begin(), q.idents_.end());
     }
 
-    prepared_statement::prepared_statement(session& sess, sql_fragment&& q) : impl_(std::make_unique<impl>())
+    prepared_statement::prepared_statement(session& sess, fragment&& q) : impl_(std::make_unique<impl>())
     {
         impl_->owner = &sess;
         impl_->original_sql = std::move(q.text_);

@@ -898,11 +898,11 @@ TEST_CASE("db: lex rules accept capturing callables", "[db][regression]")
     REQUIRE(v[1] == "SELECT 2");
 }
 
-TEST_CASE("db: sql_fragment identifiers are quoted per backend", "[db][regression]")
+TEST_CASE("db: fragment identifiers are quoted per backend", "[db][regression]")
 {
     // `{name}` 是命名标识符占位，`:name` 是值占位；两者词法隔离。
     // 一个 {name} 对应一次 bind_ident，多个参数表示限定名（"main", "users" → "main"."users"）。
-    db::sql_fragment q { "SELECT {id} FROM {tbl} WHERE {col} = :name" };
+    db::fragment q { "SELECT {id} FROM {tbl} WHERE {col} = :name" };
     q.bind_ident("id", db::make_identifier_parts("id"));
     q.bind_ident("tbl", db::make_identifier_parts("main", "users"));
     q.bind_ident("col", db::make_identifier_parts("users", "name"));
@@ -928,7 +928,7 @@ TEST_CASE("db: sql_fragment identifiers are quoted per backend", "[db][regressio
     REQUIRE(odbc.sql == "SELECT [id] FROM [main].[users] WHERE [users].[name] = ?");
 
     // 标识符不参与值绑定的位置/命名混用判断，也不进入绑定参数。
-    db::sql_fragment positional { "SELECT {id} = :v" };
+    db::fragment positional { "SELECT {id} = :v" };
     positional.bind_ident("id", db::make_identifier_parts("id"));
     positional.bind(1);
     rules_stub_backend def;
@@ -938,9 +938,9 @@ TEST_CASE("db: sql_fragment identifiers are quoted per backend", "[db][regressio
     REQUIRE(rp.params.size() == 1);
 
     // 片段合并保留两个不同标识符占位。
-    db::sql_fragment a { "SELECT {c}" };
+    db::fragment a { "SELECT {c}" };
     a.bind_ident("c", db::make_identifier_parts("id"));
-    db::sql_fragment b { " FROM {t}" };
+    db::fragment b { " FROM {t}" };
     b.bind_ident("t", db::make_identifier_parts("users"));
     auto joined = a + b;
     std::vector<db::param_arg> joined_param_args(joined.binds().begin(), joined.binds().end());
@@ -949,7 +949,7 @@ TEST_CASE("db: sql_fragment identifiers are quoted per backend", "[db][regressio
     REQUIRE(rj.params.empty());
 
     // 非法标识符在片段构造期就拒绝。
-    db::sql_fragment bad;
+    db::fragment bad;
     REQUIRE_THROWS_AS(bad.bind_ident("c", db::make_identifier_parts("bad name")), db::db_exception);
     try
     {
@@ -966,7 +966,7 @@ TEST_CASE("db: {name} identifiers are bound by name", "[db][regression]")
 {
     rules_stub_backend backend;
 
-    db::sql_fragment q { "SELECT {col}, {tcol} FROM {tbl} WHERE {col} = :v" };
+    db::fragment q { "SELECT {col}, {tcol} FROM {tbl} WHERE {col} = :v" };
     q.bind_ident("col", db::make_identifier_parts("id"));
     q.bind_ident("tcol", db::make_identifier_parts("t", "col"));
     q.bind_ident("tbl", db::make_identifier_parts("users"));
@@ -1110,7 +1110,7 @@ TEST_CASE("db: bind_ident supports positional and named forms", "[db][regression
     rules_stub_backend backend;
 
     // 位置式：bind_ident(part) 按 {name} 出现顺序消费。
-    db::sql_fragment pos { "SELECT {c} FROM {t} WHERE {k} = :v" };
+    db::fragment pos { "SELECT {c} FROM {t} WHERE {k} = :v" };
     pos.bind_ident(db::make_identifier_parts("col"));
     pos.bind_ident(db::make_identifier_parts("users"));
     pos.bind_ident(db::make_identifier_parts("key"));
@@ -1121,25 +1121,25 @@ TEST_CASE("db: bind_ident supports positional and named forms", "[db][regression
     REQUIRE(r.params.size() == 1);
 
     // 位置式：多参数表示限定名（多段）。
-    db::sql_fragment pos2 { "SELECT {c}" };
+    db::fragment pos2 { "SELECT {c}" };
     pos2.bind_ident(db::make_identifier_parts("users", "name"));
     auto r2 = detail::render_query(pos2.text(), {}, backend, pos2.identifiers());
     REQUIRE(r2.sql == "SELECT \"users\".\"name\"");
 
     // 混用位置式与命名式 → 构造期就报错（与值绑定的 bind 混用策略一致）。
-    db::sql_fragment mixed { "SELECT {a}, {b}" };
+    db::fragment mixed { "SELECT {a}, {b}" };
     mixed.bind_ident(db::make_identifier_parts("col"));
     REQUIRE_THROWS_AS(mixed.bind_ident("n", db::make_identifier_parts("other")), db::db_exception);
 
     // 片段合并时两份标识符模式不同 → 报错。
-    db::sql_fragment m1 { "SELECT {a}" };
+    db::fragment m1 { "SELECT {a}" };
     m1.bind_ident(db::make_identifier_parts("col"));
-    db::sql_fragment m2 { ", {b}" };
+    db::fragment m2 { ", {b}" };
     m2.bind_ident("n", db::make_identifier_parts("other"));
     REQUIRE_THROWS_AS(m1 + m2, db::db_exception);
 
     // 位置式个数与占位符不一致 → 报错。
-    db::sql_fragment too_few { "SELECT {a}, {b}" };
+    db::fragment too_few { "SELECT {a}, {b}" };
     too_few.bind_ident(db::make_identifier_parts("col"));
     try
     {
@@ -1150,7 +1150,7 @@ TEST_CASE("db: bind_ident supports positional and named forms", "[db][regression
     {
         REQUIRE(e.code() == db::make_error_code(db::error::identifier_count_mismatch));
     }
-    db::sql_fragment too_many { "SELECT {a}" };
+    db::fragment too_many { "SELECT {a}" };
     too_many.bind_ident(db::make_identifier_parts("x"));
     too_many.bind_ident(db::make_identifier_parts("y"));
     REQUIRE_THROWS_AS(detail::render_query(too_many.text(), {}, backend, too_many.identifiers()), db::db_exception);

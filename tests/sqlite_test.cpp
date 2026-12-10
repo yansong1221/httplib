@@ -140,7 +140,7 @@ TEST_CASE("db(sqlite): values_clause bulk insert", "[db][sqlite]")
             std::vector<row> rows { { 1, "alice" }, { 2, "o'reilly" } };
             auto values = db::values_clause(
                 rows, db::make_identifier_parts("id"), db::make_identifier_parts("name"));
-            auto ins = db::sql_fragment { "INSERT INTO t" } + values;
+            auto ins = db::fragment { "INSERT INTO t" } + values;
 
             auto inserted = co_await sess.query(ins);
             REQUIRE(inserted.affected_rows() == 2);
@@ -908,7 +908,7 @@ TEST_CASE("db(sqlite): comments in parameterized SQL", "[db][sqlite]")
     }
 }
 
-TEST_CASE("db(sqlite): query(sql_fragment) applies extractors", "[db][sqlite]")
+TEST_CASE("db(sqlite): query(fragment) applies extractors", "[db][sqlite]")
 {
     net::io_context ioc;
     std::exception_ptr err;
@@ -919,7 +919,7 @@ TEST_CASE("db(sqlite): query(sql_fragment) applies extractors", "[db][sqlite]")
             auto sess = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=:memory:");
 
             // 片段自带参数 + 结果提取器。
-            db::sql_fragment q { "SELECT :a AS v, :b AS name" };
+            db::fragment q { "SELECT :a AS v, :b AS name" };
             q.bind("a", 7).bind("b", "seven");
             std::optional<int64_t> v;
             std::optional<std::string> name;
@@ -929,7 +929,7 @@ TEST_CASE("db(sqlite): query(sql_fragment) applies extractors", "[db][sqlite]")
             REQUIRE(name == "seven");
 
             // 同一个变参里 mix bind + into：param_arg 绑定，extractor 提取。
-            db::sql_fragment q2 { "SELECT :a AS v" };
+            db::fragment q2 { "SELECT :a AS v" };
             std::optional<int64_t> v2;
             co_await sess.query(q2, db::bind("a", 9), db::into(v2, "v"));
             REQUIRE(v2 == 9);
@@ -942,7 +942,7 @@ TEST_CASE("db(sqlite): query(sql_fragment) applies extractors", "[db][sqlite]")
     }
 }
 
-TEST_CASE("db(sqlite): sql_fragment identifiers are quoted", "[db][sqlite]")
+TEST_CASE("db(sqlite): fragment identifiers are quoted", "[db][sqlite]")
 {
     net::io_context ioc;
     std::exception_ptr err;
@@ -955,20 +955,20 @@ TEST_CASE("db(sqlite): sql_fragment identifiers are quoted", "[db][sqlite]")
             co_await sess.query("INSERT INTO t VALUES (42)");
 
             // 命名式 bind_ident(name, identifier_parts)
-            db::sql_fragment q { "SELECT {col} FROM {tbl}" };
+            db::fragment q { "SELECT {col} FROM {tbl}" };
             q.bind_ident("col", db::make_identifier_parts("v"));
             q.bind_ident("tbl", db::make_identifier_parts("t"));
             auto r = co_await sess.query(q);
             REQUIRE(r.row_count() == 1);
             REQUIRE(*r[0].as_int64("v") == 42);
 
-            // stmt(sql_fragment) 同样保留标识符占位。
+            // stmt(fragment) 同样保留标识符占位。
             auto st = sess.stmt(q);
             auto r2 = co_await st.execute();
             REQUIRE(*r2[0].as_int64("v") == 42);
 
             // 位置式 bind_ident(part) 按 {name} 出现顺序消费。
-            db::sql_fragment positional { "SELECT {c} FROM {t}" };
+            db::fragment positional { "SELECT {c} FROM {t}" };
             positional.bind_ident(db::make_identifier_parts("v"));
             positional.bind_ident(db::make_identifier_parts("t"));
             auto rp = co_await sess.query(positional);
@@ -976,7 +976,7 @@ TEST_CASE("db(sqlite): sql_fragment identifiers are quoted", "[db][sqlite]")
             REQUIRE(*rp[0].as_int64("v") == 42);
 
             // 标识符与值绑定共存：{col} 内联、:v 走绑定。
-            db::sql_fragment mixed { "SELECT {col} FROM {tbl} WHERE {col} = :v" };
+            db::fragment mixed { "SELECT {col} FROM {tbl} WHERE {col} = :v" };
             mixed.bind_ident("col", db::make_identifier_parts("v"));
             mixed.bind_ident("tbl", db::make_identifier_parts("t"));
             mixed.bind("v", 42);
@@ -984,7 +984,7 @@ TEST_CASE("db(sqlite): sql_fragment identifiers are quoted", "[db][sqlite]")
             REQUIRE(r3.row_count() == 1);
             REQUIRE(*r3[0].as_int64("v") == 42);
 
-            db::sql_fragment bad;
+            db::fragment bad;
             REQUIRE_THROWS_AS(bad.bind_ident("c", db::make_identifier_parts("v; DROP TABLE t")), db::db_exception);
         },
         [&](std::exception_ptr e) { err = e; });
@@ -1009,7 +1009,7 @@ TEST_CASE("db(sqlite): identifier binding failures propagate", "[db][sqlite]")
 
             // 未绑定的 {name} → 执行期抛 unbound_identifier（不是静默生成坏 SQL）。
             {
-                db::sql_fragment q { "SELECT {missing} FROM t" };
+                db::fragment q { "SELECT {missing} FROM t" };
                 bool caught = false;
                 try
                 {
@@ -1025,7 +1025,7 @@ TEST_CASE("db(sqlite): identifier binding failures propagate", "[db][sqlite]")
 
             // 标识符有效但值 :missing 没绑定 → unbound_parameter。
             {
-                db::sql_fragment q { "SELECT {c} FROM t WHERE v = :missing" };
+                db::fragment q { "SELECT {c} FROM t WHERE v = :missing" };
                 q.bind_ident("c", db::make_identifier_parts("v"));
                 bool caught = false;
                 try
@@ -1040,9 +1040,9 @@ TEST_CASE("db(sqlite): identifier binding failures propagate", "[db][sqlite]")
                 REQUIRE(caught);
             }
 
-            // stmt(sql_fragment) 路径同样传播未绑定错误。
+            // stmt(fragment) 路径同样传播未绑定错误。
             {
-                db::sql_fragment q { "SELECT {missing} FROM t" };
+                db::fragment q { "SELECT {missing} FROM t" };
                 auto st = sess.stmt(q);
                 bool caught = false;
                 try
@@ -1058,7 +1058,7 @@ TEST_CASE("db(sqlite): identifier binding failures propagate", "[db][sqlite]")
             }
 
             // 上述失败都发生在渲染期，不毒化会话：后续查询仍能正常执行。
-            db::sql_fragment good { "SELECT {c} FROM t" };
+            db::fragment good { "SELECT {c} FROM t" };
             good.bind_ident("c", db::make_identifier_parts("v"));
             auto r = co_await sess.query(good);
             REQUIRE(r.row_count() == 1);
@@ -1143,8 +1143,8 @@ TEST_CASE("db(sqlite): prepared_statement binds identifiers", "[db][sqlite]")
                 REQUIRE(e.code() == db::make_error_code(db::error::mixed_parameters));
             }
 
-            // stmt(sql_fragment) 的预置标识符属于「预置」层，reset() 后仍然可用。
-            db::sql_fragment q { "SELECT {c} FROM t1" };
+            // stmt(fragment) 的预置标识符属于「预置」层，reset() 后仍然可用。
+            db::fragment q { "SELECT {c} FROM t1" };
             q.bind_ident("c", db::make_identifier_parts("v"));
             auto st5 = sess.stmt(std::move(q));
             st5.bind_ident("c", db::make_identifier_parts("v"));
@@ -1189,13 +1189,13 @@ TEST_CASE("db(sqlite): query and execute accept bind_ident arguments", "[db][sql
             REQUIRE(*r2[0].as_int64("v") == 7);
 
             // 片段里没绑的 {t} 由本次变参补上。
-            db::sql_fragment q { "SELECT {c} FROM {t}" };
+            db::fragment q { "SELECT {c} FROM {t}" };
             q.bind_ident("c", db::make_identifier_parts("v"));
             auto r3 = co_await sess.query(q, db::bind_ident("t", db::make_identifier_parts("t2")));
             REQUIRE(*r3[0].as_int64("v") == 7);
 
             // 变参与片段同名时后者覆盖（t1 → t2）。
-            db::sql_fragment q2 { "SELECT {c} FROM {t}" };
+            db::fragment q2 { "SELECT {c} FROM {t}" };
             q2.bind_ident("c", db::make_identifier_parts("v"));
             q2.bind_ident("t", db::make_identifier_parts("t1"));
             auto r4 = co_await sess.query(q2, db::bind_ident("t", db::make_identifier_parts("t2")));
@@ -1224,7 +1224,7 @@ TEST_CASE("db(sqlite): query and execute accept bind_ident arguments", "[db][sql
             REQUIRE(caught);
 
             // 片段位置式 + 变参命名式 → mixed_parameters。
-            db::sql_fragment pos { "SELECT {a} FROM {b}" };
+            db::fragment pos { "SELECT {a} FROM {b}" };
             pos.bind_ident(db::make_identifier_parts("v"));
             try
             {

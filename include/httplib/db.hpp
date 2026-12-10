@@ -6,9 +6,38 @@
 /// - \c value/：读出来的数据 —— \ref db::temporal、\ref db::field、\ref db::row、
 ///   \ref db::result，以及提取器 \ref db::into；
 /// - \c sql/：写出去的语句 —— \ref db::identifier_parts、\ref db::param、
-///   \ref db::sql_fragment 与条件 DSL（\c sql/dsl.hpp 里的自由函数）；
+///   \ref db::fragment 与条件 DSL（\c sql/dsl.hpp 里的自由函数）；
 /// - \c runtime/：连上之后 —— \ref db::session、\ref db::prepared_statement、
 ///   \ref db::connection_pool。
+///
+/// 头名是「能力名」而非类型名：\c value/into.hpp 里没有 \c into 类型（只有
+/// \ref row::get 的提取器）、\c sql/dsl.hpp 里只有自由函数、\c runtime/pool.hpp
+/// 里是 \ref db::connection_pool、\c runtime/statement.hpp 里是
+/// \ref db::prepared_statement。头 ↔ 主要内容的对照：
+///
+/// | 头文件 | 主要内容 |
+/// | --- | --- |
+/// | \c fwd.hpp | 前向声明 |
+/// | \c error.hpp | `db::error` / `db::db_exception` |
+/// | \c options.hpp | `db::options` |
+/// | \c retry.hpp | `db::retry_policy` / `db::retry_event` |
+/// | \c config.hpp | `db::mysql_config` / `db::sqlite_config` / `db::odbc_config` |
+/// | \c value/temporal.hpp | `db::date` / `db::datetime` / `db::time` / `db::timestamp` |
+/// | \c value/field.hpp | `db::field` / `db::text` / `db::blob` / `db::column_type` |
+/// | \c value/row.hpp | `db::row` |
+/// | \c value/result.hpp | `db::result` |
+/// | \c value/into.hpp | `row::get<T>` 提取器（无独立类型） |
+/// | \c sql/identifier.hpp | `db::identifier_parts` / `db::identifier_arg` |
+/// | \c sql/param.hpp | `db::param` / `db::param_arg` / `db::to_param` |
+/// | \c sql/bind.hpp | `db::bind()` / `db::bind_ident()` |
+/// | \c sql/fragment.hpp | `db::fragment` / `db::literals` / `join` |
+/// | \c sql/dsl.hpp | 条件 DSL 自由函数（`eq` / `cmp` / `in_clause` …） |
+/// | \c runtime/statement.hpp | `db::prepared_statement` |
+/// | \c runtime/session.hpp | `db::session` / `db::query_log_entry` |
+/// | \c runtime/pool.hpp | `db::connection_pool` / `db::pool_params` |
+///
+/// 命名空间保持扁平 `httplib::db`，不随目录分层；子命名空间只留给真正的子语言
+/// （如 `db::literals`）。
 ///
 /// \code
 ///     auto sess = co_await httplib::db::session::connect(ex, "sqlite", "db=:memory:");

@@ -858,13 +858,13 @@ TEST_CASE("db(mysql): sql object query and stmt", "[db][mysql]")
             co_await sess.query("DELETE FROM __httplib_sql");
 
             // query(sql)：命名参数 + NULL，一次绑定。
-            db::sql_fragment ins { "INSERT INTO __httplib_sql VALUES (:id, :name, :note)" };
+            db::fragment ins { "INSERT INTO __httplib_sql VALUES (:id, :name, :note)" };
             ins.bind("id", 1).bind("name", "alice").bind("note", nullptr);
             auto ins_res = co_await sess.query(ins);
             REQUIRE(ins_res.affected_rows() == 1);
 
             // 同一个 sql 复用 + Ex 覆盖同名参数。
-            db::sql_fragment one { "SELECT id, name, note FROM __httplib_sql WHERE id = :id" };
+            db::fragment one { "SELECT id, name, note FROM __httplib_sql WHERE id = :id" };
             one.bind("id", 1);
             auto r = co_await sess.query(one);
             REQUIRE(r.row_count() == 1);
@@ -872,7 +872,7 @@ TEST_CASE("db(mysql): sql object query and stmt", "[db][mysql]")
             REQUIRE(*r[0].as_string("name") == "alice");
             REQUIRE(r[0].is_null("note"));
 
-            db::sql_fragment insert2 { "INSERT INTO __httplib_sql VALUES (:id, :name, :note)" };
+            db::fragment insert2 { "INSERT INTO __httplib_sql VALUES (:id, :name, :note)" };
             insert2.bind("id", 2).bind("name", "bob").bind("note", "x");
             co_await sess.query(insert2);
 
@@ -881,7 +881,7 @@ TEST_CASE("db(mysql): sql object query and stmt", "[db][mysql]")
             REQUIRE(*r2[0].as_string("name") == "bob");
 
             // stmt(sql)：预置一个位置参数作为默认值，:b 每次执行时传入。
-            db::sql_fragment sel { "SELECT name FROM __httplib_sql WHERE id = :a AND name = :b" };
+            db::fragment sel { "SELECT name FROM __httplib_sql WHERE id = :a AND name = :b" };
             sel.bind(1); // 位置参数（预置）
             auto st = sess.stmt(sel);
 
@@ -899,7 +899,7 @@ TEST_CASE("db(mysql): sql object query and stmt", "[db][mysql]")
             REQUIRE(name3 == "alice");
 
             // 片段合并：文本与参数一起组合后再执行。
-            db::sql_fragment frag { "SELECT COUNT(*) AS n FROM __httplib_sql WHERE id = :id" };
+            db::fragment frag { "SELECT COUNT(*) AS n FROM __httplib_sql WHERE id = :id" };
             frag.bind("id", 1);
             auto composed = frag + " AND name = :name";
             composed.bind("name", "alice");
@@ -923,7 +923,7 @@ TEST_CASE("db(mysql): values_clause bulk insert", "[db][mysql]")
             std::vector<row> rows { { 1, "alice" }, { 2, "o'reilly" } };
             auto values = db::values_clause(
                 rows, db::make_identifier_parts("id"), db::make_identifier_parts("name"));
-            auto ins = db::sql_fragment { "INSERT INTO __httplib_values" } + values;
+            auto ins = db::fragment { "INSERT INTO __httplib_values" } + values;
 
             auto inserted = co_await sess.query(ins);
             REQUIRE(inserted.affected_rows() == 2);

@@ -853,7 +853,7 @@ co_await stmt.execute(db::bind("id", 3)); // id overridden for this call; name/n
 // Composable SQL fragments: text and binds travel together; join() builds lists
 // #include <httplib/db/sql/fragment.hpp> (text + binds); the condition DSL needs <httplib/db/sql/dsl.hpp>
 using namespace httplib::db::literals;
-auto cond = db::sql_fragment { "id = :id" }.bind("id", 1);
+auto cond = db::fragment { "id = :id" }.bind("id", 1);
 auto tail = " AND name = :name"_sql;
 tail.bind("name", "alice");
 auto q = "SELECT * FROM t WHERE "_sql + db::join(" AND ", { cond, tail });

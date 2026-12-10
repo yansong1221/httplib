@@ -9,11 +9,11 @@ namespace httplib::db
 
     namespace
     {
-        sql_fragment
-        combine(std::initializer_list<sql_fragment> parts, std::string_view sep)
+        fragment
+        combine(std::initializer_list<fragment> parts, std::string_view sep)
         {
-            sql_fragment out;
-            std::vector<sql_fragment const*> items;
+            fragment out;
+            std::vector<fragment const*> items;
             for (auto const& part : parts)
             {
                 if (!part.empty())
@@ -100,22 +100,22 @@ namespace httplib::db
         }
     } // namespace detail
 
-    sql_fragment
-    and_(std::initializer_list<sql_fragment> parts)
+    fragment
+    and_(std::initializer_list<fragment> parts)
     {
         return combine(parts, " AND ");
     }
 
-    sql_fragment
-    or_(std::initializer_list<sql_fragment> parts)
+    fragment
+    or_(std::initializer_list<fragment> parts)
     {
         return combine(parts, " OR ");
     }
 
-    sql_fragment
+    fragment
     is_null(identifier_parts parts)
     {
-        sql_fragment q;
+        fragment q;
         auto const ident = unique_ident();
         q.bind_ident(ident.name, std::move(parts));
         q += ident.text;
@@ -123,10 +123,10 @@ namespace httplib::db
         return q;
     }
 
-    sql_fragment
+    fragment
     is_not_null(identifier_parts parts)
     {
-        sql_fragment q;
+        fragment q;
         auto const ident = unique_ident();
         q.bind_ident(ident.name, std::move(parts));
         q += ident.text;
@@ -134,7 +134,7 @@ namespace httplib::db
         return q;
     }
 
-    sql_fragment
+    fragment
     like(std::string_view pattern, identifier_parts parts, char escape)
     {
         // escape 会被拼进 ESCAPE 'x' 字面量：可见 ASCII 之外（含控制字符、非 ASCII）
@@ -143,7 +143,7 @@ namespace httplib::db
         {
             throw std::invalid_argument("db::like: invalid escape character");
         }
-        sql_fragment q;
+        fragment q;
         auto const ident = unique_ident();
         auto const param = unique_param();
         q.bind_ident(ident.name, std::move(parts));
@@ -157,10 +157,10 @@ namespace httplib::db
         return q;
     }
 
-    sql_fragment
+    fragment
     order_clause(identifier_parts parts, bool desc)
     {
-        sql_fragment q;
+        fragment q;
         auto const ident = unique_ident("ord");
         q.bind_ident(ident.name, std::move(parts));
         q += ident.text;
@@ -171,20 +171,20 @@ namespace httplib::db
         return q;
     }
 
-    sql_fragment
+    fragment
     order_by(order_keys keys)
     {
         if (keys.empty())
         {
             return {};
         }
-        std::vector<sql_fragment> columns;
+        std::vector<fragment> columns;
         columns.reserve(keys.size());
         for (auto& key : keys)
         {
             columns.push_back(order_clause(std::move(key.parts), key.desc));
         }
-        return sql_fragment { " ORDER BY " } + join(", ", columns);
+        return fragment { " ORDER BY " } + join(", ", columns);
     }
 
 } // namespace httplib::db

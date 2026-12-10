@@ -32,7 +32,7 @@ namespace httplib::db
      * 只拼 SQL 的调用方包含本头即可，不必付 DSL 的模板实例化成本。
      * \n
      * 构造只接受 `std::string_view`（内部深拷贝成 `std::string`）。`char const*` / `std::string`
-     * 转换成 `sql_fragment` 需要两次用户定义转换，因此不会与 `session::query(std::string_view)`
+     * 转换成 `fragment` 需要两次用户定义转换，因此不会与 `session::query(std::string_view)`
      * 等重载产生二义性；字面量写法见 \ref literals。
      * \n
      * 命名参数与位置参数不能混用：在同一个片段内 `bind()` 混用、或两个片段 `+=` 合并时混用，
@@ -49,24 +49,24 @@ namespace httplib::db
      * \warning blob 参数以非拥有视图存储，调用方需保证缓冲区在 `query` / `stmt` 返回前有效
      *          （与 \ref bind 一致）。
      */
-    class HTTPLIB_API sql_fragment
+    class HTTPLIB_API fragment
     {
       public:
-        sql_fragment() = default;
-        sql_fragment(std::string_view text);
+        fragment() = default;
+        fragment(std::string_view text);
 
         /// 追加原始 SQL 文本（不插入空格，也不解析占位符）。
-        sql_fragment& operator+=(std::string_view text);
+        fragment& operator+=(std::string_view text);
 
         /// 合并另一段的文本与参数；命名参数重名抛 \ref error::duplicate_parameter，
         /// 命名标识符重名抛 \ref error::duplicate_identifier，
         /// 命名/位置混用抛 \ref error::mixed_parameters。
-        sql_fragment& operator+=(sql_fragment const& other);
+        fragment& operator+=(fragment const& other);
 
         /// 绑定参数：`name` 非空为命名绑定，空 `name` 为位置绑定（按 `:name` 出现顺序消费）。
         /// 同一个片段内重复绑定同名参数会覆盖旧值；命名/位置混用会立即抛 \ref error::mixed_parameters。
         template <typename T>
-        sql_fragment&
+        fragment&
         bind(std::string_view name, T&& value)
         {
             detail::collect(binds_, make_param_arg(name, to_param(std::forward<T>(value))));
@@ -75,7 +75,7 @@ namespace httplib::db
 
         /// 追加一个位置参数（按 `:name` 占位符出现顺序消费）；命名/位置混用会立即抛异常。
         template <typename T>
-        sql_fragment&
+        fragment&
         bind(T&& value)
         {
             detail::collect(binds_, make_param_arg(to_param(std::forward<T>(value))));
@@ -86,7 +86,7 @@ namespace httplib::db
         /// 一次调用对应一个占位符：`bind_ident(db::make_identifier_parts("col"))` 或
         /// `bind_ident(db::make_identifier_parts("users", "name"))`（限定名）；
         /// 点分字符串可隐式转换，`bind_ident("t.user")` 等价按 '.' 拆段。
-        sql_fragment&
+        fragment&
         bind_ident(identifier_parts parts)
         {
             detail::collect(idents_, make_identifier_arg({}, std::move(parts)));
@@ -98,7 +98,7 @@ namespace httplib::db
         /// 点分字符串可隐式转换，`bind_ident("c", "t.user")` 等价按 '.' 拆段。
         /// 各段分别按方言引用后用 `.` 连接。两种模式不能混用。
         /// 只接受字母/数字/下划线，且首字符不能是数字；非法输入抛 \ref error::invalid_identifier。
-        sql_fragment&
+        fragment&
         bind_ident(std::string_view name, identifier_parts parts)
         {
             detail::collect(idents_, make_identifier_arg(name, std::move(parts)));
@@ -123,34 +123,34 @@ namespace httplib::db
         std::vector<identifier_arg> idents_;
     };
 
-    inline sql_fragment
-    operator+(sql_fragment lhs, sql_fragment const& rhs)
+    inline fragment
+    operator+(fragment lhs, fragment const& rhs)
     {
         lhs += rhs;
         return lhs;
     }
 
-    inline sql_fragment
-    operator+(sql_fragment lhs, std::string_view rhs)
+    inline fragment
+    operator+(fragment lhs, std::string_view rhs)
     {
         lhs += rhs;
         return lhs;
     }
 
-    inline sql_fragment
-    operator+(std::string_view lhs, sql_fragment const& rhs)
+    inline fragment
+    operator+(std::string_view lhs, fragment const& rhs)
     {
-        sql_fragment out(lhs);
+        fragment out(lhs);
         out += rhs;
         return out;
     }
 
     /// 用 `sep` 连接多个片段；空序列返回空片段。文本与参数按顺序合并，
-    /// 冲突规则与 \ref sql_fragment::operator+= 相同。
-    inline sql_fragment
-    join(std::string_view sep, std::span<sql_fragment const> parts)
+    /// 冲突规则与 \ref fragment::operator+= 相同。
+    inline fragment
+    join(std::string_view sep, std::span<fragment const> parts)
     {
-        sql_fragment out;
+        fragment out;
         bool first = true;
         for (auto const& p : parts)
         {
@@ -165,19 +165,19 @@ namespace httplib::db
     }
 
     /// 同 \ref join，便于 `join(", ", {a, b})` 写法。
-    inline sql_fragment
-    join(std::string_view sep, std::initializer_list<sql_fragment> parts)
+    inline fragment
+    join(std::string_view sep, std::initializer_list<fragment> parts)
     {
-        return join(sep, std::span<sql_fragment const>(parts.begin(), parts.size()));
+        return join(sep, std::span<fragment const>(parts.begin(), parts.size()));
     }
 
     /// SQL 字面量：`using namespace httplib::db::literals; auto q = "SELECT ..."_sql;`
     namespace literals
     {
-        inline sql_fragment
+        inline fragment
         operator""_sql(char const* text, std::size_t len)
         {
-            return sql_fragment { std::string_view(text, len) };
+            return fragment { std::string_view(text, len) };
         }
     } // namespace literals
 

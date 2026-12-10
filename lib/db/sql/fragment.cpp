@@ -5,22 +5,22 @@
 namespace httplib::db
 {
 
-    sql_fragment::sql_fragment(std::string_view text) : text_(text) {}
+    fragment::fragment(std::string_view text) : text_(text) {}
 
-    sql_fragment&
-    sql_fragment::operator+=(std::string_view text)
+    fragment&
+    fragment::operator+=(std::string_view text)
     {
         text_.append(text);
         return *this;
     }
 
-    sql_fragment&
-    sql_fragment::operator+=(sql_fragment const& other)
+    fragment&
+    fragment::operator+=(fragment const& other)
     {
         if (this == &other)
         {
             // 自合并：先拷一份，避免把同一容器插入自身（迭代器失效）。
-            sql_fragment copy = other;
+            fragment copy = other;
             return *this += copy;
         }
         if (other.text_.empty() && other.binds_.empty() && other.idents_.empty())
@@ -60,25 +60,25 @@ namespace httplib::db
     }
 
     bool
-    sql_fragment::empty() const noexcept
+    fragment::empty() const noexcept
     {
         return text_.empty() && binds_.empty() && idents_.empty();
     }
 
     std::string const&
-    sql_fragment::text() const
+    fragment::text() const
     {
         return text_;
     }
 
     std::span<param_arg const>
-    sql_fragment::binds() const
+    fragment::binds() const
     {
         return std::span<param_arg const>(binds_);
     }
 
     std::span<identifier_arg const>
-    sql_fragment::identifiers() const
+    fragment::identifiers() const
     {
         return std::span<identifier_arg const>(idents_);
     }

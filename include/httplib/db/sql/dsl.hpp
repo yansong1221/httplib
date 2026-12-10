@@ -14,8 +14,8 @@
 
 /// \brief SQL 条件构造 DSL：比较 / IN / LIKE / NULL 判定 / ORDER BY / 批量 VALUES，
 ///        以及把片段按 AND / OR 组合的运算符。
-/// \details 全部建立在 \ref sql_fragment 之上，只用到它的公开接口（bind / bind_ident / +=），
-///          因此 \ref sql_fragment 本身不需要知道条件语法。只拼原始 SQL 的调用方不必包含本头。
+/// \details 全部建立在 \ref fragment 之上，只用到它的公开接口（bind / bind_ident / +=），
+///          因此 \ref fragment 本身不需要知道条件语法。只拼原始 SQL 的调用方不必包含本头。
 
 namespace httplib::db
 {
@@ -65,28 +65,28 @@ namespace httplib::db
     /// 生成 `{col} = :v` 条件片段；列用 identifier_parts 传入（如 `make_identifier_parts("t", "col")`）。
     /// 标识符与值都用唯一名字登记，可直接放进 \ref and_ 合并。
     template <typename T>
-    sql_fragment
+    fragment
     eq(T&& value, identifier_parts parts);
 
     /// 生成 `{col} {op} :v` 条件片段；op 只接受 \ref cmp_op 枚举，不接受自由字符串。
     /// 列用 identifier_parts 传入。
     template <typename T>
-    sql_fragment
+    fragment
     cmp(cmp_op op, T&& value, identifier_parts parts);
 
     /// 生成 `{col} IN (:v0, ...)`：值集合在前，列用 identifier_parts 传入。
     /// 空集合生成 `1 = 0`，调用方无需判空。
     template <typename Range>
-    sql_fragment
+    fragment
     in_clause(Range const& values, identifier_parts parts);
 
     /// 生成 `{col} IS NULL` 条件片段；列用 identifier_parts 传入。
     /// 标识符用唯一名字登记，可直接放进 \ref and_ 合并。
-    HTTPLIB_API sql_fragment
+    HTTPLIB_API fragment
     is_null(identifier_parts parts);
 
     /// 生成 `{col} IS NOT NULL` 条件片段；列用 identifier_parts 传入。
-    HTTPLIB_API sql_fragment
+    HTTPLIB_API fragment
     is_not_null(identifier_parts parts);
 
     /// 生成 `{col} LIKE :v ESCAPE '<escape>'` 条件片段；列用 identifier_parts 传入。
@@ -97,14 +97,14 @@ namespace httplib::db
     /// 默认 '~' 使各后端（含 SQLite，其无默认转义符）行为一致。
     /// `escape` 仅接受可见 ASCII 且不得为 `'` / `\`（两者会破坏 SQL 字面量），
     /// 非法值抛 std::invalid_argument。
-    HTTPLIB_API sql_fragment
+    HTTPLIB_API fragment
     like(std::string_view pattern, identifier_parts parts, char escape = like_escape);
 
     /// 生成 `{col}[ DESC]` 单列排序片段；列用 identifier_parts 传入，方向缺省为升序。
     /// 完整 ORDER BY 子句请用 \ref order_by；只封装标准语法（排序键 + 方向），
     /// 不含 NULLS FIRST/LAST、COLLATE 等方言扩展；
     /// 分页（LIMIT/OFFSET）语法有方言差异，同样不在此提供。
-    HTTPLIB_API sql_fragment
+    HTTPLIB_API fragment
     order_clause(identifier_parts parts, bool desc = false);
 
     /// 排序键列表：\ref order_by 的键集合。支持聚合初始化
@@ -171,7 +171,7 @@ namespace httplib::db
     /// 生成完整 ` ORDER BY {col}[ DESC], ...` 子句片段；键按传入顺序以 ", " 连接，
     /// 空列表返回空片段（不输出子句）。
     /// 只封装标准语法，方言扩展与分页见 \ref order_clause 说明。
-    HTTPLIB_API sql_fragment
+    HTTPLIB_API fragment
     order_by(order_keys keys);
 
     /// 生成 `({col}, ...) VALUES (:v, ...), (...)` 批量插入片段。
@@ -181,31 +181,31 @@ namespace httplib::db
     /// 行数受后端单语句参数上限约束，调用方需自行分批。
     template <typename Rows, typename... Cols>
         requires(sizeof...(Cols) > 0 && (std::is_same_v<std::decay_t<Cols>, identifier_parts> && ...))
-    sql_fragment
+    fragment
     values_clause(Rows const& rows, Cols&&... columns);
 
     /// 用 ` AND ` 连接非空片段；单个片段不加括号，零个返回空片段。
-    HTTPLIB_API sql_fragment
-    and_(std::initializer_list<sql_fragment> parts);
+    HTTPLIB_API fragment
+    and_(std::initializer_list<fragment> parts);
 
     /// 用 ` OR ` 连接非空片段；规则同 \ref and_。
-    HTTPLIB_API sql_fragment
-    or_(std::initializer_list<sql_fragment> parts);
+    HTTPLIB_API fragment
+    or_(std::initializer_list<fragment> parts);
 
     // ---- 模板定义 ----
 
     template <typename T>
-    sql_fragment
+    fragment
     eq(T&& value, identifier_parts parts)
     {
         return cmp(cmp_op::eq, std::forward<T>(value), std::move(parts));
     }
 
     template <typename T>
-    sql_fragment
+    fragment
     cmp(cmp_op op, T&& value, identifier_parts parts)
     {
-        sql_fragment q;
+        fragment q;
         auto const ident = unique_ident();
         auto const param = unique_param();
         q.bind_ident(ident.name, std::move(parts));
@@ -219,7 +219,7 @@ namespace httplib::db
     }
 
     template <typename Range>
-    sql_fragment
+    fragment
     in_clause(Range const& values, identifier_parts parts)
     {
         std::vector<param> params;
@@ -229,10 +229,10 @@ namespace httplib::db
         }
         if (params.empty())
         {
-            return sql_fragment { "1 = 0" };
+            return fragment { "1 = 0" };
         }
 
-        sql_fragment q;
+        fragment q;
         auto const ident = unique_ident();
         q.bind_ident(ident.name, std::move(parts));
         q += ident.text;
@@ -253,7 +253,7 @@ namespace httplib::db
 
     template <typename Rows, typename... Cols>
         requires(sizeof...(Cols) > 0 && (std::is_same_v<std::decay_t<Cols>, identifier_parts> && ...))
-    sql_fragment
+    fragment
     values_clause(Rows const& rows, Cols&&... columns)
     {
         using row_type = std::decay_t<decltype(*std::begin(rows))>;
@@ -275,7 +275,7 @@ namespace httplib::db
         }(std::make_index_sequence<ncols> {});
         std::array<identifier_parts, ncols> cols { std::forward<Cols>(columns)... };
 
-        sql_fragment q;
+        fragment q;
         for (std::size_t i = 0; i < ncols; ++i)
         {
             q.bind_ident(idents[i].name, std::move(cols[i]));
@@ -327,15 +327,15 @@ namespace httplib::db
     }
 
     /// 等价于 `and_({lhs, rhs})`。重载运算符不短路，两侧都会求值。
-    inline sql_fragment
-    operator&&(sql_fragment lhs, sql_fragment const& rhs)
+    inline fragment
+    operator&&(fragment lhs, fragment const& rhs)
     {
         return and_({ lhs, rhs });
     }
 
     /// 等价于 `or_({lhs, rhs})`。同样不短路。
-    inline sql_fragment
-    operator||(sql_fragment lhs, sql_fragment const& rhs)
+    inline fragment
+    operator||(fragment lhs, fragment const& rhs)
     {
         return or_({ lhs, rhs });
     }

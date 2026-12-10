@@ -124,13 +124,13 @@ namespace httplib::db
     }
 
     prepared_statement
-    session::stmt(sql_fragment const& s)
+    session::stmt(fragment const& s)
     {
         return prepared_statement(*this, s);
     }
 
     prepared_statement
-    session::stmt(sql_fragment&& s)
+    session::stmt(fragment&& s)
     {
         return prepared_statement(*this, std::move(s));
     }
