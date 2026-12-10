@@ -875,7 +875,7 @@ auto in2 = db::sql_fragment::in_clause(std::vector<int64_t> { 4 }, "t", "id");
 // one identifier_parts per column, and the count must match the tuple size
 std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
 auto values = db::sql_fragment::values_clause(
-    rows, db::identifier_parts { "id" }, db::identifier_parts { "name" });
+    rows, db::make_identifier_parts("id"), db::make_identifier_parts("name"));
 auto ins = "INSERT INTO t"_sql + values;
 
 // placeholders are resolved with the backend's lexical rules before execution:
@@ -889,11 +889,11 @@ co_await s2.execute();
 // each part is validated at bind time (letters/digits/underscore, not starting with a digit)
 // and quoted by the backend instead of being pasted verbatim; invalid parts throw
 // db::error::invalid_identifier.
-// bind_ident only takes identifier_parts; use db::make_identifier_arg
+// bind_ident only takes identifier_parts; build the list with db::make_identifier_parts
 // when building from string parts directly.
 co_await sess.query("SELECT {col} FROM {tbl} WHERE id = :id",
-                    db::bind_ident("col", db::identifier_parts { "name" }),
-                    db::bind_ident("tbl", db::identifier_parts { "t" }),
+                    db::bind_ident("col", db::make_identifier_parts("name")),
+                    db::bind_ident("tbl", db::make_identifier_parts("t")),
                     db::bind("id", 1));
 
 // Transactions

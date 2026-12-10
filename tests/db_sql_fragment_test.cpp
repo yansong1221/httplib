@@ -256,9 +256,9 @@ TEST_CASE("db(sql): combining fragments rejects conflicts", "[db][sql]")
     SECTION("duplicate named identifier")
     {
         auto a = db::sql_fragment { "SELECT {c} FROM t" };
-        a.bind_ident("c", db::identifier_parts { "v1" });
+        a.bind_ident("c", db::make_identifier_parts("v1"));
         auto b = db::sql_fragment { " JOIN {c} ON 1" };
-        b.bind_ident("c", db::identifier_parts { "v2" });
+        b.bind_ident("c", db::make_identifier_parts("v2"));
 
         try
         {
@@ -278,7 +278,7 @@ TEST_CASE("db(sql): combining fragments rejects conflicts", "[db][sql]")
     {
         auto a = db::sql_fragment { "SELECT {c} FROM t" };
         auto b = db::sql_fragment {}; // 无文本、无值参数，只有标识符
-        b.bind_ident("c", db::identifier_parts { "v" });
+        b.bind_ident("c", db::make_identifier_parts("v"));
         a += b;
         REQUIRE(a.text() == "SELECT {c} FROM t");
         REQUIRE(a.identifiers().size() == 1);
@@ -309,17 +309,17 @@ TEST_CASE("db(sql): join fragments", "[db][sql]")
 
     // 不同名的命名标识符可以一起合并。
     db::sql_fragment ida { "SELECT {c} FROM {ta}" };
-    ida.bind_ident("c", db::identifier_parts { "x" }).bind_ident("ta", db::identifier_parts { "t1" });
+    ida.bind_ident("c", db::make_identifier_parts("x")).bind_ident("ta", db::make_identifier_parts("t1"));
     db::sql_fragment idb { " WHERE {d} = 1" };
-    idb.bind_ident("d", db::identifier_parts { "y" });
+    idb.bind_ident("d", db::make_identifier_parts("y"));
     auto joined = db::join(" AND ", { ida, idb });
     REQUIRE(joined.identifiers().size() == 3);
 
     // 同名命名标识符在 join 合并时抛 duplicate_identifier。
     db::sql_fragment id1 { "SELECT {c} FROM t1" };
-    id1.bind_ident("c", db::identifier_parts { "a" });
+    id1.bind_ident("c", db::make_identifier_parts("a"));
     db::sql_fragment id2 { "SELECT {c} FROM t2" };
-    id2.bind_ident("c", db::identifier_parts { "b" });
+    id2.bind_ident("c", db::make_identifier_parts("b"));
     try
     {
         (void)db::join(" UNION ", { id1, id2 });
@@ -649,7 +649,7 @@ TEST_CASE("db(sql): eq factory generates unique placeholders", "[db][sql]")
     REQUIRE(both.text().find(" AND ") != std::string::npos);
 
     auto q = db::sql_fragment { "WHERE 1 = 1" } + db::sql_fragment::eq(1, "t", "state");
-    REQUIRE(q.identifiers()[0].parts == db::identifier_parts { "t", "state" });
+    REQUIRE(q.identifiers()[0].parts == db::make_identifier_parts("t", "state"));
 }
 
 TEST_CASE("db(sql): in_clause handles empty range and qualified names", "[db][sql]")
@@ -671,7 +671,7 @@ TEST_CASE("db(sql): in_clause handles empty range and qualified names", "[db][sq
 
     auto names = db::sql_fragment::in_clause(std::vector<int64_t> { 4 }, "t", "id");
     REQUIRE(names.identifiers().size() == 1);
-    REQUIRE(names.identifiers()[0].parts == db::identifier_parts { "t", "id" });
+    REQUIRE(names.identifiers()[0].parts == db::make_identifier_parts("t", "id"));
     REQUIRE(names.binds().size() == 1);
 }
 
@@ -720,12 +720,11 @@ TEST_CASE("db(sql): && and || operators combine conditions", "[db][sql]")
 
 TEST_CASE("db(sql): values_clause builds a bulk insert fragment", "[db][sql]")
 {
-    using db::identifier_parts;
     using row = std::tuple<int64_t, int64_t, std::string>;
 
     auto empty = db::sql_fragment::values_clause(
-        std::vector<row> {}, identifier_parts { "point_id" }, identifier_parts { "image_id" },
-        identifier_parts { "reason" });
+        std::vector<row> {}, db::make_identifier_parts("point_id"), db::make_identifier_parts("image_id"),
+        db::make_identifier_parts("reason"));
     REQUIRE(empty.empty());
     REQUIRE(empty.text().empty());
     REQUIRE(empty.binds().empty());
@@ -733,15 +732,15 @@ TEST_CASE("db(sql): values_clause builds a bulk insert fragment", "[db][sql]")
 
     std::vector<row> rows { { 1, 100, "src" }, { 2, 200, "dst" } };
     auto frag = db::sql_fragment::values_clause(
-        rows, identifier_parts { "point_id" }, identifier_parts { "image_id" }, identifier_parts { "reason" });
+        rows, db::make_identifier_parts("point_id"), db::make_identifier_parts("image_id"), db::make_identifier_parts("reason"));
 
     REQUIRE(frag.text().rfind("({col_", 0) == 0);
     REQUIRE(frag.text().find(") VALUES (") != std::string::npos);
     REQUIRE(frag.text().find("), (") != std::string::npos);
     REQUIRE(frag.identifiers().size() == 3);
-    REQUIRE(frag.identifiers()[0].parts == identifier_parts { "point_id" });
-    REQUIRE(frag.identifiers()[1].parts == identifier_parts { "image_id" });
-    REQUIRE(frag.identifiers()[2].parts == identifier_parts { "reason" });
+    REQUIRE(frag.identifiers()[0].parts == db::make_identifier_parts("point_id"));
+    REQUIRE(frag.identifiers()[1].parts == db::make_identifier_parts("image_id"));
+    REQUIRE(frag.identifiers()[2].parts == db::make_identifier_parts("reason"));
     REQUIRE(frag.binds().size() == 6); // 2 行 × 3 列
 
     std::vector<std::string> values;
@@ -794,39 +793,38 @@ TEST_CASE("db(sql): values_clause builds a bulk insert fragment", "[db][sql]")
 
     // 跨调用也不会复用名字，便于多个片段合并。
     auto again = db::sql_fragment::values_clause(
-        rows, identifier_parts { "point_id" }, identifier_parts { "image_id" }, identifier_parts { "reason" });
+        rows, db::make_identifier_parts("point_id"), db::make_identifier_parts("image_id"), db::make_identifier_parts("reason"));
     REQUIRE(again.binds()[0].name != frag.binds()[0].name);
     REQUIRE(again.identifiers()[0].name != frag.identifiers()[0].name);
 }
 
 TEST_CASE("db(sql): values_clause handles qualified names and generic row ranges", "[db][sql]")
 {
-    using db::identifier_parts;
     using db::sql_fragment;
 
     auto single = sql_fragment::values_clause(
-        std::vector<std::tuple<int64_t>> { { 7 } }, identifier_parts { "id" });
+        std::vector<std::tuple<int64_t>> { { 7 } }, db::make_identifier_parts("id"));
     REQUIRE(single.text().find("(") == 0);
     REQUIRE(single.text().find(") VALUES (") != std::string::npos);
     REQUIRE(single.identifiers().size() == 1);
-    REQUIRE(single.identifiers()[0].parts == identifier_parts { "id" });
+    REQUIRE(single.identifiers()[0].parts == db::make_identifier_parts("id"));
     REQUIRE(single.binds().size() == 1);
     REQUIRE(fmt_param(single.binds()[0].value) == "7");
 
     // 每列的标识符由 identifier_parts 显式给出，可以是多段限定名。
     auto qual = sql_fragment::values_clause(
         std::vector<std::tuple<int, int>> { { 1, 2 } },
-        identifier_parts { "t", "a" }, identifier_parts { "t", "b" });
+        db::make_identifier_parts("t", "a"), db::make_identifier_parts("t", "b"));
     REQUIRE(qual.identifiers().size() == 2);
-    REQUIRE(qual.identifiers()[0].parts == identifier_parts { "t", "a" });
-    REQUIRE(qual.identifiers()[1].parts == identifier_parts { "t", "b" });
+    REQUIRE(qual.identifiers()[0].parts == db::make_identifier_parts("t", "a"));
+    REQUIRE(qual.identifiers()[1].parts == db::make_identifier_parts("t", "b"));
     REQUIRE(qual.binds().size() == 2);
     REQUIRE(fmt_param(qual.binds()[0].value) == "1");
     REQUIRE(fmt_param(qual.binds()[1].value) == "2");
 
     // Rows 不限于 std::vector。
     std::array<std::tuple<int64_t>, 2> arr { std::tuple<int64_t> { 3 }, std::tuple<int64_t> { 4 } };
-    auto from_array = sql_fragment::values_clause(arr, identifier_parts { "id" });
+    auto from_array = sql_fragment::values_clause(arr, db::make_identifier_parts("id"));
     REQUIRE(from_array.binds().size() == 2);
     REQUIRE(fmt_param(from_array.binds()[0].value) == "3");
     REQUIRE(fmt_param(from_array.binds()[1].value) == "4");
@@ -834,11 +832,10 @@ TEST_CASE("db(sql): values_clause handles qualified names and generic row ranges
 
 TEST_CASE("db(sql): values_clause binds NULL and validates identifiers", "[db][sql]")
 {
-    using db::identifier_parts;
     using nullable = std::tuple<std::optional<int64_t>, std::string_view>;
     std::vector<nullable> rows { { std::nullopt, "a" }, { int64_t { 3 }, "b" } };
     auto frag = db::sql_fragment::values_clause(
-        rows, identifier_parts { "v" }, identifier_parts { "s" });
+        rows, db::make_identifier_parts("v"), db::make_identifier_parts("s"));
     REQUIRE(fmt_param(frag.binds()[0].value) == "NULL");
     REQUIRE(fmt_param(frag.binds()[1].value) == "'a'");
     REQUIRE(fmt_param(frag.binds()[2].value) == "3");
@@ -847,7 +844,7 @@ TEST_CASE("db(sql): values_clause binds NULL and validates identifiers", "[db][s
     try
     {
         (void)db::sql_fragment::values_clause(
-            std::vector<std::tuple<int>> { { 1 } }, identifier_parts { "bad name" });
+            std::vector<std::tuple<int>> { { 1 } }, db::make_identifier_parts("bad name"));
         FAIL("values_clause must reject invalid identifiers");
     }
     catch (db::db_exception const& e)
@@ -863,20 +860,23 @@ TEST_CASE("db(sql): bind_ident uses the shared identifier factory", "[db][sql]")
     STATIC_REQUIRE(std::is_same_v<db::identifier_parts, std::vector<std::string>>);
     STATIC_REQUIRE(std::is_same_v<decltype(db::detail::identifier_arg::parts), db::identifier_parts>);
 
-    auto free = db::bind_ident(db::identifier_parts { "t", "user" });
-    REQUIRE(free.name.empty());
-    REQUIRE(free.parts == db::identifier_parts { "t", "user" });
+    auto parts = db::make_identifier_parts("t", "user");
+    REQUIRE(parts == db::make_identifier_parts({ "t", "user" }));
 
-    auto free_named = db::bind_ident("c", db::identifier_parts { "t", "user" });
+    auto free = db::bind_ident(db::make_identifier_parts("t", "user"));
+    REQUIRE(free.name.empty());
+    REQUIRE(free.parts == db::make_identifier_parts("t", "user"));
+
+    auto free_named = db::bind_ident("c", db::make_identifier_parts("t", "user"));
     REQUIRE(free_named.name == "c");
-    REQUIRE(free_named.parts == db::identifier_parts { "t", "user" });
+    REQUIRE(free_named.parts == db::make_identifier_parts("t", "user"));
 
     auto made = db::make_identifier_arg("c", { "t", "user" });
     REQUIRE(made.name == "c");
-    REQUIRE(made.parts == db::identifier_parts { "t", "user" });
+    REQUIRE(made.parts == db::make_identifier_parts("t", "user"));
 
     sql_fragment member;
-    member.bind_ident(db::identifier_parts { "t", "user" });
+    member.bind_ident(db::make_identifier_parts("t", "user"));
     REQUIRE(member.identifiers()[0].parts == free.parts);
 
     auto cond = sql_fragment::eq(1, "t", "user");
@@ -884,7 +884,7 @@ TEST_CASE("db(sql): bind_ident uses the shared identifier factory", "[db][sql]")
 
     try
     {
-        (void)db::bind_ident(db::identifier_parts { "bad name" });
+        (void)db::bind_ident(db::make_identifier_parts("bad name"));
         FAIL("bind_ident must reject invalid identifiers at construction");
     }
     catch (db::db_exception const& e)
@@ -894,7 +894,7 @@ TEST_CASE("db(sql): bind_ident uses the shared identifier factory", "[db][sql]")
 
     try
     {
-        (void)db::bind_ident("c", db::identifier_parts { "1bad" });
+        (void)db::bind_ident("c", db::make_identifier_parts("1bad"));
         FAIL("bind_ident must reject invalid identifiers at construction");
     }
     catch (db::db_exception const& e)

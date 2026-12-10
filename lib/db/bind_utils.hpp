@@ -28,23 +28,23 @@ namespace httplib::db::detail
 
     /// 绑定列表里是否有命名绑定。
     inline bool
-    has_named(std::vector<binder> const& binders)
+    has_named(std::vector<param_arg> const& param_args)
     {
-        return std::any_of(binders.begin(), binders.end(), [](binder const& b) { return !b.name.empty(); });
+        return std::any_of(param_args.begin(), param_args.end(), [](param_arg const& b) { return !b.name.empty(); });
     }
 
     /// 绑定列表里是否有位置绑定。
     inline bool
-    has_positional(std::vector<binder> const& binders)
+    has_positional(std::vector<param_arg> const& param_args)
     {
-        return std::any_of(binders.begin(), binders.end(), [](binder const& b) { return b.name.empty(); });
+        return std::any_of(param_args.begin(), param_args.end(), [](param_arg const& b) { return b.name.empty(); });
     }
 
     /// 绑定列表里是否已经绑定了 `name`。
     inline bool
-    has_binder(std::vector<binder> const& binders, std::string_view name)
+    has_param_arg(std::vector<param_arg> const& param_args, std::string_view name)
     {
-        return std::any_of(binders.begin(), binders.end(), [&](binder const& b) { return b.name == name; });
+        return std::any_of(param_args.begin(), param_args.end(), [&](param_arg const& b) { return b.name == name; });
     }
 
     /// 标识符绑定列表里是否已经绑定了 `name`。
@@ -57,7 +57,7 @@ namespace httplib::db::detail
     // 标识符形态判断、validate_identifier 与 make_identifier_arg 统一定义在 binder.hpp，
     // 保证自由 bind_ident 与成员绑定共用同一构造入口。
 
-    // throw_mixed_parameters 统一定义在 binder.hpp，collect_identifier 与各收集入口共用。
+    // throw_mixed_parameters 统一定义在 binder.hpp，collect 与各收集入口共用。
 
     /// SQL 里有 `:name` 占位符，但没有对应的绑定值。
     [[noreturn]] inline void
@@ -132,9 +132,9 @@ namespace httplib::db::detail
 
     /// 同时存在命名与位置参数时抛错。
     inline void
-    ensure_not_mixed(std::vector<binder> const& binders)
+    ensure_not_mixed(std::vector<param_arg> const& param_args)
     {
-        if (has_named(binders) && has_positional(binders))
+        if (has_named(param_args) && has_positional(param_args))
         {
             throw_mixed_parameters();
         }

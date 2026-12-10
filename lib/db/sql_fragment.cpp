@@ -119,7 +119,7 @@ namespace httplib::db
         detail::ensure_idents_merge(idents_, other.idents_);
         for (auto const& b : other.binds_)
         {
-            if (!b.name.empty() && detail::has_binder(binds_, b.name))
+            if (!b.name.empty() && detail::has_param_arg(binds_, b.name))
             {
                 detail::throw_duplicate_parameter(b.name);
             }
@@ -162,10 +162,10 @@ namespace httplib::db
         return text_;
     }
 
-    std::span<detail::binder const>
+    std::span<detail::param_arg const>
     sql_fragment::binds() const
     {
-        return std::span<detail::binder const>(binds_);
+        return std::span<detail::param_arg const>(binds_);
     }
 
     std::span<detail::identifier_arg const>
@@ -174,18 +174,5 @@ namespace httplib::db
         return std::span<detail::identifier_arg const>(idents_);
     }
 
-    sql_fragment&
-    sql_fragment::bind_positional(detail::param v)
-    {
-        detail::collect_binder(binds_, detail::binder { {}, std::move(v) });
-        return *this;
-    }
-
-    sql_fragment&
-    sql_fragment::bind_named(std::string_view name, detail::param v)
-    {
-        detail::collect_binder(binds_, detail::binder { std::string(name), std::move(v) });
-        return *this;
-    }
 
 } // namespace httplib::db

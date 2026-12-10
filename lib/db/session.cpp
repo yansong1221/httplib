@@ -241,19 +241,19 @@ namespace httplib::db
 
     net::awaitable<result>
     session::execute_query(std::string_view sql,
-                           std::vector<detail::binder> binders,
+                           std::vector<detail::param_arg> param_args,
                            bool cacheable,
                            std::span<detail::identifier_arg const> identifiers,
                            retry_policy policy)
     {
         // 总是渲染：有绑定则替换占位符；无绑定（纯文本）也校验 SQL 中残留的 `:name`，
         // 与 prepared_statement 语义一致（未绑定命名参数 → 抛）。
-        // 标识符占位由 identifiers 提供，渲染期内联为后端引用文本，不进入 binders。
-        auto rendered = detail::render_query(sql, binders, *impl_->backend, identifiers);
+        // 标识符占位由 identifiers 提供，渲染期内联为后端引用文本，不进入 param_args。
+        auto rendered = detail::render_query(sql, param_args, *impl_->backend, identifiers);
 
         // 占位符名字只用于命名绑定时的异常信息；位置绑定保持紧凑渲染（params: [1]）。
         bool all_positional = true;
-        for (auto const& b : binders)
+        for (auto const& b : param_args)
         {
             if (!b.name.empty())
             {

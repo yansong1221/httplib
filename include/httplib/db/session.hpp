@@ -74,13 +74,13 @@ namespace httplib::db
         net::awaitable<result>
         query(std::string_view sql, Ex&&... ex)
         {
-            std::vector<detail::binder> binders;
+            std::vector<detail::param_arg> param_args;
             std::vector<detail::identifier_arg> idents;
             retry_policy retry_options;
-            (detail::collect_binder(binders, std::forward<Ex>(ex)), ...);
-            (detail::collect_identifier(idents, std::forward<Ex>(ex)), ...);
+            (detail::collect(param_args, std::forward<Ex>(ex)), ...);
+            (detail::collect(idents, std::forward<Ex>(ex)), ...);
             (detail::collect_retry(retry_options, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_query(sql, std::move(binders), false, idents, std::move(retry_options));
+            auto res = co_await execute_query(sql, std::move(param_args), false, idents, std::move(retry_options));
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }
@@ -93,16 +93,16 @@ namespace httplib::db
         net::awaitable<result>
         query(sql_fragment s, Ex&&... ex)
         {
-            std::vector<detail::binder> binders;
-            detail::collect_binder(binders, s.binds());
-            (detail::collect_binder(binders, std::forward<Ex>(ex)), ...);
+            std::vector<detail::param_arg> param_args;
+            detail::collect(param_args, s.binds());
+            (detail::collect(param_args, std::forward<Ex>(ex)), ...);
             // 片段自带的标识符在前，本次变参在后；命名同名后者覆盖。
             std::vector<detail::identifier_arg> idents;
-            detail::collect_identifier(idents, s.identifiers());
-            (detail::collect_identifier(idents, std::forward<Ex>(ex)), ...);
+            detail::collect(idents, s.identifiers());
+            (detail::collect(idents, std::forward<Ex>(ex)), ...);
             retry_policy retry_options;
             (detail::collect_retry(retry_options, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_query(s.text(), std::move(binders), false, idents, std::move(retry_options));
+            auto res = co_await execute_query(s.text(), std::move(param_args), false, idents, std::move(retry_options));
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }
@@ -240,11 +240,11 @@ namespace httplib::db
                                                 std::vector<std::string> const& names,
                                                 bool cacheable,
                                                 retry_policy policy);
-        /// 内部：收集/渲染参数化 SQL（binders → `?` + 平铺参数；identifiers 内联为引用文本）并执行。
+        /// 内部：收集/渲染参数化 SQL（param_args → `?` + 平铺参数；identifiers 内联为引用文本）并执行。
         /// query 与 prepared_statement 共用；identifiers 指向调用方保持存活的列表。
         /// 两个尾参不设默认值：漏传 policy 会让调用点静默退化成「不重试」，必须由调用方显式给出。
         net::awaitable<result> execute_query(std::string_view sql,
-                                             std::vector<detail::binder> binders,
+                                             std::vector<detail::param_arg> param_args,
                                              bool cacheable,
                                              std::span<detail::identifier_arg const> identifiers,
                                              retry_policy policy);

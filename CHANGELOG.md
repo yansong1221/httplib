@@ -61,8 +61,9 @@
   （`std::vector<std::string>` 别名），
   `identifier_arg::parts` 与 `values_clause` 的列参数都用它；所有 `bind_ident()` 入口
   与成员绑定共用 `make_identifier_arg()`；自由、片段成员与 `prepared_statement`
-  的 `bind_ident()` 都只接 `identifier_parts`，字符串段改用公开的
-  `db::make_identifier_arg()`；标识符段在**构造时**
+  的 `bind_ident()` 都只接 `identifier_parts`，段列表统一由公开的
+  `db::make_identifier_parts()` 构造（内部结构可替换），标识符绑定由
+  `db::make_identifier_arg()` 构造；标识符段在**构造时**
   逐段按白名单校验；非法段（含点号、空格、数字开头）由原来的渲染期提前到绑定期抛
   `error::invalid_identifier`。
 - **`{...}` 兼容 ODBC 转义**：只有 `{}` 内是标识符形态（字母/下划线开头，仅含字母/数字/下划线）

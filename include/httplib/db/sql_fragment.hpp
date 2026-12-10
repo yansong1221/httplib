@@ -25,7 +25,7 @@ namespace httplib::db
      * 文本里的 `:name` 是值占位符，`{name}` 是标识符占位符（MyBatis 风格）；两者词法隔离。
      * `bind()` 登记值，`bind_ident()` 登记标识符（表名、列名等），
      * 与值绑定一样区分命名/位置两种形式：`bind("n", v)` / `bind(v)` 对应
-     * `bind_ident("n", identifier_parts { ... })` / `bind_ident(identifier_parts { ... })`。
+     * `bind_ident("n", db::make_identifier_parts( ... ))` / `bind_ident(db::make_identifier_parts( ... ))`。
      * 标识符在渲染时由后端 \ref backend::quote_identifier 按方言引用后内联，
      * 不进入值参数；标识符的命名/位置两种形式不能混用。`{}` 内不是标识符形态（含空格、引号等）
      * 时按普通文本处理，ODBC 转义序列（`{fn NOW()}`、`{call p(?)}`）因此仍原样传给驱动。
@@ -71,12 +71,8 @@ namespace httplib::db
         sql_fragment&
         bind(std::string_view name, T&& value)
         {
-            auto v = detail::to_param(std::forward<T>(value));
-            if (name.empty())
-            {
-                return bind_positional(std::move(v));
-            }
-            return bind_named(name, std::move(v));
+            detail::collect(binds_, detail::make_param_arg(name, detail::to_param(std::forward<T>(value))));
+            return *this;
         }
 
         /// 追加一个位置参数（按 `:name` 占位符出现顺序消费）；命名/位置混用会立即抛异常。
@@ -84,27 +80,28 @@ namespace httplib::db
         sql_fragment&
         bind(T&& value)
         {
-            return bind_positional(detail::to_param(std::forward<T>(value)));
+            detail::collect(binds_, detail::make_param_arg(detail::to_param(std::forward<T>(value))));
+            return *this;
         }
 
         /// 位置式：登记一个标识符段列表，按 `{name}` 占位符在 SQL 里的出现顺序消费。
-        /// 一次调用对应一个占位符：`bind_ident(identifier_parts { "col" })` 或
-        /// `bind_ident(identifier_parts { "users", "name" })`（限定名）。
+        /// 一次调用对应一个占位符：`bind_ident(db::make_identifier_parts("col"))` 或
+        /// `bind_ident(db::make_identifier_parts("users", "name"))`（限定名）。
         sql_fragment&
         bind_ident(identifier_parts parts)
         {
-            detail::collect_identifier(idents_, detail::make_identifier_arg({}, std::move(parts)));
+            detail::collect(idents_, detail::make_identifier_arg({}, std::move(parts)));
             return *this;
         }
 
         /// 命名式：首参数是占位名，第二个参数是标识符段列表
-        /// （如 `bind_ident("c", identifier_parts { "users", "name" })`）。
+        /// （如 `bind_ident("c", db::make_identifier_parts("users", "name"))`）。
         /// 各段分别按方言引用后用 `.` 连接。两种模式不能混用。
         /// 只接受字母/数字/下划线，且首字符不能是数字；非法输入抛 \ref error::invalid_identifier。
         sql_fragment&
         bind_ident(std::string_view name, identifier_parts parts)
         {
-            detail::collect_identifier(idents_, detail::make_identifier_arg(name, std::move(parts)));
+            detail::collect(idents_, detail::make_identifier_arg(name, std::move(parts)));
             return *this;
         }
 
@@ -131,7 +128,7 @@ namespace httplib::db
         /// 生成 `({col}, ...) VALUES (:v, ...), (...)` 批量插入片段。
         /// `rows` 的元素必须是 std::tuple，列数必须等于传入的 identifier_parts 个数；
         /// 空集合返回空片段。每列用一个 identifier_parts 表示其标识符段列表，
-        /// 如 `identifier_parts { "t", "id" }`；每行每列各占一个绑定参数，
+        /// 如 `db::make_identifier_parts("t", "id")`；每行每列各占一个绑定参数，
         /// 行数受后端单语句参数上限约束，调用方需自行分批。
         template <typename Rows, typename... Cols>
             requires(sizeof...(Cols) > 0 && (std::is_same_v<std::decay_t<Cols>, identifier_parts> && ...))
@@ -148,7 +145,7 @@ namespace httplib::db
 
         std::string const& text() const;
 
-        std::span<detail::binder const> binds() const;
+        std::span<detail::param_arg const> binds() const;
 
         /// 已登记的标识符绑定（命名式或位置式）。
         std::span<detail::identifier_arg const> identifiers() const;
@@ -173,12 +170,8 @@ namespace httplib::db
         static bind_token
         unique_param();
 
-        sql_fragment& bind_positional(detail::param v);
-
-        sql_fragment& bind_named(std::string_view name, detail::param v);
-
         std::string text_;
-        std::vector<detail::binder> binds_;
+        std::vector<detail::param_arg> binds_;
         std::vector<detail::identifier_arg> idents_;
     };
 
@@ -190,9 +183,9 @@ namespace httplib::db
         sql_fragment q;
         auto const ident = unique_ident();
         auto const param = unique_param();
-        q.bind_ident(ident.name, identifier_parts { std::string(std::forward<Cols>(columns))... });
+        q.bind_ident(ident.name, db::make_identifier_parts( std::string(std::forward<Cols>(columns))... ));
         q.text_ = ident.text + " = " + param.text;
-        q.bind_named(param.name, detail::to_param(std::forward<T>(value)));
+        q.bind(param.name, detail::to_param(std::forward<T>(value)));
         return q;
     }
 
@@ -213,7 +206,7 @@ namespace httplib::db
 
         sql_fragment q;
         auto const ident = unique_ident();
-        q.bind_ident(ident.name, identifier_parts { std::string(std::forward<Cols>(columns))... });
+        q.bind_ident(ident.name, db::make_identifier_parts( std::string(std::forward<Cols>(columns))... ));
         std::string text = ident.text + " IN (";
         for (std::size_t i = 0; i < params.size(); ++i)
         {
@@ -223,7 +216,7 @@ namespace httplib::db
             }
             auto const param = unique_param();
             text += param.text;
-            q.bind_named(param.name, std::move(params[i]));
+            q.bind(param.name, std::move(params[i]));
         }
         text += ")";
         q.text_ = std::move(text);
@@ -294,7 +287,7 @@ namespace httplib::db
                          }
                          auto const param = unique_param();
                          text += param.text;
-                         q.bind_named(param.name, detail::to_param(values));
+                         q.bind(param.name, detail::to_param(values));
                          ++index;
                      }(),
                      ...);

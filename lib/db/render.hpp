@@ -140,7 +140,7 @@ namespace httplib::db::detail
     }
 
     /// 绑定索引：命名表（同名后者生效）与位置序列。
-    struct binder_index
+    struct param_arg_index
     {
         util::string_map<param const*> named;
         std::vector<param const*> pos;
@@ -149,11 +149,11 @@ namespace httplib::db::detail
     /// 把绑定列表分类为命名表与位置序列。
     /// 命名表只服务于 SQL 里实际出现的 `:name`；SQL 没引用到的命名参数会留在表里不被使用，
     /// 这不是错误（与 sqlite3 / psycopg2 一致，方便多条语句共用一份参数字典）。
-    inline binder_index
-    build_binder_index(std::vector<binder> const& binders)
+    inline param_arg_index
+    build_param_arg_index(std::vector<param_arg> const& param_args)
     {
-        binder_index idx;
-        for (auto const& b : binders)
+        param_arg_index idx;
+        for (auto const& b : param_args)
         {
             if (b.name.empty())
             {
@@ -245,11 +245,11 @@ namespace httplib::db::detail
      */
     inline rendered_query
     render_query(std::string_view sql,
-                 std::vector<binder> const& binders,
+                 std::vector<param_arg> const& param_args,
                  backend const& b,
                  std::span<identifier_arg const> identifiers = {})
     {
-        binder_index idx = build_binder_index(binders);
+        param_arg_index idx = build_param_arg_index(param_args);
         if (!idx.named.empty() && !idx.pos.empty())
         {
             throw_mixed_parameters();

@@ -879,7 +879,7 @@ auto in2 = db::sql_fragment::in_clause(std::vector<int64_t> { 4 }, "t", "id");
 // 每列用一个 identifier_parts 表示标识符段列表，列数必须与 tuple 大小一致
 std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
 auto values = db::sql_fragment::values_clause(
-    rows, db::identifier_parts { "id" }, db::identifier_parts { "name" });
+    rows, db::make_identifier_parts("id"), db::make_identifier_parts("name"));
 auto ins = "INSERT INTO t"_sql + values;
 
 // 执行前按后端词法规则解析占位符：缺参数会抛错，多余的命名参数忽略（不访问数据库）
@@ -891,10 +891,10 @@ co_await s2.execute();
 // 表名/列名用 {name} 占位：bind_ident(parts) / bind_ident(name, parts) 登记，由后端按方言引用后内联（不进入参数）
 // 值占位符 :name 与标识符占位符 {name} 词法隔离，可同时使用；标识符同样区分命名/位置两种形式
 // 标识符段在登记时校验：只含字母/数字/下划线且首字符非数字；非法输入抛 db::error::invalid_identifier
-// bind_ident 只接 identifier_parts；直接用字符串段时调用 db::make_identifier_arg
+// bind_ident 只接 identifier_parts；用 db::make_identifier_parts 构造段列表
 co_await sess.query("SELECT {col} FROM {tbl} WHERE id = :id",
-                    db::bind_ident("col", db::identifier_parts { "name" }),
-                    db::bind_ident("tbl", db::identifier_parts { "t" }),
+                    db::bind_ident("col", db::make_identifier_parts("name")),
+                    db::bind_ident("tbl", db::make_identifier_parts("t")),
                     db::bind("id", 1));
 // 事务
 co_await sess.with_transaction([](db::session& s) -> net::awaitable<void> {
