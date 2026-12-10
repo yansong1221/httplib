@@ -121,18 +121,9 @@ namespace httplib::db
         net::awaitable<void> commit();
         net::awaitable<void> rollback();
 
-        /// 在事务中执行回调：成功提交，抛异常则回滚并原样抛出。默认不重试。
-        template <typename F>
-            requires std::invocable<F, session&>
-                     && std::same_as<std::invoke_result_t<F, session&>, net::awaitable<void>>
-        net::awaitable<void>
-        with_transaction(F&& f)
-        {
-            co_await with_transaction(std::forward<F>(f), retry_policy {});
-        }
-
-        /// 带重试的事务（如 `db::retry_deadlock()`）：失败后先回滚，再整段重跑回调。
+        /// 在事务中执行回调：成功提交，抛异常则回滚并原样抛出。
         /// \details
+        /// 默认不重试；传入策略（如 `db::retry_deadlock()`）后，失败会先回滚再整段重跑回调。
         /// 事务内死锁会让服务端回滚整个事务，重跑单条语句没有意义，所以重试放在事务边界：
         /// 每次尝试都重新 `begin` → 重跑回调 → `commit`；只有 \ref retry_policy 允许的
         /// 错误（默认死锁类）会触发下一次尝试，其余错误原样抛出。
@@ -144,7 +135,7 @@ namespace httplib::db
             requires std::invocable<F, session&>
                      && std::same_as<std::invoke_result_t<F, session&>, net::awaitable<void>>
         net::awaitable<void>
-        with_transaction(F&& f, retry_policy policy)
+        with_transaction(F&& f, retry_policy policy = retry_policy {})
         {
             int const max_attempts = policy.max_attempts < 1 ? 1 : policy.max_attempts;
             auto const started = std::chrono::steady_clock::now();
