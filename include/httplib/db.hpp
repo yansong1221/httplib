@@ -6,7 +6,7 @@
 /// - \c value/：读出来的数据 —— \ref db::temporal、\ref db::field、\ref db::row、
 ///   \ref db::result，以及提取器 \ref db::into；
 /// - \c sql/：写出去的语句 —— \ref db::identifier_parts、\ref db::param、
-///   \ref db::fragment 与条件 DSL（\c sql/dsl.hpp 里的自由函数）；
+///   \ref db::fragment，以及 \c db::sql 子命名空间里的条件 DSL；
 /// - \c runtime/：连上之后 —— \ref db::session、\ref db::prepared_statement、
 ///   \ref db::connection_pool。
 ///
@@ -30,14 +30,14 @@
 /// | \c sql/identifier.hpp | `db::identifier_parts` / `db::identifier_arg` |
 /// | \c sql/param.hpp | `db::param` / `db::param_arg` / `db::to_param` |
 /// | \c sql/bind.hpp | `db::bind()` / `db::bind_ident()` |
-/// | \c sql/fragment.hpp | `db::fragment` / `db::literals` / `join` |
-/// | \c sql/dsl.hpp | 条件 DSL 自由函数（`eq` / `cmp` / `in_clause` …） |
+/// | \c sql/fragment.hpp | `db::fragment` / `db::literals` / `db::sql::join` |
+/// | \c sql/dsl.hpp | `db::sql` 条件 DSL（`eq` / `cmp` / `in_clause` …） |
 /// | \c runtime/statement.hpp | `db::prepared_statement` |
 /// | \c runtime/session.hpp | `db::session` / `db::query_log_entry` |
 /// | \c runtime/pool.hpp | `db::connection_pool` / `db::pool_params` |
 ///
-/// 命名空间保持扁平 `httplib::db`，不随目录分层；子命名空间只留给真正的子语言
-/// （如 `db::literals`）。
+/// 命名空间基本保持扁平 `httplib::db`，不随目录分层；子命名空间只留给真正的子语言：
+/// `db::literals`（SQL 字面量）与 `db::sql`（条件构造 DSL 及拼接用的 `join`）。
 ///
 /// \code
 ///     auto sess = co_await httplib::db::session::connect(ex, "sqlite", "db=:memory:");

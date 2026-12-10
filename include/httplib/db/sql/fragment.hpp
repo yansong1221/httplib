@@ -145,31 +145,19 @@ namespace httplib::db
         return out;
     }
 
-    /// 用 `sep` 连接多个片段；空序列返回空片段。文本与参数按顺序合并，
-    /// 冲突规则与 \ref fragment::operator+= 相同。
-    inline fragment
-    join(std::string_view sep, std::span<fragment const> parts)
+    /// SQL 构造子命名空间；与 \c dsl.hpp 里的条件 DSL 同属 \c db::sql，
+    /// 把 `join` 这类通用短名与 `db::` 里的类型名隔开。
+    namespace sql
     {
-        fragment out;
-        bool first = true;
-        for (auto const& p : parts)
-        {
-            if (!first)
-            {
-                out += sep;
-            }
-            out += p;
-            first = false;
-        }
-        return out;
-    }
+        /// 用 `sep` 连接多个片段；空序列返回空片段。文本与参数按顺序合并，
+        /// 冲突规则与 \ref fragment::operator+= 相同。
+        HTTPLIB_API fragment
+        join(std::string_view sep, std::span<fragment const> parts);
 
-    /// 同 \ref join，便于 `join(", ", {a, b})` 写法。
-    inline fragment
-    join(std::string_view sep, std::initializer_list<fragment> parts)
-    {
-        return join(sep, std::span<fragment const>(parts.begin(), parts.size()));
-    }
+        /// 同 \ref join，便于 `join(", ", {a, b})` 写法。
+        HTTPLIB_API fragment
+        join(std::string_view sep, std::initializer_list<fragment> parts);
+    } // namespace sql
 
     /// SQL 字面量：`using namespace httplib::db::literals; auto q = "SELECT ..."_sql;`
     namespace literals

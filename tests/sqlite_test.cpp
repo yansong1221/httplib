@@ -138,7 +138,7 @@ TEST_CASE("db(sqlite): values_clause bulk insert", "[db][sqlite]")
 
             using row = std::tuple<int64_t, std::string>;
             std::vector<row> rows { { 1, "alice" }, { 2, "o'reilly" } };
-            auto values = db::values_clause(
+            auto values = db::sql::values_clause(
                 rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
             auto ins = db::fragment { "INSERT INTO t" } + values;
 

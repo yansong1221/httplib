@@ -856,25 +856,25 @@ using namespace httplib::db::literals;
 auto cond = db::fragment { "id = :id" }.bind("id", 1);
 auto tail = " AND name = :name"_sql;
 tail.bind("name", "alice");
-auto q = "SELECT * FROM t WHERE "_sql + db::join(" AND ", { cond, tail });
+auto q = "SELECT * FROM t WHERE "_sql + db::sql::join(" AND ", { cond, tail });
 
 // eq / in_clause: static fragment factories; identifiers and values get unique names, ready to merge
-auto c1 = db::eq(std::string("NG"), db::identifier_parts{"state"});
-auto c2 = db::eq(std::string("OK"), db::identifier_parts{"state"});
+auto c1 = db::sql::eq(std::string("NG"), db::identifier_parts{"state"});
+auto c2 = db::sql::eq(std::string("OK"), db::identifier_parts{"state"});
 
 // and_/or_: skip empty fragments, parenthesize multiple parts and join with AND / OR
-auto where = db::and_({ c1, c2 }); // ({col_0} = :v_1 AND {col_2} = :v_3)
+auto where = db::sql::and_({ c1, c2 }); // ({col_0} = :v_1 AND {col_2} = :v_3)
 auto same = c1 && c2;                            // equivalent; c1 || c2 and c1 && (c2 || c3) also work
 // note: && / || are overloaded operators and do not short-circuit
 
 // in_clause: empty range -> '1 = 0', otherwise '{col} IN (:v0, :v1, ...)'
-auto in = db::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
-auto in2 = db::in_clause(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
+auto in = db::sql::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
+auto in2 = db::sql::in_clause(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
 
 // values_clause: bulk INSERT VALUES from std::tuple rows; empty range returns an empty fragment
 // one identifier_parts per column, and the count must match the tuple size
 std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
-auto values = db::values_clause(
+auto values = db::sql::values_clause(
     rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
 auto ins = "INSERT INTO t"_sql + values;
 

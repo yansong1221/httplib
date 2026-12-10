@@ -54,11 +54,19 @@
   `prepared_statement` 支持「片段预置 → 默认 → 本次」三层，`reset()` 只清默认层、保留片段预置。
 - **`fragment` 静态工厂与组合运算符**：新增 `eq` / `cmp` / `in_clause` / `values_clause` /
   `and_()` / `or_()`，以及自由 inline `&&` / `||`（不短路，等价于 `and_` / `or_`）。
+  条件构造函数收在 `db::sql` 子命名空间（如 `db::sql::eq`）；`&&` / `||` 与 `fragment`
+  同在 `db::`，靠 ADL 解析，调用方无需 `using namespace`。
   标识符与值均用进程内唯一名字登记，空片段跳过、冲突时按既有合并规则抛错；
-  `cmp` 通过 `fragment::cmp_op` 枚举选择比较运算符，不接受自由字符串；
+  `cmp` 通过 `db::sql::cmp_op` 枚举选择比较运算符，不接受自由字符串；
   `eq` / `in_clause` 的列参数与 `values_clause` 一样使用 `identifier_parts`。
   `values_clause` 接受 `std::tuple` 行集合与每列一个 `identifier_parts`，
   空集合返回空片段，调用方按后端参数上限分批。
+- **`db::sql` 子命名空间**：条件 DSL（`eq` / `cmp` / `like` / `in_clause` / `is_null` /
+  `is_not_null` / `order_clause` / `order_keys` / `order_by` / `values_clause` /
+  `and_` / `or_` / `escape_like` / `unique_bind_name` / `unique_ident` / `unique_param` /
+  `bind_token` / `cmp_op` / `like_escape`）与 `join` 从 `db::` 迁到 `db::sql`，
+  避免 `eq` / `like` / `join` 这类短名在 ADL 或 `using namespace` 时与调用方重名；
+  `fragment` / `identifier_parts` / `param` / `bind` 等类型与入口仍留在 `db::`。
 - **`identifier_parts` 与构造入口统一**：标识符段列表统一为 `db::identifier_parts`
   （`std::vector<std::string>` 别名），
   `identifier_arg::parts` 与 `values_clause` 的列参数都用它；自由、片段成员与

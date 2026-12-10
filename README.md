@@ -860,25 +860,25 @@ using namespace httplib::db::literals;
 auto cond = db::fragment { "id = :id" }.bind("id", 1);
 auto tail = " AND name = :name"_sql;
 tail.bind("name", "alice");
-auto q = "SELECT * FROM t WHERE "_sql + db::join(" AND ", { cond, tail });
+auto q = "SELECT * FROM t WHERE "_sql + db::sql::join(" AND ", { cond, tail });
 
 // eq / in_clause：静态片段工厂，标识符与值都用唯一名字登记，可直接合并
-auto c1 = db::eq(std::string("NG"), db::identifier_parts{"state"});
-auto c2 = db::eq(std::string("OK"), db::identifier_parts{"state"});
+auto c1 = db::sql::eq(std::string("NG"), db::identifier_parts{"state"});
+auto c2 = db::sql::eq(std::string("OK"), db::identifier_parts{"state"});
 
 // and_/or_：跳过空片段，多个片段自动加括号并用 AND / OR 连接
-auto where = db::and_({ c1, c2 }); // ({col_0} = :v_1 AND {col_2} = :v_3)
+auto where = db::sql::and_({ c1, c2 }); // ({col_0} = :v_1 AND {col_2} = :v_3)
 auto same = c1 && c2;                            // 等价写法；也支持 c1 || c2、c1 && (c2 || c3)
 // 注意：&& / || 是重载运算符，不短路，两侧都会求值
 
 // in_clause：空集合生成 '1 = 0'，普通集合生成 '{col} IN (:v0, :v1, ...)'
-auto in = db::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
-auto in2 = db::in_clause(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
+auto in = db::sql::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
+auto in2 = db::sql::in_clause(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
 
 // values_clause：批量 INSERT 的 VALUES 片段，行是 std::tuple，空集合返回空片段
 // 每列用一个 identifier_parts 表示标识符段列表，列数必须与 tuple 大小一致
 std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
-auto values = db::values_clause(
+auto values = db::sql::values_clause(
     rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
 auto ins = "INSERT INTO t"_sql + values;
 

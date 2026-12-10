@@ -83,4 +83,30 @@ namespace httplib::db
         return std::span<identifier_arg const>(idents_);
     }
 
+    namespace sql
+    {
+        fragment
+        join(std::string_view sep, std::span<fragment const> parts)
+        {
+            fragment out;
+            bool first = true;
+            for (auto const& p : parts)
+            {
+                if (!first)
+                {
+                    out += sep;
+                }
+                out += p;
+                first = false;
+            }
+            return out;
+        }
+
+        fragment
+        join(std::string_view sep, std::initializer_list<fragment> parts)
+        {
+            return join(sep, std::span<fragment const>(parts.begin(), parts.size()));
+        }
+    } // namespace sql
+
 } // namespace httplib::db
