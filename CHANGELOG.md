@@ -52,9 +52,11 @@
   通过 `bind_ident(parts)` / `bind_ident(name, parts)`（`sql_fragment`、`session::query` 变参、
   `prepared_statement`）登记表名/列名，渲染时由后端按方言引用后内联，不进入参数。
   `prepared_statement` 支持「片段预置 → 默认 → 本次」三层，`reset()` 只清默认层、保留片段预置。
-- **`sql_fragment` 静态工厂与组合运算符**：新增 `eq` / `in_clause` / `values_clause` /
+- **`sql_fragment` 静态工厂与组合运算符**：新增 `eq` / `cmp` / `in_clause` / `values_clause` /
   `and_()` / `or_()`，以及自由 inline `&&` / `||`（不短路，等价于 `and_` / `or_`）。
   标识符与值均用进程内唯一名字登记，空片段跳过、冲突时按既有合并规则抛错；
+  `cmp` 通过 `sql_fragment::cmp_op` 枚举选择比较运算符，不接受自由字符串；
+  `eq` / `in_clause` 的列参数与 `values_clause` 一样使用 `identifier_parts`。
   `values_clause` 接受 `std::tuple` 行集合与每列一个 `identifier_parts`，
   空集合返回空片段，调用方按后端参数上限分批。
 - **`identifier_parts` 与构造入口统一**：标识符段列表统一为 `db::identifier_parts`

@@ -859,8 +859,8 @@ tail.bind("name", "alice");
 auto q = "SELECT * FROM t WHERE "_sql + db::join(" AND ", { cond, tail });
 
 // eq / in_clause: static fragment factories; identifiers and values get unique names, ready to merge
-auto c1 = db::sql_fragment::eq(std::string("NG"), "state");
-auto c2 = db::sql_fragment::eq(std::string("OK"), "state");
+auto c1 = db::sql_fragment::eq(std::string("NG"), db::make_identifier_parts("state"));
+auto c2 = db::sql_fragment::eq(std::string("OK"), db::make_identifier_parts("state"));
 
 // and_/or_: skip empty fragments, parenthesize multiple parts and join with AND / OR
 auto where = db::sql_fragment::and_({ c1, c2 }); // ({col_0} = :v_1 AND {col_2} = :v_3)
@@ -868,8 +868,8 @@ auto same = c1 && c2;                            // equivalent; c1 || c2 and c1 
 // note: && / || are overloaded operators and do not short-circuit
 
 // in_clause: empty range -> '1 = 0', otherwise '{col} IN (:v0, :v1, ...)'
-auto in = db::sql_fragment::in_clause(std::vector<int64_t> { 1, 2, 3 }, "id");
-auto in2 = db::sql_fragment::in_clause(std::vector<int64_t> { 4 }, "t", "id");
+auto in = db::sql_fragment::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::make_identifier_parts("id"));
+auto in2 = db::sql_fragment::in_clause(std::vector<int64_t> { 4 }, db::make_identifier_parts("t", "id"));
 
 // values_clause: bulk INSERT VALUES from std::tuple rows; empty range returns an empty fragment
 // one identifier_parts per column, and the count must match the tuple size

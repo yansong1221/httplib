@@ -109,21 +109,34 @@ namespace httplib::db
         bool
         empty() const noexcept;
 
-        /// 生成 `{col} = :v` 条件片段：值在前，后面是可变数量的标识符段，
-        /// 支持 `eq(v, "col")` 与 `eq(v, "t", "col")` 两种写法。
-        /// 标识符与值都用唯一名字登记，可直接放进 `and_()` 合并。
-        template <typename T, typename... Cols>
-            requires(sizeof...(Cols) > 0)
-        static sql_fragment
-        eq(T&& value, Cols&&... columns);
+        /// 比较运算符；cmp 只接受这里的枚举，不接受自由字符串，避免注入面。
+        enum class cmp_op
+        {
+            eq, ///< 等于：`=`
+            ne, ///< 不等于：`<>`
+            lt, ///< 小于：`<`
+            le, ///< 小于等于：`<=`
+            gt, ///< 大于：`>`
+            ge  ///< 大于等于：`>=`
+        };
 
-        /// 生成 `{col} IN (:v0, ...)`：值集合在前，后面是可变数量的标识符段，
-        /// 与 \ref eq 同形：`in_clause(values, "col")`、`in_clause(values, "t", "col")`。
-        /// 空集合生成 `1 = 0`，调用方无需判空。
-        template <typename Range, typename... Cols>
-            requires(sizeof...(Cols) > 0)
+        /// 生成 `{col} = :v` 条件片段；列用 identifier_parts 传入（如 `make_identifier_parts("t", "col")`）。
+        /// 标识符与值都用唯一名字登记，可直接放进 `and_()` 合并。
+        template <typename T>
         static sql_fragment
-        in_clause(Range const& values, Cols&&... columns);
+        eq(T&& value, identifier_parts parts);
+
+        /// 生成 `{col} {op} :v` 条件片段；op 只接受 \ref cmp_op 枚举，不接受自由字符串。
+        /// 列用 identifier_parts 传入。
+        template <typename T>
+        static sql_fragment
+        cmp(cmp_op op, T&& value, identifier_parts parts);
+
+        /// 生成 `{col} IN (:v0, ...)`：值集合在前，列用 identifier_parts 传入。
+        /// 空集合生成 `1 = 0`，调用方无需判空。
+        template <typename Range>
+        static sql_fragment
+        in_clause(Range const& values, identifier_parts parts);
 
         /// 生成 `({col}, ...) VALUES (:v, ...), (...)` 批量插入片段。
         /// `rows` 的元素必须是 std::tuple，列数必须等于传入的 identifier_parts 个数；
@@ -170,29 +183,38 @@ namespace httplib::db
         static bind_token
         unique_param();
 
+        /// 把 cmp_op 映射到固定 SQL 比较文本；未知枚举抛 std::invalid_argument。
+        static std::string_view
+        cmp_op_text(cmp_op op);
+
         std::string text_;
         std::vector<detail::param_arg> binds_;
         std::vector<detail::identifier_arg> idents_;
     };
 
-    template <typename T, typename... Cols>
-        requires(sizeof...(Cols) > 0)
+    template <typename T>
     sql_fragment
-    sql_fragment::eq(T&& value, Cols&&... columns)
+    sql_fragment::eq(T&& value, identifier_parts parts)
+    {
+        return cmp(cmp_op::eq, std::forward<T>(value), std::move(parts));
+    }
+
+    template <typename T>
+    sql_fragment
+    sql_fragment::cmp(cmp_op op, T&& value, identifier_parts parts)
     {
         sql_fragment q;
         auto const ident = unique_ident();
         auto const param = unique_param();
-        q.bind_ident(ident.name, db::make_identifier_parts( std::string(std::forward<Cols>(columns))... ));
-        q.text_ = ident.text + " = " + param.text;
+        q.bind_ident(ident.name, std::move(parts));
+        q.text_ = ident.text + " " + std::string(cmp_op_text(op)) + " " + param.text;
         q.bind(param.name, detail::to_param(std::forward<T>(value)));
         return q;
     }
 
-    template <typename Range, typename... Cols>
-        requires(sizeof...(Cols) > 0)
+    template <typename Range>
     sql_fragment
-    sql_fragment::in_clause(Range const& values, Cols&&... columns)
+    sql_fragment::in_clause(Range const& values, identifier_parts parts)
     {
         std::vector<detail::param> params;
         for (auto const& value : values)
@@ -206,7 +228,7 @@ namespace httplib::db
 
         sql_fragment q;
         auto const ident = unique_ident();
-        q.bind_ident(ident.name, db::make_identifier_parts( std::string(std::forward<Cols>(columns))... ));
+        q.bind_ident(ident.name, std::move(parts));
         std::string text = ident.text + " IN (";
         for (std::size_t i = 0; i < params.size(); ++i)
         {

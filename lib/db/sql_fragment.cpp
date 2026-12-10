@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <stdexcept>
 #include <string>
 #include <utility>
 
@@ -82,6 +83,21 @@ namespace httplib::db
     {
         auto name = unique_bind_name("v");
         return { name, ":" + name };
+    }
+
+    std::string_view
+    sql_fragment::cmp_op_text(cmp_op op)
+    {
+        switch (op)
+        {
+            case cmp_op::eq: return "=";
+            case cmp_op::ne: return "<>";
+            case cmp_op::lt: return "<";
+            case cmp_op::le: return "<=";
+            case cmp_op::gt: return ">";
+            case cmp_op::ge: return ">=";
+        }
+        throw std::invalid_argument("db: unknown comparison operator");
     }
 
     sql_fragment::sql_fragment(std::string_view text) : text_(text) {}
