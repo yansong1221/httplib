@@ -2,12 +2,12 @@
 #ifdef HTTPLIB_ENABLED_DATABASE_MYSQL
 #include "common.hpp"
 #include "httplib/db/config.hpp"
-#include "httplib/db/connection_pool.hpp"
+#include "httplib/db/runtime/pool.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/options.hpp"
-#include "httplib/db/result.hpp"
-#include "httplib/db/session.hpp"
-#include "httplib/db/sql_conditions.hpp"
+#include "httplib/db/value/result.hpp"
+#include "httplib/db/runtime/session.hpp"
+#include "httplib/db/sql/dsl.hpp"
 #include <atomic>
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_signal.hpp>

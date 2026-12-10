@@ -3,8 +3,8 @@
 // ODBC / SQL Server 词法规则：纯函数，不依赖 sql.h，也不随 HTTPLIB_ENABLED_DATABASE_ODBC 门控，
 // 便于 odbc_backend 与不需要真实连接的词法测试共用同一份规则。
 
-#include "db/bind_utils.hpp"
-#include "db/sql_placeholders.hpp"
+#include "db/dialect/param_args.hpp"
+#include "db/dialect/lexer.hpp"
 #include <cstddef>
 #include <string>
 #include <string_view>

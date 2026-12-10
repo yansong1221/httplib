@@ -1,7 +1,7 @@
 #pragma once
 
-#include "error.hpp"
-#include "result.hpp"
+#include "httplib/db/error.hpp"
+#include "httplib/db/value/result.hpp"
 #include <boost/json/value.hpp>
 #include <chrono>
 #include <concepts>

@@ -1,9 +1,9 @@
 #pragma once
 
-#include "field.hpp"
-#include "fwd.hpp"
+#include "httplib/db/value/field.hpp"
+#include "httplib/db/fwd.hpp"
 #include "httplib/export.hpp"
-#include "row.hpp"
+#include "httplib/db/value/row.hpp"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>

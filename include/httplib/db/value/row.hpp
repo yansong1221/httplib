@@ -1,8 +1,8 @@
 #pragma once
 
-#include "error.hpp"
-#include "field.hpp"
-#include "fwd.hpp"
+#include "httplib/db/error.hpp"
+#include "httplib/db/value/field.hpp"
+#include "httplib/db/fwd.hpp"
 #include "httplib/export.hpp"
 #include <boost/json/value.hpp>
 #include <chrono>

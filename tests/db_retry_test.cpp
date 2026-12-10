@@ -1,11 +1,11 @@
-#include "db/backend.hpp"
-#include "db/registry.hpp"
+#include "db/dialect/backend.hpp"
+#include "db/dialect/registry.hpp"
 #include "httplib/config.hpp"
-#include "httplib/db/binder.hpp"
+#include "httplib/db/sql/bind.hpp"
 #include "httplib/db/error.hpp"
-#include "httplib/db/result.hpp"
+#include "httplib/db/value/result.hpp"
 #include "httplib/db/retry.hpp"
-#include "httplib/db/session.hpp"
+#include "httplib/db/runtime/session.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
 #include "db/backend/odbc/error_classify.hpp"
 #endif

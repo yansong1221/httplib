@@ -1,8 +1,8 @@
 #pragma once
 
 #include "httplib/db/error.hpp"
-#include "httplib/db/identifier.hpp"
-#include "httplib/db/param.hpp"
+#include "httplib/db/sql/identifier.hpp"
+#include "httplib/db/sql/param.hpp"
 #include <ranges>
 #include <string>
 #include <string_view>

@@ -2,7 +2,7 @@
 #include "httplib/config.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_SQLITE
 
-#include "db/backend.hpp"
+#include "db/dialect/backend.hpp"
 #include "httplib/db/config.hpp"
 #include <memory>
 #include <string>

@@ -1,9 +1,9 @@
-#include "httplib/db/session.hpp"
+#include "httplib/db/runtime/session.hpp"
 #include "httplib/config.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/util/string_hash.hpp"
-#include "registry.hpp"
-#include "render.hpp"
+#include "db/dialect/registry.hpp"
+#include "db/sql/render.hpp"
 #include <algorithm>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/co_spawn.hpp>

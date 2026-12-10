@@ -1,6 +1,6 @@
 #pragma once
 
-#include "error.hpp"
+#include "httplib/db/error.hpp"
 #include <boost/system/error_code.hpp>
 #include <chrono>
 #include <functional>

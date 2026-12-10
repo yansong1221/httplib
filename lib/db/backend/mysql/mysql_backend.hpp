@@ -2,7 +2,7 @@
 #include "httplib/config.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_MYSQL
 
-#include "db/backend.hpp"
+#include "db/dialect/backend.hpp"
 #include "httplib/db/config.hpp"
 #include "httplib/util/string_hash.hpp"
 #include "mysql_lex.hpp"

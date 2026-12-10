@@ -1,6 +1,6 @@
 #pragma once
 
-#include "binder.hpp"
+#include "httplib/db/sql/bind.hpp"
 #include "httplib/export.hpp"
 #include <cstddef>
 #include <initializer_list>
@@ -28,7 +28,7 @@ namespace httplib::db
      * `session::query(...)` / `prepared_statement::execute(...)` 的变参传入。
      * \n
      * 本类只承载「文本 + 绑定」的值语义；条件构造 DSL（\ref eq / \ref cmp / \ref in_clause /
-     * \ref and_ / \ref order_by / \ref values_clause 等）在 \c httplib/db/sql_conditions.hpp。
+     * \ref and_ / \ref order_by / \ref values_clause 等）在 \c httplib/db/sql/dsl.hpp。
      * 只拼 SQL 的调用方包含本头即可，不必付 DSL 的模板实例化成本。
      * \n
      * 构造只接受 `std::string_view`（内部深拷贝成 `std::string`）。`char const*` / `std::string`

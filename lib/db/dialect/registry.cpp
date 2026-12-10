@@ -1,4 +1,4 @@
-#include "registry.hpp"
+#include "db/dialect/registry.hpp"
 #include "httplib/config.hpp"
 #include <map>
 #include <mutex>

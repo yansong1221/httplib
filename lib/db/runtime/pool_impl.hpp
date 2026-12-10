@@ -1,7 +1,7 @@
 #pragma once
 
-#include "httplib/db/connection_pool.hpp"
-#include "httplib/db/session.hpp"
+#include "httplib/db/runtime/pool.hpp"
+#include "httplib/db/runtime/session.hpp"
 #include "httplib/util/async_event.hpp"
 #include "httplib/util/ticker.hpp"
 #include "util/logging.hpp"

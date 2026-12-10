@@ -1,8 +1,8 @@
 #pragma once
 
-#include "config.hpp"
-#include "fwd.hpp"
-#include "httplib/config.hpp"
+#include "httplib/db/config.hpp"
+#include "httplib/db/fwd.hpp"
+#include "httplib/forward.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <chrono>
 #include <cstddef>

@@ -1,8 +1,8 @@
-#include "connection_pool_impl.h"
+#include "db/runtime/pool_impl.hpp"
 #include "httplib/config.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/util/use_awaitable.hpp"
-#include "registry.hpp"
+#include "db/dialect/registry.hpp"
 #include "util/logging.hpp"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>

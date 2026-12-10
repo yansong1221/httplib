@@ -1,6 +1,6 @@
 #include "httplib/config.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
-#include "db/registry.hpp"
+#include "db/dialect/registry.hpp"
 #include "error_classify.hpp"
 #include "httplib/db/error.hpp"
 #include "odbc_backend.hpp"

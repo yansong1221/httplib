@@ -3,8 +3,8 @@
 // MySQL 词法规则：纯函数，不依赖 Boost.MySQL，也不随 HTTPLIB_ENABLED_DATABASE_MYSQL 门控，
 // 便于 mysql_backend 与不需要真实连接的词法测试共用同一份规则。
 
-#include "db/bind_utils.hpp"
-#include "db/sql_placeholders.hpp"
+#include "db/dialect/param_args.hpp"
+#include "db/dialect/lexer.hpp"
 #include <cctype>
 #include <cstddef>
 #include <string>
