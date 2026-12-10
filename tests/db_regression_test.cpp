@@ -695,7 +695,7 @@ TEST_CASE("db: enriched error keeps only a short SQL / parameter preview", "[db]
 
     // 参数（大文本 / BLOB）同样截断：完整参数不会原样出现在消息里。
     std::string const long_param(512, 'b');
-    auto ex2 = detail::enrich_error(base, "SELECT 1", { "p" }, { detail::param { db::text(long_param) } });
+    auto ex2 = detail::enrich_error(base, "SELECT 1", { "p" }, { db::param { db::text(long_param) } });
     REQUIRE(std::string(ex2.what()).find(long_param) == std::string::npos);
 }
 
@@ -912,7 +912,7 @@ TEST_CASE("db: sql_fragment identifiers are quoted per backend", "[db][regressio
     {
         rules_stub_backend backend;
         backend.ident_style = std::move(style);
-        std::vector<detail::param_arg> param_args(q.binds().begin(), q.binds().end());
+        std::vector<db::param_arg> param_args(q.binds().begin(), q.binds().end());
         return detail::render_query(q.text(), param_args, backend, q.identifiers());
     };
 
@@ -932,7 +932,7 @@ TEST_CASE("db: sql_fragment identifiers are quoted per backend", "[db][regressio
     positional.bind_ident("id", db::make_identifier_parts("id"));
     positional.bind(1);
     rules_stub_backend def;
-    std::vector<detail::param_arg> positional_param_args(positional.binds().begin(), positional.binds().end());
+    std::vector<db::param_arg> positional_param_args(positional.binds().begin(), positional.binds().end());
     auto rp = detail::render_query(positional.text(), positional_param_args, def, positional.identifiers());
     REQUIRE(rp.sql == "SELECT \"id\" = ?");
     REQUIRE(rp.params.size() == 1);
@@ -943,7 +943,7 @@ TEST_CASE("db: sql_fragment identifiers are quoted per backend", "[db][regressio
     db::sql_fragment b { " FROM {t}" };
     b.bind_ident("t", db::make_identifier_parts("users"));
     auto joined = a + b;
-    std::vector<detail::param_arg> joined_param_args(joined.binds().begin(), joined.binds().end());
+    std::vector<db::param_arg> joined_param_args(joined.binds().begin(), joined.binds().end());
     auto rj = detail::render_query(joined.text(), joined_param_args, def, joined.identifiers());
     REQUIRE(rj.sql == "SELECT \"id\" FROM \"users\"");
     REQUIRE(rj.params.empty());
@@ -972,7 +972,7 @@ TEST_CASE("db: {name} identifiers are bound by name", "[db][regression]")
     q.bind_ident("tbl", db::make_identifier_parts("users"));
     q.bind("v", 7);
 
-    std::vector<detail::param_arg> param_args(q.binds().begin(), q.binds().end());
+    std::vector<db::param_arg> param_args(q.binds().begin(), q.binds().end());
     auto r = detail::render_query(q.text(), param_args, backend, q.identifiers());
     REQUIRE(r.sql == "SELECT \"id\", \"t\".\"col\" FROM \"users\" WHERE \"id\" = ?");
     REQUIRE(r.params.size() == 1);
@@ -982,7 +982,7 @@ TEST_CASE("db: {name} identifiers are bound by name", "[db][regression]")
                                    {
     },
                                    backend,
-                                   std::vector<detail::identifier_arg> { { "t", { "tbl" } } });
+                                   std::vector<db::identifier_arg> { { "t", { "tbl" } } });
     REQUIRE(r2.sql == "SELECT '{x}' -- {y}\nFROM \"tbl\"");
 
     // 未绑定的命名标识符 → 报错。
@@ -1002,7 +1002,7 @@ TEST_CASE("db: {name} identifiers are bound by name", "[db][regression]")
                                        db::bind("v", 9)
     },
                                    backend,
-                                   std::vector<detail::identifier_arg> { { "v", { "col" } } });
+                                   std::vector<db::identifier_arg> { { "v", { "col" } } });
     REQUIRE(r3.sql == "SELECT \"col\" = ?");
     REQUIRE(r3.params.size() == 1);
 
@@ -1011,11 +1011,11 @@ TEST_CASE("db: {name} identifiers are bound by name", "[db][regression]")
                                    {
     },
                                    backend,
-                                   std::vector<detail::identifier_arg> { { "c", { "col" } } });
+                                   std::vector<db::identifier_arg> { { "c", { "col" } } });
     REQUIRE(r4.sql == "SELECT \"col\", \"col\" FROM t");
 
     // 同名绑定重复登记 → 后者覆盖（与 bind_named 片段内语义一致）。
-    std::vector<detail::identifier_arg> const dup {
+    std::vector<db::identifier_arg> const dup {
         { "c", { "a" } },
         { "c", { "b" } }
     };
@@ -1023,7 +1023,7 @@ TEST_CASE("db: {name} identifiers are bound by name", "[db][regression]")
     REQUIRE(r5.sql == "SELECT \"b\"");
 
     // `{}` 与未闭合的 `{` 不是占位符，原样保留。
-    auto r6 = detail::render_query("SELECT {}, {x", {}, backend, std::vector<detail::identifier_arg> {});
+    auto r6 = detail::render_query("SELECT {}, {x", {}, backend, std::vector<db::identifier_arg> {});
     REQUIRE(r6.sql == "SELECT {}, {x");
 
     // 块注释里的 {name} 不是占位符。
@@ -1031,7 +1031,7 @@ TEST_CASE("db: {name} identifiers are bound by name", "[db][regression]")
                                    {
     },
                                    backend,
-                                   std::vector<detail::identifier_arg> { { "c", { "col" } } });
+                                   std::vector<db::identifier_arg> { { "c", { "col" } } });
     REQUIRE(r7.sql == "SELECT /* {x} */ \"col\"");
 
     // 有标识符绑定但值 :missing 没绑定 → unbound_parameter（标识符不影响值绑定校验）。
@@ -1041,7 +1041,7 @@ TEST_CASE("db: {name} identifiers are bound by name", "[db][regression]")
                              {
         },
                              backend,
-                             std::vector<detail::identifier_arg> { { "c", { "col" } } });
+                             std::vector<db::identifier_arg> { { "c", { "col" } } });
         FAIL("expected db_exception");
     }
     catch (db::db_exception const& e)
@@ -1058,7 +1058,7 @@ TEST_CASE("db: {name} identifiers are bound by name", "[db][regression]")
                                  db::bind("a", 2)
         },
                              backend,
-                             std::vector<detail::identifier_arg> { { "c", { "col" } } });
+                             std::vector<db::identifier_arg> { { "c", { "col" } } });
         FAIL("expected db_exception");
     }
     catch (db::db_exception const& e)
@@ -1090,7 +1090,7 @@ TEST_CASE("db: ODBC escape braces are not identifier placeholders", "[db][regres
                                   {
     },
                                   backend,
-                                  std::vector<detail::identifier_arg> { { "col", { "v" } } });
+                                  std::vector<db::identifier_arg> { { "col", { "v" } } });
     REQUIRE(r.sql == "SELECT [v] FROM t");
 
     // 未绑定的 `{name}` 仍然报错，不会被静默当文本。
@@ -1115,7 +1115,7 @@ TEST_CASE("db: bind_ident supports positional and named forms", "[db][regression
     pos.bind_ident(db::make_identifier_parts("users"));
     pos.bind_ident(db::make_identifier_parts("key"));
     pos.bind("v", 7);
-    std::vector<detail::param_arg> param_args(pos.binds().begin(), pos.binds().end());
+    std::vector<db::param_arg> param_args(pos.binds().begin(), pos.binds().end());
     auto r = detail::render_query(pos.text(), param_args, backend, pos.identifiers());
     REQUIRE(r.sql == "SELECT \"col\" FROM \"users\" WHERE \"key\" = ?");
     REQUIRE(r.params.size() == 1);

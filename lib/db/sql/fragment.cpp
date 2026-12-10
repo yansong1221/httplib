@@ -71,16 +71,16 @@ namespace httplib::db
         return text_;
     }
 
-    std::span<detail::param_arg const>
+    std::span<param_arg const>
     sql_fragment::binds() const
     {
-        return std::span<detail::param_arg const>(binds_);
+        return std::span<param_arg const>(binds_);
     }
 
-    std::span<detail::identifier_arg const>
+    std::span<identifier_arg const>
     sql_fragment::identifiers() const
     {
-        return std::span<detail::identifier_arg const>(idents_);
+        return std::span<identifier_arg const>(idents_);
     }
 
 } // namespace httplib::db

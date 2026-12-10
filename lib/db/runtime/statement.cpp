@@ -14,10 +14,10 @@ namespace httplib::db
     {
         session* owner = nullptr;
         std::string original_sql;                           ///< 原始 `:name` SQL（日志与渲染用）
-        std::vector<detail::param_arg> presets;                ///< stmt(sql_fragment) 的预置参数，reset() 保留
-        std::vector<detail::param_arg> defaults;               ///< bind() 追加的默认参数，reset() 清空
-        std::vector<detail::identifier_arg> identifiers;    ///< stmt(sql_fragment) 的标识符绑定，reset() 保留
-        std::vector<detail::identifier_arg> ident_defaults; ///< bind_ident*() 追加的标识符默认值，reset() 清空
+        std::vector<param_arg> presets;                ///< stmt(sql_fragment) 的预置参数，reset() 保留
+        std::vector<param_arg> defaults;               ///< bind() 追加的默认参数，reset() 清空
+        std::vector<identifier_arg> identifiers;    ///< stmt(sql_fragment) 的标识符绑定，reset() 保留
+        std::vector<identifier_arg> ident_defaults; ///< bind_ident*() 追加的标识符默认值，reset() 清空
     };
 
     prepared_statement::prepared_statement(session& sess, std::string sql) : impl_(std::make_unique<impl>())
@@ -47,25 +47,25 @@ namespace httplib::db
     prepared_statement::~prepared_statement() = default;
 
     prepared_statement&
-    prepared_statement::bind_param(detail::param v)
+    prepared_statement::bind_param(param v)
     {
         // 预置层不在 collect 的目标容器里，仍需前置检查以保留绑定期报错。
         if (detail::has_named(impl_->presets))
         {
             detail::throw_mixed_parameters();
         }
-        detail::collect(impl_->defaults, detail::make_param_arg(std::move(v)));
+        detail::collect(impl_->defaults, make_param_arg(std::move(v)));
         return *this;
     }
 
     prepared_statement&
-    prepared_statement::bind_param(std::string_view name, detail::param v)
+    prepared_statement::bind_param(std::string_view name, param v)
     {
         if (detail::has_positional(impl_->presets))
         {
             detail::throw_mixed_parameters();
         }
-        detail::collect(impl_->defaults, detail::make_param_arg(name, std::move(v)));
+        detail::collect(impl_->defaults, make_param_arg(name, std::move(v)));
         return *this;
     }
 
@@ -80,7 +80,7 @@ namespace httplib::db
             detail::throw_mixed_parameters();
         }
         // 与 bind(name, v) 一致：命名同名覆盖，不留重复项。
-        detail::collect(impl_->ident_defaults, detail::make_identifier_arg(name, std::move(parts)));
+        detail::collect(impl_->ident_defaults, make_identifier_arg(name, std::move(parts)));
         return *this;
     }
 
@@ -98,20 +98,20 @@ namespace httplib::db
     }
 
     net::awaitable<result>
-    prepared_statement::execute_with(std::vector<detail::param_arg> extra,
-                                     std::vector<detail::identifier_arg> extra_idents,
+    prepared_statement::execute_with(std::vector<param_arg> extra,
+                                     std::vector<identifier_arg> extra_idents,
                                      retry_policy policy)
     {
         // 每次执行临时合并：预置 → 默认 → 本次。命名参数同名时替换原值，不留下重复项；
         // execute 不改变任何一层，因此默认参数可复用、本次参数不累积。
-        std::vector<detail::param_arg> param_args;
+        std::vector<param_arg> param_args;
         param_args.reserve(impl_->presets.size() + impl_->defaults.size() + extra.size());
         detail::collect(param_args, impl_->presets);
         detail::collect(param_args, impl_->defaults);
         detail::collect(param_args, extra);
 
         // 标识符同样三层合并：命名同名替换原值，位置式按顺序追加。
-        std::vector<detail::identifier_arg> idents;
+        std::vector<identifier_arg> idents;
         idents.reserve(impl_->identifiers.size() + impl_->ident_defaults.size() + extra_idents.size());
         detail::collect(idents, impl_->identifiers);
         detail::collect(idents, impl_->ident_defaults);

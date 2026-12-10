@@ -71,7 +71,7 @@ namespace httplib::db
         prepared_statement&
         bind(T&& v)
         {
-            return bind_param(detail::to_param(std::forward<T>(v)));
+            return bind_param(to_param(std::forward<T>(v)));
         }
 
         /** 设置默认命名参数（对应 `:name` 占位符，同名覆盖）。 */
@@ -79,7 +79,7 @@ namespace httplib::db
         prepared_statement&
         bind(std::string_view name, T&& v)
         {
-            return bind_param(name, detail::to_param(std::forward<T>(v)));
+            return bind_param(name, to_param(std::forward<T>(v)));
         }
 
         /** 追加一个默认位置标识符，按 `{name}` 占位符出现顺序消费。
@@ -113,8 +113,8 @@ namespace httplib::db
         net::awaitable<result>
         execute(Ex&&... ex)
         {
-            std::vector<detail::param_arg> extra;
-            std::vector<detail::identifier_arg> extra_idents;
+            std::vector<param_arg> extra;
+            std::vector<identifier_arg> extra_idents;
             retry_policy retry_options;
             (detail::collect(extra, std::forward<Ex>(ex)), ...);
             (detail::collect(extra_idents, std::forward<Ex>(ex)), ...);
@@ -132,11 +132,11 @@ namespace httplib::db
         prepared_statement(session& sess, sql_fragment&& q);
 
       private:
-        prepared_statement& bind_param(detail::param v);
-        prepared_statement& bind_param(std::string_view name, detail::param v);
+        prepared_statement& bind_param(param v);
+        prepared_statement& bind_param(std::string_view name, param v);
         prepared_statement& bind_ident_impl(std::string_view name, identifier_parts parts);
-        net::awaitable<result> execute_with(std::vector<detail::param_arg> extra,
-                                            std::vector<detail::identifier_arg> extra_idents,
+        net::awaitable<result> execute_with(std::vector<param_arg> extra,
+                                            std::vector<identifier_arg> extra_idents,
                                             retry_policy policy);
 
         std::unique_ptr<impl> impl_;

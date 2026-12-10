@@ -1069,7 +1069,7 @@ TEST_CASE("db(sql): bind_ident uses the shared identifier factory", "[db][sql]")
     // 不再是 std::vector<std::string> 的别名，但绑定侧 API 形态不变。
     STATIC_REQUIRE(!std::is_same_v<db::identifier_parts, std::vector<std::string>>);
     STATIC_REQUIRE(std::is_default_constructible_v<db::identifier_parts>);
-    STATIC_REQUIRE(std::is_same_v<decltype(db::detail::identifier_arg::parts), db::identifier_parts>);
+    STATIC_REQUIRE(std::is_same_v<decltype(db::identifier_arg::parts), db::identifier_parts>);
 
     auto parts = db::make_identifier_parts("t", "user");
     REQUIRE(parts == db::make_identifier_parts({ "t", "user" }));

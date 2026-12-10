@@ -222,10 +222,10 @@ namespace httplib::db
     sql_fragment
     in_clause(Range const& values, identifier_parts parts)
     {
-        std::vector<detail::param> params;
+        std::vector<param> params;
         for (auto const& value : values)
         {
-            params.push_back(detail::to_param(value));
+            params.push_back(to_param(value));
         }
         if (params.empty())
         {
@@ -313,7 +313,7 @@ namespace httplib::db
                          }
                          auto const param = unique_param();
                          text += param.text;
-                         q.bind(param.name, detail::to_param(values));
+                         q.bind(param.name, to_param(values));
                          ++index;
                      }(),
                      ...);

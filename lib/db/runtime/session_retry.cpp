@@ -36,7 +36,7 @@ namespace httplib::db
         final_error(db_exception const& failure,
                     std::string_view original_sql,
                     std::vector<std::string> const& names,
-                    std::vector<detail::param> const& params,
+                    std::vector<param> const& params,
                     int attempts,
                     int max_attempts)
         {
@@ -53,7 +53,7 @@ namespace httplib::db
 
     net::awaitable<result>
     session::execute_rendered(std::string_view sql,
-                              std::vector<detail::param> params,
+                              std::vector<param> params,
                               std::string_view original_sql,
                               std::vector<std::string> const& names,
                               bool cacheable,

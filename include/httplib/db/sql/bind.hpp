@@ -28,6 +28,8 @@ namespace httplib::db
      * 本头是伞头：值封送（\ref param / \ref to_param）在 param.hpp，
      * 标识符（identifier_parts / make_identifier_parts / 校验与拆分）在 identifier.hpp，
      * 这里保留绑定声明的构造与收集机制（param_arg / collect）与自由函数 bind / bind_ident。
+     * \n
+     * 扩展点：\ref to_param 走非限定调用，可在自定义类型所在命名空间重载。
      */
 
     namespace detail
@@ -99,37 +101,37 @@ namespace httplib::db
 
     /// 位置式参数绑定（按出现顺序对应 `:name` 占位符）。
     template <typename T>
-    inline detail::param_arg
+    inline param_arg
     bind(T&& v)
     {
-        return detail::make_param_arg(detail::to_param(std::forward<T>(v)));
+        return make_param_arg(to_param(std::forward<T>(v)));
     }
 
     /// 命名式参数绑定（对应 `:name` 占位符）。
     template <typename T>
-    inline detail::param_arg
+    inline param_arg
     bind(std::string_view name, T&& v)
     {
-        return detail::make_param_arg(name, detail::to_param(std::forward<T>(v)));
+        return make_param_arg(name, to_param(std::forward<T>(v)));
     }
 
     /// 位置式标识符绑定（按出现顺序对应 `{name}` 占位符）。
     /// 限定名按段传入，如 `bind_ident(db::make_identifier_parts("users", "name"))`
     /// → `"users"."name"`；点分字符串可隐式转换，`bind_ident("t.user")` 等价按 '.' 拆段。
     /// 每段必须是单个标识符；段合法性在绑定时校验。
-    inline detail::identifier_arg
+    inline identifier_arg
     bind_ident(identifier_parts parts)
     {
-        return detail::make_identifier_arg({}, std::move(parts));
+        return make_identifier_arg({}, std::move(parts));
     }
 
     /// 命名式标识符绑定（对应 `{name}` 占位符），与位置式共用 \ref bind_ident 名字。
     /// 第二个参数收 identifier_parts，点分字符串可隐式转换，
     /// `bind_ident("c", "t.user")` 等价按 '.' 拆段；段合法性在绑定时校验。
-    inline detail::identifier_arg
+    inline identifier_arg
     bind_ident(std::string_view name, identifier_parts parts)
     {
-        return detail::make_identifier_arg(name, std::move(parts));
+        return make_identifier_arg(name, std::move(parts));
     }
 
 } // namespace httplib::db

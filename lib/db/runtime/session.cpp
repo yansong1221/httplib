@@ -83,9 +83,9 @@ namespace httplib::db
 
     net::awaitable<result>
     session::execute_query(std::string_view sql,
-                           std::vector<detail::param_arg> param_args,
+                           std::vector<param_arg> param_args,
                            bool cacheable,
-                           std::span<detail::identifier_arg const> identifiers,
+                           std::span<identifier_arg const> identifiers,
                            retry_policy policy)
     {
         // 总是渲染：有绑定则替换占位符；无绑定（纯文本）也校验 SQL 中残留的 `:name`，

@@ -69,7 +69,7 @@ namespace httplib::db
         sql_fragment&
         bind(std::string_view name, T&& value)
         {
-            detail::collect(binds_, detail::make_param_arg(name, detail::to_param(std::forward<T>(value))));
+            detail::collect(binds_, make_param_arg(name, to_param(std::forward<T>(value))));
             return *this;
         }
 
@@ -78,7 +78,7 @@ namespace httplib::db
         sql_fragment&
         bind(T&& value)
         {
-            detail::collect(binds_, detail::make_param_arg(detail::to_param(std::forward<T>(value))));
+            detail::collect(binds_, make_param_arg(to_param(std::forward<T>(value))));
             return *this;
         }
 
@@ -89,7 +89,7 @@ namespace httplib::db
         sql_fragment&
         bind_ident(identifier_parts parts)
         {
-            detail::collect(idents_, detail::make_identifier_arg({}, std::move(parts)));
+            detail::collect(idents_, make_identifier_arg({}, std::move(parts)));
             return *this;
         }
 
@@ -101,7 +101,7 @@ namespace httplib::db
         sql_fragment&
         bind_ident(std::string_view name, identifier_parts parts)
         {
-            detail::collect(idents_, detail::make_identifier_arg(name, std::move(parts)));
+            detail::collect(idents_, make_identifier_arg(name, std::move(parts)));
             return *this;
         }
 
@@ -110,17 +110,17 @@ namespace httplib::db
 
         std::string const& text() const;
 
-        std::span<detail::param_arg const> binds() const;
+        std::span<param_arg const> binds() const;
 
         /// 已登记的标识符绑定（命名式或位置式）。
-        std::span<detail::identifier_arg const> identifiers() const;
+        std::span<identifier_arg const> identifiers() const;
 
       private:
         friend class prepared_statement;
 
         std::string text_;
-        std::vector<detail::param_arg> binds_;
-        std::vector<detail::identifier_arg> idents_;
+        std::vector<param_arg> binds_;
+        std::vector<identifier_arg> idents_;
     };
 
     inline sql_fragment

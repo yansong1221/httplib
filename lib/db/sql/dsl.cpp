@@ -153,7 +153,7 @@ namespace httplib::db
         q += " ESCAPE '";
         q += std::string_view(&escape, 1);
         q += "'";
-        q.bind(param.name, detail::to_param(pattern));
+        q.bind(param.name, to_param(pattern));
         return q;
     }
 
