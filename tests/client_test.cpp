@@ -610,10 +610,7 @@ TEST_CASE("client: chunked transfer via sessions", "[client]")
         [](auto& client) -> net::awaitable<void>
         {
             auto writer = client.create_lazy_request();
-            co_await writer->write_header(httplib::method::get,
-                                          "/chunked",
-                                          {},
-                                          httplib::client::lazy_request::mode::relay);
+            co_await writer->write_header(httplib::method::get, "/chunked", {});
             co_await writer->write_body(net::buffer("", 0), false);
 
             auto resp = UNWRAP(co_await writer->read_response_lazy());
@@ -650,10 +647,7 @@ TEST_CASE("client: lazy request reads full response", "[client]")
         [](auto& client) -> net::awaitable<void>
         {
             auto writer = client.create_lazy_request();
-            co_await writer->write_header(httplib::method::post,
-                                          "/echo-full",
-                                          {},
-                                          httplib::client::lazy_request::mode::chunked);
+            co_await writer->write_header(httplib::method::post, "/echo-full", {});
             co_await writer->write_body(net::buffer(std::string_view("hello")), false);
 
             auto resp = UNWRAP(co_await writer->read_response());
@@ -697,15 +691,11 @@ TEST_CASE("client: lazy writers are distinct and exclusive", "[client]")
             auto w2 = client.create_lazy_request();
             REQUIRE(w1 != w2);
 
-            co_await w1->write_header(httplib::method::get, "/ping", {}, httplib::client::lazy_request::mode::relay);
+            co_await w1->write_header(httplib::method::get, "/ping", {});
 
             // 另一个 writer 并发使用被拒绝。
             boost::system::error_code ec;
-            co_await w2->write_header(httplib::method::get,
-                                      "/ping",
-                                      {},
-                                      httplib::client::lazy_request::mode::relay,
-                                      ec);
+            co_await w2->write_header(httplib::method::get, "/ping", {}, ec);
             CHECK(ec == httplib::client::error::already_in_use);
 
             co_await w1->write_body(net::buffer("", 0), false);
@@ -715,7 +705,7 @@ TEST_CASE("client: lazy writers are distinct and exclusive", "[client]")
             CHECK(client.has_active_session());
 
             // 完成一次交换后重新登记，同一 writer 可继续使用。
-            co_await w1->write_header(httplib::method::get, "/ping", {}, httplib::client::lazy_request::mode::relay);
+            co_await w1->write_header(httplib::method::get, "/ping", {});
             co_await w1->write_body(net::buffer("", 0), false);
             auto resp2 = UNWRAP(co_await w1->read_response());
             REQUIRE(resp2.as_string() == "pong");
@@ -740,19 +730,12 @@ TEST_CASE("client: same lazy writer cannot start a second request before reading
         {
             auto writer = client.create_lazy_request();
 
-            co_await writer->write_header(httplib::method::get,
-                                          "/ping",
-                                          {},
-                                          httplib::client::lazy_request::mode::relay);
+            co_await writer->write_header(httplib::method::get, "/ping", {});
 
             // 响应头尚未读取：同一 writer 重入也必须被拒绝，否则同一条连接上会 pipeline
             // 出两个请求，读走第一个响应后第二个响应残留，连接回池即协议 desync。
             boost::system::error_code ec;
-            co_await writer->write_header(httplib::method::get,
-                                          "/ping",
-                                          {},
-                                          httplib::client::lazy_request::mode::relay,
-                                          ec);
+            co_await writer->write_header(httplib::method::get, "/ping", {}, ec);
             CHECK(ec == httplib::client::error::already_in_use);
 
             // 被拒绝不影响第一次请求。
@@ -761,10 +744,7 @@ TEST_CASE("client: same lazy writer cannot start a second request before reading
             CHECK(resp.as_string() == "pong");
 
             // 读完响应后同一 writer 可继续使用。
-            co_await writer->write_header(httplib::method::get,
-                                          "/ping",
-                                          {},
-                                          httplib::client::lazy_request::mode::relay);
+            co_await writer->write_header(httplib::method::get, "/ping", {});
             co_await writer->write_body(net::buffer("", 0), false);
             auto resp2 = UNWRAP(co_await writer->read_response());
             CHECK(resp2.as_string() == "pong");
@@ -784,21 +764,14 @@ TEST_CASE("client: next request waits for the previous response body", "[client]
         [](auto& client) -> net::awaitable<void>
         {
             auto writer = client.create_lazy_request();
-            co_await writer->write_header(httplib::method::get,
-                                          "/ping",
-                                          {},
-                                          httplib::client::lazy_request::mode::relay);
+            co_await writer->write_header(httplib::method::get, "/ping", {});
             co_await writer->write_body(net::buffer("", 0), false);
 
             // 只读响应头，body 留下未读。
             auto resp = UNWRAP(co_await writer->read_response_lazy());
 
             boost::system::error_code ec;
-            co_await writer->write_header(httplib::method::get,
-                                          "/ping",
-                                          {},
-                                          httplib::client::lazy_request::mode::relay,
-                                          ec);
+            co_await writer->write_header(httplib::method::get, "/ping", {}, ec);
             CHECK(ec == httplib::client::error::already_in_use);
 
             auto body = UNWRAP(co_await resp.read_string());
@@ -807,10 +780,7 @@ TEST_CASE("client: next request waits for the previous response body", "[client]
             CHECK(client.has_active_session());
 
             // body 读完后可继续发送。
-            co_await writer->write_header(httplib::method::get,
-                                          "/ping",
-                                          {},
-                                          httplib::client::lazy_request::mode::relay);
+            co_await writer->write_header(httplib::method::get, "/ping", {});
             co_await writer->write_body(net::buffer("", 0), false);
             auto resp2 = UNWRAP(co_await writer->read_response());
             REQUIRE(resp2.as_string() == "pong");

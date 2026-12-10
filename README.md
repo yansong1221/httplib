@@ -748,8 +748,7 @@ auto r6 = co_await client.async_send_request(req);
 
 // 惰性请求：自行流式写请求体
 auto lr = client.create_lazy_request();
-co_await lr->write_header(httplib::method::post, "/stream", headers,
-                          client::lazy_request::mode::chunked);
+co_await lr->write_header(httplib::method::post, "/stream", headers);
 co_await lr->write_body(net::buffer(chunk), /*more=*/true);
 auto lresp = co_await lr->read_response_lazy();     // body 稍后再读
 

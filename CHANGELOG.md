@@ -187,6 +187,10 @@ tag；以下变更相对仓库初始状态累积。
 - **新增中间件**：限流、Session、JWT 认证、DB 等。中间件改为「切面」形态：作为
   `set_http_handler` 的尾随可变参数传入，或经 `router::use()` 全局注册，可提供
   `before()` / `after()`。
+- **`client::lazy_request` 收敛分帧模式**：`write_header` 去掉 `mode` 形参，固定 chunked；
+  反代需要的 relay（保上游分帧透传）下沉到 `lazy_request_impl` 的内部 `write_header_relay()`。
+  同时把不抛异常的 `write_header(..., ec)` 定为唯一虚函数，抛异常版本改为基类内联包装；
+  `write_body` 同理，异常版本由派生类实现上移到基类内联。
 - **`request::path()` 语义明确化**：返回 target 中 `?` 之前的原始路径（保留
   percent-encoding）；新增 `request::decoded_segments()` 返回逐段解码结果，
   `request::decoded_path()` 返回完整解码值。路由注册 key 按解码后的字面文本匹配。
@@ -208,6 +212,8 @@ tag；以下变更相对仓库初始状态累积。
 - `request::path()` 不再返回百分号解码后的路径；需要保留段边界的解码值时改用
   `request::decoded_segments()`，仅需展示字符串时用 `request::decoded_path()`
   （注意 `%2F` 与真实分隔符不可区分）。
+- `client::lazy_request::mode` 枚举移除，`write_header` 不再接受 `mode` 参数：普通调用直接
+  `write_header(method, target, headers)` 即为 chunked；relay 只供反向代理内部使用。
 
 ## [1.0.5] — 链接
 

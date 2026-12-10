@@ -811,10 +811,7 @@ TEST_CASE("client_pool: reader survives handle destruction", "[client_pool]")
                 REQUIRE(h);
                 auto writer = h->create_lazy_request();
 
-                co_await writer->write_header(httplib::method::get,
-                                              "/stream",
-                                              {},
-                                              httplib::client::lazy_request::mode::relay);
+                co_await writer->write_header(httplib::method::get, "/stream", {});
                 co_await writer->write_body(net::buffer("", 0), false);
 
                 resp = UNWRAP(co_await writer->read_response_lazy());
@@ -909,10 +906,7 @@ TEST_CASE("client_pool: releasing the writer before the handle allows pooling", 
             REQUIRE(h);
             {
                 auto writer = h->create_lazy_request();
-                co_await writer->write_header(httplib::method::get,
-                                              "/ping",
-                                              {},
-                                              httplib::client::lazy_request::mode::relay);
+                co_await writer->write_header(httplib::method::get, "/ping", {});
                 co_await writer->write_body(net::buffer("", 0), false);
 
                 auto resp = UNWRAP(co_await writer->read_response());

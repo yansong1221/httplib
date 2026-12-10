@@ -1,9 +1,10 @@
 #include "reverse_proxy_impl.h"
 #include "beast_alias.hpp"
-#include "stream_writer_impl.hpp"
+#include "client/lazy_request_impl.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
 #include "proxy_util.hpp"
+#include "stream_writer_impl.hpp"
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -300,11 +301,9 @@ namespace httplib::server::detail
         writer_ = client_->create_lazy_request();
 
         boost::system::error_code ec;
-        co_await writer_->write_header(req.method(),
-                                       upstream_.target_path,
-                                       upstream_headers_,
-                                       httplib::client::lazy_request::mode::relay,
-                                       ec);
+        // 反代走内部 relay：保留上游分帧、按原始字节转发，不套 chunked / 压缩。
+        auto relay = std::static_pointer_cast<client::http_client::impl::lazy_request_impl>(writer_);
+        co_await relay->write_header_relay(req.method(), upstream_.target_path, upstream_headers_, ec);
         if (ec)
         {
             logger_->trace("[proxy] write_header to {}:{} failed: {}", upstream_.host, upstream_.port, ec.message());

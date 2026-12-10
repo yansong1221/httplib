@@ -21,7 +21,7 @@ namespace
     {
         auto writer = client.create_lazy_request();
 
-        co_await writer->write_header(m, path, {}, httplib::client::lazy_request::mode::chunked);
+        co_await writer->write_header(m, path, {});
         for (size_t i = 0; i < chunks.size(); ++i)
         {
             auto more = (i + 1 < chunks.size());

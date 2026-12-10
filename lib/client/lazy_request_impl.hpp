@@ -23,6 +23,13 @@ namespace httplib::client
         , public std::enable_shared_from_this<lazy_request_impl>
         , public httplib::detail::body_writer<true, http_client::impl>
     {
+        /// 仅实现层可见：relay 是反向代理的透传语义，不属于公共 lazy_request 契约。
+        enum class mode
+        {
+            relay,
+            chunked,
+        };
+
       public:
         using body_writer_t = httplib::detail::body_writer<true, http_client::impl>;
 
@@ -38,66 +45,22 @@ namespace httplib::client
             --parent_->live_writers_;
         }
         net::awaitable<void>
-        write_header(httplib::method method, std::string_view target, httplib::headers const& headers, mode m) override
-        {
-            boost::system::error_code ec;
-            co_await write_header(method, target, headers, m, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
-        }
-        net::awaitable<void>
         write_header(httplib::method method,
                      std::string_view target,
                      httplib::headers const& headers,
-                     mode m,
                      boost::system::error_code& ec) override
         {
-            if (!parent_)
-            {
-                ec = make_error_code(error::not_initialized);
-                co_return;
-            }
-
-            // 真正开始发送才登记：同一 client 单飞，且上一条响应体必须已读完。
-            // 失败时保持 writer 原状，不修改消息，便于调用方修正后重试。
-            ec = parent_->begin_write(shared_from_this());
-            if (ec)
-            {
-                co_return;
-            }
-
-            this->reset();
-            this->base().clear();
-            this->base().method(enum_conv::to_verb(method));
-            this->base().target(target);
-            this->base().version(11);
-            this->base().set(http::field::user_agent, BOOST_BEAST_VERSION_STRING);
-            for (auto const& f : headers.fields())
-            {
-                this->base().set(f.name_string(), f.value());
-            }
-            this->base().set(http::field::host, parent_->host_value_);
-            this->keep_alive(true);
-            mode_ = m;
-            // chunked 自带分帧；relay 保留调用方配置的分帧。
-            if (m == mode::chunked)
-            {
-                this->chunked(true);
-            }
-            ec = co_await this->begin_stream();
+            co_await write_header_impl(method, target, headers, mode::chunked, ec);
         }
 
+        /// \brief 反代专用：保留调用方配置的分帧，不做 chunked 包装（也不做压缩）。
         net::awaitable<void>
-        write_body(net::const_buffer const& data, bool more) override
+        write_header_relay(httplib::method method,
+                           std::string_view target,
+                           httplib::headers const& headers,
+                           boost::system::error_code& ec)
         {
-            boost::system::error_code ec;
-            co_await write_body(data, more, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            co_await write_header_impl(method, target, headers, mode::relay, ec);
         }
 
         net::awaitable<void>
@@ -147,6 +110,48 @@ namespace httplib::client
         }
 
       private:
+        net::awaitable<void>
+        write_header_impl(httplib::method method,
+                          std::string_view target,
+                          httplib::headers const& headers,
+                          mode m,
+                          boost::system::error_code& ec)
+        {
+            if (!parent_)
+            {
+                ec = make_error_code(error::not_initialized);
+                co_return;
+            }
+
+            // 真正开始发送才登记：同一 client 单飞，且上一条响应体必须已读完。
+            // 失败时保持 writer 原状，不修改消息，便于调用方修正后重试。
+            ec = parent_->begin_write(shared_from_this());
+            if (ec)
+            {
+                co_return;
+            }
+
+            this->reset();
+            this->base().clear();
+            this->base().method(enum_conv::to_verb(method));
+            this->base().target(target);
+            this->base().version(11);
+            this->base().set(http::field::user_agent, BOOST_BEAST_VERSION_STRING);
+            for (auto const& f : headers.fields())
+            {
+                this->base().set(f.name_string(), f.value());
+            }
+            this->base().set(http::field::host, parent_->host_value_);
+            this->keep_alive(true);
+            mode_ = m;
+            // chunked 自带分帧；relay 保留调用方配置的分帧。
+            if (m == mode::chunked)
+            {
+                this->chunked(true);
+            }
+            ec = co_await this->begin_stream();
+        }
+
         std::shared_ptr<http_client::impl> parent_;
         mode mode_ = mode::chunked;
     };

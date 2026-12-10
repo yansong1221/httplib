@@ -5,6 +5,7 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/result.hpp>
+#include <boost/system/system_error.hpp>
 #include <optional>
 #include <string_view>
 
@@ -23,25 +24,42 @@ namespace httplib::client
       public:
         virtual ~lazy_request() = default;
 
-        enum class mode
+        /// \brief 写出请求头并开始 chunked 流式发送。
+        /// \throws boost::system::system_error 写出失败时。
+        net::awaitable<void>
+        write_header(httplib::method method, std::string_view target, httplib::headers const& headers)
         {
-            relay,
-            chunked,
-        };
+            boost::system::error_code ec;
+            co_await write_header(method, target, headers, ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+        }
 
+        /// \brief 写出请求头并开始 chunked 流式发送；失败时通过 \p ec 返回错误而不抛异常。
         virtual net::awaitable<void> write_header(httplib::method method,
                                                   std::string_view target,
                                                   httplib::headers const& headers,
-                                                  mode m)
-            = 0;
-        virtual net::awaitable<void> write_header(httplib::method method,
-                                                  std::string_view target,
-                                                  httplib::headers const& headers,
-                                                  mode m,
                                                   boost::system::error_code& ec)
             = 0;
 
-        virtual net::awaitable<void> write_body(net::const_buffer const& data, bool more) = 0;
+        /// \brief 写出一段请求体。
+        /// \param data 待写数据；须在 awaitable 完成前保持有效。
+        /// \param more 是否还有后续片段；最后一段传 \c false。
+        /// \throws boost::system::system_error 写出失败时。
+        net::awaitable<void>
+        write_body(net::const_buffer const& data, bool more)
+        {
+            boost::system::error_code ec;
+            co_await write_body(data, more, ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+        }
+
+        /// \brief 写出一段请求体；失败时通过 \p ec 返回错误而不抛异常。
         virtual net::awaitable<void> write_body(net::const_buffer const& data, bool more, boost::system::error_code& ec)
             = 0;
 

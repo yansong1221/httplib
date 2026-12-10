@@ -806,6 +806,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.19 ✅ | `parse_url` 丢弃 userinfo，URL 身份信息静默消失（host 白名单/缓存键场景有歧义风险） | `url_info` 增加百分号编码 `userinfo` 字段，`parse_url` 填入、`to_url()` 拼回；测试 `tests/url_test.cpp` |
 | 6.20 ✅ | 枚举名表三处人工镜像（enums.hpp / enum_conv.hpp 460+ 行 / test 名单），违约静默降级 unknown | `enums.hpp` 用 X-macro 定义 method/status/field 唯一清单；`enum_conv.hpp` 与 `enum_conv_test.cpp` 均从同一清单展开；新增枚举值只改一处 |
 | 6.21 ✅ | 可选功能宏曾以 `target_compile_definitions` PUBLIC 注入下游：开关选项同时改变符号有无、ABI 与下游构建要求三件事，下游必须自己记得加同名 `-D` 才能编译；漏带即头文件与库 ABI 静默分叉 | 现为 `target_compile_definitions(${MODULE} PRIVATE ${HTTPLIB_FEATURE_DEFINITIONS})`（`lib/CMakeLists.txt:57`）；公共头零宏，能力失效在 lib 侧运行期收口 |
+| 6.22 ✅ | `client::lazy_request` 的 `mode { relay, chunked }` 是反代内部语义却放公共 API，与 6.4 同构；且 `write_body` 的 throw 版被实现类重写了一遍 | 公共 `write_header` 删除 `mode` 参数固定 chunked；`mode` 与 `relay` 收进 `lazy_request_impl`，反代改走内部 `write_header_relay()`（`reverse_proxy_impl.cpp` 内部向下转型）；`write_body` throw 版上移基类内联，派生类只留 ec 版 |
 
 > **✅ 6.8 已随 §3.7 修复（2026-10）**：`download_single` 不再重试 `too_many_redirects` /
 > 取消等结论性错误，并移除 `errc::timed_out` 兜底，直接返回真实错误。
