@@ -19,6 +19,9 @@
 namespace httplib::db
 {
 
+    /// LIKE 的默认转义符，与 \ref sql_fragment::like 生成的 `ESCAPE` 子句配套。
+    inline constexpr char like_escape = '~';
+
     /**
      * \brief 一段可组合的 SQL 文本和它的绑定参数。
      * \details
@@ -138,6 +141,26 @@ namespace httplib::db
         static sql_fragment
         in_clause(Range const& values, identifier_parts parts);
 
+        /// 生成 `{col} IS NULL` 条件片段；列用 identifier_parts 传入。
+        /// 标识符用唯一名字登记，可直接放进 `and_()` 合并。
+        static sql_fragment
+        is_null(identifier_parts parts);
+
+        /// 生成 `{col} IS NOT NULL` 条件片段；列用 identifier_parts 传入。
+        static sql_fragment
+        is_not_null(identifier_parts parts);
+
+        /// 生成 `{col} LIKE :v ESCAPE '<escape>'` 条件片段；列用 identifier_parts 传入。
+        /// pattern 是绑定值：传 \ref escape_like(value, escape) 的结果做模糊匹配，
+        /// 或自行拼接 `escape_like(prefix, escape) + "%"` 等做前缀/后缀匹配；
+        /// pattern 里的字面转义符必须已按 `escape` 转义，`%` / `_` 保留即通配符。
+        /// `escape` 必须与 pattern 实际使用的转义符一致，否则后端会静默误读 pattern；
+        /// 默认 '~' 使各后端（含 SQLite，其无默认转义符）行为一致。
+        /// `escape` 仅接受可见 ASCII 且不得为 `'` / `\`（两者会破坏 SQL 字面量），
+        /// 非法值抛 std::invalid_argument。
+        static sql_fragment
+        like(std::string_view pattern, identifier_parts parts, char escape = like_escape);
+
         /// 生成 `({col}, ...) VALUES (:v, ...), (...)` 批量插入片段。
         /// `rows` 的元素必须是 std::tuple，列数必须等于传入的 identifier_parts 个数；
         /// 空集合返回空片段。每列用一个 identifier_parts 表示其标识符段列表，
@@ -163,10 +186,8 @@ namespace httplib::db
         /// 已登记的标识符绑定（命名式或位置式）。
         std::span<detail::identifier_arg const> identifiers() const;
 
-      private:
-        friend class prepared_statement;
-
         /// 一个占位符：`name` 是裸名（给绑定 API 用），`text` 是带语法的完整 token（给 SQL 拼接用）。
+        /// 手工拼装条件的调用方用 \ref unique_ident / \ref unique_param 生成，保证进程内全局唯一。
         struct bind_token
         {
             std::string name; ///< `col_7` / `v_8`
@@ -174,14 +195,20 @@ namespace httplib::db
         };
 
         /// 生成进程内唯一的参数名（线程安全），形如 `hint_7`；命名规则与 `{}`/`:` 语法只在这里维护。
+        /// 非法字符被剔除，空名或数字开头补 `_` 前缀。
         static std::string
         unique_bind_name(std::string_view hint = {});
 
+        /// 生成唯一标识符占位符（默认 `{col_N}`；`hint` 仅用于命名可读性）。
         static bind_token
-        unique_ident();
+        unique_ident(std::string_view hint = {});
 
+        /// 生成唯一值参数占位符（默认 `:v_N`；`hint` 仅用于命名可读性）。
         static bind_token
-        unique_param();
+        unique_param(std::string_view hint = {});
+
+      private:
+        friend class prepared_statement;
 
         /// 把 cmp_op 映射到固定 SQL 比较文本；未知枚举抛 std::invalid_argument。
         static std::string_view
@@ -393,5 +420,24 @@ namespace httplib::db
             return sql_fragment { std::string_view(text, len) };
         }
     } // namespace literals
+
+    /// 转义 LIKE pattern：转义符 / `%` / `_` 按字面匹配。只做转义，不补通配符；
+    /// 模糊匹配请在两侧补 `%`（见 \ref sql_fragment::like）。空串返回空串。
+    /// `escape` 默认与 \ref like_escape 一致；传给 \ref sql_fragment::like 时两处必须相同。
+    inline std::string
+    escape_like(std::string_view value, char escape = like_escape)
+    {
+        std::string out;
+        out.reserve(value.size() * 2);
+        for (auto const ch : value)
+        {
+            if (ch == escape || ch == '%' || ch == '_')
+            {
+                out.push_back(escape);
+            }
+            out.push_back(ch);
+        }
+        return out;
+    }
 
 } // namespace httplib::db

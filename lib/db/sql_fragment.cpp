@@ -72,16 +72,16 @@ namespace httplib::db
     }
 
     sql_fragment::bind_token
-    sql_fragment::unique_ident()
+    sql_fragment::unique_ident(std::string_view hint)
     {
-        auto name = unique_bind_name("col");
+        auto name = unique_bind_name(hint.empty() ? std::string_view("col") : hint);
         return { name, "{" + name + "}" };
     }
 
     sql_fragment::bind_token
-    sql_fragment::unique_param()
+    sql_fragment::unique_param(std::string_view hint)
     {
-        auto name = unique_bind_name("v");
+        auto name = unique_bind_name(hint.empty() ? std::string_view("v") : hint);
         return { name, ":" + name };
     }
 
@@ -170,6 +170,44 @@ namespace httplib::db
     sql_fragment::or_(std::initializer_list<sql_fragment> parts)
     {
         return combine(parts, " OR ");
+    }
+
+    sql_fragment
+    sql_fragment::is_null(identifier_parts parts)
+    {
+        sql_fragment q;
+        auto const ident = unique_ident();
+        q.bind_ident(ident.name, std::move(parts));
+        q.text_ = ident.text + " IS NULL";
+        return q;
+    }
+
+    sql_fragment
+    sql_fragment::is_not_null(identifier_parts parts)
+    {
+        sql_fragment q;
+        auto const ident = unique_ident();
+        q.bind_ident(ident.name, std::move(parts));
+        q.text_ = ident.text + " IS NOT NULL";
+        return q;
+    }
+
+    sql_fragment
+    sql_fragment::like(std::string_view pattern, identifier_parts parts, char escape)
+    {
+        // escape 会被拼进 ESCAPE 'x' 字面量：可见 ASCII 之外（含控制字符、非 ASCII）
+        // 以及会截断/转义字面量的 ' 和 \ 一律拒绝。
+        if (escape <= ' ' || escape >= '\x7f' || escape == '\'' || escape == '\\')
+        {
+            throw std::invalid_argument("sql_fragment::like: invalid escape character");
+        }
+        sql_fragment q;
+        auto const ident = unique_ident();
+        auto const param = unique_param();
+        q.bind_ident(ident.name, std::move(parts));
+        q.text_ = ident.text + " LIKE " + param.text + " ESCAPE '" + escape + "'";
+        q.bind(param.name, detail::to_param(pattern));
+        return q;
     }
 
     std::string const&

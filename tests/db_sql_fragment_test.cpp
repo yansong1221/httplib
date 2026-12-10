@@ -17,6 +17,7 @@
 #include <exception>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -652,6 +653,33 @@ TEST_CASE("db(sql): eq factory generates unique placeholders", "[db][sql]")
     REQUIRE(q.identifiers()[0].parts == db::make_identifier_parts("t", "state"));
 }
 
+TEST_CASE("db(sql): unique_ident/unique_param generate reusable placeholder tokens", "[db][sql]")
+{
+    auto ident = db::sql_fragment::unique_ident();
+    auto ord = db::sql_fragment::unique_ident("ord");
+    auto limit = db::sql_fragment::unique_param("limit");
+    auto val = db::sql_fragment::unique_param();
+
+    REQUIRE(ident.name != ord.name);
+    REQUIRE(limit.name != val.name);
+    REQUIRE(ident.text == "{" + ident.name + "}");
+    REQUIRE(ord.text == "{" + ord.name + "}");
+    REQUIRE(limit.text == ":" + limit.name);
+    REQUIRE(val.text == ":" + val.name);
+    REQUIRE(ord.name.rfind("ord_", 0) == 0);
+    REQUIRE(limit.name.rfind("limit_", 0) == 0);
+    REQUIRE(ident.name.rfind("col_", 0) == 0);
+    REQUIRE(val.name.rfind("v_", 0) == 0);
+
+    // 生成的 token 可直接手工拼装条件并登记绑定
+    db::sql_fragment f { ord.text + " IS NOT NULL" };
+    f.bind_ident(ord.name, db::make_identifier_parts("t", "c"));
+    REQUIRE(f.text() == ord.text + " IS NOT NULL");
+    REQUIRE(f.identifiers().size() == 1);
+    REQUIRE(f.identifiers()[0].name == ord.name);
+    REQUIRE(f.identifiers()[0].parts == db::make_identifier_parts("t", "c"));
+}
+
 TEST_CASE("db(sql): in_clause handles empty range and qualified names", "[db][sql]")
 {
     auto empty = db::sql_fragment::in_clause(std::vector<int> {}, db::make_identifier_parts("id"));
@@ -673,6 +701,68 @@ TEST_CASE("db(sql): in_clause handles empty range and qualified names", "[db][sq
     REQUIRE(names.identifiers().size() == 1);
     REQUIRE(names.identifiers()[0].parts == db::make_identifier_parts("t", "id"));
     REQUIRE(names.binds().size() == 1);
+}
+
+TEST_CASE("db(sql): is_null/is_not_null build null-check fragments", "[db][sql]")
+{
+    auto null_f = db::sql_fragment::is_null(db::make_identifier_parts("state"));
+    REQUIRE(null_f.identifiers().size() == 1);
+    REQUIRE(null_f.binds().empty());
+    REQUIRE(null_f.text() == "{" + null_f.identifiers()[0].name + "} IS NULL");
+
+    auto not_null = db::sql_fragment::is_not_null(db::make_identifier_parts("t", "state"));
+    REQUIRE(not_null.identifiers().size() == 1);
+    REQUIRE(not_null.identifiers()[0].parts == db::make_identifier_parts("t", "state"));
+    REQUIRE(not_null.text() == "{" + not_null.identifiers()[0].name + "} IS NOT NULL");
+
+    // 两个工厂生成的占位名互不冲突，可直接 and_ 合并
+    auto both = db::sql_fragment::and_({ null_f, not_null });
+    REQUIRE(both.identifiers().size() == 2);
+    REQUIRE(both.identifiers()[0].name != both.identifiers()[1].name);
+    REQUIRE(both.text().find(" IS NULL") != std::string::npos);
+    REQUIRE(both.text().find(" IS NOT NULL") != std::string::npos);
+}
+
+TEST_CASE("db(sql): escape_like escapes wildcards and escape char", "[db][sql]")
+{
+    REQUIRE(db::escape_like("") == "");
+    REQUIRE(db::escape_like("abc") == "abc");
+    REQUIRE(db::escape_like("a%b_c") == "a~%b~_c");
+    REQUIRE(db::escape_like("a~b") == "a~~b");
+    REQUIRE(db::escape_like("a%b", '|') == "a|%b");
+    REQUIRE(db::escape_like("a|b", '|') == "a||b");
+    REQUIRE(db::escape_like("a_b", '|') == "a|_b");
+}
+
+TEST_CASE("db(sql): like factory binds pattern and emits ESCAPE", "[db][sql]")
+{
+    auto f = db::sql_fragment::like(db::escape_like("k_w%"), db::make_identifier_parts("name"));
+    REQUIRE(f.binds().size() == 1);
+    REQUIRE(f.identifiers().size() == 1);
+    REQUIRE(f.binds()[0].name.rfind("v_", 0) == 0);
+    REQUIRE(f.identifiers()[0].parts == db::make_identifier_parts("name"));
+    REQUIRE(f.text() == "{" + f.identifiers()[0].name + "} LIKE :" + f.binds()[0].name + " ESCAPE '~'");
+
+    auto qualified = db::sql_fragment::like("kw%", db::make_identifier_parts("t", "name"));
+    REQUIRE(qualified.identifiers()[0].parts == db::make_identifier_parts("t", "name"));
+    REQUIRE(qualified.binds().size() == 1);
+
+    // 自定义转义符：ESCAPE 子句与 pattern 转义必须一致
+    auto pipe = db::sql_fragment::like(db::escape_like("k_w", '|') + "%",
+                                       db::make_identifier_parts("name"), '|');
+    REQUIRE(pipe.text() == "{" + pipe.identifiers()[0].name + "} LIKE :" + pipe.binds()[0].name
+                               + " ESCAPE '|'");
+    REQUIRE(pipe.binds().size() == 1);
+
+    // 非法转义符：破坏 SQL 字面量的 ' 与 \，以及不可见字符
+    REQUIRE_THROWS_AS(db::sql_fragment::like("a", db::make_identifier_parts("c"), '\''),
+                      std::invalid_argument);
+    REQUIRE_THROWS_AS(db::sql_fragment::like("a", db::make_identifier_parts("c"), '\\'),
+                      std::invalid_argument);
+    REQUIRE_THROWS_AS(db::sql_fragment::like("a", db::make_identifier_parts("c"), '\n'),
+                      std::invalid_argument);
+    REQUIRE_THROWS_AS(db::sql_fragment::like("a", db::make_identifier_parts("c"), '\0'),
+                      std::invalid_argument);
 }
 
 TEST_CASE("db(sql): and_/or_ combine fragments and detect conflicts", "[db][sql]")
