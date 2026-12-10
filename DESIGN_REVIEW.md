@@ -808,6 +808,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.21 ✅ | 可选功能宏曾以 `target_compile_definitions` PUBLIC 注入下游：开关选项同时改变符号有无、ABI 与下游构建要求三件事，下游必须自己记得加同名 `-D` 才能编译；漏带即头文件与库 ABI 静默分叉 | 现为 `target_compile_definitions(${MODULE} PRIVATE ${HTTPLIB_FEATURE_DEFINITIONS})`（`lib/CMakeLists.txt:57`）；公共头零宏，能力失效在 lib 侧运行期收口 |
 | 6.22 ✅ | `client::lazy_request` 的 `mode { relay, chunked }` 是反代内部语义却放公共 API，与 6.4 同构；且 `write_body` 的 throw 版被实现类重写了一遍 | 公共 `write_header` 删除 `mode` 参数固定 chunked；`mode` 与 `relay` 收进 `lazy_request_impl`，反代改走内部 `write_header_relay()`（`reverse_proxy_impl.cpp` 内部向下转型）；`write_body` throw 版上移基类内联，派生类只留 ec 版 |
 | 6.23 ✅ | `read_some_raw` 把未解压字节暴露给用户，是 relay 的读端却放公共 API（与 6.4 / 6.22 同一处语义泄漏）；用户容易按明文处理压缩体或原样转发漏改 `Content-Encoding` | 两侧公共接口删除 `read_some_raw`，只留 `read_some_body`（无 `Content-Encoding` 时 `codec.cpp` 透传，普通场景行为不变）；反代改走 `get_impl(...).read_some_raw`，raw 仅 `body_reader` 内部可达 |
+| 6.24 ✅ | `client::response` 的错误处理与 `server::request` 不一致：typed read 返回 `result<T>`、`read_body`/`drain`/`read_to_file` 返回 `error_code`，同一类读取三套风格 | 统一为 `server::request` 的「抛异常 + `ec` 重载」：typed read 返回 `awaitable<T>`、其余返回 `awaitable<void>`，均新增 `ec&` 重载；`ec` 版落 lib、抛异常版头内联 |
 
 > **✅ 6.8 已随 §3.7 修复（2026-10）**：`download_single` 不再重试 `too_many_redirects` /
 > 取消等结论性错误，并移除 `errc::timed_out` 兜底，直接返回真实错误。

@@ -748,8 +748,8 @@ auto lresp = co_await lr->read_response_lazy();     // body read later
 // Lazy response: read the body on demand
 auto resp = co_await client.async_send_request(req, client::http_client::body_mode::lazy);
 if (resp) {
-    auto body = co_await resp.value().read_string();   // result<std::string>
-    // or stream it straight to a file:
+    auto body = co_await resp.value().read_string();   // std::string, throws system_error on failure
+    // or stream it straight to a file (throws system_error on failure):
     // co_await resp.value().read_to_file("download.bin");
 }
 

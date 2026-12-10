@@ -960,7 +960,8 @@ TEST_CASE("Response: drain discards a lazy body without materializing", "[respon
             REQUIRE(resp.result() == httplib::status::ok);
             REQUIRE(resp.type() == httplib::body_type::none);
 
-            auto ec = co_await resp.drain();
+            boost::system::error_code ec;
+            co_await resp.drain(ec);
             REQUIRE_FALSE(ec);
             REQUIRE(resp.is_body_done());
             REQUIRE(resp.type() == httplib::body_type::none);
@@ -1549,19 +1550,21 @@ TEST_CASE("response: empty response async readers report not_initialized", "[res
         ioc,
         [&]() -> net::awaitable<void>
         {
-            auto body_ec = co_await resp.read_body();
+            boost::system::error_code body_ec;
+            co_await resp.read_body(body_ec);
             CHECK(body_ec == expected);
 
-            auto file_ec = co_await resp.read_to_file("empty-response-should-not-exist.txt");
+            boost::system::error_code file_ec;
+            co_await resp.read_to_file("empty-response-should-not-exist.txt", file_ec);
             CHECK(file_ec == expected);
 
-            auto text = co_await resp.read_string();
-            REQUIRE(text.has_error());
-            CHECK(text.error() == expected);
+            boost::system::error_code text_ec;
+            co_await resp.read_string(text_ec);
+            CHECK(text_ec == expected);
 
-            auto json = co_await resp.read_json();
-            REQUIRE(json.has_error());
-            CHECK(json.error() == expected);
+            boost::system::error_code json_ec;
+            co_await resp.read_json(json_ec);
+            CHECK(json_ec == expected);
         },
         net::use_future);
     ioc.run();

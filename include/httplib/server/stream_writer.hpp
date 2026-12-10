@@ -1,6 +1,7 @@
 #pragma once
 #include "httplib/config.hpp"
 #include "httplib/headers.hpp"
+#include "httplib/util/throw.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/buffer.hpp>
 #include <boost/system/error_code.hpp>
@@ -35,10 +36,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             co_await write_header(status, headers, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
         }
 
         /// \brief 写出响应头并开始 chunked 流式输出；失败时通过 \p ec 返回错误而不抛异常。
@@ -59,10 +57,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             co_await write_body(data, more, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
         }
 
         /// \brief 写出一段响应体；失败时通过 \p ec 返回错误而不抛异常。

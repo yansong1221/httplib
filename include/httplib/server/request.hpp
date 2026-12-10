@@ -8,6 +8,7 @@
 #include "httplib/server/request_data.hpp"
 #include "httplib/server/server_fwd.hpp"
 #include "httplib/util/misc.hpp"
+#include "httplib/util/throw.hpp"
 #include <any>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/buffer.hpp>
@@ -137,10 +138,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             auto body = co_await read_string(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             co_return body;
         }
         net::awaitable<std::string> read_string(boost::system::error_code& ec);
@@ -150,10 +148,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             auto body = co_await read_json(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             co_return body;
         }
         net::awaitable<boost::json::value> read_json(boost::system::error_code& ec);
@@ -163,10 +158,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             auto body = co_await read_form_data(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             co_return body;
         }
         net::awaitable<httplib::form_data> read_form_data(boost::system::error_code& ec);
@@ -176,10 +168,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             auto body = co_await read_form_urlencoded(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             co_return body;
         }
         net::awaitable<httplib::query_params> read_form_urlencoded(boost::system::error_code& ec);
@@ -194,10 +183,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             co_await read_body(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
         }
         net::awaitable<void> read_body(boost::system::error_code& ec);
 
@@ -218,10 +204,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             auto bytes = co_await read_some_body(buffer, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             co_return bytes;
         }
         /// @}

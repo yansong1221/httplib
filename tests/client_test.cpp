@@ -774,7 +774,7 @@ TEST_CASE("client: next request waits for the previous response body", "[client]
             co_await writer->write_header(httplib::method::get, "/ping", {}, ec);
             CHECK(ec == httplib::client::error::already_in_use);
 
-            auto body = UNWRAP(co_await resp.read_string());
+            auto body = co_await resp.read_string();
             CHECK(body == "pong");
             // body 已读完，但 writer 存活，连接仍被视为占用。
             CHECK(client.has_active_session());
@@ -1279,7 +1279,7 @@ TEST_CASE("client: lazy read text", "[client]")
             httplib::client::request req(httplib::method::get, "/lazy-text");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
             REQUIRE(resp.result() == httplib::status::ok);
-            auto text = UNWRAP(co_await resp.read_string());
+            auto text = co_await resp.read_string();
             REQUIRE(text == "lazy-hello");
         });
 }
@@ -1318,13 +1318,12 @@ TEST_CASE("client: empty body with Content-Encoding reads as empty string", "[cl
             REQUIRE(resp[httplib::field::content_length] == "0");
 
             auto text = co_await resp.read_string();
-            REQUIRE(text);
-            REQUIRE(text->empty());
+            REQUIRE(text.empty());
 
             // 读失败曾污染连接池，使同一 client 的后续请求全部失败。
             auto next = UNWRAP(co_await client.async_get("/after-empty-encoded"));
             REQUIRE(next.result() == httplib::status::ok);
-            auto next_text = UNWRAP(co_await next.read_string());
+            auto next_text = co_await next.read_string();
             REQUIRE(next_text == "ok");
         });
 }
@@ -1350,7 +1349,7 @@ TEST_CASE("client: lazy read json", "[client]")
             httplib::client::request req(httplib::method::get, "/lazy-json");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
             REQUIRE(resp.result() == httplib::status::ok);
-            auto val = UNWRAP(co_await resp.read_json());
+            auto val = co_await resp.read_json();
             REQUIRE(val.at("key") == "value");
             REQUIRE(val.at("num") == 7);
         });
@@ -1370,7 +1369,7 @@ TEST_CASE("client: lazy read body typed", "[client]")
         {
             httplib::client::request req(httplib::method::get, "/lazy-body");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            auto text = UNWRAP(co_await resp.read_string());
+            auto text = co_await resp.read_string();
             REQUIRE(text == "lazy-body");
         });
 }
@@ -1398,7 +1397,7 @@ TEST_CASE("client: lazy read multipart body", "[client]")
         {
             httplib::client::request req(httplib::method::get, "/lazy-form");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            auto fd = UNWRAP(co_await resp.read_form_data());
+            auto fd = co_await resp.read_form_data();
             REQUIRE(fd.fields.size() == 2);
             REQUIRE(fd.fields[0].name == "a");
             REQUIRE(fd.fields[0].content == std::string(9000, 'x') + "\r\ncc\r");
@@ -1422,7 +1421,8 @@ TEST_CASE("client: lazy read to file", "[client]")
         {
             httplib::client::request req(httplib::method::get, "/lazy-file");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            auto ec = co_await resp.read_to_file(save);
+            boost::system::error_code ec;
+            co_await resp.read_to_file(save, ec);
             REQUIRE(!ec);
         });
     std::string content;
@@ -1454,7 +1454,7 @@ TEST_CASE("client: lazy redirect", "[client]")
             httplib::client::request req(httplib::method::get, "/lazy-redirect-me");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
             REQUIRE(resp.result() == httplib::status::ok);
-            auto text = UNWRAP(co_await resp.read_string());
+            auto text = co_await resp.read_string();
             REQUIRE(text == "lazy-arrived");
         });
 }
@@ -1503,7 +1503,7 @@ TEST_CASE("client: lazy redirect full URL", "[client]")
             httplib::client::request req(httplib::method::get, "/lazy-ext-redirect");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
             REQUIRE(resp.result() == httplib::status::ok);
-            auto text = UNWRAP(co_await resp.read_string());
+            auto text = co_await resp.read_string();
             REQUIRE(text == "lazy-target-reached");
         });
 }

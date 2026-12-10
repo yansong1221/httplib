@@ -1,5 +1,6 @@
 #pragma once
 #include "httplib/config.hpp"
+#include "httplib/util/throw.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/json/value.hpp>
 #include <boost/system/error_code.hpp>
@@ -27,10 +28,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             co_await begin(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
         }
 
         /// \brief 发送 NDJSON 响应头并开始流式输出；失败时通过 \p ec 返回错误而不抛异常。
@@ -46,10 +44,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             co_await write(value, more, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
         }
 
         /// \brief 输出一行 JSON；失败时通过 \p ec 返回错误而不抛异常。

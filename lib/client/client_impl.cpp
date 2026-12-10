@@ -230,7 +230,9 @@ namespace httplib::client
             if (is_redirect(resp.result()) && !resp[field::location].empty())
             {
                 // 跨 origin 递归后预算已为 0：再遇到重定向不能把 3xx 当成功返回。
-                if (auto drain_ec = co_await resp.drain(); drain_ec)
+                boost::system::error_code drain_ec;
+                co_await resp.drain(drain_ec);
+                if (drain_ec)
                 {
                     co_await async_close();
                 }
@@ -262,7 +264,9 @@ namespace httplib::client
             if (r >= max_redirects)
             {
                 // 预算耗尽：读完 redirect body 后返回模块错误，而不是把 3xx 当成功。
-                if (auto drain_ec = co_await resp.drain(); drain_ec)
+                boost::system::error_code drain_ec;
+                co_await resp.drain(drain_ec);
+                if (drain_ec)
                 {
                     co_await async_close();
                 }
@@ -272,7 +276,9 @@ namespace httplib::client
             get_logger()->trace("redirect {} -> {}", req_msg.base().target(), std::string_view(loc));
 
             // 逐块丢弃 redirect 响应的 body，保证连接可复用且不整体读入内存
-            if (auto drain_ec = co_await resp.drain(); drain_ec)
+            boost::system::error_code drain_ec;
+            co_await resp.drain(drain_ec);
+            if (drain_ec)
             {
                 co_await async_close();
             }
@@ -628,9 +634,11 @@ namespace httplib::client
         }
         if (mode == body_mode::eager)
         {
-            if (auto ec = co_await result->read_body(); ec)
+            boost::system::error_code body_ec;
+            co_await result->read_body(body_ec);
+            if (body_ec)
             {
-                co_return ec;
+                co_return body_ec;
             }
         }
         co_return result;
@@ -809,9 +817,11 @@ namespace httplib::client
             co_return result.error();
         }
 
-        if (auto ec = co_await result->read_to_file(save_path); ec)
+        boost::system::error_code file_ec;
+        co_await result->read_to_file(save_path, file_ec);
+        if (file_ec)
         {
-            co_return ec;
+            co_return file_ec;
         }
         co_return result;
     }

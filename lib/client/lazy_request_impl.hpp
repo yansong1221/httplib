@@ -102,9 +102,11 @@ namespace httplib::client
             {
                 co_return result.error();
             }
-            if (auto ec = co_await result->read_body(); ec)
+            boost::system::error_code body_ec;
+            co_await result->read_body(body_ec);
+            if (body_ec)
             {
-                co_return ec;
+                co_return body_ec;
             }
             co_return result;
         }

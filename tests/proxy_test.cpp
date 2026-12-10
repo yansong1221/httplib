@@ -1727,9 +1727,8 @@ TEST_CASE("proxy: chunked request body forwarded", "[proxy]")
             auto resp = co_await writer->read_response_lazy();
             REQUIRE(resp.has_value());
             REQUIRE(resp->result() == httplib::status::ok);
-            auto body_res = co_await resp->read_string();
-            REQUIRE(body_res.has_value());
-            REQUIRE(*body_res == "Hello World");
+            auto body = co_await resp->read_string();
+            REQUIRE(body == "Hello World");
         });
 }
 

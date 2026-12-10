@@ -754,8 +754,8 @@ auto lresp = co_await lr->read_response_lazy();     // body 稍后再读
 // 惰性响应：按需读取 body
 auto resp = co_await client.async_send_request(req, client::http_client::body_mode::lazy);
 if (resp) {
-    auto body = co_await resp.value().read_string();   // result<std::string>
-    // 或直接流式写入文件：
+    auto body = co_await resp.value().read_string();   // std::string，失败抛 system_error
+    // 或直接流式写入文件（失败抛 system_error）：
     // co_await resp.value().read_to_file("download.bin");
 }
 

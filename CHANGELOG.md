@@ -26,6 +26,11 @@
 - **`read_some_decoded` 更名为 `read_some_body`**：`read_some_body(buffer, ec)` 每次返回一段
   已解压的 body 字节、读到结尾返回 0；名字描述「读一段 body」而非解压实现细节，
   与 `read_body()`（一次性读完整 body）配对。
+- **`client::response` 的读取接口与 `server::request` 统一为「抛异常 + `ec` 重载」**：
+  `read_string` / `read_json` / `read_form_data` / `read_form_urlencoded` 的返回类型由
+  `awaitable<result<T>>` 改为 `awaitable<T>`，`read_body` / `drain` / `read_to_file` 由
+  `awaitable<error_code>` 改为 `awaitable<void>`；均新增带 `error_code&` 的不抛异常重载，
+  无 `ec` 版本头内联为抛 `system_error` 的薄包装。
 - **const 消息的 `base()` / `headers()` 返回只读视图 `headers_view`**：不再返回可写的
   `headers` 借用；需要在旧接口里传 `headers const&` 时用 `as_headers()`。
   `httplib::headers h = resp.base();` 这类隐式转换不再成立。
@@ -225,6 +230,10 @@ tag；以下变更相对仓库初始状态累积。
   透传请走内置 `set_reverse_proxy`，不要再手写 relay。
 - `server::request::read_some_decoded()` / `client::response::read_some_decoded()` 更名为
   `read_some_body()`，签名与语义不变（返回一段已解压 body，0 表示读完）。
+- `client::response::read_string/read_json/read_form_data/read_form_urlencoded` 由返回
+  `result<T>` 改为返回 `T`（失败抛 `system_error`），并新增带 `error_code&` 的重载；
+  `read_body` / `drain` / `read_to_file` 由返回 `error_code` 改为返回 `void`，同样新增
+  `ec` 重载。原来判断 `result` / `error_code` 的调用点需改用 `ec` 重载或捕获异常。
 
 ## [1.0.5] — 链接
 

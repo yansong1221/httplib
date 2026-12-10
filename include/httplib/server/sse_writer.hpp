@@ -1,5 +1,6 @@
 #pragma once
 #include "httplib/config.hpp"
+#include "httplib/util/throw.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/system_error.hpp>
@@ -28,10 +29,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             co_await begin(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
         }
 
         /// \brief 发送 SSE 响应头并开始流式输出；失败时通过 \p ec 返回错误而不抛异常。
@@ -49,10 +47,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             co_await send_event(data, event, id, more, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
         }
 
         /// \brief 发送一个 SSE 事件；失败时通过 \p ec 返回错误而不抛异常。
@@ -77,10 +72,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             co_await send_retry(ms, more, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
         }
 
         /// \brief 发送客户端重连间隔；失败时通过 \p ec 返回错误而不抛异常。
@@ -99,10 +91,7 @@ namespace httplib::server
         {
             boost::system::error_code ec;
             co_await send_comment(comment, more, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
         }
 
         /// \brief 发送 SSE 注释行；失败时通过 \p ec 返回错误而不抛异常。

@@ -221,62 +221,96 @@ namespace httplib::client
         return std::make_unique<ndjson_reader_impl>(impl_);
     }
 
-    net::awaitable<boost::system::result<std::string>>
-    response::read_string()
+    net::awaitable<std::string>
+    response::read_string(boost::system::error_code& ec)
     {
         if (!impl_)
         {
-            co_return make_error_code(error::not_initialized);
+            ec = make_error_code(error::not_initialized);
+            co_return std::string {};
         }
-        co_return co_await impl_->read_string();
+        auto r = co_await impl_->read_string();
+        if (!r)
+        {
+            ec = r.error();
+            co_return std::string {};
+        }
+        ec.clear();
+        co_return std::move(*r);
     }
 
-    net::awaitable<boost::system::result<boost::json::value>>
-    response::read_json()
+    net::awaitable<boost::json::value>
+    response::read_json(boost::system::error_code& ec)
     {
         if (!impl_)
         {
-            co_return make_error_code(error::not_initialized);
+            ec = make_error_code(error::not_initialized);
+            co_return boost::json::value {};
         }
-        co_return co_await impl_->read_json();
+        auto r = co_await impl_->read_json();
+        if (!r)
+        {
+            ec = r.error();
+            co_return boost::json::value {};
+        }
+        ec.clear();
+        co_return std::move(*r);
     }
 
-    net::awaitable<boost::system::result<httplib::form_data>>
-    response::read_form_data()
+    net::awaitable<httplib::form_data>
+    response::read_form_data(boost::system::error_code& ec)
     {
         if (!impl_)
         {
-            co_return make_error_code(error::not_initialized);
+            ec = make_error_code(error::not_initialized);
+            co_return httplib::form_data {};
         }
-        co_return co_await impl_->read_form_data();
+        auto r = co_await impl_->read_form_data();
+        if (!r)
+        {
+            ec = r.error();
+            co_return httplib::form_data {};
+        }
+        ec.clear();
+        co_return std::move(*r);
     }
 
-    net::awaitable<boost::system::result<httplib::query_params>>
-    response::read_form_urlencoded()
+    net::awaitable<httplib::query_params>
+    response::read_form_urlencoded(boost::system::error_code& ec)
     {
         if (!impl_)
         {
-            co_return make_error_code(error::not_initialized);
+            ec = make_error_code(error::not_initialized);
+            co_return httplib::query_params {};
         }
-        co_return co_await impl_->read_form_urlencoded();
+        auto r = co_await impl_->read_form_urlencoded();
+        if (!r)
+        {
+            ec = r.error();
+            co_return httplib::query_params {};
+        }
+        ec.clear();
+        co_return std::move(*r);
     }
 
-    net::awaitable<boost::system::error_code>
-    response::read_body()
+    net::awaitable<void>
+    response::read_body(boost::system::error_code& ec)
     {
         if (!impl_)
         {
-            co_return make_error_code(error::not_initialized);
+            ec = make_error_code(error::not_initialized);
+            co_return;
         }
-        co_return co_await impl_->read_body();
+        ec = co_await impl_->read_body();
     }
 
-    net::awaitable<boost::system::error_code>
-    response::drain()
+    net::awaitable<void>
+    response::drain(boost::system::error_code& ec)
     {
         if (!impl_)
         {
-            co_return make_error_code(error::not_initialized);
+            ec = make_error_code(error::not_initialized);
+            co_return;
         }
 
         // 固定小块缓冲，边读边丢；不经过 sink/body_state，避免把 3xx body
@@ -284,27 +318,23 @@ namespace httplib::client
         std::array<char, 8192> buf;
         for (;;)
         {
-            boost::system::error_code ec;
             auto const n = co_await impl_->read_some_raw(net::buffer(buf), ec);
-            if (ec)
+            if (ec || n == 0)
             {
-                co_return ec;
-            }
-            if (n == 0)
-            {
-                co_return boost::system::error_code {};
+                co_return;
             }
         }
     }
 
-    net::awaitable<boost::system::error_code>
-    response::read_to_file(fs::path const& save_path)
+    net::awaitable<void>
+    response::read_to_file(fs::path const& save_path, boost::system::error_code& ec)
     {
         if (!impl_)
         {
-            co_return make_error_code(error::not_initialized);
+            ec = make_error_code(error::not_initialized);
+            co_return;
         }
-        co_return co_await impl_->read_to_file(save_path);
+        ec = co_await impl_->read_to_file(save_path);
     }
 
     net::awaitable<std::size_t>

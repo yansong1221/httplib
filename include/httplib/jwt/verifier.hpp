@@ -2,6 +2,7 @@
 /// \brief JWT 校验器。
 
 #include "httplib/config.hpp"
+#include "httplib/util/throw.hpp"
 #include <boost/json/value.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/system_error.hpp>
@@ -65,10 +66,7 @@ namespace httplib::jwt
         {
             boost::system::error_code ec;
             verify(jwt, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
         }
         /// \brief 同上，失败原因由 `ec` 报告。
         void verify(decoded_jwt const& jwt, boost::system::error_code& ec) const;

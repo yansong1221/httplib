@@ -5,10 +5,11 @@
 #include "httplib/form_data.hpp"
 #include "httplib/headers.hpp"
 #include "httplib/query_params.hpp"
+#include "httplib/util/throw.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/buffer.hpp>
 #include <boost/json/value.hpp>
-#include <boost/system/result.hpp>
+#include <boost/system/system_error.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -40,8 +41,8 @@ namespace httplib::client
         /// \brief 是否绑定到真实响应。
         /// \details 默认构造或已移出的对象返回 \c false；此时所有成员仍有定义行为：
         /// 查询类返回空值（\c status::unknown / 空头集合 / \c body_type::none），
-        /// 读取类返回 \c error::not_initialized，\c as_* 与流式 reader 工厂抛
-        /// \c boost::system::system_error。
+        /// 读取类的带 ec 重载返回 \c error::not_initialized、抛异常重载抛
+        /// \c boost::system::system_error，\c as_* 与流式 reader 工厂同样抛异常。
         bool
         valid() const noexcept
         {
@@ -92,24 +93,79 @@ namespace httplib::client
         body_type type() const;
 
         /// \name 未读完 body（lazy）：异步读取
-        /// 读取剩余 body 并按指定类型物化后移动返回，本响应不再持有该 body（只能读一次）；
-        /// 失败时返回错误码而非抛异常，类型不匹配为 \c error::type_mismatch。
+        /// 读取剩余 body 并按指定类型物化后移动返回，本响应不再持有该 body（只能读一次）。
+        /// 带 \p ec 的重载失败时把错误码写入 \p ec 并返回默认构造值，不抛异常；
+        /// 无 ec 重载失败抛 \c boost::system::system_error，错误码为 \ref client::error，
+        /// 类型不匹配为 \c error::type_mismatch。
         /// @{
-        net::awaitable<boost::system::result<std::string>> read_string();
-        net::awaitable<boost::system::result<boost::json::value>> read_json();
-        net::awaitable<boost::system::result<httplib::form_data>> read_form_data();
-        net::awaitable<boost::system::result<httplib::query_params>> read_form_urlencoded();
+        net::awaitable<std::string>
+        read_string()
+        {
+            boost::system::error_code ec;
+            auto body = co_await read_string(ec);
+            util::throw_if_error(ec);
+            co_return body;
+        }
+        net::awaitable<std::string> read_string(boost::system::error_code& ec);
+
+        net::awaitable<boost::json::value>
+        read_json()
+        {
+            boost::system::error_code ec;
+            auto body = co_await read_json(ec);
+            util::throw_if_error(ec);
+            co_return body;
+        }
+        net::awaitable<boost::json::value> read_json(boost::system::error_code& ec);
+
+        net::awaitable<httplib::form_data>
+        read_form_data()
+        {
+            boost::system::error_code ec;
+            auto body = co_await read_form_data(ec);
+            util::throw_if_error(ec);
+            co_return body;
+        }
+        net::awaitable<httplib::form_data> read_form_data(boost::system::error_code& ec);
+
+        net::awaitable<httplib::query_params>
+        read_form_urlencoded()
+        {
+            boost::system::error_code ec;
+            auto body = co_await read_form_urlencoded(ec);
+            util::throw_if_error(ec);
+            co_return body;
+        }
+        net::awaitable<httplib::query_params> read_form_urlencoded(boost::system::error_code& ec);
         /// @}
 
         /// \brief 读取剩余 body 并物化到本响应（eager），之后用 as_* 取引用。
         /// \details 只读一次：body 已物化时直接返回成功，不重复读取。
-        net::awaitable<boost::system::error_code> read_body();
+        /// 带 \p ec 的重载失败时把错误码写入 \p ec，不抛异常；无 ec 重载失败抛
+        /// \c boost::system::system_error。
+        net::awaitable<void>
+        read_body()
+        {
+            boost::system::error_code ec;
+            co_await read_body(ec);
+            util::throw_if_error(ec);
+        }
+        net::awaitable<void> read_body(boost::system::error_code& ec);
 
         /// \brief 逐块读取并丢弃剩余 body，不物化到本响应。
         /// \details 用于 3xx 等不需要 body 的响应，避免把大 body 整体读入内存。
         /// 不进行 content-encoding 解码；成功后可安全复用底层连接，但不能再调用
         /// read_* / as_* / 流式读取接口。
-        net::awaitable<boost::system::error_code> drain();
+        /// 带 \p ec 的重载失败时把错误码写入 \p ec，不抛异常；无 ec 重载失败抛
+        /// \c boost::system::system_error。
+        net::awaitable<void>
+        drain()
+        {
+            boost::system::error_code ec;
+            co_await drain(ec);
+            util::throw_if_error(ec);
+        }
+        net::awaitable<void> drain(boost::system::error_code& ec);
 
         /// \name 流式读取器（接管本响应的 body）
         /// 创建后不得再调用其他读取接口，且 reader 只能在响应存活期内使用。
@@ -120,7 +176,16 @@ namespace httplib::client
 
         /// \brief 流式读 body 写入文件（含 \c Content-Encoding 解压）。
         /// \param save_path 目标文件路径，已存在则截断。
-        net::awaitable<boost::system::error_code> read_to_file(fs::path const& save_path);
+        /// 带 \p ec 的重载失败时把错误码写入 \p ec，不抛异常；无 ec 重载失败抛
+        /// \c boost::system::system_error。
+        net::awaitable<void>
+        read_to_file(fs::path const& save_path)
+        {
+            boost::system::error_code ec;
+            co_await read_to_file(save_path, ec);
+            util::throw_if_error(ec);
+        }
+        net::awaitable<void> read_to_file(fs::path const& save_path, boost::system::error_code& ec);
 
         /// \name 流式读取 body（增量）
         /// 每次读取一小段响应体到 \p buffer，返回本次读到的字节数；返回 0 表示 body 已读完。
@@ -139,10 +204,7 @@ namespace httplib::client
         {
             boost::system::error_code ec;
             auto bytes = co_await read_some_body(buffer, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             co_return bytes;
         }
         /// @}

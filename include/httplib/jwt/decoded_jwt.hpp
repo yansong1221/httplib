@@ -6,6 +6,7 @@
 
 #include "httplib/config.hpp"
 #include "httplib/jwt/error.hpp"
+#include "httplib/util/throw.hpp"
 #include <boost/json/value.hpp>
 #include <boost/json/value_to.hpp>
 #include <boost/system/error_code.hpp>
@@ -72,91 +73,75 @@ namespace httplib::jwt
         /// aud 为多值时以逗号连接返回。
         /// @{
         std::string get_issuer(boost::system::error_code& ec) const;
-        std::string get_issuer() const
+        std::string
+        get_issuer() const
         {
             boost::system::error_code ec;
             auto value = get_issuer(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             return value;
         }
         std::string get_subject(boost::system::error_code& ec) const;
-        std::string get_subject() const
+        std::string
+        get_subject() const
         {
             boost::system::error_code ec;
             auto value = get_subject(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             return value;
         }
         std::string get_audience(boost::system::error_code& ec) const;
-        std::string get_audience() const
+        std::string
+        get_audience() const
         {
             boost::system::error_code ec;
             auto value = get_audience(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             return value;
         }
         std::string get_id(boost::system::error_code& ec) const;
-        std::string get_id() const
+        std::string
+        get_id() const
         {
             boost::system::error_code ec;
             auto value = get_id(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             return value;
         }
         std::string get_type(boost::system::error_code& ec) const;
-        std::string get_type() const
+        std::string
+        get_type() const
         {
             boost::system::error_code ec;
             auto value = get_type(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             return value;
         }
         std::chrono::system_clock::time_point get_issued_at(boost::system::error_code& ec) const;
-        std::chrono::system_clock::time_point get_issued_at() const
+        std::chrono::system_clock::time_point
+        get_issued_at() const
         {
             boost::system::error_code ec;
             auto value = get_issued_at(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             return value;
         }
         std::chrono::system_clock::time_point get_not_before(boost::system::error_code& ec) const;
-        std::chrono::system_clock::time_point get_not_before() const
+        std::chrono::system_clock::time_point
+        get_not_before() const
         {
             boost::system::error_code ec;
             auto value = get_not_before(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             return value;
         }
         std::chrono::system_clock::time_point get_expires_at(boost::system::error_code& ec) const;
-        std::chrono::system_clock::time_point get_expires_at() const
+        std::chrono::system_clock::time_point
+        get_expires_at() const
         {
             boost::system::error_code ec;
             auto value = get_expires_at(ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             return value;
         }
         /// @}
@@ -204,10 +189,7 @@ namespace httplib::jwt
         {
             boost::system::error_code ec;
             auto value = get_payload_claim<T>(key, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
+            util::throw_if_error(ec);
             return value;
         }
 
