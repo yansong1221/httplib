@@ -862,6 +862,24 @@ auto tail = " AND name = :name"_sql;
 tail.bind("name", "alice");
 auto q = "SELECT * FROM t WHERE "_sql + db::join(" AND ", { cond, tail });
 
+// eq / in_clause：静态片段工厂，标识符与值都用唯一名字登记，可直接合并
+auto c1 = db::sql_fragment::eq(std::string("NG"), "state");
+auto c2 = db::sql_fragment::eq(std::string("OK"), "state");
+
+// and_/or_：跳过空片段，多个片段自动加括号并用 AND / OR 连接
+auto where = db::sql_fragment::and_({ c1, c2 }); // ({col_0} = :v_1 AND {col_2} = :v_3)
+auto same = c1 && c2;                            // 等价写法；也支持 c1 || c2、c1 && (c2 || c3)
+// 注意：&& / || 是重载运算符，不短路，两侧都会求值
+
+// in_clause：空集合生成 '1 = 0'，普通集合生成 '{col} IN (:v0, :v1, ...)'
+auto in = db::sql_fragment::in_clause(std::vector<int64_t> { 1, 2, 3 }, "id");
+auto in2 = db::sql_fragment::in_clause(std::vector<int64_t> { 4 }, "t", "id");
+
+// values_clause：批量 INSERT 的 VALUES 片段，行是 std::tuple，空集合返回空片段
+std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
+auto values = db::sql_fragment::values_clause(rows, "id", "name");
+auto ins = "INSERT INTO t"_sql + values;
+
 // 执行前按后端词法规则解析占位符：缺参数会抛错，多余的命名参数忽略（不访问数据库）
 co_await sess.query(q);                         // 文本与绑定值一起生效
 

@@ -1,11 +1,88 @@
 #include "httplib/db/sql_fragment.hpp"
 #include "bind_utils.hpp"
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <string>
 #include <utility>
 
 namespace httplib::db
 {
+
+    namespace
+    {
+        sql_fragment
+        combine(std::initializer_list<sql_fragment> parts, std::string_view sep)
+        {
+            sql_fragment out;
+            std::vector<sql_fragment const*> items;
+            for (auto const& part : parts)
+            {
+                if (!part.empty())
+                {
+                    items.push_back(&part);
+                }
+            }
+            if (items.empty())
+            {
+                return out;
+            }
+            if (items.size() == 1)
+            {
+                return *items.front();
+            }
+
+            out += "(";
+            for (std::size_t i = 0; i < items.size(); ++i)
+            {
+                if (i > 0)
+                {
+                    out += sep;
+                }
+                out += *items[i];
+            }
+            out += ")";
+            return out;
+        }
+    } // namespace
+
+    std::string
+    sql_fragment::unique_bind_name(std::string_view hint)
+    {
+        static std::atomic<std::uint64_t> counter { 0 };
+
+        std::string name;
+        name.reserve(hint.size() + 12);
+        for (auto const ch : hint)
+        {
+            auto const uc = static_cast<unsigned char>(ch);
+            if (std::isalnum(uc) != 0 || ch == '_')
+            {
+                name.push_back(ch);
+            }
+        }
+        if (name.empty() || std::isdigit(static_cast<unsigned char>(name.front())) != 0)
+        {
+            name.insert(name.begin(), '_');
+        }
+        name.push_back('_');
+        name += std::to_string(counter.fetch_add(1, std::memory_order_relaxed));
+        return name;
+    }
+
+    sql_fragment::bind_token
+    sql_fragment::unique_ident()
+    {
+        auto name = unique_bind_name("col");
+        return { name, "{" + name + "}" };
+    }
+
+    sql_fragment::bind_token
+    sql_fragment::unique_param()
+    {
+        auto name = unique_bind_name("v");
+        return { name, ":" + name };
+    }
 
     sql_fragment::sql_fragment(std::string_view text) : text_(text) {}
 
@@ -70,6 +147,24 @@ namespace httplib::db
             detail::throw_mixed_parameters();
         }
         detail::collect_identifier(idents_, detail::make_identifier_arg(name, parts));
+    }
+
+    bool
+    sql_fragment::empty() const noexcept
+    {
+        return text_.empty() && binds_.empty() && idents_.empty();
+    }
+
+    sql_fragment
+    sql_fragment::and_(std::initializer_list<sql_fragment> parts)
+    {
+        return combine(parts, " AND ");
+    }
+
+    sql_fragment
+    sql_fragment::or_(std::initializer_list<sql_fragment> parts)
+    {
+        return combine(parts, " OR ");
     }
 
     std::string const&

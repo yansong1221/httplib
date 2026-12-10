@@ -52,6 +52,11 @@
   通过 `bind_ident()` / `bind_ident_named()`（`sql_fragment`、`session::query` 变参、
   `prepared_statement`）登记表名/列名，渲染时由后端按方言引用后内联，不进入参数。
   `prepared_statement` 支持「片段预置 → 默认 → 本次」三层，`reset()` 只清默认层、保留片段预置。
+- **`sql_fragment` 静态工厂与组合运算符**：新增 `eq` / `in_clause` / `values_clause` /
+  `and_()` / `or_()`，以及自由 inline `&&` / `||`（不短路，等价于 `and_` / `or_`）。
+  标识符与值均用进程内唯一名字登记，空片段跳过、冲突时按既有合并规则抛错；
+  `values_clause` 接受 `std::tuple` 行集合与变长列名段，按列数均分支持限定名，
+  空集合返回空片段，调用方按后端参数上限分批。
 - **`{...}` 兼容 ODBC 转义**：只有 `{}` 内是标识符形态（字母/下划线开头，仅含字母/数字/下划线）
   才当占位符；`{fn NOW()}`、`{call p(?)}`、`{d '...'}` 等含空格/引号的花括号原样交给驱动。
   标识符形态但未绑定会抛 `unbound_identifier`。

@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <exception>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using Catch::Approx;
@@ -199,6 +200,38 @@ TEST_CASE("db(odbc): query and bindings", "[db][odbc]")
 
             // 非法 SQL → db_exception
             REQUIRE_THROWS_AS(co_await sess.query("SELECT * FROM no_such_table_xyz"), db::db_exception);
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    rethrow_or_skip(err);
+}
+
+TEST_CASE("db(odbc): values_clause bulk insert", "[db][odbc]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess
+                = co_await db::session::connect(ioc.get_executor(), "odbc", odbc_test_config().to_connection_string());
+            co_await setup_database(sess);
+
+            using row = std::tuple<int64_t, std::string>;
+            std::vector<row> rows { { 1, "alice" }, { 2, "o'reilly" } };
+            auto values = db::sql_fragment::values_clause(rows, "a", "b");
+            auto ins = db::sql_fragment { "INSERT INTO httplib_odbc_t" } + values;
+
+            auto inserted = co_await sess.query(ins);
+            REQUIRE(inserted.affected_rows() == 2);
+
+            auto r = co_await sess.query("SELECT a, b FROM httplib_odbc_t ORDER BY a");
+            REQUIRE(r.row_count() == 2);
+            REQUIRE(*r[0].as_int64("a") == 1);
+            REQUIRE(*r[0].as_string("b") == "alice");
+            REQUIRE(*r[1].as_int64("a") == 2);
+            REQUIRE(*r[1].as_string("b") == "o'reilly");
         },
         [&](std::exception_ptr e) { err = e; });
     ioc.run();

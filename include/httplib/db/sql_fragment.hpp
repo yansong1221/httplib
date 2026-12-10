@@ -2,11 +2,17 @@
 
 #include "binder.hpp"
 #include "httplib/config.hpp"
+#include "httplib/db/error.hpp"
+#include "httplib/db/exception.hpp"
+#include <array>
 #include <cstddef>
 #include <initializer_list>
+#include <iterator>
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -105,6 +111,43 @@ namespace httplib::db
             return *this;
         }
 
+        /// 片段是否为空（文本、值绑定、标识符绑定都没有）。
+        bool
+        empty() const noexcept;
+
+        /// 生成 `{col} = :v` 条件片段：值在前，后面是可变数量的标识符段，
+        /// 支持 `eq(v, "col")` 与 `eq(v, "t", "col")` 两种写法。
+        /// 标识符与值都用唯一名字登记，可直接放进 `and_()` 合并。
+        template <typename T, typename... Cols>
+            requires(sizeof...(Cols) > 0)
+        static sql_fragment
+        eq(T&& value, Cols&&... columns);
+
+        /// 生成 `{col} IN (:v0, ...)`：值集合在前，后面是可变数量的标识符段，
+        /// 与 \ref eq 同形：`in_clause(values, "col")`、`in_clause(values, "t", "col")`。
+        /// 空集合生成 `1 = 0`，调用方无需判空。
+        template <typename Range, typename... Cols>
+            requires(sizeof...(Cols) > 0)
+        static sql_fragment
+        in_clause(Range const& values, Cols&&... columns);
+
+        /// 生成 `({col}, ...) VALUES (:v, ...), (...)` 批量插入片段。
+        /// `rows` 的元素必须是 std::tuple，大小决定列数；空集合返回空片段。
+        /// 列名参数按列数均分：3 列配 3 个名字，1 列配 `("t", "id")` 表示限定名。
+        /// 每行每列各占一个绑定参数，行数受后端单语句参数上限约束，调用方需自行分批。
+        template <typename Rows, typename... Cols>
+            requires(sizeof...(Cols) > 0)
+        static sql_fragment
+        values_clause(Rows const& rows, Cols&&... columns);
+
+        /// 用 ` AND ` 连接非空片段；单个片段不加括号，零个返回空片段。
+        static sql_fragment
+        and_(std::initializer_list<sql_fragment> parts);
+
+        /// 用 ` OR ` 连接非空片段；规则同 \ref and_。
+        static sql_fragment
+        or_(std::initializer_list<sql_fragment> parts);
+
         std::string const& text() const;
 
         std::span<detail::binder const> binds() const;
@@ -114,6 +157,23 @@ namespace httplib::db
 
       private:
         friend class prepared_statement;
+
+        /// 一个占位符：`name` 是裸名（给绑定 API 用），`text` 是带语法的完整 token（给 SQL 拼接用）。
+        struct bind_token
+        {
+            std::string name; ///< `col_7` / `v_8`
+            std::string text; ///< `{col_7}` / `:v_8`
+        };
+
+        /// 生成进程内唯一的参数名（线程安全），形如 `hint_7`；命名规则与 `{}`/`:` 语法只在这里维护。
+        static std::string
+        unique_bind_name(std::string_view hint = {});
+
+        static bind_token
+        unique_ident();
+
+        static bind_token
+        unique_param();
 
         void append_ident(std::string_view name, std::initializer_list<std::string_view> parts);
 
@@ -125,6 +185,137 @@ namespace httplib::db
         std::vector<detail::binder> binds_;
         std::vector<detail::identifier_arg> idents_;
     };
+
+    template <typename T, typename... Cols>
+        requires(sizeof...(Cols) > 0)
+    sql_fragment
+    sql_fragment::eq(T&& value, Cols&&... columns)
+    {
+        sql_fragment q;
+        auto const ident = unique_ident();
+        auto const param = unique_param();
+        q.append_ident(ident.name, { std::string_view(std::forward<Cols>(columns))... });
+        q.text_ = ident.text + " = " + param.text;
+        q.bind_named(param.name, detail::to_param(std::forward<T>(value)));
+        return q;
+    }
+
+    template <typename Range, typename... Cols>
+        requires(sizeof...(Cols) > 0)
+    sql_fragment
+    sql_fragment::in_clause(Range const& values, Cols&&... columns)
+    {
+        std::vector<detail::param> params;
+        for (auto const& value : values)
+        {
+            params.push_back(detail::to_param(value));
+        }
+        if (params.empty())
+        {
+            return sql_fragment { "1 = 0" };
+        }
+
+        sql_fragment q;
+        auto const ident = unique_ident();
+        q.append_ident(ident.name, { std::string_view(std::forward<Cols>(columns))... });
+        std::string text = ident.text + " IN (";
+        for (std::size_t i = 0; i < params.size(); ++i)
+        {
+            if (i > 0)
+            {
+                text += ", ";
+            }
+            auto const param = unique_param();
+            text += param.text;
+            q.bind_named(param.name, std::move(params[i]));
+        }
+        text += ")";
+        q.text_ = std::move(text);
+        return q;
+    }
+
+    template <typename Rows, typename... Cols>
+        requires(sizeof...(Cols) > 0)
+    sql_fragment
+    sql_fragment::values_clause(Rows const& rows, Cols&&... columns)
+    {
+        using row_type = std::decay_t<decltype(*std::begin(rows))>;
+        static_assert(requires { std::tuple_size<row_type>::value; },
+                      "sql_fragment::values_clause: row must be std::tuple");
+        constexpr std::size_t ncols = std::tuple_size_v<row_type>;
+        static_assert(ncols > 0,
+                      "sql_fragment::values_clause: row must have at least one column");
+        static_assert(sizeof...(Cols) >= ncols,
+                      "sql_fragment::values_clause: too few column name parts");
+        static_assert(sizeof...(Cols) % ncols == 0,
+                      "sql_fragment::values_clause: column name parts must be evenly divided");
+        constexpr std::size_t parts_per_col = sizeof...(Cols) / ncols;
+
+        if (std::begin(rows) == std::end(rows))
+        {
+            return {};
+        }
+
+        std::array<bind_token, ncols> idents;
+        [&]<std::size_t... Is>(std::index_sequence<Is...>)
+        {
+            ((idents[Is] = unique_ident()), ...);
+        }(std::make_index_sequence<ncols> {});
+        std::array<std::string_view, sizeof...(Cols)> names { std::string_view(std::forward<Cols>(columns))... };
+
+        sql_fragment q;
+        for (std::size_t i = 0; i < ncols; ++i)
+        {
+            [&]<std::size_t... Js>(std::index_sequence<Js...>)
+            {
+                q.append_ident(idents[i].name, { names[i * parts_per_col + Js]... });
+            }(std::make_index_sequence<parts_per_col> {});
+        }
+
+        std::string text = "(";
+        for (std::size_t i = 0; i < ncols; ++i)
+        {
+            if (i > 0)
+            {
+                text += ", ";
+            }
+            text += idents[i].text;
+        }
+        text += ") VALUES ";
+
+        bool first_row = true;
+        for (auto const& row : rows)
+        {
+            if (!first_row)
+            {
+                text += ", ";
+            }
+            first_row = false;
+            text += "(";
+            std::apply(
+                [&](auto const&... values)
+                {
+                    std::size_t index = 0;
+                    ([&]
+                     {
+                         if (index > 0)
+                         {
+                             text += ", ";
+                         }
+                         auto const param = unique_param();
+                         text += param.text;
+                         q.bind_named(param.name, detail::to_param(values));
+                         ++index;
+                     }(),
+                     ...);
+                },
+                row);
+            text += ")";
+        }
+
+        q.text_ = std::move(text);
+        return q;
+    }
 
     inline sql_fragment
     operator+(sql_fragment lhs, sql_fragment const& rhs)
@@ -146,6 +337,20 @@ namespace httplib::db
         sql_fragment out(lhs);
         out += rhs;
         return out;
+    }
+
+    /// 等价于 `sql_fragment::and_({lhs, rhs})`。重载运算符不短路，两侧都会求值。
+    inline sql_fragment
+    operator&&(sql_fragment lhs, sql_fragment const& rhs)
+    {
+        return sql_fragment::and_({ lhs, rhs });
+    }
+
+    /// 等价于 `sql_fragment::or_({lhs, rhs})`。同样不短路。
+    inline sql_fragment
+    operator||(sql_fragment lhs, sql_fragment const& rhs)
+    {
+        return sql_fragment::or_({ lhs, rhs });
     }
 
     /// 用 `sep` 连接多个片段；空序列返回空片段。文本与参数按顺序合并，

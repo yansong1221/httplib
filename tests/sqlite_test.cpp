@@ -17,6 +17,8 @@
 #include <string>
 #include <system_error>
 #include <thread>
+#include <tuple>
+#include <vector>
 
 namespace db = httplib::db;
 namespace net = httplib::net;
@@ -111,6 +113,43 @@ TEST_CASE("db(sqlite): basic round-trip", "[db][sqlite]")
             std::vector<std::string> names;
             co_await sess.query("SELECT name FROM t ORDER BY id", db::into(names));
             REQUIRE(names == std::vector<std::string> { "alice", "bob" });
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+}
+
+TEST_CASE("db(sqlite): values_clause bulk insert", "[db][sqlite]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ioc.get_executor(),
+                                                      "sqlite",
+                                                      db::sqlite_config { ":memory:" }.to_connection_string());
+
+            co_await sess.query("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT)");
+
+            using row = std::tuple<int64_t, std::string>;
+            std::vector<row> rows { { 1, "alice" }, { 2, "o'reilly" } };
+            auto values = db::sql_fragment::values_clause(rows, "id", "name");
+            auto ins = db::sql_fragment { "INSERT INTO t" } + values;
+
+            auto inserted = co_await sess.query(ins);
+            REQUIRE(inserted.affected_rows() == 2);
+
+            auto r = co_await sess.query("SELECT id, name FROM t ORDER BY id");
+            REQUIRE(r.row_count() == 2);
+            REQUIRE(*r[0].as_int64("id") == 1);
+            REQUIRE(*r[0].as_string("name") == "alice");
+            REQUIRE(*r[1].as_int64("id") == 2);
+            REQUIRE(*r[1].as_string("name") == "o'reilly");
         },
         [&](std::exception_ptr e) { err = e; });
     ioc.run();

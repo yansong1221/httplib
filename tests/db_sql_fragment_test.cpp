@@ -13,10 +13,13 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <array>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -626,4 +629,217 @@ TEST_CASE("db(sql): string_view still takes the plain query/stmt path", "[db][sq
             REQUIRE(fx.rec->executed.size() == 1);
             REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "5" });
         });
+}
+
+TEST_CASE("db(sql): eq factory generates unique placeholders", "[db][sql]")
+{
+    auto c1 = db::sql_fragment::eq(std::string("NG"), "state");
+    auto c2 = db::sql_fragment::eq(std::string("OK"), "state");
+    REQUIRE(c1.binds().size() == 1);
+    REQUIRE(c1.identifiers().size() == 1);
+    REQUIRE(c1.text().find("{col_") != std::string::npos);
+    REQUIRE(c1.binds()[0].name.rfind("v_", 0) == 0);
+    REQUIRE(c1.text() == "{" + c1.identifiers()[0].name + "} = :" + c1.binds()[0].name);
+    REQUIRE(c1.binds()[0].name != c2.binds()[0].name);
+    REQUIRE(c1.identifiers()[0].name != c2.identifiers()[0].name);
+
+    auto both = db::sql_fragment::and_({ c1, c2 });
+    REQUIRE(both.binds().size() == 2);
+    REQUIRE(both.text().find(" AND ") != std::string::npos);
+
+    auto q = db::sql_fragment { "WHERE 1 = 1" } + db::sql_fragment::eq(1, "t", "state");
+    REQUIRE(q.identifiers()[0].parts == std::vector<std::string> { "t", "state" });
+}
+
+TEST_CASE("db(sql): in_clause handles empty range and qualified names", "[db][sql]")
+{
+    auto empty = db::sql_fragment::in_clause(std::vector<int> {}, "id");
+    REQUIRE(empty.text() == "1 = 0");
+    REQUIRE(empty.binds().empty());
+    REQUIRE(empty.identifiers().empty());
+
+    auto ids = db::sql_fragment::in_clause(std::vector<int64_t> { 1, 2, 3 }, "id");
+    REQUIRE(ids.binds().size() == 3);
+    REQUIRE(ids.text().find("{col_") != std::string::npos);
+    REQUIRE(ids.text().find(" IN (") != std::string::npos);
+    for (auto const& b : ids.binds())
+    {
+        REQUIRE(ids.text().find(":" + b.name) != std::string::npos);
+    }
+    REQUIRE(ids.identifiers().size() == 1);
+
+    auto names = db::sql_fragment::in_clause(std::vector<int64_t> { 4 }, "t", "id");
+    REQUIRE(names.identifiers().size() == 1);
+    REQUIRE(names.identifiers()[0].parts == std::vector<std::string> { "t", "id" });
+    REQUIRE(names.binds().size() == 1);
+}
+
+TEST_CASE("db(sql): and_/or_ combine fragments and detect conflicts", "[db][sql]")
+{
+    auto a = db::sql_fragment { "a = :a" }.bind("a", 1);
+    auto b = db::sql_fragment { "b = :b" }.bind("b", 2);
+    db::sql_fragment nil;
+
+    auto one = db::sql_fragment::and_({ nil, a, nil });
+    REQUIRE(one.text() == a.text());
+    REQUIRE(one.binds().size() == 1);
+
+    auto both = db::sql_fragment::and_({ a, nil, b });
+    REQUIRE(both.text() == "(a = :a AND b = :b)");
+    REQUIRE(both.binds().size() == 2);
+
+    auto either = db::sql_fragment::or_({ a, b });
+    REQUIRE(either.text() == "(a = :a OR b = :b)");
+    REQUIRE(db::sql_fragment::and_({ nil, nil }).empty());
+
+    REQUIRE_THROWS_AS(db::sql_fragment::and_({ a, a }), db::db_exception);
+}
+
+TEST_CASE("db(sql): && and || operators combine conditions", "[db][sql]")
+{
+    using db::sql_fragment;
+
+    auto a = sql_fragment::eq(1, "a");
+    auto b = sql_fragment::eq(2, "b");
+    auto c = sql_fragment::eq(3, "c");
+    sql_fragment nil;
+
+    REQUIRE((nil && a).text() == a.text());
+    REQUIRE((a && b).text() == sql_fragment::and_({ a, b }).text());
+    REQUIRE((a || b).text() == sql_fragment::or_({ a, b }).text());
+
+    // && 优先级高于 ||：a && b || c 等价于 (a && b) || c。
+    auto nested = a && b || c;
+    REQUIRE(nested.text() == sql_fragment::or_({ a && b, c }).text());
+    REQUIRE(nested.binds().size() == 3);
+
+    // 两侧都求值，与 and_/or_ 一样做重名检查。
+    REQUIRE_THROWS_AS(a && a, db::db_exception);
+}
+
+TEST_CASE("db(sql): values_clause builds a bulk insert fragment", "[db][sql]")
+{
+    using row = std::tuple<int64_t, int64_t, std::string>;
+
+    auto empty = db::sql_fragment::values_clause(std::vector<row> {}, "point_id", "image_id", "reason");
+    REQUIRE(empty.empty());
+    REQUIRE(empty.text().empty());
+    REQUIRE(empty.binds().empty());
+    REQUIRE(empty.identifiers().empty());
+
+    std::vector<row> rows { { 1, 100, "src" }, { 2, 200, "dst" } };
+    auto frag = db::sql_fragment::values_clause(rows, "point_id", "image_id", "reason");
+
+    REQUIRE(frag.text().rfind("({col_", 0) == 0);
+    REQUIRE(frag.text().find(") VALUES (") != std::string::npos);
+    REQUIRE(frag.text().find("), (") != std::string::npos);
+    REQUIRE(frag.identifiers().size() == 3);
+    REQUIRE(frag.identifiers()[0].parts == std::vector<std::string> { "point_id" });
+    REQUIRE(frag.identifiers()[1].parts == std::vector<std::string> { "image_id" });
+    REQUIRE(frag.identifiers()[2].parts == std::vector<std::string> { "reason" });
+    REQUIRE(frag.binds().size() == 6); // 2 行 × 3 列
+
+    std::vector<std::string> values;
+    for (auto const& b : frag.binds())
+    {
+        REQUIRE(b.name.rfind("v_", 0) == 0);
+        values.push_back(fmt_param(b.value));
+    }
+    REQUIRE(values == std::vector<std::string> { "1", "100", "'src'", "2", "200", "'dst'" });
+
+    for (std::size_t i = 0; i < frag.binds().size(); ++i)
+    {
+        for (std::size_t j = i + 1; j < frag.binds().size(); ++j)
+        {
+            REQUIRE(frag.binds()[i].name != frag.binds()[j].name);
+        }
+    }
+    for (std::size_t i = 0; i < frag.identifiers().size(); ++i)
+    {
+        for (std::size_t j = i + 1; j < frag.identifiers().size(); ++j)
+        {
+            REQUIRE(frag.identifiers()[i].name != frag.identifiers()[j].name);
+        }
+    }
+
+    // 文本里的值占位符按行优先顺序出现，与 binds() 顺序一致。
+    std::size_t pos = 0;
+    for (auto const& b : frag.binds())
+    {
+        auto const token = ":" + b.name;
+        pos = frag.text().find(token, pos);
+        REQUIRE(pos != std::string::npos);
+        pos += token.size();
+    }
+    // 标识符占位符按列顺序出现。
+    pos = 0;
+    for (auto const& ident : frag.identifiers())
+    {
+        auto const token = "{" + ident.name + "}";
+        pos = frag.text().find(token, pos);
+        REQUIRE(pos != std::string::npos);
+        pos += token.size();
+    }
+
+    // 与 INSERT 前缀合并后，文本和参数一起保留。
+    auto ins = db::sql_fragment { "INSERT INTO t" } + frag;
+    REQUIRE(ins.text().rfind("INSERT INTO t(", 0) == 0);
+    REQUIRE(ins.binds().size() == frag.binds().size());
+    REQUIRE(ins.identifiers().size() == frag.identifiers().size());
+
+    // 跨调用也不会复用名字，便于多个片段合并。
+    auto again = db::sql_fragment::values_clause(rows, "point_id", "image_id", "reason");
+    REQUIRE(again.binds()[0].name != frag.binds()[0].name);
+    REQUIRE(again.identifiers()[0].name != frag.identifiers()[0].name);
+}
+
+TEST_CASE("db(sql): values_clause handles qualified names and generic row ranges", "[db][sql]")
+{
+    using db::sql_fragment;
+
+    auto single = sql_fragment::values_clause(std::vector<std::tuple<int64_t>> { { 7 } }, "id");
+    REQUIRE(single.text().find("(") == 0);
+    REQUIRE(single.text().find(") VALUES (") != std::string::npos);
+    REQUIRE(single.identifiers().size() == 1);
+    REQUIRE(single.identifiers()[0].parts == std::vector<std::string> { "id" });
+    REQUIRE(single.binds().size() == 1);
+    REQUIRE(fmt_param(single.binds()[0].value) == "7");
+
+    // 每列的标识符可以由多段组成，按列数均分。
+    auto qual = sql_fragment::values_clause(
+        std::vector<std::tuple<int, int>> { { 1, 2 } }, "t", "a", "t", "b");
+    REQUIRE(qual.identifiers().size() == 2);
+    REQUIRE(qual.identifiers()[0].parts == std::vector<std::string> { "t", "a" });
+    REQUIRE(qual.identifiers()[1].parts == std::vector<std::string> { "t", "b" });
+    REQUIRE(qual.binds().size() == 2);
+    REQUIRE(fmt_param(qual.binds()[0].value) == "1");
+    REQUIRE(fmt_param(qual.binds()[1].value) == "2");
+
+    // Rows 不限于 std::vector。
+    std::array<std::tuple<int64_t>, 2> arr { std::tuple<int64_t> { 3 }, std::tuple<int64_t> { 4 } };
+    auto from_array = sql_fragment::values_clause(arr, "id");
+    REQUIRE(from_array.binds().size() == 2);
+    REQUIRE(fmt_param(from_array.binds()[0].value) == "3");
+    REQUIRE(fmt_param(from_array.binds()[1].value) == "4");
+}
+
+TEST_CASE("db(sql): values_clause binds NULL and validates identifiers", "[db][sql]")
+{
+    using nullable = std::tuple<std::optional<int64_t>, std::string_view>;
+    std::vector<nullable> rows { { std::nullopt, "a" }, { int64_t { 3 }, "b" } };
+    auto frag = db::sql_fragment::values_clause(rows, "v", "s");
+    REQUIRE(fmt_param(frag.binds()[0].value) == "NULL");
+    REQUIRE(fmt_param(frag.binds()[1].value) == "'a'");
+    REQUIRE(fmt_param(frag.binds()[2].value) == "3");
+    REQUIRE(fmt_param(frag.binds()[3].value) == "'b'");
+
+    try
+    {
+        (void)db::sql_fragment::values_clause(std::vector<std::tuple<int>> { { 1 } }, "bad name");
+        FAIL("values_clause must reject invalid identifiers");
+    }
+    catch (db::db_exception const& e)
+    {
+        REQUIRE(e.code() == db::make_error_code(db::error::invalid_identifier));
+    }
 }

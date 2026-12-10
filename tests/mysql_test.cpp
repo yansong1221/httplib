@@ -18,6 +18,9 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <span>
+#include <string>
+#include <tuple>
+#include <vector>
 
 namespace db = httplib::db;
 namespace net = httplib::net;
@@ -904,6 +907,34 @@ TEST_CASE("db(mysql): sql object query and stmt", "[db][mysql]")
             REQUIRE(*cnt[0].as_int64("n") == 1);
 
             co_await sess.query("DROP TABLE IF EXISTS __httplib_sql");
+        });
+}
+
+TEST_CASE("db(mysql): values_clause bulk insert", "[db][mysql]")
+{
+    run(
+        [](db::session& sess) -> net::awaitable<void>
+        {
+            co_await sess.query(
+                "CREATE TABLE IF NOT EXISTS __httplib_values (id BIGINT PRIMARY KEY, name VARCHAR(100))");
+            co_await sess.query("DELETE FROM __httplib_values");
+
+            using row = std::tuple<int64_t, std::string>;
+            std::vector<row> rows { { 1, "alice" }, { 2, "o'reilly" } };
+            auto values = db::sql_fragment::values_clause(rows, "id", "name");
+            auto ins = db::sql_fragment { "INSERT INTO __httplib_values" } + values;
+
+            auto inserted = co_await sess.query(ins);
+            REQUIRE(inserted.affected_rows() == 2);
+
+            auto r = co_await sess.query("SELECT id, name FROM __httplib_values ORDER BY id");
+            REQUIRE(r.row_count() == 2);
+            REQUIRE(*r[0].as_int64("id") == 1);
+            REQUIRE(*r[0].as_string("name") == "alice");
+            REQUIRE(*r[1].as_int64("id") == 2);
+            REQUIRE(*r[1].as_string("name") == "o'reilly");
+
+            co_await sess.query("DROP TABLE IF EXISTS __httplib_values");
         });
 }
 
