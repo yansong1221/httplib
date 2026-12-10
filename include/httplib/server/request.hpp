@@ -201,32 +201,23 @@ namespace httplib::server
         }
         net::awaitable<void> read_body(boost::system::error_code& ec);
 
-        /// \name 低层流式读（原始字节，未解压）
-        /// 带 \p ec 的重载失败时置 \p ec，不抛异常；无 ec 重载失败抛 \c boost::system::system_error。
+        /// \name 流式读取 body（增量）
+        /// 每次读取一小段请求体到 \p buffer，返回本次读到的字节数；返回 0 表示 body 已读完。
+        /// body 声明了 \c Content-Encoding 时在读取过程中解压，调用方拿到的始终是明文。
+        /// 适合大文件或边读边处理的场景；只需要整体内容时用 \ref read_body / \ref read_string。
+        ///
+        /// 带 \p ec 的重载失败时置 \p ec 而不抛异常；无 ec 重载失败抛 \c boost::system::system_error。
+        ///
+        /// \note 一旦开始流式读取，body 就交给调用方消费，不能再走 as_* / read_string 等
+        ///       物化接口（返回 \ref body_error::already_streamed）。读取量由调用方缓冲决定，
+        ///       每次只返回当前能拿到的字节数，不保证填满 \p buffer。
         /// @{
-        net::awaitable<std::size_t> read_some_raw(net::mutable_buffer const& buffer, boost::system::error_code& ec);
+        net::awaitable<std::size_t> read_some_body(net::mutable_buffer const& buffer, boost::system::error_code& ec);
         net::awaitable<std::size_t>
-        read_some_raw(net::mutable_buffer const& buffer)
+        read_some_body(net::mutable_buffer const& buffer)
         {
             boost::system::error_code ec;
-            auto bytes = co_await read_some_raw(buffer, ec);
-            if (ec)
-            {
-                throw boost::system::system_error(ec);
-            }
-            co_return bytes;
-        }
-        /// @}
-
-        /// \name 低层流式读（解压后字节，content-encoding 已解码）
-        /// \copydetails read_some_raw
-        /// @{
-        net::awaitable<std::size_t> read_some_decoded(net::mutable_buffer const& buffer, boost::system::error_code& ec);
-        net::awaitable<std::size_t>
-        read_some_decoded(net::mutable_buffer const& buffer)
-        {
-            boost::system::error_code ec;
-            auto bytes = co_await read_some_decoded(buffer, ec);
+            auto bytes = co_await read_some_body(buffer, ec);
             if (ec)
             {
                 throw boost::system::system_error(ec);

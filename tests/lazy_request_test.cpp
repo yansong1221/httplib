@@ -147,7 +147,7 @@ TEST_CASE("server lazy: read_form_urlencoded", "[server-lazy]")
         });
 }
 
-TEST_CASE("server lazy: read_some_raw streaming", "[server-lazy]")
+TEST_CASE("server lazy: read_some_body streaming", "[server-lazy]")
 {
     run(
         [](auto& server)
@@ -163,7 +163,7 @@ TEST_CASE("server lazy: read_some_raw streaming", "[server-lazy]")
                         std::size_t n;
                         try
                         {
-                            n = co_await req.read_some_raw(net::buffer(buf));
+                            n = co_await req.read_some_body(net::buffer(buf));
                         }
                         catch (boost::system::system_error const& e)
                         {
@@ -300,7 +300,7 @@ TEST_CASE("server lazy: typed read with ec reports errors without throwing", "[s
                     boost::system::error_code raw_ec;
                     for (;;)
                     {
-                        auto n = co_await req.read_some_raw(net::buffer(buf), raw_ec);
+                        auto n = co_await req.read_some_body(net::buffer(buf), raw_ec);
                         if (raw_ec || n == 0)
                         {
                             break;

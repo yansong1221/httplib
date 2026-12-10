@@ -290,7 +290,7 @@ setup_http_routes(httplib::server::router& router)
                 std::size_t bytes;
                 try
                 {
-                    bytes = co_await req.read_some_raw(httplib::net::buffer(buffer));
+                    bytes = co_await req.read_some_body(httplib::net::buffer(buffer));
                 }
                 catch (boost::system::system_error const&)
                 {
@@ -516,7 +516,7 @@ run_http_client_demo(net::any_io_executor ex, std::string host, uint16_t port)
             boost::system::error_code ec;
             while (true)
             {
-                auto result = co_await resp->read_some_raw(net::buffer(buf), ec);
+                auto result = co_await resp->read_some_body(net::buffer(buf), ec);
                 if (ec || result == 0)
                 {
                     break;

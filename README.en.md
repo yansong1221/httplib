@@ -15,7 +15,7 @@ Version: see `httplib::version()` (`<httplib/version.hpp>`).
 - **WebSocket forwarding** - reverse-proxy live WebSocket sessions with interceptors
 - **Flexible routing** - fixed paths, `:named` parameters, `{param:regex}` constraints, `*` wildcard, member-function handlers, multi-verb registration
 - **Multiple body types** - string, JSON (Boost.JSON), multipart form-data, URL-encoded forms, file bodies, empty
-- **Streaming bodies** - `set_lazy_http_handler` + `request::read_some_raw()` / `read_string()` / `read_json()` for request streaming; `stream_writer` for responses
+- **Streaming bodies** - `set_lazy_http_handler` + `request::read_some_body()` / `read_string()` / `read_json()` for request streaming; `stream_writer` for responses
 - **SSE (Server-Sent Events)** - `create_sse_writer()` (server) / `create_sse_reader()` (client)
 - **NDJSON** - `create_ndjson_writer()` (server) / `create_ndjson_reader()` (client)
 - **Redirects** - `resp.set_redirect(url, status)`, client-side redirect following
@@ -328,9 +328,8 @@ For lazy handlers (body not read yet), read it explicitly:
 ```cpp
 auto body = co_await req.read_string();                    // throws the same system_error on failure
 // read_json / read_form_data / read_form_urlencoded behave the same way
-// or stream raw / decompressed bytes:
-std::size_t n = co_await req.read_some_raw(buffer, ec);
-std::size_t m = co_await req.read_some_decoded(buffer, ec);
+// or stream decompressed bytes (incremental processing of large bodies):
+std::size_t m = co_await req.read_some_body(buffer, ec);
 co_await req.read_body();                      // materialize according to content-type
 ```
 

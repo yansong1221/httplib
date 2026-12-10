@@ -308,29 +308,7 @@ namespace httplib::client
     }
 
     net::awaitable<std::size_t>
-    response::read_some_raw(net::mutable_buffer const& buffer, boost::system::error_code& ec)
-    {
-        if (!impl_)
-        {
-            ec = make_error_code(error::not_initialized);
-            co_return 0;
-        }
-        co_return co_await impl_->read_some_raw(buffer, ec);
-    }
-    net::awaitable<std::size_t>
-    response::read_some_raw(net::mutable_buffer const& buffer)
-    {
-        boost::system::error_code ec;
-        auto bytes = co_await read_some_raw(buffer, ec);
-        if (ec)
-        {
-            throw boost::system::system_error(ec);
-        }
-        co_return bytes;
-    }
-
-    net::awaitable<std::size_t>
-    response::read_some_decoded(net::mutable_buffer const& buffer, boost::system::error_code& ec)
+    response::read_some_body(net::mutable_buffer const& buffer, boost::system::error_code& ec)
     {
         if (!impl_)
         {
@@ -338,18 +316,6 @@ namespace httplib::client
             co_return 0;
         }
         co_return co_await impl_->read_some_decoded(buffer, ec);
-    }
-
-    net::awaitable<std::size_t>
-    response::read_some_decoded(net::mutable_buffer const& buffer)
-    {
-        boost::system::error_code ec;
-        auto bytes = co_await read_some_decoded(buffer, ec);
-        if (ec)
-        {
-            throw boost::system::system_error(ec);
-        }
-        co_return bytes;
     }
 
     bool

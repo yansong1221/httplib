@@ -122,14 +122,29 @@ namespace httplib::client
         /// \param save_path 目标文件路径，已存在则截断。
         net::awaitable<boost::system::error_code> read_to_file(fs::path const& save_path);
 
-        /// \name 低层流式读（供需要边读边处理的场景）
-        /// \c raw 版返回未解压的原始字节，\c decoded 版返回 content-encoding 解码后的字节；
-        /// 带 \p ec 的重载失败时置 \p ec，无 ec 重载失败抛 \c boost::system::system_error。
+        /// \name 流式读取 body（增量）
+        /// 每次读取一小段响应体到 \p buffer，返回本次读到的字节数；返回 0 表示 body 已读完。
+        /// 有 \c Content-Encoding 时在读取过程中解压，调用方拿到的始终是明文。
+        /// 与 \ref read_to_file 的区别是不落盘，由调用方决定如何消费；只需要整体内容时用
+        /// \ref read_body。eager 模式（body 已读完）下调用直接返回 0。
+        ///
+        /// 带 \p ec 的重载失败时置 \p ec 而不抛异常；无 ec 重载失败抛 \c boost::system::system_error。
+        ///
+        /// \note 开始流式读取后 body 由调用方接管，不能再交给 as_* / read_body / 流式 reader；
+        ///       每次只返回当前能拿到的字节数，不保证填满 \p buffer。
         /// @{
-        net::awaitable<std::size_t> read_some_raw(net::mutable_buffer const& buffer, boost::system::error_code& ec);
-        net::awaitable<std::size_t> read_some_raw(net::mutable_buffer const& buffer);
-        net::awaitable<std::size_t> read_some_decoded(net::mutable_buffer const& buffer, boost::system::error_code& ec);
-        net::awaitable<std::size_t> read_some_decoded(net::mutable_buffer const& buffer);
+        net::awaitable<std::size_t> read_some_body(net::mutable_buffer const& buffer, boost::system::error_code& ec);
+        net::awaitable<std::size_t>
+        read_some_body(net::mutable_buffer const& buffer)
+        {
+            boost::system::error_code ec;
+            auto bytes = co_await read_some_body(buffer, ec);
+            if (ec)
+            {
+                throw boost::system::system_error(ec);
+            }
+            co_return bytes;
+        }
         /// @}
 
         /// \brief body 是否已读到底（已物化、已读尽或本就无 body）。

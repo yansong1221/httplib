@@ -15,7 +15,7 @@
 - **WebSocket 转发** - 反向代理实时 WebSocket 会话，支持拦截器
 - **灵活路由** - 固定路径、`:named` 参数、`{param:regex}` 约束、`*` 通配符、成员函数处理器、多动词注册
 - **多种 body 类型** - 字符串、JSON（Boost.JSON）、multipart 表单、URL 编码表单、文件 body、空 body
-- **流式 body** - `set_lazy_http_handler` + `request::read_some_raw()` / `read_string()` / `read_json()` 流式读请求；`stream_writer` 流式写响应
+- **流式 body** - `set_lazy_http_handler` + `request::read_some_body()` / `read_string()` / `read_json()` 流式读请求；`stream_writer` 流式写响应
 - **SSE（Server-Sent Events）** - 服务端 `create_sse_writer()` / 客户端 `create_sse_reader()`
 - **NDJSON** - 服务端 `create_ndjson_writer()` / 客户端 `create_ndjson_reader()`
 - **重定向** - `resp.set_redirect(url, status)`，客户端可自动跟随
@@ -324,9 +324,8 @@ httplib::query_params const& qp = req.as_form_urlencoded();
 ```cpp
 auto body = co_await req.read_string();                    // 失败抛同样的 system_error
 // read_json / read_form_data / read_form_urlencoded 同理
-// 或流式读取原始 / 已解压字节：
-std::size_t n = co_await req.read_some_raw(buffer, ec);
-std::size_t m = co_await req.read_some_decoded(buffer, ec);
+// 或流式读取已解压字节（边读边处理大 body）：
+std::size_t m = co_await req.read_some_body(buffer, ec);
 co_await req.read_body();                      // 按 content-type 物化
 ```
 

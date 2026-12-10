@@ -619,7 +619,7 @@ TEST_CASE("client: chunked transfer via sessions", "[client]")
             while (true)
             {
                 boost::system::error_code ec;
-                auto result = co_await resp.read_some_raw(net::buffer(buf), ec);
+                auto result = co_await resp.read_some_body(net::buffer(buf), ec);
                 if (ec || result == 0)
                 {
                     break;

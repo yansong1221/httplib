@@ -355,7 +355,7 @@ void release(std::unique_ptr<http_client> conn)
 - 直接解引用无防护：`result()`(:25-29)、`result_int`(:31-35)、`operator[]`(:37-46)、
   `at`(:49-58)、`has`/`count`(:61-83)、`headers/base`(:85-108)、`content_length`(:110-119)、
   `as_string/as_json/type`(:121-149)、`read_string`(:163-191)
-- 仅两处做了防护：`read_some_raw`(:202-208)、`is_body_done`(:244-248)，返回 `not_initialized`
+- 仅两处做了防护：`read_some_*`(:202-208)、`is_body_done`(:244-248)，返回 `not_initialized`
 
 **为什么不合理**：`error.hpp:28-29` 明确记录了 `not_initialized` 的语义「如空的 response」
 —— 设计上打算全面判空，实际一半判一半不判，防护等于没有。
@@ -807,6 +807,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 | 6.20 ✅ | 枚举名表三处人工镜像（enums.hpp / enum_conv.hpp 460+ 行 / test 名单），违约静默降级 unknown | `enums.hpp` 用 X-macro 定义 method/status/field 唯一清单；`enum_conv.hpp` 与 `enum_conv_test.cpp` 均从同一清单展开；新增枚举值只改一处 |
 | 6.21 ✅ | 可选功能宏曾以 `target_compile_definitions` PUBLIC 注入下游：开关选项同时改变符号有无、ABI 与下游构建要求三件事，下游必须自己记得加同名 `-D` 才能编译；漏带即头文件与库 ABI 静默分叉 | 现为 `target_compile_definitions(${MODULE} PRIVATE ${HTTPLIB_FEATURE_DEFINITIONS})`（`lib/CMakeLists.txt:57`）；公共头零宏，能力失效在 lib 侧运行期收口 |
 | 6.22 ✅ | `client::lazy_request` 的 `mode { relay, chunked }` 是反代内部语义却放公共 API，与 6.4 同构；且 `write_body` 的 throw 版被实现类重写了一遍 | 公共 `write_header` 删除 `mode` 参数固定 chunked；`mode` 与 `relay` 收进 `lazy_request_impl`，反代改走内部 `write_header_relay()`（`reverse_proxy_impl.cpp` 内部向下转型）；`write_body` throw 版上移基类内联，派生类只留 ec 版 |
+| 6.23 ✅ | `read_some_raw` 把未解压字节暴露给用户，是 relay 的读端却放公共 API（与 6.4 / 6.22 同一处语义泄漏）；用户容易按明文处理压缩体或原样转发漏改 `Content-Encoding` | 两侧公共接口删除 `read_some_raw`，只留 `read_some_body`（无 `Content-Encoding` 时 `codec.cpp` 透传，普通场景行为不变）；反代改走 `get_impl(...).read_some_raw`，raw 仅 `body_reader` 内部可达 |
 
 > **✅ 6.8 已随 §3.7 修复（2026-10）**：`download_single` 不再重试 `too_many_redirects` /
 > 取消等结论性错误，并移除 `errc::timed_out` 兜底，直接返回真实错误。

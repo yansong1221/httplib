@@ -191,7 +191,7 @@ namespace httplib::server
          *
          * 签名与 @ref set_http_handler "set_http_handler()" 相同，区别是框架跳过
          * 自动 `read_body()`；需要 body 时通过 `request::read_body()` /
-         * `read_some_raw()` / `read_some_decoded()` 按需消费。适合大文件或边读边处理。
+         * `read_some_body()` 按需消费。适合大文件或边读边处理。
          *
          * @note 属于配置阶段，必须在 @ref http_server::run "run()" 之前调用。
          */

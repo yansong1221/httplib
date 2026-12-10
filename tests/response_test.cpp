@@ -152,7 +152,7 @@ TEST_CASE("Response: set_chunked_write_handler with multiple chunks", "[response
             boost::system::error_code ec;
             while (true)
             {
-                auto result = co_await resp.read_some_raw(net::buffer(buf), ec);
+                auto result = co_await resp.read_some_body(net::buffer(buf), ec);
                 if (ec || result == 0)
                 {
                     break;
@@ -837,7 +837,7 @@ namespace
 } // namespace
 
 #ifdef HTTPLIB_ENABLED_COMPRESS
-TEST_CASE("Response: read_some_decoded decodes gzip body", "[response]")
+TEST_CASE("Response: read_some_body decodes gzip body", "[response]")
 {
     run(
         [](auto& server)
@@ -860,7 +860,7 @@ TEST_CASE("Response: read_some_decoded decodes gzip body", "[response]")
             boost::system::error_code ec;
             while (true)
             {
-                auto result = co_await resp.read_some_decoded(net::buffer(buf), ec);
+                auto result = co_await resp.read_some_body(net::buffer(buf), ec);
                 if (ec || result == 0)
                 {
                     break;
@@ -872,7 +872,7 @@ TEST_CASE("Response: read_some_decoded decodes gzip body", "[response]")
         });
 }
 
-TEST_CASE("Response: read_some_decoded with single large buffer", "[response]")
+TEST_CASE("Response: read_some_body with single large buffer", "[response]")
 {
     run(
         [](auto& server)
@@ -891,12 +891,12 @@ TEST_CASE("Response: read_some_decoded with single large buffer", "[response]")
 
             std::array<char, 4096> buf;
             boost::system::error_code ec1;
-            auto r1 = co_await resp.read_some_decoded(net::buffer(buf), ec1);
+            auto r1 = co_await resp.read_some_body(net::buffer(buf), ec1);
             REQUIRE_FALSE(ec1);
             REQUIRE(r1 == kGzipPayload.size());
             std::string decoded(buf.data(), r1);
             boost::system::error_code ec2;
-            auto r2 = co_await resp.read_some_decoded(net::buffer(buf), ec2);
+            auto r2 = co_await resp.read_some_body(net::buffer(buf), ec2);
             REQUIRE_FALSE(ec2);
             REQUIRE(r2 == 0);
             REQUIRE(decoded == kGzipPayload);
@@ -905,7 +905,7 @@ TEST_CASE("Response: read_some_decoded with single large buffer", "[response]")
 }
 #endif
 
-TEST_CASE("Response: read_some_decoded passes through identity body", "[response]")
+TEST_CASE("Response: read_some_body passes through identity body", "[response]")
 {
     run(
         [](auto& server)
@@ -928,7 +928,7 @@ TEST_CASE("Response: read_some_decoded passes through identity body", "[response
             boost::system::error_code ec;
             while (true)
             {
-                auto result = co_await resp.read_some_decoded(net::buffer(buf), ec);
+                auto result = co_await resp.read_some_body(net::buffer(buf), ec);
                 if (ec || result == 0)
                 {
                     break;
@@ -1025,7 +1025,7 @@ TEST_CASE("Response: is_body_done reflects decompressed pending overflow", "[res
             boost::system::error_code ec;
             for (;;)
             {
-                auto r = co_await resp.read_some_decoded(net::buffer(buf), ec);
+                auto r = co_await resp.read_some_body(net::buffer(buf), ec);
                 if (ec || r == 0)
                 {
                     break;
@@ -1490,7 +1490,7 @@ TEST_CASE("response: empty response reports not_initialized", "[response]")
         ioc,
         [&]() -> net::awaitable<void>
         {
-            auto n = co_await resp.read_some_raw(net::buffer(buf), ec);
+            auto n = co_await resp.read_some_body(net::buffer(buf), ec);
             REQUIRE(n == 0);
         },
         net::use_future);

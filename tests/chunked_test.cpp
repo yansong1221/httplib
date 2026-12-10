@@ -43,7 +43,7 @@ namespace
         for (;;)
         {
             boost::system::error_code ec;
-            auto result = co_await resp->read_some_raw(net::buffer(buf), ec);
+            auto result = co_await resp->read_some_body(net::buffer(buf), ec);
             if (ec || result == 0)
             {
                 break;
@@ -126,7 +126,7 @@ TEST_CASE("Chunked: GET coexists with chunked POST", "[chunked]")
                 {
                     REQUIRE(!req.is_body_done());
                     std::array<char, 4096> buf;
-                    co_await req.read_some_raw(net::buffer(buf));
+                    co_await req.read_some_body(net::buffer(buf));
                     resp.set_string_content("chunked-ok"sv, "text/plain");
                     co_return;
                 });
@@ -176,7 +176,7 @@ TEST_CASE("Chunked: multi-verb chunked handler registration", "[chunked]")
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
                     std::array<char, 1024> buf;
-                    co_await req.read_some_raw(net::buffer(buf));
+                    co_await req.read_some_body(net::buffer(buf));
                     auto method = std::string(req.method_string());
                     resp.set_string_content("chunked-" + method, "text/plain");
                     co_return;
@@ -380,7 +380,7 @@ TEST_CASE("Chunked: buffer_body receives de-chunked data", "[chunked]")
                     std::array<char, 8192> buf;
                     for (;;)
                     {
-                        auto bytes = co_await req.read_some_raw(net::buffer(buf));
+                        auto bytes = co_await req.read_some_body(net::buffer(buf));
                         if (bytes == 0)
                         {
                             break;
@@ -412,7 +412,7 @@ TEST_CASE("Chunked: multiple chunks are de-chunked into single body", "[chunked]
                     std::array<char, 8192> buf;
                     for (;;)
                     {
-                        auto bytes = co_await req.read_some_raw(net::buffer(buf));
+                        auto bytes = co_await req.read_some_body(net::buffer(buf));
                         if (bytes == 0)
                         {
                             break;
@@ -447,7 +447,7 @@ TEST_CASE("Chunked: large chunk via buffer_body", "[chunked]")
                     std::array<char, 8192> buf;
                     for (;;)
                     {
-                        auto bytes = co_await req.read_some_raw(net::buffer(buf));
+                        auto bytes = co_await req.read_some_body(net::buffer(buf));
                         if (bytes == 0)
                         {
                             break;
@@ -478,7 +478,7 @@ TEST_CASE("Chunked: empty chunks via buffer_body", "[chunked]")
                     REQUIRE(!req.is_body_done());
                     std::string accumulated;
                     std::array<char, 4096> buf;
-                    co_await req.read_some_raw(net::buffer(buf));
+                    co_await req.read_some_body(net::buffer(buf));
                     resp.set_string_content(std::to_string(accumulated.size()), "text/plain");
                 });
         },
@@ -501,7 +501,7 @@ TEST_CASE("Chunked: is_body_done() is false", "[chunked]")
                 {
                     bool was_body = !req.is_body_done();
                     std::array<char, 8192> buf;
-                    auto bytes = co_await req.read_some_raw(net::buffer(buf));
+                    auto bytes = co_await req.read_some_body(net::buffer(buf));
                     resp.set_string_content(std::string(was_body ? "yes:" : "no:") + std::string(buf.data(), bytes),
                                             "text/plain");
                 });
@@ -529,7 +529,7 @@ TEST_CASE("Chunked: with path parameters via buffer_body", "[chunked]")
                     std::array<char, 8192> buf;
                     for (;;)
                     {
-                        auto bytes = co_await req.read_some_raw(net::buffer(buf));
+                        auto bytes = co_await req.read_some_body(net::buffer(buf));
                         if (bytes == 0)
                         {
                             break;
@@ -562,7 +562,7 @@ TEST_CASE("Chunked: with wildcard path via buffer_body", "[chunked]")
                     std::array<char, 8192> buf;
                     for (;;)
                     {
-                        auto bytes = co_await req.read_some_raw(net::buffer(buf));
+                        auto bytes = co_await req.read_some_body(net::buffer(buf));
                         if (bytes == 0)
                         {
                             break;
@@ -594,7 +594,7 @@ TEST_CASE("Chunked: PUT via buffer_body", "[chunked]")
                     std::array<char, 8192> buf;
                     for (;;)
                     {
-                        auto bytes = co_await req.read_some_raw(net::buffer(buf));
+                        auto bytes = co_await req.read_some_body(net::buffer(buf));
                         if (bytes == 0)
                         {
                             break;
@@ -626,7 +626,7 @@ TEST_CASE("Chunked: multi-verb via buffer_body", "[chunked]")
                     std::array<char, 8192> buf;
                     for (;;)
                     {
-                        auto bytes = co_await req.read_some_raw(net::buffer(buf));
+                        auto bytes = co_await req.read_some_body(net::buffer(buf));
                         if (bytes == 0)
                         {
                             break;
@@ -664,7 +664,7 @@ TEST_CASE("Chunked: sync send_chunked_request via buffer_body", "[chunked]")
                     std::array<char, 8192> buf;
                     for (;;)
                     {
-                        auto bytes = co_await req.read_some_raw(net::buffer(buf));
+                        auto bytes = co_await req.read_some_body(net::buffer(buf));
                         if (bytes == 0)
                         {
                             break;

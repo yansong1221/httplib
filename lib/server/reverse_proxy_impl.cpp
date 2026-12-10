@@ -317,7 +317,8 @@ namespace httplib::server::detail
 
         while (!req.is_body_done())
         {
-            auto bytes = co_await req.read_some_raw(net::buffer(relay_buf_), ec);
+            // 反代走内部 relay：请求体按原始字节转发，不套解压。
+            auto bytes = co_await get_impl(req).read_some_raw(net::buffer(relay_buf_), ec);
             if (ec)
             {
                 logger_->trace("[proxy] read request body failed: {}", ec.message());
@@ -441,7 +442,8 @@ namespace httplib::server::detail
         }
         while (!upstream_response_.is_body_done())
         {
-            auto bytes = co_await upstream_response_.read_some_raw(net::buffer(relay_buf_), ec);
+            // 响应方向同理：原始字节回写，解压交给下游客户端。
+            auto bytes = co_await get_impl(upstream_response_).read_some_raw(net::buffer(relay_buf_), ec);
             if (ec)
             {
                 logger_->trace("[proxy] read response body failed: {}", ec.message());

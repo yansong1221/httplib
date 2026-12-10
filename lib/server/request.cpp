@@ -265,12 +265,7 @@ namespace httplib::server
     }
 
     net::awaitable<std::size_t>
-    request::read_some_raw(net::mutable_buffer const& buffer, boost::system::error_code& ec)
-    {
-        co_return co_await impl_->read_some_raw(buffer, ec);
-    }
-    net::awaitable<std::size_t>
-    request::read_some_decoded(net::mutable_buffer const& buffer, boost::system::error_code& ec)
+    request::read_some_body(net::mutable_buffer const& buffer, boost::system::error_code& ec)
     {
         co_return co_await impl_->read_some_decoded(buffer, ec);
     }

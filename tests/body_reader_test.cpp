@@ -217,8 +217,8 @@ TEST_CASE("body_reader: stream raw body via fake source", "[body-reader]")
 // read_some_raw_locked 过去没有这道防护：body.size=0 时 parser 只会一直 need_buffer，
 // consumed 恒为 0，于是 for 循环每轮都从 source 再拉一次。整个 body 会被堆进 parser 的
 // 内部缓冲，直到 body 收完才返回 0 —— 一次本该立即返回的调用变成了"把整个 body 读进内存"。
-// 公开的 read_some_raw 直接把调用方的 buffer 传进来，所以外部传空缓冲即可触发。
-// 解压路径 read_some_decoded_locked 早有同样的防护，这里一并锁住公开契约。
+// body_reader::read_some_raw 直接把调用方的 buffer 传进来，空缓冲即可触发。
+// 解压路径 read_some_decoded_locked 早有同样的防护，这里一并锁住。
 TEST_CASE("body_reader: zero-length buffer returns 0 without touching the source", "[body-reader]")
 {
     net::io_context ioc;

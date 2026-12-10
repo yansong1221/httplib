@@ -113,7 +113,7 @@ namespace
         std::size_t total = 0;
         for (;;)
         {
-            auto n = co_await resp.read_some_raw(net::buffer(buf), ec);
+            auto n = co_await resp.read_some_body(net::buffer(buf), ec);
             if (ec || n == 0)
             {
                 break;

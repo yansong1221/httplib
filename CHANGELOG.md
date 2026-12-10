@@ -16,9 +16,16 @@
   自己产出的 404（静态挂载文件缺失、handler 显式返回 `status::not_found` 等）同样会执行，
   且在 `global_after` 之前运行；405 等非 404 响应不触发。
 - **请求读取接口统一 `error_code` 重载**：`read_string` / `read_json` / `read_form_data` /
-  `read_form_urlencoded` / `read_some_raw` / `read_some_decoded` / `read_body` 都提供带
+  `read_form_urlencoded` / `read_some_body` / `read_body` 都提供带
   `error_code&` 的不抛异常版本，无 `ec` 版本内联为抛 `system_error` 的薄包装。
   **`read_body()` 的返回类型由 `awaitable<error_code>` 改为 `awaitable<void>`**。
+- **`read_some_raw` 收进库内**：`server::request` / `client::response` 不再暴露读取
+  未解压原始字节的入口，公共流式读只剩 `read_some_body`（无 `Content-Encoding`
+  时即原样透传）。原始字节读取只服务反向代理的内部 relay（`get_impl(...).read_some_raw`），
+  避免用户拿到压缩字节后按明文处理或原样转发却漏改 `Content-Encoding`。
+- **`read_some_decoded` 更名为 `read_some_body`**：`read_some_body(buffer, ec)` 每次返回一段
+  已解压的 body 字节、读到结尾返回 0；名字描述「读一段 body」而非解压实现细节，
+  与 `read_body()`（一次性读完整 body）配对。
 - **const 消息的 `base()` / `headers()` 返回只读视图 `headers_view`**：不再返回可写的
   `headers` 借用；需要在旧接口里传 `headers const&` 时用 `as_headers()`。
   `httplib::headers h = resp.base();` 这类隐式转换不再成立。
@@ -214,6 +221,10 @@ tag；以下变更相对仓库初始状态累积。
   （注意 `%2F` 与真实分隔符不可区分）。
 - `client::lazy_request::mode` 枚举移除，`write_header` 不再接受 `mode` 参数：普通调用直接
   `write_header(method, target, headers)` 即为 chunked；relay 只供反向代理内部使用。
+- `server::request::read_some_raw()` / `client::response::read_some_raw()` 移除；需要字节级
+  透传请走内置 `set_reverse_proxy`，不要再手写 relay。
+- `server::request::read_some_decoded()` / `client::response::read_some_decoded()` 更名为
+  `read_some_body()`，签名与语义不变（返回一段已解压 body，0 表示读完）。
 
 ## [1.0.5] — 链接
 

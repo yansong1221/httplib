@@ -818,7 +818,7 @@ TEST_CASE("client_pool: reader survives handle destruction", "[client_pool]")
 
                 std::array<char, 1> buf;
                 boost::system::error_code ec;
-                auto r = co_await resp.read_some_raw(net::buffer(buf), ec);
+                auto r = co_await resp.read_some_body(net::buffer(buf), ec);
                 REQUIRE_FALSE(ec);
                 REQUIRE(r == 1);
                 streamed.append(buf.data(), r);
@@ -829,7 +829,7 @@ TEST_CASE("client_pool: reader survives handle destruction", "[client_pool]")
             for (;;)
             {
                 boost::system::error_code ec;
-                auto r = co_await resp.read_some_raw(net::buffer(buf), ec);
+                auto r = co_await resp.read_some_body(net::buffer(buf), ec);
                 if (ec || r == 0)
                 {
                     break;
