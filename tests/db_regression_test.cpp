@@ -3,6 +3,7 @@
 #include "db/backend/odbc/odbc_lex.hpp"
 #include "db/dialect/registry.hpp"
 #include "db/sql/render.hpp"
+#include "db/sql/split.hpp"
 #include "httplib/config.hpp"
 #include "httplib/db/sql/bind.hpp"
 #include "httplib/db/runtime/pool.hpp"

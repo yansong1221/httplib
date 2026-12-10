@@ -814,12 +814,12 @@ cmake .. -DHTTPLIB_ENABLED_DATABASE_SQLITE=ON
 后端名：`"sqlite"`、`"mysql"`、`"odbc"`。未启用的后端未注册，`connect()`/`make_pool()` 会返回 `unknown_backend` 错误码。
 
 ```cpp
-#include <httplib/db/session.hpp>
+#include <httplib/db/runtime/session.hpp>
 #include <httplib/db/config.hpp>
-#include <httplib/db/binder.hpp>
-#include <httplib/db/extractor.hpp>
+#include <httplib/db/sql/bind.hpp>
+#include <httplib/db/value/into.hpp>
 #include <httplib/db/retry.hpp>
-#include <httplib/db/connection_pool.hpp>
+#include <httplib/db/runtime/pool.hpp>
 
 namespace db = httplib::db;
 
@@ -855,7 +855,7 @@ co_await stmt.bind("id", 2).bind("name", "bob").bind("n", 7).execute();
 co_await stmt.execute(db::bind("id", 3)); // 本次覆盖 id，name/n 仍用默认
 
 // 可组合的 SQL 片段：文本与参数一起传递，join() 拼列表
-// #include <httplib/db/sql_fragment.hpp>（文本 + 绑定）；条件 DSL 另含 <httplib/db/sql_conditions.hpp>
+// #include <httplib/db/sql/fragment.hpp>（文本 + 绑定）；条件 DSL 另含 <httplib/db/sql/dsl.hpp>
 using namespace httplib::db::literals;
 auto cond = db::sql_fragment { "id = :id" }.bind("id", 1);
 auto tail = " AND name = :name"_sql;

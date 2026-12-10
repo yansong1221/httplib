@@ -810,12 +810,12 @@ Backend names: `"sqlite"`, `"mysql"`, `"odbc"`. A backend that was not enabled i
 so `connect()` / `make_pool()` fail with the `unknown_backend` error code.
 
 ```cpp
-#include <httplib/db/session.hpp>
+#include <httplib/db/runtime/session.hpp>
 #include <httplib/db/config.hpp>
-#include <httplib/db/binder.hpp>
-#include <httplib/db/extractor.hpp>
+#include <httplib/db/sql/bind.hpp>
+#include <httplib/db/value/into.hpp>
 #include <httplib/db/retry.hpp>
-#include <httplib/db/connection_pool.hpp>
+#include <httplib/db/runtime/pool.hpp>
 
 namespace db = httplib::db;
 
@@ -851,7 +851,7 @@ co_await stmt.bind("id", 2).bind("name", "bob").bind("n", 7).execute();
 co_await stmt.execute(db::bind("id", 3)); // id overridden for this call; name/n keep defaults
 
 // Composable SQL fragments: text and binds travel together; join() builds lists
-// #include <httplib/db/sql_fragment.hpp> (text + binds); the condition DSL needs <httplib/db/sql_conditions.hpp>
+// #include <httplib/db/sql/fragment.hpp> (text + binds); the condition DSL needs <httplib/db/sql/dsl.hpp>
 using namespace httplib::db::literals;
 auto cond = db::sql_fragment { "id = :id" }.bind("id", 1);
 auto tail = " AND name = :name"_sql;
