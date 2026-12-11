@@ -303,6 +303,96 @@ TEST_CASE("db: into resolves a named column once at resolve stage", "[db][regres
     CHECK(untouched == 7); // 报错发生在写入之前
 }
 
+// ---- 成员指针映射：row::to / into(vector, ...) ----
+
+namespace
+{
+    struct mapped_panel
+    {
+        int64_t id = 0;
+        std::string name;
+        std::optional<int64_t> score;
+        int64_t level = 7; // 非 optional 的「默认值」样本：NULL 时不应被覆盖。
+        std::string tag;   // 列名与成员名不同：靠显式列名映射。
+    };
+
+    db::result
+    make_mapped_rows()
+    {
+        using ct = db::column_type;
+
+        db::result::resultset set;
+        set.names = { "id", "name", "score", "level", "tag_name" };
+        set.types = { ct::int64, ct::string, ct::int64, ct::int64, ct::string };
+        std::vector<db::field> row0 { db::field { int64_t { 1 } },
+                                      db::field { std::string("alpha") },
+                                      db::field { int64_t { 10 } },
+                                      db::field { int64_t { 3 } },
+                                      db::field { std::string("t1") } };
+        std::vector<db::field> row1(5); // 除 id 外全 NULL
+        row1[0] = db::field { int64_t { 2 } };
+        set.rows = { std::move(row0), std::move(row1) };
+        return db::result({ std::move(set) });
+    }
+} // namespace
+
+TEST_CASE("db: member mapping reads a DTO with NULL tolerance", "[db][regression]")
+{
+    auto rows = make_mapped_rows();
+
+    // 列名一律显式给出（不做成员名推导）。
+    auto const m = db::columns(db::column<&mapped_panel::id>("id"),
+                               db::column<&mapped_panel::name>("name"),
+                               db::column<&mapped_panel::score>("score"),
+                               db::column<&mapped_panel::level>("level"),
+                               db::column<&mapped_panel::tag>("tag_name"));
+
+    // 单行：optional 成员 NULL → nullopt；普通成员 NULL → 保留默认值。
+    auto a = rows[0].to<mapped_panel>(m);
+    REQUIRE(a.id == 1);
+    REQUIRE(a.name == "alpha");
+    REQUIRE(a.score == 10);
+    REQUIRE(a.level == 3);
+    REQUIRE(a.tag == "t1");
+
+    auto b = rows[1].to<mapped_panel>(m);
+    REQUIRE(b.id == 2);
+    REQUIRE(b.name.empty());
+    REQUIRE_FALSE(b.score.has_value());
+    REQUIRE(b.level == 7);
+    REQUIRE(b.tag.empty());
+
+    // 整批：含 NULL 不抛异常，且先清空已有元素。
+    std::vector<mapped_panel> panels(3);
+    db::detail::apply_extractors(rows, db::into(panels, m));
+    REQUIRE(panels.size() == 2);
+    REQUIRE(panels[0].name == "alpha");
+    REQUIRE(panels[1].level == 7);
+
+    // 零行但列元数据齐全：清空输出，不因没有行而残留上一批结果。
+    db::result::resultset empty_set;
+    empty_set.names = { "id", "name", "score", "level", "tag_name" };
+    empty_set.types = { db::column_type::int64,
+                        db::column_type::string,
+                        db::column_type::int64,
+                        db::column_type::int64,
+                        db::column_type::string };
+    db::result empty({ std::move(empty_set) });
+    db::detail::apply_extractors(empty, db::into(panels, m));
+    REQUIRE(panels.empty());
+
+    // 拼错的列名：resolve 阶段即报 column_not_found（零行时也不静默通过）。
+    try
+    {
+        db::detail::apply_extractors(empty, db::into(panels, db::columns(db::column<&mapped_panel::id>("nope"))));
+        FAIL("expected column_not_found for a misspelled mapped column");
+    }
+    catch (db::db_exception const& e)
+    {
+        CHECK(e.code() == db::make_error_code(db::error::column_not_found));
+    }
+}
+
 // ---- bug 6（低）：to_connection_string 未对含换行的值加引号，round-trip 截断 ----
 
 TEST_CASE("db: to_connection_string quotes newline values", "[db][regression]")

@@ -13,6 +13,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -31,6 +32,9 @@ namespace httplib::db
      * \n
      * 目标变量支持三种形态：`std::optional<T>`（NULL → nullopt）、`std::vector<T>`（全部行；含 NULL 抛异常）、
      * 裸标量 `T`（仅第一行；NULL 抛异常）。
+     * \n
+     * 另有一组成员映射形式：`std::vector<DTO>` 配 \ref columns 映射表可整批读成 DTO，
+     * 单行则用 \ref row::to；这条路径遇到 NULL 不抛异常。
      * \n
      * 多个提取器同时使用时，先统一解析各目标列，再一次性遍历结果集，避免每个提取器各自遍历一遍。
      * \warning 提取器持有目标变量的引用，须保证目标变量在 `query`/`execute` 返回前有效。
@@ -246,6 +250,36 @@ namespace httplib::db
                          first = false;
                      }
                  } };
+    }
+
+    /**
+     * \brief 把所有行按成员映射读成 DTO 追加到 vector（先 clear）。
+     * \details \c cols 由 \ref columns 组合 \ref column 得到；每行的 NULL 语义与 \ref row::to 一致
+     *          （optional 成员 → nullopt，普通成员 → 保留默认值），遇到 NULL 不抛异常。
+     *          列名在 resolve 阶段统一解析，拼错的列名在空结果上也能报出 \ref error::column_not_found。
+     */
+    template <typename T, typename... Cols>
+    detail::extractor
+    into(std::vector<T>& v, std::tuple<Cols...> const& cols)
+    {
+        static_assert(sizeof...(Cols) > 0, "db: into requires at least one column mapping");
+        return { [cols](result const& res, size_t&)
+                 {
+                     std::apply([&res](auto const&... c) { (static_cast<void>(res.column_index(c.name)), ...); }, cols);
+                     return size_t { 0 };
+                 },
+                 0,
+                 [&v, cols, first = true](row const& r, size_t, size_t row_count) mutable
+                 {
+                     if (first)
+                     {
+                         v.clear();
+                         v.reserve(row_count);
+                         first = false;
+                     }
+                     v.push_back(detail::read_object<T>(r, cols));
+                 },
+                 [&v] { v.clear(); } };
     }
 
 } // namespace httplib::db

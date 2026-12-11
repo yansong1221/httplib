@@ -14,10 +14,46 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 
 namespace httplib::db
 {
+
+    /**
+     * \brief 成员指针映射项：DTO 成员 ↔ 结果集列名。
+     * \details \c Member 是目标类型的成员指针（`&T::member`），\c name 是查询结果里的列名。
+     *          用 \ref columns 组合成映射表后，即可用 \ref row::to 或 \ref into 一次读出整个 DTO。
+     */
+    template <auto Member>
+    struct member_column
+    {
+        /// 目标成员指针（原样保留，供 \ref row::to 展开）。
+        static constexpr auto member = Member;
+        /// 该成员对应的结果集列名。
+        std::string_view name;
+    };
+
+    /**
+     * \brief 声明「DTO 成员 `Member` 对应列 `name`」。
+     * \details 例：`db::column<&Panel::id>("id")`。
+     */
+    template <auto Member>
+    constexpr member_column<Member>
+    column(std::string_view name) noexcept
+    {
+        static_assert(std::is_member_object_pointer_v<decltype(Member)>,
+                      "db: column<> requires a data member pointer such as &T::member");
+        return member_column<Member> { name };
+    }
+
+    /// 把若干 \ref column 组合成映射表（`std::tuple`），作为 \ref row::to / \ref into 的映射参数。
+    template <typename... Cols>
+    constexpr std::tuple<Cols...>
+    columns(Cols... cols) noexcept
+    {
+        return std::tuple<Cols...> { cols... };
+    }
 
     /**
      * \brief 结果集中的一行。
@@ -100,6 +136,17 @@ namespace httplib::db
         template <typename T>
         std::optional<T> get(std::string_view name) const;
 
+        /**
+         * \brief 按成员映射把当前行读成 DTO。
+         * \details \c cols 是 \ref column 组成的 `std::tuple`（通常由 \ref columns 组合）。
+         *          逐项按列名取列，NULL 语义按成员类型分流：
+         *          - 成员为 `std::optional<U>`：NULL → `nullopt`；
+         *          - 成员为普通 `U`：NULL → 保留 `T{}` 的默认值，不覆盖。
+         * \throws db_exception 列名不存在（\ref error::column_not_found）或类型不匹配。
+         */
+        template <typename T, typename... Cols>
+        T to(std::tuple<Cols...> const& cols) const;
+
       private:
         row(result const* parent, size_t idx) noexcept;
 
@@ -146,6 +193,41 @@ namespace httplib::db
                 throw db_exception(make_error_code(error::type_mismatch), "db: value out of range for integer type");
             }
             return static_cast<T>(*v);
+        }
+
+        template <typename>
+        inline constexpr bool is_optional_v = false;
+
+        template <typename U>
+        inline constexpr bool is_optional_v<std::optional<U>> = true;
+
+        /// 读一列到 DTO 成员：optional 成员 NULL → nullopt；普通成员 NULL → 不覆盖已有默认值。
+        template <typename T, auto Member>
+        void
+        read_member(T& obj, row const& r, std::string_view name)
+        {
+            using member_type = std::remove_cvref_t<decltype(obj.*Member)>;
+            if constexpr (is_optional_v<member_type>)
+            {
+                obj.*Member = r.template get<typename member_type::value_type>(name);
+            }
+            else
+            {
+                if (auto v = r.template get<member_type>(name))
+                {
+                    obj.*Member = std::move(*v);
+                }
+            }
+        }
+
+        /// 按映射表把一行读成 DTO（值初始化，未取到值的成员保留其默认值）。
+        template <typename T, typename... Cols>
+        T
+        read_object(row const& r, std::tuple<Cols...> const& cols)
+        {
+            T obj {};
+            std::apply([&obj, &r](auto const&... c) { (read_member<T, c.member>(obj, r, c.name), ...); }, cols);
+            return obj;
         }
     } // namespace detail
 
@@ -241,6 +323,14 @@ namespace httplib::db
     row::get(std::string_view name) const
     {
         return get<T>(column(name));
+    }
+
+    template <typename T, typename... Cols>
+    T
+    row::to(std::tuple<Cols...> const& cols) const
+    {
+        static_assert(sizeof...(Cols) > 0, "db: row::to requires at least one column mapping");
+        return detail::read_object<T>(*this, cols);
     }
 
 } // namespace httplib::db

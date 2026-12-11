@@ -24,7 +24,7 @@
 /// | \c config.hpp | `db::mysql_config` / `db::sqlite_config` / `db::odbc_config` |
 /// | \c value/temporal.hpp | `db::date` / `db::datetime` / `db::time` / `db::timestamp` |
 /// | \c value/field.hpp | `db::field` / `db::text` / `db::blob` / `db::column_type` |
-/// | \c value/row.hpp | `db::row` |
+/// | \c value/row.hpp | `db::row` / 成员指针映射 `db::column` / `db::columns` |
 /// | \c value/result.hpp | `db::result` |
 /// | \c value/into.hpp | `row::get<T>` 提取器（无独立类型） |
 /// | \c sql/identifier.hpp | `db::identifier_parts` / `db::identifier_arg` |
