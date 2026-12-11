@@ -1936,6 +1936,64 @@ TEST_CASE("db(sql): structured values render columns and rows", "[db][sql]")
         });
 }
 
+TEST_CASE("db(sql): assign and update set accept values directly", "[db][sql]")
+{
+    auto direct = db::sql::assign("n", 1).to_fragment();
+    REQUIRE(direct.text().find(" = :") != std::string::npos);
+    REQUIRE(fmt_param(direct.binds()[0].value) == "1");
+
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            co_await sess.query(db::sql::update("t").set("n", 1).where(db::sql::eq(7, "id")));
+            REQUIRE(fx.rec->prepared[0] == "UPDATE \"t\" SET \"n\" = ? WHERE \"id\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "1", "7" });
+
+            // 右侧是 expr 时仍走原重载。
+            co_await sess.query(db::sql::update("t").set(
+                db::sql::assign("n", db::sql::add(db::sql::col("n"), db::sql::val(1)))));
+            REQUIRE(fx.rec->prepared[1] == "UPDATE \"t\" SET \"n\" = (\"n\" + ?)");
+        });
+}
+
+TEST_CASE("db(sql): values accept column names as strings", "[db][sql]")
+{
+    std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
+
+    auto clause = db::sql::values_clause(rows, "id", "name");
+    REQUIRE(clause.identifiers().size() == 2);
+    REQUIRE(clause.binds().size() == 4);
+
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+            co_await sess.query(db::sql::insert_into("t").values(rows, "id", "name"));
+            REQUIRE(fx.rec->prepared[0] == "INSERT INTO \"t\" (\"id\", \"name\") VALUES (?, ?), (?, ?)");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "1", "'a'", "2", "'b'" });
+        });
+}
+
+TEST_CASE("db(sql): select columns list and star", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            REQUIRE(sess.render(db::sql::select().columns("id", "name").from("t"))
+                    == "SELECT \"id\", \"name\" FROM \"t\"");
+            REQUIRE(sess.render(db::sql::select().columns({ "id", "name" }).from("t"))
+                    == "SELECT \"id\", \"name\" FROM \"t\"");
+            REQUIRE(sess.render(db::sql::select().column(db::sql::star()).from("t")) == "SELECT * FROM \"t\"");
+        });
+}
+
 TEST_CASE("db(sql): builders convert to statement directly", "[db][sql]")
 {
     // build() 仍是显式入口；隐式转换只是让 session 调用处省掉它。

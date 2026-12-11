@@ -888,6 +888,11 @@ auto ins = "INSERT INTO t"_sql + values;
 // 可选：<httplib/db/sql/expr.hpp>（col/val/算术/CASE/标量子查询/函数/聚合）
 // builder 保留结构化子句，方言由执行后端决定
 // 表/列/别名走 {name} 占位按方言引用，值走 :name；分页在 sess.query 时按后端方言渲染
+// 收 identifier_parts 的参数都能直接传点分字符串；另有几处简写：
+//   select().columns("id", "name").from("t")      // 批量列
+//   select().column(db::sql::star()).from("t")    // SELECT *
+//   update("t").set("n", 1)                       // 自动 val
+//   insert_into("t").values(rows, "id", "name")   // VALUES 的列名
 std::optional<std::string> filter_name;
 std::optional<int64_t> filter_min_id;
 auto sel = db::sql::select()

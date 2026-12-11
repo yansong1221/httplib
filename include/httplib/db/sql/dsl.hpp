@@ -99,7 +99,7 @@ namespace httplib::db
         /// 结构化而非直接渲染，是为了让执行时的方言能重排 VALUES（如 MERGE 的
         /// `USING (VALUES ...)`），也让 builder 能校验 upsert 列是否属于插入列。
         template <typename Rows, typename... Cols>
-            requires(sizeof...(Cols) > 0 && (std::is_same_v<std::decay_t<Cols>, identifier_parts> && ...))
+            requires(sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
         insert_values
         make_values(Rows const& rows, Cols&&... /*columns*/)
         {
@@ -146,7 +146,7 @@ namespace httplib::db
         /// 如 `db::identifier_parts{"t", "id"}`；每行每列各占一个绑定参数，
         /// 行数受后端单语句参数上限约束，调用方需自行分批。
         template <typename Rows, typename... Cols>
-            requires(sizeof...(Cols) > 0 && (std::is_same_v<std::decay_t<Cols>, identifier_parts> && ...))
+            requires(sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
         fragment
         values_clause(Rows const& rows, Cols&&... columns)
         {

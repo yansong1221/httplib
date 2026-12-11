@@ -56,6 +56,27 @@ namespace httplib::db
         /// 追加一个表达式列（\ref db::sql::expr）。
         select_builder& column(sql::expr e, std::string_view alias = {});
 
+        /// 追加多个标识符列（等价于连续调用 \ref column）；列名可直接传字符串。
+        template <typename... Cols>
+            requires(sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
+        select_builder&
+        columns(Cols&&... cols)
+        {
+            (column(identifier_parts(std::forward<Cols>(cols))), ...);
+            return *this;
+        }
+
+        /// 同上，便于 `columns({ "a", "b" })` 写法。
+        select_builder&
+        columns(std::initializer_list<identifier_parts> cols)
+        {
+            for (auto const& c : cols)
+            {
+                column(c);
+            }
+            return *this;
+        }
+
         /// 设置 FROM 表；`alias` 非空时生成 `{table} AS {alias}`。
         select_builder& from(identifier_parts table, std::string_view alias = {});
 
@@ -216,7 +237,7 @@ namespace httplib::db
 
         /// 由 `std::tuple` 行集合直接构造结构化 VALUES，并同时设置列清单。
         template <typename Rows, typename... Cols>
-            requires(sizeof...(Cols) > 0 && (std::is_same_v<std::decay_t<Cols>, identifier_parts> && ...))
+            requires(sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
         insert_builder&
         values(Rows const& rows, Cols&&... columns)
         {
@@ -297,6 +318,17 @@ namespace httplib::db
 
         /// 追加结构化 SET 赋值表达式（\ref db::sql::assign，可含算术 / CASE / 标量子查询）。
         update_builder& set(sql::expr assignment);
+
+        /// 追加 `{column} = value` 赋值；值直接传时自动包成 \ref db::sql::val
+        /// （`set("n", 1)` 等价于 `set(assign("n", val(1)))`）。
+        template <typename T>
+            requires(std::is_same_v<std::decay_t<T>, sql::expr>
+                     || requires(T&& v) { to_param(std::forward<T>(v)); })
+        update_builder&
+        set(identifier_parts column, T&& value)
+        {
+            return set(sql::assign(std::move(column), std::forward<T>(value)));
+        }
 
         /// 追加多表 UPDATE 的来源：渲染成 `UPDATE t SET ... FROM {table} [AS alias] ...`
         /// （MySQL 覆写为逗号列表 `UPDATE t, {table} ...`）。可多次调用追加多个来源。

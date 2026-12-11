@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -37,6 +38,9 @@ namespace httplib::db::sql
 
     /// 列引用：`{col}`（渲染时按方言引用）。
     HTTPLIB_API expr col(identifier_parts parts);
+
+    /// 列星号 `*`：`SELECT *` 的列（`.column(star())`），也可作聚合参数。
+    HTTPLIB_API expr star();
 
     /// 参数值：`:v`（唯一占位名在渲染期生成）。
     template <typename T>
@@ -325,9 +329,6 @@ namespace httplib::db::sql
     HTTPLIB_API expr like(std::string_view pattern, identifier_parts parts, char escape = like_escape);
     HTTPLIB_API expr not_like(std::string_view pattern, identifier_parts parts, char escape = like_escape);
 
-    /// 字面量 LIKE：`value` 经 \ref escape_like 转义，并按 \ref like_mode 补通配符；
-    /// 转义符固定为 \ref like_escape（需要自定义转义符时改走 raw pattern 重载）。
-    /// 列形式的目标是 `{col}`，expr 形式的目标是已构造的列表达式。
     // ---- 字面量 LIKE：转义 + 按 mode 补通配符 ----
     namespace detail
     {
@@ -379,6 +380,16 @@ namespace httplib::db::sql
     // ---- SET 赋值 ----
     /// 生成 `{column} = value` 赋值表达式（UPDATE SET 用）。
     HTTPLIB_API expr assign(identifier_parts column, expr value);
+
+    /// 同上；值直接传，内部自动包成 \ref val（`assign("n", 1)` 等价于
+    /// `assign("n", val(1))`）。`expr` 仍走上面的重载。
+    template <typename T>
+        requires(!std::same_as<std::decay_t<T>, expr> && requires(T&& v) { to_param(std::forward<T>(v)); })
+    expr
+    assign(identifier_parts column, T&& value)
+    {
+        return assign(std::move(column), val(std::forward<T>(value)));
+    }
 
     /// upsert 冲突时“本次插入提出的列值”：方言渲染成 `excluded.{col}` / `new.{col}` 等。
     /// 用于 \ref upsert_parts::updates，例如 `assign(col, add(incoming(col), val(1)))`。

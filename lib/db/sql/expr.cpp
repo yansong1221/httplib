@@ -129,6 +129,12 @@ namespace httplib::db::sql
     }
 
     expr
+    star()
+    {
+        return raw("*");
+    }
+
+    expr
     wrap(fragment f)
     {
         if (f.empty())

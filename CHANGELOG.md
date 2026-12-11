@@ -99,6 +99,12 @@
   `build()`），`sess.query(builder)` / `sess.stmt(builder)` / `sess.render(builder)` 以及
   `from(builder, alias)`、`from_select(builder)` 都不必再写 `.build()`；`build()` 仍是唯一的
   显式入口与实现。
+- **写入路径去掉 `val` / `identifier_parts` 噪音**：`assign("n", 1)` 与
+  `update("t").set("n", 1)` 直接收值（内部自动包 `val`，右侧是 `expr` 时仍走原重载）；
+  `values` / `values_clause` 的列名接受字符串（`values(rows, "id", "name")`）；
+  SELECT 新增 `columns("a", "b")` 批量列与 `db::sql::star()`（`.column(star())` 渲染
+  `SELECT *`）。收 `identifier_parts` 的参数本来就接受点分字符串（`from("t")`、
+  `eq(7, "id")`），这次一并补进示例。
 - **共享子句与 builder 分层**：select / update / delete 里逐字重复的 WHERE 与排序分页收敛成
   `where_parts { conditions, subqueries }` 与 `tail_parts { order, limit, offset }`，由各自的
   `*_parts` 直接持有；五个 builder 也只保存自己的 parts 结构，`build()` 直接交给 `statement`，
