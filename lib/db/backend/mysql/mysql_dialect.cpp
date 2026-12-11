@@ -1,0 +1,194 @@
+#include "mysql_backend.hpp"
+#ifdef HTTPLIB_ENABLED_DATABASE_MYSQL
+
+#include "db/sql/expr_render.hpp"
+#include "httplib/db/sql/dsl.hpp"
+#include <stdexcept>
+
+namespace httplib::db::detail
+{
+    namespace
+    {
+        class mysql_dialect_impl final : public dialect
+        {
+          public:
+            fragment
+            pagination(std::optional<std::int64_t> limit,
+                       std::optional<std::int64_t> offset,
+                       bool /*has_order*/) const override
+            {
+                // MySQL 的 OFFSET 必须与 LIMIT 同时出现。
+                if (offset && !limit)
+                {
+                    throw std::invalid_argument("db: MySQL requires LIMIT when OFFSET is used");
+                }
+                fragment q;
+                if (limit)
+                {
+                    auto const p = sql::unique_param();
+                    q += " LIMIT ";
+                    q += p.text;
+                    q.bind(p.name, *limit);
+                }
+                if (offset)
+                {
+                    auto const p = sql::unique_param();
+                    q += " OFFSET ";
+                    q += p.text;
+                    q.bind(p.name, *offset);
+                }
+                return q;
+            }
+
+            fragment
+            update_delete_tail(std::vector<order_item> const& order,
+                               std::optional<std::int64_t> limit,
+                               std::optional<std::int64_t> offset,
+                               bool multi_table) const override
+            {
+                // MySQL 的多表 UPDATE / DELETE 不支持 ORDER BY / LIMIT；单表才支持。
+                if (multi_table && (!order.empty() || limit || offset))
+                {
+                    throw std::invalid_argument(
+                        "db: MySQL multi-table UPDATE/DELETE does not support ORDER BY / LIMIT");
+                }
+                // 单表 UPDATE / DELETE 支持 ORDER BY + LIMIT，但不支持 OFFSET。
+                if (offset)
+                {
+                    throw std::invalid_argument("db: MySQL UPDATE/DELETE does not support OFFSET");
+                }
+                fragment q;
+                if (!order.empty())
+                {
+                    std::vector<fragment> rendered;
+                    rendered.reserve(order.size());
+                    for (auto const& item : order)
+                    {
+                        fragment key = render_expr(item.value, *this);
+                        if (item.desc)
+                        {
+                            key += " DESC";
+                        }
+                        rendered.push_back(std::move(key));
+                    }
+                    q += " ORDER BY ";
+                    q += sql::join(", ", std::span<fragment const>(rendered));
+                }
+                if (limit)
+                {
+                    auto const p = sql::unique_param();
+                    q += " LIMIT ";
+                    q += p.text;
+                    q.bind(p.name, *limit);
+                }
+                return q;
+            }
+
+            fragment
+            update_target(update_parts const& parts) const override
+            {
+                // MySQL 的多表 UPDATE 用逗号列表：`UPDATE t, u SET ... WHERE ...`。
+                if (parts.from_sources.empty())
+                {
+                    return render_table_source(parts.table);
+                }
+                fragment q = render_table_source(parts.table);
+                for (auto const& src : parts.from_sources)
+                {
+                    q += ", ";
+                    q += render_table_source(src);
+                }
+                return q;
+            }
+
+            fragment
+            update_from(update_parts const& /*parts*/) const override
+            {
+                // 来源已在 update_target 里输出（MySQL 没有 `UPDATE ... FROM`）。
+                return {};
+            }
+
+            fragment
+            delete_target(delete_parts const& parts) const override
+            {
+                // MySQL 的多表 / 别名 DELETE 是 `DELETE t FROM t AS t ...`，与标准
+                // `DELETE FROM t ...` 不同，暂不支持；宁可编译期报错也不发出非法 SQL。
+                if (!parts.using_sources.empty() || !parts.table.alias.empty())
+                {
+                    throw std::invalid_argument(
+                        "db: MySQL multi-table / aliased DELETE requires `DELETE t FROM ...`; not supported yet");
+                }
+                return render_table_source(parts.table);
+            }
+
+            fragment
+            insert_prefix(insert_parts const& parts) const override
+            {
+                // MySQL 没有 DO NOTHING：用 INSERT IGNORE 模拟（会同时忽略其他可忽略错误）。
+                if (parts.upsert && parts.upsert->action == upsert_action::nothing)
+                {
+                    return fragment { "IGNORE " };
+                }
+                return {};
+            }
+
+            fragment
+            on_conflict_update(upsert_parts const& intent) const override
+            {
+                if (intent.action == upsert_action::nothing)
+                {
+                    // 冲突时无操作由 insert_prefix 的 INSERT IGNORE 承担，尾部为空。
+                    return {};
+                }
+                if (intent.updates.empty())
+                {
+                    throw std::invalid_argument("db: MySQL upsert requires update expressions");
+                }
+                // MySQL 用主键（而非显式列）判定冲突，因此忽略 intent.target —— 与主流
+                // builder 一致（Knex / sea-query 也注明 MySQL 忽略 onConflict 的列）。
+                // MySQL 8.0.19+：`VALUES (...) AS new ON DUPLICATE KEY UPDATE {c} = new.{c}, ...`
+                fragment q { " AS new ON DUPLICATE KEY UPDATE " };
+                std::vector<fragment> rendered;
+                rendered.reserve(intent.updates.size());
+                for (auto const& update : intent.updates)
+                {
+                    // SET 赋值是子句整体：`assign` 本身不括号，比较写法也不该多套一层。
+                    rendered.push_back(render_expr(update, *this, true));
+                }
+                q += sql::join(", ", std::span<fragment const>(rendered));
+                return q;
+            }
+
+            fragment
+            render_incoming(identifier_parts const& column) const override
+            {
+                // MySQL 8.0.19+ 的行别名：`VALUES (...) AS new` 之后用 `new.{col}`。
+                fragment q { "new." };
+                auto const id = sql::unique_ident();
+                q.bind_ident(id.name, column);
+                q += id.text;
+                return q;
+            }
+
+            fragment
+            returning(std::vector<fragment> const& columns) const override
+            {
+                if (!columns.empty())
+                {
+                    throw std::invalid_argument("db: MySQL does not support RETURNING");
+                }
+                return {};
+            }
+        };
+    } // namespace
+
+    dialect const&
+    mysql_sql_dialect()
+    {
+        static mysql_dialect_impl const instance;
+        return instance;
+    }
+
+} // namespace httplib::db::detail
+
+#endif // HTTPLIB_ENABLED_DATABASE_MYSQL

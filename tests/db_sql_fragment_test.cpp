@@ -2,20 +2,31 @@
 #include "db/backend/mysql/mysql_lex.hpp"
 #include "db/dialect/registry.hpp"
 #include "db/sql/render.hpp"
+#include "feature_flags.hpp"
 #include "httplib/config.hpp"
+#if HTTPLIB_TEST_DATABASE_MYSQL
+#include "db/backend/mysql/mysql_backend.hpp"
+#endif
+#if HTTPLIB_TEST_DATABASE_SQLITE
+#include "db/backend/sqlite/sqlite_backend.hpp"
+#endif
 #include "httplib/db/sql/bind.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/runtime/statement.hpp"
 #include "httplib/db/value/result.hpp"
 #include "httplib/db/runtime/session.hpp"
+#include "httplib/db/sql/builder.hpp"
 #include "httplib/db/sql/dsl.hpp"
+#include "httplib/db/sql/expr.hpp"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <array>
+#include <cstdint>
 #include <exception>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -42,10 +53,14 @@ namespace
     {
         std::shared_ptr<record> rec;
         db::detail::sql_lex_rules rules;
+        db::dialect const* dialect_override = nullptr;
 
-        explicit recording_backend(std::shared_ptr<record> r, db::detail::sql_lex_rules rs = {})
+        explicit recording_backend(std::shared_ptr<record> r,
+                                   db::detail::sql_lex_rules rs = {},
+                                   db::dialect const* d = nullptr)
             : rec(std::move(r))
             , rules(std::move(rs))
+            , dialect_override(d)
         {
         }
 
@@ -87,6 +102,11 @@ namespace
         {
             return rules;
         }
+        db::dialect const&
+        sql_dialect() const override
+        {
+            return dialect_override ? *dialect_override : db::ansi_dialect();
+        }
         net::awaitable<void>
         begin() override
         {
@@ -111,15 +131,15 @@ namespace
     };
 
     fixture
-    make_fixture(db::detail::sql_lex_rules rules = {})
+    make_fixture(db::detail::sql_lex_rules rules = {}, db::dialect const* dialect = nullptr)
     {
         static int seq = 0;
         auto rec = std::make_shared<record>();
         auto name = "sql_test_backend_" + std::to_string(++seq);
         bool const ok = db::detail::register_backend(
             name,
-            [rec, rules](net::any_io_executor, db::options const&) -> std::unique_ptr<db::detail::backend>
-            { return std::make_unique<recording_backend>(rec, rules); });
+            [rec, rules, dialect](net::any_io_executor, db::options const&) -> std::unique_ptr<db::detail::backend>
+            { return std::make_unique<recording_backend>(rec, rules, dialect); });
         REQUIRE(ok);
         return { std::move(name), std::move(rec) };
     }
@@ -159,6 +179,56 @@ namespace
         }
         return out;
     }
+
+    /// 测试用方言：分页 / upsert 返回可辨识的标记，便于验证 session 在执行时把这两处交给方言。
+    /// upsert 标记同时带上「冲突键数 / 更新列数」，用于验证 target 意图被完整传进方言。
+    struct marker_dialect : db::dialect
+    {
+        db::fragment
+        pagination(std::optional<std::int64_t>, std::optional<std::int64_t>, bool) const override
+        {
+            return db::fragment { " /*page*/" };
+        }
+
+        db::fragment
+        on_conflict_update(db::upsert_parts const& intent) const override
+        {
+            return db::fragment { " /*upsert:" + std::to_string(intent.target.size()) + ","
+                                  + std::to_string(intent.update.size()) + "*/" };
+        }
+    };
+
+    /// 测试用方言：整体覆写 compile，模拟 SQL Server 用 MERGE 取代 INSERT ... ON CONFLICT。
+    /// 证明「结构化 statement + 单一编译入口」足以做整句重写，而不仅是尾部追加。
+    struct merge_dialect : db::dialect
+    {
+        db::fragment
+        pagination(std::optional<std::int64_t>, std::optional<std::int64_t>, bool) const override
+        {
+            return {};
+        }
+
+        db::fragment
+        on_conflict_update(db::upsert_parts const&) const override
+        {
+            throw std::invalid_argument("merge_dialect: upsert must be handled by compile()");
+        }
+
+        db::fragment
+        compile(db::statement const& st) const override
+        {
+            if (st.kind() == db::statement_kind::insert && st.as_insert().upsert)
+            {
+                db::fragment f { "MERGE INTO " };
+                auto const id = db::sql::unique_ident();
+                f.bind_ident(id.name, st.as_insert().table.name);
+                f += id.text;
+                f += " /*merge*/";
+                return f;
+            }
+            return db::dialect::compile(st);
+        }
+    };
 } // namespace
 
 TEST_CASE("db(sql): compose text and named params", "[db][sql]")
@@ -632,23 +702,29 @@ TEST_CASE("db(sql): string_view still takes the plain query/stmt path", "[db][sq
         });
 }
 
-TEST_CASE("db(sql): eq factory generates unique placeholders", "[db][sql]")
+TEST_CASE("db(sql): eq builds a structured condition with deferred placeholders", "[db][sql]")
 {
     auto c1 = db::sql::eq(std::string("NG"), db::identifier_parts{"state"});
     auto c2 = db::sql::eq(std::string("OK"), db::identifier_parts{"state"});
-    REQUIRE(c1.binds().size() == 1);
-    REQUIRE(c1.identifiers().size() == 1);
-    REQUIRE(c1.text().find("{col_") != std::string::npos);
-    REQUIRE(c1.binds()[0].name.rfind("v_", 0) == 0);
-    REQUIRE(c1.text() == "{" + c1.identifiers()[0].name + "} = :" + c1.binds()[0].name);
-    REQUIRE(c1.binds()[0].name != c2.binds()[0].name);
-    REQUIRE(c1.identifiers()[0].name != c2.identifiers()[0].name);
+    REQUIRE_FALSE(c1.empty());
 
-    auto both = db::sql::and_({ c1, c2 });
+    // 占位名在渲染期生成：同一个表达式每次渲染都会得到新的名字。
+    auto c1f = c1.to_fragment();
+    REQUIRE(c1f.binds().size() == 1);
+    REQUIRE(c1f.identifiers().size() == 1);
+    REQUIRE(c1f.text().find("{col_") != std::string::npos);
+    REQUIRE(c1f.binds()[0].name.rfind("v_", 0) == 0);
+    REQUIRE(c1f.text() == "{" + c1f.identifiers()[0].name + "} = :" + c1f.binds()[0].name);
+
+    auto both = db::sql::and_({ c1, c2 }).to_fragment();
     REQUIRE(both.binds().size() == 2);
+    REQUIRE(both.identifiers().size() == 2);
     REQUIRE(both.text().find(" AND ") != std::string::npos);
+    REQUIRE(both.binds()[0].name != both.binds()[1].name);
 
-    auto q = db::fragment { "WHERE 1 = 1" } + db::sql::eq(1, db::identifier_parts{"t", "state"});
+    // 手写 SQL 仍可把表达式渲染成片段后拼接。
+    auto q = db::fragment { "WHERE 1 = 1 AND " }
+             + db::sql::eq(1, db::identifier_parts{"t", "state"}).to_fragment();
     REQUIRE(q.identifiers()[0].parts == db::identifier_parts{"t", "state"});
 }
 
@@ -679,14 +755,14 @@ TEST_CASE("db(sql): unique_ident/unique_param generate reusable placeholder toke
     REQUIRE(f.identifiers()[0].parts == db::identifier_parts{"t", "c"});
 }
 
-TEST_CASE("db(sql): in_clause handles empty range and qualified names", "[db][sql]")
+TEST_CASE("db(sql): in_ handles empty range and qualified names", "[db][sql]")
 {
-    auto empty = db::sql::in_clause(std::vector<int> {}, db::identifier_parts{"id"});
+    auto empty = db::sql::in_(std::vector<int> {}, db::identifier_parts{"id"}).to_fragment();
     REQUIRE(empty.text() == "1 = 0");
     REQUIRE(empty.binds().empty());
     REQUIRE(empty.identifiers().empty());
 
-    auto ids = db::sql::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
+    auto ids = db::sql::in_(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"}).to_fragment();
     REQUIRE(ids.binds().size() == 3);
     REQUIRE(ids.text().find("{col_") != std::string::npos);
     REQUIRE(ids.text().find(" IN (") != std::string::npos);
@@ -696,26 +772,28 @@ TEST_CASE("db(sql): in_clause handles empty range and qualified names", "[db][sq
     }
     REQUIRE(ids.identifiers().size() == 1);
 
-    auto names = db::sql::in_clause(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
+    auto names = db::sql::in_(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"}).to_fragment();
     REQUIRE(names.identifiers().size() == 1);
     REQUIRE(names.identifiers()[0].parts == db::identifier_parts{"t", "id"});
     REQUIRE(names.binds().size() == 1);
 }
 
-TEST_CASE("db(sql): is_null/is_not_null build null-check fragments", "[db][sql]")
+TEST_CASE("db(sql): is_null/is_not_null build null checks", "[db][sql]")
 {
-    auto null_f = db::sql::is_null(db::identifier_parts{"state"});
+    auto null_f = db::sql::is_null(db::identifier_parts{"state"}).to_fragment();
     REQUIRE(null_f.identifiers().size() == 1);
     REQUIRE(null_f.binds().empty());
     REQUIRE(null_f.text() == "{" + null_f.identifiers()[0].name + "} IS NULL");
 
-    auto not_null = db::sql::is_not_null(db::identifier_parts{"t", "state"});
+    auto not_null = db::sql::is_not_null(db::identifier_parts{"t", "state"}).to_fragment();
     REQUIRE(not_null.identifiers().size() == 1);
     REQUIRE(not_null.identifiers()[0].parts == db::identifier_parts{"t", "state"});
     REQUIRE(not_null.text() == "{" + not_null.identifiers()[0].name + "} IS NOT NULL");
 
-    // 两个工厂生成的占位名互不冲突，可直接 and_ 合并
-    auto both = db::sql::and_({ null_f, not_null });
+    // 两个条件占位名互不冲突，可直接 and_ 合并
+    auto both = db::sql::and_({ db::sql::is_null(db::identifier_parts{"state"}),
+                                db::sql::is_not_null(db::identifier_parts{"t", "state"}) })
+                    .to_fragment();
     REQUIRE(both.identifiers().size() == 2);
     REQUIRE(both.identifiers()[0].name != both.identifiers()[1].name);
     REQUIRE(both.text().find(" IS NULL") != std::string::npos);
@@ -733,22 +811,23 @@ TEST_CASE("db(sql): escape_like escapes wildcards and escape char", "[db][sql]")
     REQUIRE(db::sql::escape_like("a_b", '|') == "a|_b");
 }
 
-TEST_CASE("db(sql): like factory binds pattern and emits ESCAPE", "[db][sql]")
+TEST_CASE("db(sql): like binds pattern and emits ESCAPE", "[db][sql]")
 {
-    auto f = db::sql::like(db::sql::escape_like("k_w%"), db::identifier_parts{"name"});
+    auto f = db::sql::like(db::sql::escape_like("k_w%"), db::identifier_parts{"name"}).to_fragment();
     REQUIRE(f.binds().size() == 1);
     REQUIRE(f.identifiers().size() == 1);
     REQUIRE(f.binds()[0].name.rfind("v_", 0) == 0);
     REQUIRE(f.identifiers()[0].parts == db::identifier_parts{"name"});
     REQUIRE(f.text() == "{" + f.identifiers()[0].name + "} LIKE :" + f.binds()[0].name + " ESCAPE '~'");
 
-    auto qualified = db::sql::like("kw%", db::identifier_parts{"t", "name"});
+    auto qualified = db::sql::like("kw%", db::identifier_parts{"t", "name"}).to_fragment();
     REQUIRE(qualified.identifiers()[0].parts == db::identifier_parts{"t", "name"});
     REQUIRE(qualified.binds().size() == 1);
 
     // 自定义转义符：ESCAPE 子句与 pattern 转义必须一致
     auto pipe = db::sql::like(db::sql::escape_like("k_w", '|') + "%",
-                                       db::identifier_parts{"name"}, '|');
+                              db::identifier_parts{"name"}, '|')
+                    .to_fragment();
     REQUIRE(pipe.text() == "{" + pipe.identifiers()[0].name + "} LIKE :" + pipe.binds()[0].name
                                + " ESCAPE '|'");
     REQUIRE(pipe.binds().size() == 1);
@@ -883,47 +962,64 @@ TEST_CASE("db(sql): order_by builds full order clause", "[db][sql]")
                                  + chained.identifiers()[1].name + "} DESC");
 }
 
-TEST_CASE("db(sql): and_/or_ combine fragments and detect conflicts", "[db][sql]")
+TEST_CASE("db(sql): and_/or_ combine expressions and skip empties", "[db][sql]")
 {
-    auto a = db::fragment { "a = :a" }.bind("a", 1);
-    auto b = db::fragment { "b = :b" }.bind("b", 2);
-    db::fragment nil;
+    auto a = db::sql::eq(1, db::identifier_parts{"a"});
+    auto b = db::sql::eq(2, db::identifier_parts{"b"});
+    db::sql::expr nil;
 
+    // 空条件被跳过；只剩一个时原样返回（不加括号）。
     auto one = db::sql::and_({ nil, a, nil });
-    REQUIRE(one.text() == a.text());
-    REQUIRE(one.binds().size() == 1);
+    REQUIRE(one.node() == a.node());
+    REQUIRE(one.to_fragment().binds().size() == 1);
 
-    auto both = db::sql::and_({ a, nil, b });
-    REQUIRE(both.text() == "(a = :a AND b = :b)");
+    auto both = db::sql::and_({ a, nil, b }).to_fragment();
+    REQUIRE(both.text().rfind("(", 0) == 0);
+    REQUIRE(both.text().back() == ')');
+    REQUIRE(both.text().find(" AND ") != std::string::npos);
     REQUIRE(both.binds().size() == 2);
+    REQUIRE(both.identifiers().size() == 2);
 
-    auto either = db::sql::or_({ a, b });
-    REQUIRE(either.text() == "(a = :a OR b = :b)");
+    auto either = db::sql::or_({ a, b }).to_fragment();
+    REQUIRE(either.text().find(" OR ") != std::string::npos);
+    REQUIRE(either.binds().size() == 2);
+
     REQUIRE(db::sql::and_({ nil, nil }).empty());
+    REQUIRE(db::sql::or_({ nil, nil }).empty());
 
-    REQUIRE_THROWS_AS(db::sql::and_({ a, a }), db::db_exception);
+    // 同一表达式复用两次是安全的：占位名在渲染期分别生成。
+    auto dup = db::sql::and_({ a, a }).to_fragment();
+    REQUIRE(dup.binds().size() == 2);
+    REQUIRE(dup.binds()[0].name != dup.binds()[1].name);
 }
 
 TEST_CASE("db(sql): && and || operators combine conditions", "[db][sql]")
 {
-    using db::fragment;
-
     auto a = db::sql::eq(1, db::identifier_parts{"a"});
     auto b = db::sql::eq(2, db::identifier_parts{"b"});
     auto c = db::sql::eq(3, db::identifier_parts{"c"});
-    fragment nil;
+    db::sql::expr nil;
 
-    REQUIRE((nil && a).text() == a.text());
-    REQUIRE((a && b).text() == db::sql::and_({ a, b }).text());
-    REQUIRE((a || b).text() == db::sql::or_({ a, b }).text());
+    // 空条件 && 条件 → 只有该条件（逻辑组合会跳过空项）。
+    REQUIRE((nil && a).node() == a.node());
+
+    auto and_text = (a && b).to_fragment();
+    REQUIRE(and_text.text().find(" AND ") != std::string::npos);
+    REQUIRE(and_text.binds().size() == 2);
+
+    auto or_text = (a || b).to_fragment();
+    REQUIRE(or_text.text().find(" OR ") != std::string::npos);
+    REQUIRE(or_text.binds().size() == 2);
 
     // && 优先级高于 ||：a && b || c 等价于 (a && b) || c。
-    auto nested = a && b || c;
-    REQUIRE(nested.text() == db::sql::or_({ a && b, c }).text());
+    auto nested = (a && b || c).to_fragment();
+    REQUIRE(nested.text().find(" OR ") != std::string::npos);
+    REQUIRE(nested.text().find(" AND ") != std::string::npos);
+    REQUIRE(nested.text().rfind("((", 0) == 0);
     REQUIRE(nested.binds().size() == 3);
 
-    // 两侧都求值，与 and_/or_ 一样做重名检查。
-    REQUIRE_THROWS_AS(a && a, db::db_exception);
+    // 两侧都求值，与 and_/or_ 一样只做结构化组合。
+    REQUIRE_FALSE((a && a).empty());
 }
 
 TEST_CASE("db(sql): values_clause builds a bulk insert fragment", "[db][sql]")
@@ -1109,7 +1205,7 @@ TEST_CASE("db(sql): bind_ident validates through the shared identifier type", "[
     member.bind_ident(db::identifier_parts{"t", "user"});
     REQUIRE(member.identifiers()[0].parts == free.parts);
 
-    auto cond = db::sql::eq(1, db::identifier_parts{"t", "user"});
+    auto cond = db::sql::eq(1, db::identifier_parts{"t", "user"}).to_fragment();
     REQUIRE(cond.identifiers()[0].parts == free.parts);
 
     try
@@ -1133,18 +1229,14 @@ TEST_CASE("db(sql): bind_ident validates through the shared identifier type", "[
     }
 }
 
-TEST_CASE("db(sql): cmp builds comparison fragment", "[db][sql]")
+TEST_CASE("db(sql): cmp builds comparison conditions", "[db][sql]")
 {
-    // 映射是纯 constexpr，编译期即可求值
-    STATIC_REQUIRE(db::sql::detail::cmp_op_text(db::sql::cmp_op::eq) == std::string_view("="));
-    STATIC_REQUIRE(db::sql::detail::cmp_op_text(db::sql::cmp_op::ge) == std::string_view(">="));
-
-    auto eq = db::sql::cmp(db::sql::cmp_op::eq, 1, db::identifier_parts{"a"});
-    auto ne = db::sql::cmp(db::sql::cmp_op::ne, 2, db::identifier_parts{"a"});
-    auto lt = db::sql::cmp(db::sql::cmp_op::lt, 3, db::identifier_parts{"a"});
-    auto le = db::sql::cmp(db::sql::cmp_op::le, 4, db::identifier_parts{"a"});
-    auto gt = db::sql::cmp(db::sql::cmp_op::gt, 5, db::identifier_parts{"a"});
-    auto ge = db::sql::cmp(db::sql::cmp_op::ge, 6, db::identifier_parts{"a"});
+    auto eq = db::sql::cmp(db::sql::cmp_op::eq, 1, db::identifier_parts{"a"}).to_fragment();
+    auto ne = db::sql::cmp(db::sql::cmp_op::ne, 2, db::identifier_parts{"a"}).to_fragment();
+    auto lt = db::sql::cmp(db::sql::cmp_op::lt, 3, db::identifier_parts{"a"}).to_fragment();
+    auto le = db::sql::cmp(db::sql::cmp_op::le, 4, db::identifier_parts{"a"}).to_fragment();
+    auto gt = db::sql::cmp(db::sql::cmp_op::gt, 5, db::identifier_parts{"a"}).to_fragment();
+    auto ge = db::sql::cmp(db::sql::cmp_op::ge, 6, db::identifier_parts{"a"}).to_fragment();
 
     REQUIRE(eq.text().find(" = :") != std::string::npos);
     REQUIRE(ne.text().find(" <> :") != std::string::npos);
@@ -1163,7 +1255,1089 @@ TEST_CASE("db(sql): cmp builds comparison fragment", "[db][sql]")
     REQUIRE(eq.binds()[0].name != ne.binds()[0].name);
     REQUIRE(eq.identifiers()[0].name != ne.identifiers()[0].name);
 
+    // 非法标识符在渲染期（生成 `{col}` 绑定时）报错，不在构造期。
     REQUIRE_THROWS_AS(
-        db::sql::cmp(db::sql::cmp_op::gt, 1, db::identifier_parts{"bad name"}),
+        db::sql::cmp(db::sql::cmp_op::gt, 1, db::identifier_parts{"bad name"}).to_fragment(),
         db::db_exception);
+}
+
+TEST_CASE("db(sql): and_/or_ accept runtime expression sequences", "[db][sql]")
+{
+    std::vector<db::sql::expr> conds;
+    conds.push_back(db::sql::eq(1, db::identifier_parts{"a"}));
+    conds.push_back(db::sql::expr {}); // 空条件跳过
+    conds.push_back(db::sql::eq(2, db::identifier_parts{"b"}));
+
+    auto both = db::sql::and_(conds).to_fragment();
+    REQUIRE(both.text().find(" AND ") != std::string::npos);
+    REQUIRE(both.binds().size() == 2);
+    REQUIRE(both.identifiers().size() == 2);
+
+    auto any = db::sql::or_(conds).to_fragment();
+    REQUIRE(any.text().find(" OR ") != std::string::npos);
+
+    // 空序列 → 空表达式（不产生悬空的 AND / OR）。
+    REQUIRE(db::sql::and_(std::vector<db::sql::expr> {}).empty());
+    REQUIRE(db::sql::or_(std::vector<db::sql::expr> {}).empty());
+
+    // 单个非空条件原样返回，不加括号。
+    auto one = db::sql::and_(std::vector<db::sql::expr> { conds[0] });
+    REQUIRE(one.node() == conds[0].node());
+}
+
+TEST_CASE("db(sql): expr builds columns, literals, functions and aggregates", "[db][sql]")
+{
+    auto col = db::sql::col(db::identifier_parts{"a"});
+    REQUIRE_FALSE(col.empty());
+    REQUIRE(col.to_fragment().identifiers().size() == 1);
+
+    auto val = db::sql::val(5);
+    auto cond = db::sql::eq(col, val);
+    auto cond_frag = cond.to_fragment();
+    REQUIRE(cond_frag.text().find(" = :") != std::string::npos);
+    REQUIRE(cond_frag.binds().size() == 1);
+    REQUIRE(cond_frag.identifiers().size() == 1);
+
+    REQUIRE(db::sql::count().to_fragment().text() == "COUNT(*)");
+    REQUIRE(db::sql::count(col).to_fragment().text().rfind("COUNT(", 0) == 0);
+    REQUIRE(db::sql::sum(col).to_fragment().text().rfind("SUM(", 0) == 0);
+    REQUIRE(db::sql::avg(col).to_fragment().text().rfind("AVG(", 0) == 0);
+    REQUIRE(db::sql::min(col).to_fragment().text().rfind("MIN(", 0) == 0);
+    REQUIRE(db::sql::max(col).to_fragment().text().rfind("MAX(", 0) == 0);
+
+    REQUIRE(db::sql::raw("NOW()").to_fragment().text() == "NOW()");
+
+    auto co = db::sql::coalesce({ col, db::sql::val(0) });
+    REQUIRE(co.to_fragment().text().rfind("COALESCE(", 0) == 0);
+    REQUIRE(co.to_fragment().binds().size() == 1);
+
+    auto casted = db::sql::cast(col, "DECIMAL(10,2)");
+    REQUIRE(casted.to_fragment().text().find(" AS DECIMAL(10,2)") != std::string::npos);
+
+    // 非标识符形态的函数名 / 类型名被拒绝。
+    REQUIRE_THROWS_AS(db::sql::func("bad name", {}), std::invalid_argument);
+    REQUIRE_THROWS_AS(db::sql::cast(col, "DECIMAL(10,2); DROP"), std::invalid_argument);
+}
+
+TEST_CASE("db(sql): arithmetic, CASE and scalar subqueries stay structured", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto qty = db::sql::col(db::identifier_parts{"qty"});
+            auto price = db::sql::col(db::identifier_parts{"price"});
+
+            auto total = db::sql::add(qty, db::sql::mul(price, db::sql::val(2)));
+            auto size = db::sql::case_when(
+                { { db::sql::cmp(db::sql::cmp_op::gt, qty, db::sql::val(10)), db::sql::val(std::string("big")) } },
+                db::sql::val(std::string("small")));
+            auto n = db::sql::subquery(
+                db::sql::select().column(db::sql::count()).from(db::identifier_parts{"t"}).build());
+
+            co_await sess.query(db::sql::select()
+                                    .column(total, "total")
+                                    .column(size, "size")
+                                    .column(n, "n")
+                                    .from(db::identifier_parts{"items"})
+                                    .build());
+
+            auto const& sql = fx.rec->prepared[0];
+            REQUIRE(sql.find("(\"qty\" + (\"price\" * ?)) AS \"total\"") != std::string::npos);
+            REQUIRE(sql.find("(CASE WHEN (\"qty\" > ?) THEN ? ELSE ? END) AS \"size\"") != std::string::npos);
+            REQUIRE(sql.find("(SELECT COUNT(*) FROM \"t\") AS \"n\"") != std::string::npos);
+            REQUIRE(fmt_params(fx.rec->executed[0])
+                    == std::vector<std::string> { "2", "10", "'big'", "'small'" });
+        });
+}
+
+TEST_CASE("db(sql): expressions work in where, having and update set", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            co_await sess.query(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(db::identifier_parts{"t"})
+                                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"qty"}),
+                                                       db::sql::add(db::sql::val(1), db::sql::val(2))))
+                                    .build());
+            REQUIRE(fx.rec->prepared[0]
+                    == "SELECT \"id\" FROM \"t\" WHERE \"qty\" = (? + ?)");
+
+            co_await sess.query(db::sql::update(db::identifier_parts{"t"})
+                                    .set(db::sql::assign(db::identifier_parts{"qty"},
+                                                         db::sql::add(db::sql::col(db::identifier_parts{"qty"}),
+                                                                       db::sql::val(1))))
+                                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"id"}), db::sql::val(7)))
+                                    .build());
+            REQUIRE(fx.rec->prepared[1]
+                    == "UPDATE \"t\" SET \"qty\" = (\"qty\" + ?) WHERE \"id\" = ?");
+        });
+}
+
+TEST_CASE("db(sql): expression IN and BETWEEN cover column lists", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            // IN 收表达式：既可以是一组绑定值，也可以是列/函数。
+            auto in_expr = db::sql::select()
+                               .column(db::identifier_parts{"id"})
+                               .from(db::identifier_parts{"t"})
+                               .where(db::sql::in_(db::sql::func("LOWER", { db::sql::col(db::identifier_parts{"name"}) }),
+                                                   { db::sql::val("a"), db::sql::val("b") }))
+                               .build();
+            REQUIRE(sess.render(in_expr)
+                    == "SELECT \"id\" FROM \"t\" WHERE LOWER(\"name\") IN (?, ?)");
+
+            // NOT IN 空列表退化成恒真，调用方不必判空。
+            auto empty = db::sql::delete_from(db::identifier_parts{"t"})
+                             .where(db::sql::not_in(db::sql::col(db::identifier_parts{"id"}),
+                                                    std::initializer_list<db::sql::expr> {}))
+                             .build();
+            REQUIRE(sess.render(empty) == "DELETE FROM \"t\" WHERE 1 = 1");
+
+            // BETWEEN 是独立的节点，渲染成 `value BETWEEN low AND high`。
+            auto range = db::sql::select()
+                             .column(db::identifier_parts{"id"})
+                             .from(db::identifier_parts{"t"})
+                             .where(db::sql::between(db::sql::col(db::identifier_parts{"n"}),
+                                                     db::sql::val(1),
+                                                     db::sql::add(db::sql::val(2), db::sql::val(3))))
+                             .build();
+            REQUIRE(sess.render(range)
+                    == "SELECT \"id\" FROM \"t\" WHERE \"n\" BETWEEN ? AND (? + ?)");
+
+            auto outside = db::sql::delete_from(db::identifier_parts{"t"})
+                               .where(db::sql::not_between(db::sql::col(db::identifier_parts{"n"}),
+                                                           db::sql::val(1),
+                                                           db::sql::val(9)))
+                               .build();
+            REQUIRE(sess.render(outside)
+                    == "DELETE FROM \"t\" WHERE \"n\" NOT BETWEEN ? AND ?");
+        });
+}
+
+TEST_CASE("db(sql): conditions are one expr model", "[db][sql]")
+{
+    // 条件只有 expr 一种类型：列/值入口与 identifier_parts 便捷入口构造出同样的节点。
+    auto expr_null = db::sql::is_null(db::sql::col(db::identifier_parts{"a"}));
+    auto expr_like = db::sql::like(db::sql::col(db::identifier_parts{"name"}),
+                                   db::sql::val(std::string("kw%")),
+                                   '|');
+    auto expr_not_like = db::sql::not_like(db::sql::col(db::identifier_parts{"name"}),
+                                           db::sql::val(std::string("x%")));
+
+    REQUIRE(expr_null.to_fragment().text().find(" IS NULL") != std::string::npos);
+    REQUIRE(expr_like.to_fragment().text().find(" LIKE :") != std::string::npos);
+    REQUIRE(expr_like.to_fragment().text().find(" ESCAPE '|'") != std::string::npos);
+    REQUIRE(expr_not_like.to_fragment().text().find(" NOT LIKE :") != std::string::npos);
+
+    // identifier_parts 便捷入口产出同样的结构（各 1 个标识符 / 1 个绑定）。
+    REQUIRE(db::sql::is_null(db::identifier_parts{"a"}).to_fragment().identifiers().size()
+            == expr_null.to_fragment().identifiers().size());
+    REQUIRE(db::sql::like("kw%", db::identifier_parts{"name"}, '|').to_fragment().binds().size()
+            == expr_like.to_fragment().binds().size());
+
+    // 非法转义符在 expr 入口同样被拒绝。
+    REQUIRE_THROWS_AS(db::sql::like(db::sql::col(db::identifier_parts{"c"}),
+                                     db::sql::val(std::string("a")), '\''),
+                      std::invalid_argument);
+
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto via_expr = db::sql::select()
+                                .column(db::identifier_parts{"id"})
+                                .from(db::identifier_parts{"t"})
+                                .where(expr_like)
+                                .build();
+            REQUIRE(sess.render(via_expr)
+                    == "SELECT \"id\" FROM \"t\" WHERE \"name\" LIKE ? ESCAPE '|'");
+
+            // identifier_parts 便捷入口与 expr 入口渲染出同一段 SQL。
+            auto via_parts = db::sql::select()
+                                 .column(db::identifier_parts{"id"})
+                                 .from(db::identifier_parts{"t"})
+                                 .where(db::sql::like("kw%", db::identifier_parts{"name"}, '|'))
+                                 .build();
+            REQUIRE(sess.render(via_parts)
+                    == "SELECT \"id\" FROM \"t\" WHERE \"name\" LIKE ? ESCAPE '|'");
+        });
+}
+
+TEST_CASE("db(sql): session render returns dialect text without executing", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto sql = sess.render(db::sql::select()
+                                       .column(db::identifier_parts{"id"})
+                                       .from(db::identifier_parts{"t"})
+                                       .where(db::sql::eq(1, db::identifier_parts{"id"}))
+                                       .limit(5)
+                                       .build());
+            REQUIRE(sql == "SELECT \"id\" FROM \"t\" WHERE \"id\" = ? LIMIT ?");
+            REQUIRE(fx.rec->raw.empty());
+            REQUIRE(fx.rec->prepared.empty());
+            REQUIRE(fx.rec->executed.empty());
+        });
+}
+
+TEST_CASE("db(sql): compound statements render set operations", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto a = db::sql::select()
+                         .column(db::identifier_parts{"id"})
+                         .from(db::identifier_parts{"t1"})
+                         .build();
+            auto b = db::sql::select()
+                         .column(db::identifier_parts{"id"})
+                         .from(db::identifier_parts{"t2"})
+                         .build();
+
+            co_await sess.query(db::sql::compound(a)
+                                    .union_all(b)
+                                    .order_by(db::identifier_parts{"id"})
+                                    .limit(5)
+                                    .build());
+            REQUIRE(fx.rec->prepared[0]
+                    == "SELECT \"id\" FROM \"t1\" UNION ALL SELECT \"id\" FROM \"t2\" "
+                       "ORDER BY \"id\" LIMIT ?");
+
+            // 嵌套集合运算加括号，普通 SELECT 不加。
+            auto inner = db::sql::compound(a).except_(b).build();
+            co_await sess.query(db::sql::compound(inner).union_(b).build());
+            REQUIRE(fx.rec->raw[0]
+                    == "(SELECT \"id\" FROM \"t1\" EXCEPT SELECT \"id\" FROM \"t2\") "
+                       "UNION SELECT \"id\" FROM \"t2\"");
+
+            // 没有右操作数视为非法。
+            REQUIRE_THROWS_AS(db::sql::compound(a).build(), std::invalid_argument);
+        });
+}
+
+TEST_CASE("db(sql): sqlite renders CONCAT with the || operator", "[db][sql]")
+{
+#if HTTPLIB_TEST_DATABASE_SQLITE
+    auto st = db::sql::select()
+                  .column(db::sql::concat({ db::sql::col(db::identifier_parts{"a"}),
+                                            db::sql::val(std::string("-")),
+                                            db::sql::col(db::identifier_parts{"b"}) }))
+                  .from(db::identifier_parts{"t"})
+                  .build();
+    auto text = db::detail::sqlite_sql_dialect().compile(st).text();
+    REQUIRE(text.find(" || ") != std::string::npos);
+    REQUIRE(text.find("CONCAT") == std::string::npos);
+#else
+    SKIP("requires HTTPLIB_ENABLED_DATABASE_SQLITE");
+#endif
+}
+
+TEST_CASE("db(sql): select_builder assembles dynamic where", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            std::string name = "alice";
+            std::optional<int> min_age = 18;
+            std::optional<int> max_age = std::nullopt;
+            std::vector<int> ids; // 空 → 跳过该条件
+            bool active = true;
+
+            auto q = db::sql::select()
+                         .column(db::identifier_parts{"id"})
+                         .column(db::identifier_parts{"name"})
+                         .from(db::identifier_parts{"users"})
+                         .where_if(!name.empty(), db::sql::eq(name, db::identifier_parts{"name"}))
+                         .where_if(min_age.has_value(),
+                                   db::sql::cmp(db::sql::cmp_op::ge, *min_age, db::identifier_parts{"age"}))
+                         .where_if(max_age.has_value(),
+                                   [&]
+                                   {
+                                       return db::sql::cmp(
+                                           db::sql::cmp_op::le, *max_age, db::identifier_parts{"age"});
+                                   })
+                         .where_if(!ids.empty(), db::sql::in_(ids, db::identifier_parts{"id"}))
+                         .where_if(true, db::sql::eq(active, db::identifier_parts{"active"}))
+                         .order_by(db::identifier_parts{"id"}, true)
+                         .build();
+
+            co_await sess.query(q);
+            REQUIRE(fx.rec->prepared.size() == 1);
+            REQUIRE(fx.rec->prepared[0]
+                    == "SELECT \"id\", \"name\" FROM \"users\" WHERE (\"name\" = ? AND \"age\" >= ? AND "
+                       "\"active\" = ?) ORDER BY \"id\" DESC");
+            REQUIRE(fmt_params(fx.rec->executed[0])
+                    == std::vector<std::string> { "'alice'", "18", "1" });
+
+            // 所有条件都关闭时，WHERE 连同关键字一起消隐。
+            auto empty = db::sql::select()
+                             .column(db::identifier_parts{"id"})
+                             .from(db::identifier_parts{"users"})
+                             .where_if(false, db::sql::eq(1, db::identifier_parts{"id"}))
+                             .build();
+            co_await sess.query(empty);
+            REQUIRE(fx.rec->raw[0] == "SELECT \"id\" FROM \"users\"");
+        });
+}
+
+TEST_CASE("db(sql): select_builder supports join, group, having, order and paging", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto q = db::sql::select()
+                         .column(db::sql::col(db::identifier_parts{"u", "id"}))
+                         .column(db::sql::count(), "n")
+                         .from(db::identifier_parts{"users"}, "u")
+                         .join(db::select_builder::join_type::left,
+                               db::identifier_parts{"orders"},
+                               "o",
+                               db::sql::eq(db::sql::col(db::identifier_parts{"o", "user_id"}),
+                                           db::sql::col(db::identifier_parts{"u", "id"})))
+                         .group_by(db::identifier_parts{"u", "id"})
+                         .having(db::sql::cmp(db::sql::cmp_op::gt, db::sql::count(), db::sql::val(1)))
+                         .order_by(db::sql::order_keys{}.add(db::identifier_parts{"u", "id"}, true))
+                         .limit(10)
+                         .offset(20)
+                         .build();
+
+            co_await sess.query(q);
+            REQUIRE(fx.rec->prepared.size() == 1);
+            REQUIRE(fx.rec->prepared[0]
+                    == "SELECT \"u\".\"id\", COUNT(*) AS \"n\" FROM \"users\" AS \"u\" LEFT JOIN \"orders\" AS "
+                       "\"o\" ON (\"o\".\"user_id\" = \"u\".\"id\") GROUP BY \"u\".\"id\" HAVING COUNT(*) > ? "
+                       "ORDER BY \"u\".\"id\" DESC LIMIT ? OFFSET ?");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "1", "10", "20" });
+        });
+}
+
+TEST_CASE("db(sql): insert builder", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            std::vector<std::tuple<int, std::string>> rows { { 1, "a" }, { 2, "b" } };
+            auto ins = db::sql::insert_into(db::identifier_parts{"t"})
+                           .values(db::sql::values_clause(rows,
+                                                          db::identifier_parts{"id"},
+                                                          db::identifier_parts{"name"}))
+                           .build();
+            co_await sess.query(ins);
+            REQUIRE(fx.rec->prepared[0] == "INSERT INTO \"t\" (\"id\", \"name\") VALUES (?, ?), (?, ?)");
+            REQUIRE(fmt_params(fx.rec->executed[0])
+                    == std::vector<std::string> { "1", "'a'", "2", "'b'" });
+        });
+}
+
+TEST_CASE("db(sql): update builder", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto upd = db::sql::update(db::identifier_parts{"t"})
+                           .set(db::sql::eq(std::string("x"), db::identifier_parts{"name"}))
+                           .where_if(true, db::sql::eq(7, db::identifier_parts{"id"}))
+                           .build();
+            co_await sess.query(upd);
+            REQUIRE(fx.rec->prepared[0] == "UPDATE \"t\" SET \"name\" = ? WHERE \"id\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "'x'", "7" });
+        });
+}
+
+TEST_CASE("db(sql): delete builder", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto del = db::sql::delete_from(db::identifier_parts{"t"}).build();
+            co_await sess.query(del);
+            REQUIRE(fx.rec->raw[0] == "DELETE FROM \"t\"");
+        });
+}
+
+TEST_CASE("db(sql): update/delete support subquery conditions", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto inner = db::sql::select()
+                             .column(db::identifier_parts{"id"})
+                             .from(db::identifier_parts{"u"})
+                             .build();
+            auto inner2 = inner;
+
+            co_await sess.query(db::sql::update(db::identifier_parts{"t"})
+                                    .set(db::sql::eq(std::string("x"), db::identifier_parts{"name"}))
+                                    .where_exists(inner)
+                                    .build());
+            REQUIRE(fx.rec->prepared[0]
+                    == "UPDATE \"t\" SET \"name\" = ? WHERE EXISTS (SELECT \"id\" FROM \"u\")");
+
+            co_await sess.query(db::sql::delete_from(db::identifier_parts{"t"})
+                                    .where_not_in(db::identifier_parts{"id"}, inner2)
+                                    .build());
+            REQUIRE(fx.rec->raw[0] == "DELETE FROM \"t\" WHERE \"id\" NOT IN (SELECT \"id\" FROM \"u\")");
+        });
+}
+
+TEST_CASE("db(sql): multi-table update and delete render FROM / USING", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto inner = db::sql::select()
+                             .column(db::identifier_parts{"id"})
+                             .from(db::identifier_parts{"u"})
+                             .build();
+
+            // 标准形态：`UPDATE t SET ... FROM u [AS alias] WHERE ...`（FROM 在 SET 之后）。
+            co_await sess.query(db::sql::update(db::identifier_parts{"t"})
+                                    .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
+                                    .from(db::identifier_parts{"u"}, "u")
+                                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"t", "id"}),
+                                                       db::sql::col(db::identifier_parts{"u", "id"})))
+                                    .build());
+            REQUIRE(fx.rec->prepared[0]
+                    == "UPDATE \"t\" SET \"n\" = ? FROM \"u\" AS \"u\" WHERE \"t\".\"id\" = \"u\".\"id\"");
+
+            // 标准形态：`DELETE FROM t USING <source> WHERE ...`；派生表来源同样递归编译。
+            co_await sess.query(db::sql::delete_from(db::identifier_parts{"t"})
+                                    .using_(inner, "s")
+                                    .where_in(db::identifier_parts{"id"}, inner)
+                                    .build());
+            REQUIRE(fx.rec->raw[0]
+                    == "DELETE FROM \"t\" USING (SELECT \"id\" FROM \"u\") AS \"s\" "
+                       "WHERE \"id\" IN (SELECT \"id\" FROM \"u\")");
+        });
+}
+
+TEST_CASE("db(sql): update and delete targets accept an alias", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto upd = db::sql::update(db::identifier_parts{"t"}, "x")
+                           .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
+                           .where(db::sql::eq(db::sql::col(db::identifier_parts{"x", "id"}),
+                                              db::sql::val(7)))
+                           .build();
+            REQUIRE(sess.render(upd) == "UPDATE \"t\" AS \"x\" SET \"n\" = ? WHERE \"x\".\"id\" = ?");
+
+            auto del = db::sql::delete_from(db::identifier_parts{"t"}, "x")
+                           .where(db::sql::eq(db::sql::col(db::identifier_parts{"x", "id"}),
+                                              db::sql::val(7)))
+                           .build();
+            REQUIRE(sess.render(del) == "DELETE FROM \"t\" AS \"x\" WHERE \"x\".\"id\" = ?");
+        });
+}
+
+TEST_CASE("db(sql): builder records pagination and upsert intent, rendered by the backend", "[db][sql]")
+{
+    static marker_dialect const d;
+    auto fx = make_fixture({}, &d);
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            // 分页意图在 build() 时只是记录；执行时由后端方言渲染进 SQL 尾部。
+            auto sel = db::sql::select()
+                           .column(db::identifier_parts{"id"})
+                           .from(db::identifier_parts{"t"})
+                           .limit(5)
+                           .offset(10)
+                           .build();
+            co_await sess.query(std::move(sel));
+            REQUIRE(fx.rec->raw[0] == "SELECT \"id\" FROM \"t\" /*page*/");
+
+            // upsert：build() 只记录意图（冲突键 + 更新列），语法由后端方言生成。
+            auto ins = db::sql::insert_into(db::identifier_parts{"t"})
+                           .values(db::fragment { "VALUES (1)" })
+                           .on_conflict_update({ db::identifier_parts{"name"} })
+                           .build();
+            co_await sess.query(std::move(ins));
+            REQUIRE(fx.rec->raw[1] == "INSERT INTO \"t\" VALUES (1) /*upsert:0,1*/");
+
+            // 显式冲突键也要完整传到方言：target=1, update=1。
+            auto ins2 = db::sql::insert_into(db::identifier_parts{"t"})
+                            .values(db::fragment { "VALUES (1)" })
+                            .on_conflict_update({ db::identifier_parts{"id"} }, { db::identifier_parts{"name"} })
+                            .build();
+            co_await sess.query(std::move(ins2));
+            REQUIRE(fx.rec->raw[2] == "INSERT INTO \"t\" VALUES (1) /*upsert:1,1*/");
+        });
+}
+
+TEST_CASE("db(sql): dialect can rewrite a whole statement via compile", "[db][sql]")
+{
+    static merge_dialect const d;
+    auto fx = make_fixture({}, &d);
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            // 结构化 statement 让方言能整句重写：insert + upsert 意图被 MERGE 取代。
+            auto ins = db::sql::insert_into(db::identifier_parts{"t"})
+                           .values(db::fragment { "VALUES (1)" })
+                           .on_conflict_update({ db::identifier_parts{"name"} })
+                           .build();
+            REQUIRE(ins.kind() == db::statement_kind::insert);
+            co_await sess.query(std::move(ins));
+            REQUIRE(fx.rec->raw[0] == "MERGE INTO \"t\" /*merge*/");
+
+            // 非 upsert 语句仍走基类 writer，说明覆写是「整体但可委托」的。
+            auto sel = db::sql::select()
+                           .column(db::identifier_parts{"id"})
+                           .from(db::identifier_parts{"t"})
+                           .build();
+            co_await sess.query(std::move(sel));
+            REQUIRE(fx.rec->raw[1] == "SELECT \"id\" FROM \"t\"");
+        });
+}
+
+TEST_CASE("db(sql): structured values render columns and rows", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            using row = std::tuple<int, std::string>;
+            std::vector<row> rows { { 1, "a" }, { 2, "b" } };
+
+            // 结构化 VALUES：列清单 + 行值；RETURNING 由默认方言渲染。
+            auto ins = db::sql::insert_into(db::identifier_parts{"t"})
+                           .values(rows, db::identifier_parts{"id"}, db::identifier_parts{"name"})
+                           .returning({ db::identifier_parts{"id"} })
+                           .build();
+            co_await sess.query(std::move(ins));
+            REQUIRE(fx.rec->prepared[0]
+                    == "INSERT INTO \"t\" (\"id\", \"name\") VALUES (?, ?), (?, ?) RETURNING \"id\"");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "1", "'a'", "2", "'b'" });
+        });
+}
+
+TEST_CASE("db(sql): derived tables compile as nested statements", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto recent = db::sql::select()
+                              .column(db::identifier_parts{"user_id"})
+                              .column(db::sql::count(), "n")
+                              .from(db::identifier_parts{"orders"})
+                              .group_by(db::identifier_parts{"user_id"})
+                              .build();
+
+            // 派生表 JOIN：子查询在执行时由同一方言递归编译。
+            co_await sess.query(db::sql::select()
+                                    .column(db::sql::col(db::identifier_parts{"u", "id"}))
+                                    .column(db::sql::col(db::identifier_parts{"r", "n"}))
+                                    .from(db::identifier_parts{"users"}, "u")
+                                    .join(db::join_type::left,
+                                          recent,
+                                          "r",
+                                          db::sql::eq(db::sql::col(db::identifier_parts{"u", "id"}),
+                                                      db::sql::col(db::identifier_parts{"r", "user_id"})))
+                                    .build());
+            REQUIRE(fx.rec->raw[0]
+                    == "SELECT \"u\".\"id\", \"r\".\"n\" FROM \"users\" AS \"u\" LEFT JOIN (SELECT "
+                       "\"user_id\", COUNT(*) AS \"n\" FROM \"orders\" GROUP BY \"user_id\") AS \"r\" ON "
+                       "(\"u\".\"id\" = \"r\".\"user_id\")");
+
+            // 派生表 FROM。
+            auto inner = db::sql::select()
+                             .column(db::identifier_parts{"id"})
+                             .from(db::identifier_parts{"t"})
+                             .build();
+            co_await sess.query(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(inner, "x")
+                                    .build());
+            REQUIRE(fx.rec->raw[1] == "SELECT \"id\" FROM (SELECT \"id\" FROM \"t\") AS \"x\"");
+
+            // 派生表必须带别名。
+            REQUIRE_THROWS_AS(db::sql::select()
+                                  .column(db::identifier_parts{"id"})
+                                  .from(std::move(inner), "")
+                                  .build(),
+                              std::invalid_argument);
+        });
+}
+
+TEST_CASE("db(sql): with clause renders ctes and recursion", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto inner = db::sql::select()
+                             .column(db::identifier_parts{"id"})
+                             .from(db::identifier_parts{"t"})
+                             .build();
+
+            co_await sess.query(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(db::identifier_parts{"recent"})
+                                    .with(db::sql::cte("recent", inner))
+                                    .build());
+            REQUIRE(fx.rec->raw[0] == "WITH \"recent\" AS (SELECT \"id\" FROM \"t\") SELECT \"id\" FROM \"recent\"");
+
+            // 列别名 + RECURSIVE 关键字。
+            co_await sess.query(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(db::identifier_parts{"tree"})
+                                    .with_recursive(db::sql::cte(
+                                        "tree",
+                                        { db::identifier_parts{"id"}, db::identifier_parts{"depth"} },
+                                        inner))
+                                    .build());
+            REQUIRE(fx.rec->raw[1]
+                    == "WITH RECURSIVE \"tree\" (\"id\", \"depth\") AS (SELECT \"id\" FROM \"t\") SELECT "
+                       "\"id\" FROM \"tree\"");
+
+            // 多条 CTE 按顺序用逗号连接（每条各用一份 statement：单次编译内占位名必须唯一）。
+            auto inner2 = db::sql::select()
+                              .column(db::identifier_parts{"id"})
+                              .from(db::identifier_parts{"t"})
+                              .build();
+            co_await sess.query(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(db::identifier_parts{"a"})
+                                    .with({ db::sql::cte("a", inner), db::sql::cte("b", inner2) })
+                                    .build());
+            REQUIRE(fx.rec->raw[2]
+                    == "WITH \"a\" AS (SELECT \"id\" FROM \"t\"), \"b\" AS (SELECT \"id\" FROM \"t\") SELECT "
+                       "\"id\" FROM \"a\"");
+        });
+}
+
+TEST_CASE("db(sql): insert from select reuses the structured column list", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto src = db::sql::select()
+                           .column(db::identifier_parts{"id"})
+                           .column(db::identifier_parts{"name"})
+                           .from(db::identifier_parts{"t"})
+                           .build();
+
+            auto ins = db::sql::insert_into(db::identifier_parts{"archive"})
+                           .columns({ db::identifier_parts{"id"}, db::identifier_parts{"name"} })
+                           .from_select(src)
+                           .returning({ db::identifier_parts{"id"} })
+                           .build();
+            co_await sess.query(std::move(ins));
+            REQUIRE(fx.rec->raw[0]
+                    == "INSERT INTO \"archive\" (\"id\", \"name\") SELECT \"id\", \"name\" FROM \"t\" "
+                       "RETURNING \"id\"");
+
+            // 不带列清单时仍可 INSERT ... SELECT。
+            co_await sess.query(db::sql::insert_into(db::identifier_parts{"archive"}).from_select(src).build());
+            REQUIRE(fx.rec->raw[1] == "INSERT INTO \"archive\" SELECT \"id\", \"name\" FROM \"t\"");
+        });
+}
+
+TEST_CASE("db(sql): exists/in subqueries and row locks", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto inner = db::sql::select()
+                             .column(db::identifier_parts{"id"})
+                             .from(db::identifier_parts{"u"})
+                             .build();
+            auto inner2 = inner;
+
+            co_await sess.query(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(db::identifier_parts{"t"})
+                                    .where_exists(inner)
+                                    .build());
+            REQUIRE(fx.rec->raw[0] == "SELECT \"id\" FROM \"t\" WHERE EXISTS (SELECT \"id\" FROM \"u\")");
+
+            co_await sess.query(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(db::identifier_parts{"t"})
+                                    .where_not_exists(inner2)
+                                    .build());
+            REQUIRE(fx.rec->raw[1] == "SELECT \"id\" FROM \"t\" WHERE NOT EXISTS (SELECT \"id\" FROM \"u\")");
+
+            co_await sess.query(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(db::identifier_parts{"t"})
+                                    .where_in(db::identifier_parts{"id"}, inner)
+                                    .build());
+            REQUIRE(fx.rec->raw[2] == "SELECT \"id\" FROM \"t\" WHERE \"id\" IN (SELECT \"id\" FROM \"u\")");
+
+            // 行锁：默认方言渲染标准 FOR UPDATE / FOR SHARE。
+            co_await sess.query(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(db::identifier_parts{"t"})
+                                    .for_update()
+                                    .build());
+            REQUIRE(fx.rec->raw[3] == "SELECT \"id\" FROM \"t\" FOR UPDATE");
+
+            co_await sess.query(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(db::identifier_parts{"t"})
+                                    .for_share(false, true)
+                                    .build());
+            REQUIRE(fx.rec->raw[4] == "SELECT \"id\" FROM \"t\" FOR SHARE SKIP LOCKED");
+
+            // NOWAIT 与 SKIP LOCKED 互斥，编译期抛错。
+            auto bad = db::sql::select()
+                           .column(db::identifier_parts{"id"})
+                           .from(db::identifier_parts{"t"})
+                           .for_update(true, true)
+                           .build();
+            REQUIRE_THROWS_AS(db::ansi_dialect().compile(bad), std::invalid_argument);
+        });
+}
+
+TEST_CASE("db(sql): structured values validate upsert update columns", "[db][sql]")
+{
+    using row = std::tuple<int>;
+    std::vector<row> rows { { 1 } };
+
+    auto bad = db::sql::insert_into(db::identifier_parts{"t"})
+                   .values(rows, db::identifier_parts{"id"})
+                   .on_conflict_update({ db::identifier_parts{"id"} }, { db::identifier_parts{"age"} });
+    REQUIRE_THROWS_AS(bad.build(), std::invalid_argument);
+
+    // 结构化 VALUES 的行数为 0 → 与原始 VALUES 缺失一样被拒绝。
+    auto empty = db::sql::insert_into(db::identifier_parts{"t"}).values(db::insert_values { {} });
+    REQUIRE_THROWS_AS(empty.build(), std::invalid_argument);
+}
+
+#if HTTPLIB_TEST_DATABASE_MYSQL
+TEST_CASE("db(sql): mysql dialect compiles upsert and validates pagination", "[db][sql]")
+{
+    auto const& d = db::detail::mysql_sql_dialect();
+
+    // upsert：整句编译后应有 MySQL 的 ON DUPLICATE KEY UPDATE 尾部。
+    auto ins = db::sql::insert_into(db::identifier_parts{"t"})
+                   .values(db::fragment { "VALUES (1)" })
+                   .on_conflict_update({ db::identifier_parts{"name"}, db::identifier_parts{"age"} })
+                   .build();
+    auto compiled = d.compile(ins);
+    REQUIRE(compiled.text().find(" AS new ON DUPLICATE KEY UPDATE ") != std::string::npos);
+
+    // MySQL 用主键判定冲突，显式冲突键应被忽略。每列赋值渲染成 `col = new.col`，
+    // 左右两侧各登记一个标识符引用，加上表本身 = 3；带/不带 target 必须一致。
+    auto with_target = db::sql::insert_into(db::identifier_parts{"t"})
+                           .values(db::fragment { "VALUES (1)" })
+                           .on_conflict_update({ db::identifier_parts{"id"} }, { db::identifier_parts{"name"} })
+                           .build();
+    auto no_target = db::sql::insert_into(db::identifier_parts{"t"})
+                         .values(db::fragment { "VALUES (1)" })
+                         .on_conflict_update({ db::identifier_parts{"name"} })
+                         .build();
+    REQUIRE(d.compile(with_target).identifiers().size() == 3);
+    REQUIRE(d.compile(with_target).identifiers().size() == d.compile(no_target).identifiers().size());
+
+    // 更新列为空则无法生成 upsert（用结构体形态绕开空 initializer_list 的重载歧义）。
+    auto empty_update = db::sql::insert_into(db::identifier_parts{"t"})
+                            .values(db::fragment { "VALUES (1)" })
+                            .on_conflict_update(db::upsert_parts { { db::identifier_parts{"id"} }, {} })
+                            .build();
+    REQUIRE_THROWS_AS(d.compile(empty_update), std::invalid_argument);
+
+    // DO NOTHING：MySQL 没有该语法，用 INSERT IGNORE 模拟。
+    auto do_nothing = db::sql::insert_into(db::identifier_parts{"t"})
+                          .values(db::fragment { "VALUES (1)" })
+                          .on_conflict_do_nothing()
+                          .build();
+    REQUIRE(d.compile(do_nothing).text().find("INSERT IGNORE INTO ") != std::string::npos);
+
+    // MySQL 不支持 RETURNING。
+    auto ret = db::sql::insert_into(db::identifier_parts{"t"})
+                   .values(db::fragment { "VALUES (1)" })
+                   .returning({ db::identifier_parts{"id"} })
+                   .build();
+    REQUIRE_THROWS_AS(d.compile(ret), std::invalid_argument);
+
+    // MySQL 的 OFFSET 必须与 LIMIT 同时出现。
+    auto sel = db::sql::select()
+                   .column(db::identifier_parts{"id"})
+                   .from(db::identifier_parts{"t"})
+                   .offset(5)
+                   .build();
+    REQUIRE_THROWS_AS(d.compile(sel), std::invalid_argument);
+
+    // MySQL 的单表 UPDATE / DELETE 支持 ORDER BY + LIMIT。
+    auto upd = db::sql::update(db::identifier_parts{"t"})
+                   .set(db::sql::eq(1, db::identifier_parts{"n"}))
+                   .order_by(db::identifier_parts{"id"})
+                   .limit(3)
+                   .build();
+    auto upd_sql = d.compile(upd).text();
+    REQUIRE(upd_sql.find(" ORDER BY ") != std::string::npos);
+    REQUIRE(upd_sql.find(" LIMIT ") != std::string::npos);
+
+    // 但不支持 OFFSET。
+    auto upd_off = db::sql::update(db::identifier_parts{"t"})
+                       .set(db::sql::eq(1, db::identifier_parts{"n"}))
+                       .limit(3)
+                       .offset(1)
+                       .build();
+    REQUIRE_THROWS_AS(d.compile(upd_off), std::invalid_argument);
+
+    // upsert 的 SET 是结构化赋值：`new.{col}` 由方言渲染，可参与运算。
+    auto expr_upsert = db::sql::insert_into(db::identifier_parts{"t"})
+                           .values(db::fragment { "VALUES (1)" })
+                           .on_conflict_set({ db::sql::assign(
+                               db::identifier_parts{"n"},
+                               db::sql::add(db::sql::incoming(db::identifier_parts{"n"}), db::sql::val(1))) })
+                           .build();
+    auto fx = make_fixture({}, &d);
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+            REQUIRE(sess.render(expr_upsert)
+                    == "INSERT INTO \"t\" VALUES (1) AS new ON DUPLICATE KEY UPDATE \"n\" = (new.\"n\" + ?)");
+        });
+}
+
+TEST_CASE("db(sql): mysql multi-table update uses a comma list", "[db][sql]")
+{
+    auto fx = make_fixture({}, &db::detail::mysql_sql_dialect());
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto upd = db::sql::update(db::identifier_parts{"t"})
+                           .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
+                           .from(db::identifier_parts{"u"}, "u")
+                           .where(db::sql::eq(db::sql::col(db::identifier_parts{"t", "id"}),
+                                              db::sql::col(db::identifier_parts{"u", "id"})))
+                           .build();
+            auto sql = sess.render(upd);
+            // 来源进逗号列表，且没有 `FROM`。
+            REQUIRE(sql.find("UPDATE \"t\", \"u\" AS \"u\" SET ") != std::string::npos);
+            REQUIRE(sql.find(" FROM ") == std::string::npos);
+
+            // UPDATE 目标别名合法（MySQL 支持 `UPDATE t AS x SET ...`）。
+            auto aliased = db::sql::update(db::identifier_parts{"t"}, "x")
+                               .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
+                               .build();
+            REQUIRE(sess.render(aliased).find("UPDATE \"t\" AS \"x\" SET ") != std::string::npos);
+
+            // 但别名 / 多表 DELETE 需要 `DELETE t FROM ...` 形态，暂不支持。
+            REQUIRE_THROWS_AS(sess.render(db::sql::delete_from(db::identifier_parts{"t"}, "x").build()),
+                              std::invalid_argument);
+            REQUIRE_THROWS_AS(sess.render(db::sql::delete_from(db::identifier_parts{"t"})
+                                              .using_(db::identifier_parts{"u"}, "u")
+                                              .build()),
+                              std::invalid_argument);
+
+            // 多表 DML 不支持 ORDER BY / LIMIT。
+            auto ordered = db::sql::update(db::identifier_parts{"t"})
+                               .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
+                               .from(db::identifier_parts{"u"}, "u")
+                               .order_by(db::identifier_parts{"id"})
+                               .build();
+            REQUIRE_THROWS_AS(sess.render(ordered), std::invalid_argument);
+        });
+}
+#endif
+
+#if HTTPLIB_TEST_DATABASE_SQLITE
+TEST_CASE("db(sql): sqlite dialect renders explicit conflict target", "[db][sql]")
+{
+    auto fx = make_fixture({}, &db::detail::sqlite_sql_dialect());
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            // 显式冲突键：渲染成 `ON CONFLICT (target) DO UPDATE SET ...`。
+            auto ins = db::sql::insert_into(db::identifier_parts{"t"})
+                           .values(db::fragment { "VALUES (1, 'a')" })
+                           .on_conflict_update({ db::identifier_parts{"id"} }, { db::identifier_parts{"name"} })
+                           .build();
+            co_await sess.query(std::move(ins));
+            REQUIRE(fx.rec->raw[0]
+                    == "INSERT INTO \"t\" VALUES (1, 'a') ON CONFLICT (\"id\") DO UPDATE SET \"name\" = excluded.\"name\"");
+
+            // 无显式冲突键：沿用原行为（省略目标，适用于任意唯一约束）。
+            auto no_target = db::sql::insert_into(db::identifier_parts{"t"})
+                                 .values(db::fragment { "VALUES (1, 'a')" })
+                                 .on_conflict_update({ db::identifier_parts{"name"} })
+                                 .build();
+            co_await sess.query(std::move(no_target));
+            REQUIRE(fx.rec->raw[1]
+                    == "INSERT INTO \"t\" VALUES (1, 'a') ON CONFLICT DO UPDATE SET \"name\" = excluded.\"name\"");
+
+            // DO NOTHING：带/不带显式冲突键。
+            auto do_nothing = db::sql::insert_into(db::identifier_parts{"t"})
+                                  .values(db::fragment { "VALUES (1, 'a')" })
+                                  .on_conflict_do_nothing({ db::identifier_parts{"id"} })
+                                  .build();
+            co_await sess.query(std::move(do_nothing));
+            REQUIRE(fx.rec->raw[2]
+                    == "INSERT INTO \"t\" VALUES (1, 'a') ON CONFLICT (\"id\") DO NOTHING");
+
+            auto do_nothing_any = db::sql::insert_into(db::identifier_parts{"t"})
+                                      .values(db::fragment { "VALUES (1, 'a')" })
+                                      .on_conflict_do_nothing()
+                                      .build();
+            co_await sess.query(std::move(do_nothing_any));
+            REQUIRE(fx.rec->raw[3] == "INSERT INTO \"t\" VALUES (1, 'a') ON CONFLICT DO NOTHING");
+
+            // RETURNING：SQLite 支持，语法在语句末尾。
+            auto ret = db::sql::insert_into(db::identifier_parts{"t"})
+                           .values(db::fragment { "VALUES (1, 'a')" })
+                           .returning({ db::identifier_parts{"id"} })
+                           .build();
+            co_await sess.query(std::move(ret));
+            REQUIRE(fx.rec->raw[4] == "INSERT INTO \"t\" VALUES (1, 'a') RETURNING \"id\"");
+
+            // SQLite 不支持行锁。
+            auto locked = db::sql::select()
+                              .column(db::identifier_parts{"id"})
+                              .from(db::identifier_parts{"t"})
+                              .for_update()
+                              .build();
+            REQUIRE_THROWS_AS(db::detail::sqlite_sql_dialect().compile(locked), std::invalid_argument);
+
+            // upsert 的 SET 是结构化赋值：可引用本次插入值并参与运算。
+            auto expr_upsert = db::sql::insert_into(db::identifier_parts{"t"})
+                                   .values(db::fragment { "VALUES (1)" })
+                                   .on_conflict_set({ db::sql::assign(
+                                       db::identifier_parts{"n"},
+                                       db::sql::add(db::sql::incoming(db::identifier_parts{"n"}),
+                                                    db::sql::val(1))) })
+                                   .build();
+            REQUIRE(sess.render(expr_upsert)
+                    == "INSERT INTO \"t\" VALUES (1) ON CONFLICT DO UPDATE SET \"n\" = (excluded.\"n\" + ?)");
+        });
+}
+
+TEST_CASE("db(sql): sqlite supports update-from but rejects delete using", "[db][sql]")
+{
+    auto const& d = db::detail::sqlite_sql_dialect();
+
+    // SQLite 3.33+ 支持 `UPDATE ... FROM ...`。
+    auto upd = db::sql::update(db::identifier_parts{"t"})
+                   .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
+                   .from(db::identifier_parts{"u"}, "u")
+                   .where(db::sql::eq(db::sql::col(db::identifier_parts{"t", "id"}),
+                                      db::sql::col(db::identifier_parts{"u", "id"})))
+                   .build();
+    auto sql = d.compile(upd).text();
+    REQUIRE(sql.find(" SET ") < sql.find(" FROM "));
+
+    // SQLite 没有 `DELETE ... USING`，也没有 `DELETE FROM ... AS alias`。
+    auto del = db::sql::delete_from(db::identifier_parts{"t"})
+                   .using_(db::identifier_parts{"u"}, "u")
+                   .build();
+    REQUIRE_THROWS_AS(d.compile(del), std::invalid_argument);
+    auto del_alias = db::sql::delete_from(db::identifier_parts{"t"}, "x").build();
+    REQUIRE_THROWS_AS(d.compile(del_alias), std::invalid_argument);
+
+    // 但 UPDATE 的目标别名是合法的（SQLite 3.25+）。
+    auto upd_alias = db::sql::update(db::identifier_parts{"t"}, "x")
+                         .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
+                         .build();
+    REQUIRE(d.compile(upd_alias).text().find(" AS ") != std::string::npos);
+}
+#endif
+
+TEST_CASE("db(sql): builder validation rejects incomplete statements", "[db][sql]")
+{
+    // SELECT 缺列 / 缺表。
+    REQUIRE_THROWS_AS(db::sql::select().from(db::identifier_parts{"t"}).build(), std::invalid_argument);
+    REQUIRE_THROWS_AS(db::sql::select().column(db::identifier_parts{"c"}).build(), std::invalid_argument);
+
+    // UPDATE 缺 SET。
+    REQUIRE_THROWS_AS(db::sql::update(db::identifier_parts{"t"}).build(), std::invalid_argument);
+
+    // INSERT 缺 VALUES。
+    REQUIRE_THROWS_AS(db::sql::insert_into(db::identifier_parts{"t"}).build(), std::invalid_argument);
+
+    // INSERT 不允许同时给 VALUES 与 SELECT 来源。
+    auto src = db::sql::select().column(db::identifier_parts{"c"}).from(db::identifier_parts{"t"}).build();
+    REQUIRE_THROWS_AS(db::sql::insert_into(db::identifier_parts{"t"})
+                          .values(db::fragment { "VALUES (1)" })
+                          .from_select(src)
+                          .build(),
+                      std::invalid_argument);
+
+    // LIMIT / OFFSET 不接受负数。
+    REQUIRE_THROWS_AS(
+        db::sql::select().column(db::identifier_parts{"c"}).from(db::identifier_parts{"t"}).limit(-1),
+        std::invalid_argument);
+    REQUIRE_THROWS_AS(
+        db::sql::select().column(db::identifier_parts{"c"}).from(db::identifier_parts{"t"}).offset(-1),
+        std::invalid_argument);
+
+    // 默认方言不支持 UPDATE / DELETE 的排序与限制。
+    auto upd_tail = db::sql::update(db::identifier_parts{"t"})
+                        .set(db::sql::eq(1, db::identifier_parts{"n"}))
+                        .limit(5)
+                        .build();
+    REQUIRE_THROWS_AS(db::ansi_dialect().compile(upd_tail), std::invalid_argument);
 }

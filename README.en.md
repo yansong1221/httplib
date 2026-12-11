@@ -851,25 +851,27 @@ co_await stmt.bind("id", 2).bind("name", "bob").bind("n", 7).execute();
 co_await stmt.execute(db::bind("id", 3)); // id overridden for this call; name/n keep defaults
 
 // Composable SQL fragments: text and binds travel together; join() builds lists
-// #include <httplib/db/sql/fragment.hpp> (text + binds); the condition DSL needs <httplib/db/sql/dsl.hpp>
+// #include <httplib/db/sql/fragment.hpp> (text + binds); conditions live in <httplib/db/sql/expr.hpp>
 using namespace httplib::db::literals;
 auto cond = db::fragment { "id = :id" }.bind("id", 1);
 auto tail = " AND name = :name"_sql;
 tail.bind("name", "alice");
 auto q = "SELECT * FROM t WHERE "_sql + db::sql::join(" AND ", { cond, tail });
 
-// eq / in_clause: static fragment factories; identifiers and values get unique names, ready to merge
+// Conditions have exactly one type: eq / in_ / is_null / like / and_ all take and return
+// db::sql::expr; placeholder names are generated at render time, so they plug straight
+// into where(expr) / having(expr)
 auto c1 = db::sql::eq(std::string("NG"), db::identifier_parts{"state"});
 auto c2 = db::sql::eq(std::string("OK"), db::identifier_parts{"state"});
 
-// and_/or_: skip empty fragments, parenthesize multiple parts and join with AND / OR
-auto where = db::sql::and_({ c1, c2 }); // ({col_0} = :v_1 AND {col_2} = :v_3)
-auto same = c1 && c2;                            // equivalent; c1 || c2 and c1 && (c2 || c3) also work
+// and_/or_: skip empty conditions, wrap multiple ones in one pair of parens joined by AND / OR
+auto where = db::sql::and_({ c1, c2 }); // ({col} = :v AND {col} = :v)
+auto same = c1 && c2;                   // equivalent; c1 || c2 and c1 && (c2 || c3) also work
 // note: && / || are overloaded operators and do not short-circuit
 
-// in_clause: empty range -> '1 = 0', otherwise '{col} IN (:v0, :v1, ...)'
-auto in = db::sql::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
-auto in2 = db::sql::in_clause(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
+// in_: empty range -> '1 = 0', otherwise '{col} IN (:v, :v, ...)'
+auto in = db::sql::in_(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
+auto in2 = db::sql::in_(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
 
 // values_clause: bulk INSERT VALUES from std::tuple rows; empty range returns an empty fragment
 // one identifier_parts per column, and the count must match the tuple size

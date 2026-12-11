@@ -14,6 +14,9 @@
 namespace httplib::db::detail
 {
 
+    /// MySQL 方言：`LIMIT ? OFFSET ?` 分页、`ON DUPLICATE KEY UPDATE` upsert。
+    dialect const& mysql_sql_dialect();
+
     /// MySQL 后端：持有 any_connection；语句缓存由统一层（session）管理。
     class mysql_backend : public backend
     {
@@ -45,6 +48,12 @@ namespace httplib::db::detail
         quote_identifier(std::string_view id) const override
         {
             return quote_mysql_identifier(id);
+        }
+
+        dialect const&
+        sql_dialect() const override
+        {
+            return mysql_sql_dialect();
         }
 
         net::awaitable<void> begin() override;

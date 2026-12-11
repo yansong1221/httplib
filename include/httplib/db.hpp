@@ -6,12 +6,12 @@
 /// - \c value/：读出来的数据 —— \ref db::temporal、\ref db::field、\ref db::row、
 ///   \ref db::result，以及提取器 \ref db::into；
 /// - \c sql/：写出去的语句 —— \ref db::identifier_parts、\ref db::param、
-///   \ref db::fragment，以及 \c db::sql 子命名空间里的条件 DSL；
+///   \ref db::fragment，以及 \c db::sql 子命名空间里的表达式与条件；
 /// - \c runtime/：连上之后 —— \ref db::session、\ref db::prepared_statement、
 ///   \ref db::connection_pool。
 ///
 /// 头名是「能力名」而非类型名：\c value/into.hpp 里没有 \c into 类型（只有
-/// \ref row::get 的提取器）、\c sql/dsl.hpp 里只有自由函数、\c runtime/pool.hpp
+/// \ref row::get 的提取器）、\c sql/dsl.hpp 里是片段拼装工具、\c runtime/pool.hpp
 /// 里是 \ref db::connection_pool、\c runtime/statement.hpp 里是
 /// \ref db::prepared_statement。头 ↔ 主要内容的对照：
 ///
@@ -31,13 +31,17 @@
 /// | \c sql/param.hpp | `db::param` / `db::param_arg` / `db::to_param` |
 /// | \c sql/bind.hpp | `db::bind()` / `db::bind_ident()` |
 /// | \c sql/fragment.hpp | `db::fragment` / `db::literals` / `db::sql::join` |
-/// | \c sql/dsl.hpp | `db::sql` 条件 DSL（`eq` / `cmp` / `in_clause` …） |
+/// | \c sql/dsl.hpp | 片段拼装工具（`order_by` / `values_clause` / 占位符 / CTE） |
+/// | \c sql/expr_node.hpp | `db::sql::expr` / 表达式节点（结构化，执行时由方言渲染） |
+/// | \c sql/expr.hpp | 表达式构造入口与全部条件（`col` / `val` / 函数 / `cmp_op` / `like` / `escape_like` / `and_` …） |
+/// | \c sql/builder.hpp | `db::select_builder` / `insert_builder` / `update_builder` / `delete_builder` / `compound_builder` |
+/// | \c sql/statement.hpp | `db::statement`（builder 产物：select/insert/update/delete/compound 的结构化子句） |
 /// | \c runtime/statement.hpp | `db::prepared_statement` |
 /// | \c runtime/session.hpp | `db::session` / `db::query_log_entry` |
 /// | \c runtime/pool.hpp | `db::connection_pool` / `db::pool_params` |
 ///
 /// 命名空间基本保持扁平 `httplib::db`，不随目录分层；子命名空间只留给真正的子语言：
-/// `db::literals`（SQL 字面量）与 `db::sql`（条件构造 DSL 及拼接用的 `join`）。
+/// `db::literals`（SQL 字面量）与 `db::sql`（表达式与条件、语句组装入口、片段拼装与 `join`）。
 ///
 /// \code
 ///     auto sess = co_await httplib::db::session::connect(ex, "sqlite", "db=:memory:");
@@ -62,10 +66,13 @@
 
 // SQL 构造层
 #include "httplib/db/sql/bind.hpp"
+#include "httplib/db/sql/builder.hpp"
 #include "httplib/db/sql/dsl.hpp"
+#include "httplib/db/sql/expr.hpp"
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/identifier.hpp"
 #include "httplib/db/sql/param.hpp"
+#include "httplib/db/sql/statement.hpp"
 
 // 运行期层
 #include "httplib/db/runtime/pool.hpp"

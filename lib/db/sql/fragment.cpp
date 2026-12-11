@@ -1,5 +1,6 @@
 #include "httplib/db/sql/fragment.hpp"
 #include "db/dialect/param_args.hpp"
+#include "httplib/db/error.hpp"
 #include <utility>
 
 namespace httplib::db

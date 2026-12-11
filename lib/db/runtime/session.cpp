@@ -135,6 +135,28 @@ namespace httplib::db
         return prepared_statement(*this, std::move(s));
     }
 
+    prepared_statement
+    session::stmt(statement st)
+    {
+        return prepared_statement(*this, compile_statement(st));
+    }
+
+    fragment
+    session::compile_statement(statement const& st) const
+    {
+        return impl_->backend->sql_dialect().compile(st);
+    }
+
+    std::string
+    session::render(statement const& st) const
+    {
+        auto compiled = compile_statement(st);
+        std::vector<param_arg> param_args;
+        detail::collect(param_args, compiled.binds());
+        auto rendered = detail::render_query(compiled.text(), param_args, *impl_->backend, compiled.identifiers());
+        return std::move(rendered.sql);
+    }
+
     net::awaitable<void>
     session::begin_transaction()
     {
@@ -263,6 +285,5 @@ namespace httplib::db
     {
         return impl_->ex_;
     }
-
 
 } // namespace httplib::db

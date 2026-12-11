@@ -8,6 +8,7 @@
 #include "httplib/db/runtime/statement.hpp"
 #include "httplib/db/value/result.hpp"
 #include "httplib/db/retry.hpp"
+#include "httplib/db/sql/statement.hpp"
 #include "httplib/db/sql/fragment.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/system/error_code.hpp>
@@ -17,6 +18,8 @@
 #include <exception>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -80,7 +83,8 @@ namespace httplib::db
             (detail::collect(param_args, std::forward<Ex>(ex)), ...);
             (detail::collect(idents, std::forward<Ex>(ex)), ...);
             (detail::collect_retry(retry_options, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_query(sql, std::move(param_args), false, idents, std::move(retry_options));
+            auto res = co_await execute_query(
+                sql, std::move(param_args), false, idents, std::move(retry_options));
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
         }
@@ -102,9 +106,20 @@ namespace httplib::db
             (detail::collect(idents, std::forward<Ex>(ex)), ...);
             retry_policy retry_options;
             (detail::collect_retry(retry_options, std::forward<Ex>(ex)), ...);
-            auto res = co_await execute_query(s.text(), std::move(param_args), false, idents, std::move(retry_options));
+            auto res = co_await execute_query(
+                s.text(), std::move(param_args), false, idents, std::move(retry_options));
             detail::apply_extractors(res, std::forward<Ex>(ex)...);
             co_return res;
+        }
+
+        /// 执行 \ref statement（由 builder 的 `build()` 产生）。
+        /// \details 执行前用会话后端的 `dialect::compile` 把 statement 的结构化子句渲染成该后端的
+        ///          SQL，再走与 `query(fragment)` 相同的路径。其余变参语义同 `query(fragment)`。
+        template <typename... Ex>
+        net::awaitable<result>
+        query(statement st, Ex&&... ex)
+        {
+            co_return co_await query(compile_statement(st), std::forward<Ex>(ex)...);
         }
 
         /// 创建一个 prepared statement。其 execute() 会复用 session 的 LRU 语句缓存。
@@ -115,6 +130,14 @@ namespace httplib::db
 
         /// 同上，接管片段的文本与参数（避免拷贝）。
         prepared_statement stmt(fragment&& s);
+
+        /// 用 \ref statement 的结构化子句创建 prepared statement（执行时按后端方言渲染）。
+        prepared_statement stmt(statement st);
+
+        /// 按本会话后端方言把 \ref statement 渲染成最终 SQL 文本（标识符已按方言引用，
+        /// 值占位符已重写成该后端的 `?` 形式）。**只渲染、不执行**：绑定值不会内联，
+        /// 适用于日志、`EXPLAIN` 或断言测试。真正的执行请走 \ref query / \ref stmt。
+        std::string render(statement const& st) const;
 
         net::awaitable<void> begin_transaction();
         net::awaitable<void> commit();
@@ -242,12 +265,15 @@ namespace httplib::db
                                                 retry_policy policy);
         /// 内部：收集/渲染参数化 SQL（param_args → `?` + 平铺参数；identifiers 内联为引用文本）并执行。
         /// query 与 prepared_statement 共用；identifiers 指向调用方保持存活的列表。
-        /// 两个尾参不设默认值：漏传 policy 会让调用点静默退化成「不重试」，必须由调用方显式给出。
+        /// `policy` 只来自调用点显式传入的 \ref retry_policy；默认不重试。
         net::awaitable<result> execute_query(std::string_view sql,
                                              std::vector<param_arg> param_args,
                                              bool cacheable,
                                              std::span<identifier_arg const> identifiers,
                                              retry_policy policy);
+
+        /// 内部：用会话后端方言把 \ref statement 的结构化子句编译成可直接执行的 \ref fragment。
+        fragment compile_statement(statement const& st) const;
 
         /// 内部：按策略退避并通知 observer；返回 false 表示总预算已耗尽，应放弃重试。
         net::awaitable<bool> retry_backoff(retry_policy const& policy,

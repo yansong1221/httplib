@@ -27,9 +27,9 @@ namespace httplib::db
      * 也可以不建片段，直接把 \ref bind_ident 作为
      * `session::query(...)` / `prepared_statement::execute(...)` 的变参传入。
      * \n
-     * 本类只承载「文本 + 绑定」的值语义；条件构造 DSL（\ref eq / \ref cmp / \ref in_clause /
-     * \ref and_ / \ref order_by / \ref values_clause 等）在 \c httplib/db/sql/dsl.hpp。
-     * 只拼 SQL 的调用方包含本头即可，不必付 DSL 的模板实例化成本。
+     * 本类只承载「文本 + 绑定」的值语义；条件构造（\ref eq / \ref cmp / \ref in_ / \ref and_
+     * 等）是 \ref expr 表达式模型，见 \c httplib/db/sql/expr.hpp；片段拼装工具（\ref order_by /
+     * \ref values_clause 等）在 \c httplib/db/sql/dsl.hpp。只拼 SQL 的调用方包含本头即可。
      * \n
      * 构造只接受 `std::string_view`（内部深拷贝成 `std::string`）。`char const*` / `std::string`
      * 转换成 `fragment` 需要两次用户定义转换，因此不会与 `session::query(std::string_view)`
@@ -145,18 +145,17 @@ namespace httplib::db
         return out;
     }
 
-    /// SQL 构造子命名空间；与 \c dsl.hpp 里的条件 DSL 同属 \c db::sql，
+    /// SQL 构造子命名空间；与 \c expr.hpp / \c dsl.hpp 的表达式、条件与片段工具同属
+    /// \c db::sql，
     /// 把 `join` 这类通用短名与 `db::` 里的类型名隔开。
     namespace sql
     {
         /// 用 `sep` 连接多个片段；空序列返回空片段。文本与参数按顺序合并，
         /// 冲突规则与 \ref fragment::operator+= 相同。
-        HTTPLIB_API fragment
-        join(std::string_view sep, std::span<fragment const> parts);
+        HTTPLIB_API fragment join(std::string_view sep, std::span<fragment const> parts);
 
         /// 同 \ref join，便于 `join(", ", {a, b})` 写法。
-        HTTPLIB_API fragment
-        join(std::string_view sep, std::initializer_list<fragment> parts);
+        HTTPLIB_API fragment join(std::string_view sep, std::initializer_list<fragment> parts);
     } // namespace sql
 
     /// SQL 字面量：`using namespace httplib::db::literals; auto q = "SELECT ..."_sql;`

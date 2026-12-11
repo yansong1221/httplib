@@ -13,6 +13,9 @@ struct sqlite3_stmt;
 namespace httplib::db::detail
 {
 
+    /// SQLite 方言：`LIMIT ? OFFSET ?` 分页、`ON CONFLICT DO UPDATE` upsert。
+    dialect const& sqlite_sql_dialect();
+
     /// sqlite3 连接句柄释放器：close_v2 僵尸化（有未 finalize 语句也不失败，
     /// 连接在最后一条语句 finalize 后自动释放）。operator() 定义在实现文件（依赖 sqlite3.h）。
     struct sqlite3_deleter
@@ -34,6 +37,12 @@ namespace httplib::db::detail
         alive() const override
         {
             return db_ != nullptr;
+        }
+
+        dialect const&
+        sql_dialect() const override
+        {
+            return sqlite_sql_dialect();
         }
 
         net::awaitable<result> execute(std::string_view sql) override;

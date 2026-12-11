@@ -1,0 +1,111 @@
+#pragma once
+
+#include "httplib/db/sql/fragment.hpp"
+#include "httplib/db/sql/statement.hpp"
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+/// \brief SQL 方言 writer（库内部）。
+/// \details
+/// builder 只记录**结构化子句**（列 / FROM / JOIN / 分页 / upsert / CTE / 嵌套语句……，
+/// 见 `db::statement`）；真正随数据库变化的 SQL 由本接口在**执行时**渲染 —— session 用后端自己的
+/// `backend::sql_dialect()` 把 statement 编译成 \ref fragment，再走原有执行链路。
+/// 因此调用方不需要、也拿不到方言对象。
+/// \n
+/// 新增后端只需实现一个 \ref dialect 子类并让后端返回其单例，改动完全在 \c lib/ 内，
+/// 不触及公共头、不新增枚举。默认（未特化的后端）使用 \ref ansi_dialect。
+
+namespace httplib::db
+{
+
+    /// 方言 writer（模板方法）：\ref compile 是唯一入口，默认按 \ref statement 的结构化子句
+    /// 组装标准 SQL；需要整句重写的方言（如 SQL Server 的 MERGE）可覆写 \ref compile 本身。
+    /// 新增一种方言差异子句时，只需在基类加一个带默认实现的钩子，只有真正需要不同语法的
+    /// 方言才覆写它。
+    class dialect
+    {
+      public:
+        virtual ~dialect();
+
+        /// 把一条 \ref statement 的结构化子句编译成可执行的 \ref fragment。
+        /// 默认为标准 SQL writer；方言可整体覆写以重排 / 替换整句。
+        virtual fragment
+        compile(statement const& st) const;
+
+        /// 渲染函数调用；默认 `NAME(arg, ...)`。方言可覆写以实现不同拼写
+        /// （如 SQLite 把 `CONCAT(a, b)` 渲染成 `a || b`）。库内部使用。
+        virtual fragment
+        render_function(std::string_view name, std::vector<fragment> const& args) const;
+
+        /// 渲染 upsert 更新表达式里的“本次插入值”引用（\ref db::sql::incoming）。
+        /// 默认 `excluded.{col}`（SQLite / PostgreSQL）；MySQL 覆写为 `new.{col}`。库内部使用。
+        virtual fragment
+        render_incoming(identifier_parts const& column) const;
+
+      protected:
+        /// 生成 SELECT 主体末尾的分页子句（文本含前导空格）；无分页时返回空片段。
+        /// \param has_order 查询是否已有 ORDER BY：标准 SQL / SQL Server 的 OFFSET 语法要求它。
+        /// \throws std::invalid_argument 语法要求无法满足（如 SQL Server 无 ORDER BY、MySQL 只有 OFFSET）。
+        virtual fragment
+        pagination(std::optional<std::int64_t> limit,
+                   std::optional<std::int64_t> offset,
+                   bool has_order) const = 0;
+
+        /// 生成 INSERT 的 upsert 尾部（拼在 VALUES 之后）；方言不支持时抛 `std::invalid_argument`。
+        /// \param intent 冲突键 + 要更新的列 + 冲突动作；以后新增的 upsert 意图字段都加在
+        ///               \ref upsert_parts，因此本钩子的签名不需要随字段增加而变化。
+        virtual fragment
+        on_conflict_update(upsert_parts const& intent) const = 0;
+
+        /// 生成 INSERT 前缀（位于 `INSERT` 与 `INTO` 之间，含尾随空格，默认空）。
+        /// MySQL 用它在 `DO NOTHING` 时输出 `INSERT IGNORE INTO`；其他方言保持空。
+        virtual fragment
+        insert_prefix(insert_parts const& parts) const;
+
+        /// 生成 `RETURNING` / `OUTPUT` 子句（含前导空格）；空列返回空片段。
+        /// 默认输出标准 ` RETURNING {col}, ...`；不支持的方言覆写为抛错或改用 `OUTPUT`。
+        virtual fragment
+        returning(std::vector<fragment> const& columns) const;
+
+        /// 生成 SELECT 的行锁子句（含前导空格），如 ` FOR UPDATE SKIP LOCKED`。
+        /// 默认输出标准语法；不支持的方言（如 SQLite / SQL Server）覆写为抛错。
+        virtual fragment
+        row_lock(lock_parts const& lock) const;
+
+        /// 生成 UPDATE / DELETE 的 `ORDER BY` / `LIMIT` / `OFFSET` 尾部（含前导空格）。
+        /// 标准 SQL 不允许对 DML 排序或限制：默认在任一参数出现时抛错；支持的方言（如 MySQL）覆写。
+        /// \param multi_table 是否带 `FROM` / `USING` 多表来源（部分方言的多表 DML 不支持排序 / 限制）。
+        virtual fragment
+        update_delete_tail(std::vector<order_item> const& order,
+                           std::optional<std::int64_t> limit,
+                           std::optional<std::int64_t> offset,
+                           bool multi_table) const;
+
+        /// UPDATE 的目标部分（`UPDATE ` 之后、`SET` 之前）。默认只有目标表；
+        /// 把来源放进逗号列表的方言（MySQL）覆写为 `{table}, {source}, ...`。
+        virtual fragment
+        update_target(update_parts const& parts) const;
+
+        /// UPDATE 的来源部分，插在 `SET ...` 之后（含前导空格）。
+        /// 默认渲染标准 ` FROM {source}, ...`；来源已在 \ref update_target 输出的方言覆写为空。
+        virtual fragment
+        update_from(update_parts const& parts) const;
+
+        /// DELETE 的「目标表 [+ USING 来源]」部分（`DELETE FROM ` 之后）。
+        /// 默认 `{table}[ USING {source}, ...]`；不支持的方言覆写为抛错。
+        virtual fragment
+        delete_target(delete_parts const& parts) const;
+
+        /// 渲染一个表来源（普通表 / 派生表 + 别名），供方言钩子复用。
+        fragment render_table_source(table_source const& src) const;
+    };
+
+    /// 通用 / 标准方言：分页用 `LIMIT ? OFFSET ?`（MySQL、SQLite 均支持），不支持 upsert。
+    /// 未实现自身方言的后端使用它。
+    dialect const&
+    ansi_dialect();
+
+} // namespace httplib::db

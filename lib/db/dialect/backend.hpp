@@ -1,6 +1,7 @@
 #pragma once
 
 #include "db/dialect/param_args.hpp"
+#include "dialect.hpp"
 #include "httplib/config.hpp"
 #include "httplib/db/sql/bind.hpp"
 #include "httplib/db/value/result.hpp"
@@ -71,6 +72,14 @@ namespace httplib::db::detail
         lex_rules() const
         {
             return {};
+        }
+
+        /// 该后端的 SQL 方言（分页 / upsert 等片段由它生成）。默认通用方言。
+        /// 具体后端覆盖以返回自己的方言；session 执行 \ref statement 时用它渲染意图。
+        virtual dialect const&
+        sql_dialect() const
+        {
+            return ansi_dialect();
         }
 
         /// 建立连接 / 打开数据库文件。

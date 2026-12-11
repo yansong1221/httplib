@@ -18,6 +18,10 @@
 namespace httplib::db::detail
 {
 
+    /// ODBC 方言（按 SQL Server 语法）：`OFFSET ? ROWS FETCH NEXT ? ROWS ONLY` 分页，
+    /// 不支持 upsert（需 `MERGE`，无法作为 INSERT 尾部表达）。
+    dialect const& odbc_sql_dialect();
+
     /// ODBC 后端：异步接口（同 MySQL/SQLite 的协程签名）。
     /// \details
     /// Windows 上使用 ODBC 3.8 原生异步通知（Asynchronous Execution - Notification Method），不额外开线程：
@@ -61,6 +65,12 @@ namespace httplib::db::detail
         quote_identifier(std::string_view id) const override
         {
             return quote_odbc_identifier(id);
+        }
+
+        dialect const&
+        sql_dialect() const override
+        {
+            return odbc_sql_dialect();
         }
 
       private:

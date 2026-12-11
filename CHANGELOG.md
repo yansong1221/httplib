@@ -48,23 +48,113 @@
 
 ### 数据库
 
+- **语句组装器 `select_builder` / `insert_builder` / `update_builder` / `delete_builder`**
+  （`include/httplib/db/sql/builder.hpp`）：分别由 `db::sql::select()` /
+  `insert_into()` / `update()` / `delete_from()` 构造，`build()` 返回 `db::statement`，
+  直接交给 `session::query` / `stmt`。SELECT 支持列（含表达式与别名）、FROM 别名、
+  JOIN / JOIN USING、动态 WHERE / HAVING（`where` / `where_if` / `having` / `having_if`，
+  其中 `*_if` 另有 lambda 工厂重载，条件为假时不求值，可安全解引用 `optional`）、
+  GROUP BY、ORDER BY，以及分页。表 / 列 / 别名都走 `{name}` 占位按后端方言引用，
+  值走 `:name`。UPDATE / DELETE 复用 `where_if`，INSERT 接 `values_clause` 或结构化
+  `values(rows, columns...)`，可用 `on_conflict_update` / `on_conflict_do_nothing`
+  生成 upsert，支持 `returning(...)`，也支持 `tail` 追加原始尾部。SELECT 另有
+  `where_exists` / `where_not_exists` / `where_in` / `where_not_in` 子查询条件，
+  以及 `for_update` / `for_share` 行锁。派生表用 `from(statement, alias)` /
+  `join(type, statement, alias, on)`；四个 builder 都支持 `with` / `with_recursive`
+  （CTE），INSERT 另有 `columns(...)` + `from_select(statement)` 生成 `INSERT ... SELECT`。
+- **已知约束：一条 statement / cte / fragment 实例在一次编译中只能出现一次**。占位符按
+  「进程内唯一名」登记，同一次编译内把同一实例嵌入两次（如两条 CTE 指向同一 statement、
+  同一子查询既作派生表又作 `EXISTS`）会在执行时抛 `duplicate_identifier`；跨不同
+  `sess.query()` 复用不受影响。需要同一查询内多处使用同一段子查询时，请分别 `build()`
+  出多份（拷贝 statement 不换名，仍会撞）。
+- **结构化 statement + 方言 writer**：`build()` 返回的 `db::statement` 保留 select/insert/update/
+  delete 的**结构化子句**（列 / FROM / WHERE / 分页 / upsert 列 / 结构化 VALUES / RETURNING /
+  行锁 / 子查询……）并带 `statement_kind` 判别，而不是拼好的 SQL。`session::query(statement)` /
+  `session::stmt(statement)` 在执行前，用会话后端私有的 `dialect::compile` 把子句渲染成该后端的语法：
+  MySQL / SQLite 用 `LIMIT ? OFFSET ?`、ODBC（SQL Server）用 `OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`
+  （要求 ORDER BY）；upsert 分别为 `ON DUPLICATE KEY UPDATE` / `ON CONFLICT (target) DO UPDATE`；
+  `DO NOTHING` 为 `ON CONFLICT ... DO NOTHING`（MySQL 用 `INSERT IGNORE` 模拟）；RETURNING 默认
+  渲染 `RETURNING`，MySQL 抛错、SQL Server 需 `OUTPUT`（暂未实现）；行锁默认 `FOR UPDATE` / `FOR SHARE`，
+  SQLite / SQL Server 抛错。upsert 意图是 `upsert_parts { target, update, updates, action }`：冲突键可选，
+  MySQL 忽略、SQLite/MERGE 使用；`update` 只是列清单便捷写法，`build()` 会把它规范成
+  `assign(col, incoming(col))` 放进 `updates`，方言只渲染这一份赋值表达式 —— 与 UPDATE 的 SET
+  共用同一套 `expr` 赋值模型，因此可以写 `assign(n, add(incoming(n), val(1)))` 做计数累加
+  （`incoming` 由方言渲染成 `excluded.{col}` / `new.{col}`）。方言钩子直接接收该结构体。
+  结构化 VALUES 让方言可以重排 VALUES（MERGE 的 `USING (VALUES ...)` 已具备输入），
+  builder 也会校验 upsert 更新列确实属于插入列。派生表 / CTE / `INSERT ... SELECT` 的嵌套查询
+  同样以 `std::shared_ptr<statement const>` 持有，由同一方言递归 `compile`，因此方言的引用规则
+  对嵌套语句一致生效；`select_parts::from` / `joins` 改为结构化的 `table_source` / `join_parts`，
+  `insert_parts::columns` 成为结构化 VALUES 与 `INSERT ... SELECT` 共用的一份列清单。
+  `compile` 是单一虚入口，默认实现按标准 SQL 组装，
+  方言可整体覆写以整句重写（如 MERGE），而不仅是尾部追加。方言策略只存在于 `lib/`，公共头没有
+  `dialect` 概念、没有方言枚举，也不再有 `build(dialect)` / `session::sql_dialect()` /
+  `dialect_mismatch`。新增后端只需在 `lib/` 内实现一个 `dialect` 子类，零公共接口改动。
+- **UPDATE / DELETE 与 SELECT 对齐**：`update_builder` / `delete_builder` 新增
+  `where_exists` / `where_not_exists` / `where_in` / `where_not_in` 与 `order_by` / `limit` / `offset`，
+  子查询同样由方言递归编译。排序 / 限制属方言能力：新增 `dialect::update_delete_tail` 钩子，
+  标准 SQL 默认抛错，MySQL 单表 DML 覆写为 `ORDER BY ... LIMIT ?`（不支持 OFFSET）。
+- **构造期校验**：`insert_builder` 同时给 VALUES 与 SELECT 来源时抛 `std::invalid_argument`
+  （不再静默选 VALUES）；`limit` / `offset` 负数在调用时即抛错。
+- **结构化表达式 `db::sql::expr`**（`include/httplib/db/sql/expr.hpp` / `expr_node.hpp`）：表达式只保存
+  **结构**（列 / 值 / 函数 / 二元与一元运算 / CAST / CASE / 标量子查询 / 预渲染片段），执行时由会话
+  后端的方言递归渲染 —— 标识符与值占位名在渲染期才生成，标量子查询也由同一方言 `compile`。
+  构造入口有 `col` / `val` / `raw` / `wrap` / `func`、聚合 `count` / `sum` / `avg` / `min` / `max`、
+  `coalesce` / `ifnull` / `cast` / `now` / `concat`、算术 `add` / `sub` / `mul` / `div` / `mod`、
+  `neg` / `not_`、`case_when`、比较 `cmp` / `eq`、集合成员 `in_` / `not_in`、`between` / `not_between`、
+  空值判定 `is_null` / `is_not_null`、`like` / `not_like`、SET 赋值 `assign` 与标量子查询 `subquery`。
+  表达式可用在 SELECT 列 / GROUP BY / ORDER BY / HAVING / WHERE / JOIN ON，以及 UPDATE 的 SET
+  与 WHERE。方言可用 `dialect::render_function` 改写函数拼写（SQLite 已把 `CONCAT(a, b)`
+  渲染成 `(a || b)`）。`expr::to_fragment()` 仅供调试，按标准（ANSI）方言渲染，根节点不额外加括号。
+- **条件只有一个模型（`expr`）**：`eq` / `cmp` / `in_` / `not_in` / `between` / `is_null` /
+  `like` / `and_` / `or_` / `&&` / `||` 全部收、返回 `db::sql::expr`，直接交给
+  `where(expr)` / `having(expr)` / `where_if(bool, expr)` / `update::set(expr)`；不再有返回
+  `fragment` 的条件入口（原 `dsl.hpp` 的 `eq` / `cmp` / `in_clause` / `is_null` / `like` 已移除，
+  `in_clause` 由 `in_(values, parts)` 取代）。`and_` / `or_` 组合表达式：空条件跳过、单项原样返回、
+  多项渲染成 `(a AND b ...)`；因为占位名在渲染期生成，同一表达式重复出现是安全的。
+  `fragment` 退回它本来的角色 —— 手写 SQL 的值类型：`where(fragment)`、`_sql` 字面量、
+  `values_clause`、`returning` 仍然可用，`wrap(fragment)` 可把一段手写 SQL 放进表达式。
+- **子句内条件不再套冗余括号**：WHERE / HAVING / UPDATE SET 里的条件按子句整体渲染
+  （`WHERE "id" = ?`、`HAVING COUNT(*) > ?`），组合由 `and_` / `or_` 自己加括号。
+- **`dsl.hpp` 收窄为片段拼装**：只保留 `unique_ident` / `unique_param`、`order_by` / `order_clause`、
+  `values_clause` 与 CTE 构造（`unique_bind_name` 降为 `dsl.cpp` 的内部实现）；条件、比较运算符
+  （`cmp_op`）与 LIKE 转义（`like_escape` / `escape_like`）统一在 `expr.hpp`，`expr.hpp` 因此
+  不再依赖 `dsl.hpp`。
+- **集合运算**：新增 `statement_kind::compound` 与 `compound_builder`（`db::sql::compound(first)`），
+  提供 `union_` / `union_all` / `intersect` / `intersect_all` / `except_` / `except_all`，整体可带
+  `order_by` / `limit` / `offset` 与 CTE；嵌套集合运算在渲染时加括号，普通 SELECT 不加。
+  INTERSECT / EXCEPT 的可用性取决于数据库（MySQL 仅支持 UNION）。
+- **多表 DML**：`update_builder::from(...)` 与 `delete_builder::using_(...)`（普通表或派生表 + 别名）。
+  标准形态是 `UPDATE t SET ... FROM ...` / `DELETE FROM t USING ...`；MySQL 的 UPDATE 把来源渲染成
+  目标后的逗号列表且不支持排序/限制，多表 DELETE 在 MySQL / SQLite / SQL Server 上编译时报错
+  （各自语法不同，暂不支持）。
+- **DML 目标表统一为 `table_source`**：`insert_parts` / `update_parts` / `delete_parts` 的 `table` 由
+  `fragment` 改为与 FROM / JOIN / USING 相同的 `table_source`，“表引用”只剩一种表示；方言用
+  `render_source` 渲染，别名 / 派生表 / 引用规则自动一致。`update(table, alias)` /
+  `delete_from(table, alias)` 因此可直接生成 `UPDATE t AS x ...` / `DELETE FROM t AS x ...`。
+  别名是否合法取决于后端：MySQL / SQLite 的 UPDATE 支持，SQL Server 的 UPDATE 与三者的
+  DELETE 需要 `... FROM t AS x` 形态，编译时报错；标准（ANSI / PostgreSQL）形态照常渲染。
+- **`IN` / `BETWEEN` 条件**：`in_` / `not_in` / `between` / `not_between` 收 `expr`（成员可以是
+  列 / 函数 / 子表达式），空 `IN` 列表退化成恒假 `1 = 0`（`NOT IN` 为恒真）；
+  `in_(values, parts)` / `not_in(values, parts)` 是「值集合 + 列」的便捷写法，每个值单独绑定。
+- **`session::render(statement)`**：按会话后端方言把 statement 渲染成最终 SQL 文本（标识符已引用、
+  值占位符已重写成后端的 `?` 形式），只渲染不执行，便于日志 / `EXPLAIN` / 断言。
+- **`and_` / `or_` 支持运行期序列**：除 `initializer_list<expr>` 外还有 `std::span<expr const>`
+  重载，可直接传 `std::vector<db::sql::expr>`，便于按运行时条件拼 WHERE。
 - **`{name}` 标识符占位**：新增 MyBatis 风格的标识符占位符，与值占位符 `:name` 词法隔离。
   通过 `bind_ident(parts)` / `bind_ident(name, parts)`（`fragment`、`session::query` 变参、
   `prepared_statement`）登记表名/列名，渲染时由后端按方言引用后内联，不进入参数。
   `prepared_statement` 支持「片段预置 → 默认 → 本次」三层，`reset()` 只清默认层、保留片段预置。
-- **`fragment` 静态工厂与组合运算符**：新增 `eq` / `cmp` / `in_clause` / `values_clause` /
-  `and_()` / `or_()`，以及自由 inline `&&` / `||`（不短路，等价于 `and_` / `or_`）。
-  条件构造函数收在 `db::sql` 子命名空间（如 `db::sql::eq`）；`&&` / `||` 与 `fragment`
-  同在 `db::`，靠 ADL 解析，调用方无需 `using namespace`。
-  标识符与值均用进程内唯一名字登记，空片段跳过、冲突时按既有合并规则抛错；
-  `cmp` 通过 `db::sql::cmp_op` 枚举选择比较运算符，不接受自由字符串；
-  `eq` / `in_clause` 的列参数与 `values_clause` 一样使用 `identifier_parts`。
+- **条件构造与组合运算符**：`eq` / `cmp` / `like` / `is_null` / `in_` / `and_` / `or_` 收在
+  `db::sql`，全部返回 `expr`；`&&` / `||` 是 `expr` 的重载运算符（不短路，等价于 `and_` / `or_`），
+  靠 ADL 解析，调用方无需 `using namespace`。`cmp` 通过 `db::sql::cmp_op` 枚举选择比较运算符，
+  不接受自由字符串；标识符段在渲染期校验，非法段在执行 / 渲染时抛 `invalid_identifier`。
   `values_clause` 接受 `std::tuple` 行集合与每列一个 `identifier_parts`，
   空集合返回空片段，调用方按后端参数上限分批。
-- **`db::sql` 子命名空间**：条件 DSL（`eq` / `cmp` / `like` / `in_clause` / `is_null` /
-  `is_not_null` / `order_clause` / `order_keys` / `order_by` / `values_clause` /
-  `and_` / `or_` / `escape_like` / `unique_bind_name` / `unique_ident` / `unique_param` /
-  `bind_token` / `cmp_op` / `like_escape`）与 `join` 从 `db::` 迁到 `db::sql`，
+- **`db::sql` 子命名空间**：片段拼装工具（`order_clause` / `order_keys` / `order_by` /
+  `values_clause` / `make_values` / `render_values` / `unique_ident` /
+  `unique_param` / `bind_token`）与 `join`
+  从 `db::` 迁到 `db::sql`，条件、比较运算符与 LIKE 转义（`eq` / `cmp` / `cmp_op` /
+  `like` / `escape_like` / `in_` / `and_` 等）同在该命名空间但从 `expr.hpp` 引入，
   避免 `eq` / `like` / `join` 这类短名在 ADL 或 `using namespace` 时与调用方重名；
   `fragment` / `identifier_parts` / `param` / `bind` 等类型与入口仍留在 `db::`。
 - **`identifier_parts` 与构造入口统一**：标识符段列表统一为 `db::identifier_parts`

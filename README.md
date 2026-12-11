@@ -855,25 +855,26 @@ co_await stmt.bind("id", 2).bind("name", "bob").bind("n", 7).execute();
 co_await stmt.execute(db::bind("id", 3)); // 本次覆盖 id，name/n 仍用默认
 
 // 可组合的 SQL 片段：文本与参数一起传递，join() 拼列表
-// #include <httplib/db/sql/fragment.hpp>（文本 + 绑定）；条件 DSL 另含 <httplib/db/sql/dsl.hpp>
+// #include <httplib/db/sql/fragment.hpp>（文本 + 绑定）；条件/表达式另含 <httplib/db/sql/expr.hpp>
 using namespace httplib::db::literals;
 auto cond = db::fragment { "id = :id" }.bind("id", 1);
 auto tail = " AND name = :name"_sql;
 tail.bind("name", "alice");
 auto q = "SELECT * FROM t WHERE "_sql + db::sql::join(" AND ", { cond, tail });
 
-// eq / in_clause：静态片段工厂，标识符与值都用唯一名字登记，可直接合并
+// 条件只有 expr 一种类型：eq / in_ / is_null / like / and_ 都收、返回 db::sql::expr，
+// 占位名在渲染期生成，可直接交给 where(expr) / having(expr)
 auto c1 = db::sql::eq(std::string("NG"), db::identifier_parts{"state"});
 auto c2 = db::sql::eq(std::string("OK"), db::identifier_parts{"state"});
 
-// and_/or_：跳过空片段，多个片段自动加括号并用 AND / OR 连接
-auto where = db::sql::and_({ c1, c2 }); // ({col_0} = :v_1 AND {col_2} = :v_3)
-auto same = c1 && c2;                            // 等价写法；也支持 c1 || c2、c1 && (c2 || c3)
+// and_/or_：跳过空条件，多个条件加一层括号并用 AND / OR 连接
+auto where = db::sql::and_({ c1, c2 }); // ({col} = :v AND {col} = :v)
+auto same = c1 && c2;                   // 等价写法；也支持 c1 || c2、c1 && (c2 || c3)
 // 注意：&& / || 是重载运算符，不短路，两侧都会求值
 
-// in_clause：空集合生成 '1 = 0'，普通集合生成 '{col} IN (:v0, :v1, ...)'
-auto in = db::sql::in_clause(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
-auto in2 = db::sql::in_clause(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
+// in_：空集合生成 '1 = 0'，普通集合生成 '{col} IN (:v, :v, ...)'
+auto in = db::sql::in_(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
+auto in2 = db::sql::in_(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
 
 // values_clause：批量 INSERT 的 VALUES 片段，行是 std::tuple，空集合返回空片段
 // 每列用一个 identifier_parts 表示标识符段列表，列数必须与 tuple 大小一致
@@ -881,6 +882,183 @@ std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
 auto values = db::sql::values_clause(
     rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
 auto ins = "INSERT INTO t"_sql + values;
+
+// 语句组装器（SELECT / INSERT / UPDATE / DELETE）：build() 返回 statement，交给 session 执行
+// #include <httplib/db/sql/builder.hpp>
+// 可选：<httplib/db/sql/expr.hpp>（col/val/算术/CASE/标量子查询/函数/聚合）
+// builder 保留结构化子句，方言由执行后端决定
+// 表/列/别名走 {name} 占位按方言引用，值走 :name；分页在 sess.query 时按后端方言渲染
+std::optional<std::string> filter_name;
+std::optional<int64_t> filter_min_id;
+auto sel = db::sql::select()
+               .column(db::identifier_parts{"id"})
+               .column(db::identifier_parts{"name"})
+               .from(db::identifier_parts{"t"})
+               // 条件成立才追加；lambda 重载在条件为假时不会求值（可安全解引用 optional）
+               .where_if(filter_name.has_value(),
+                         [&] { return db::sql::eq(*filter_name, db::identifier_parts{"name"}); })
+               .where_if(filter_min_id.has_value(),
+                         [&] { return db::sql::cmp(db::sql::cmp_op::ge, *filter_min_id,
+                                                   db::identifier_parts{"id"}); })
+               .order_by(db::identifier_parts{"id"}, true)
+               .limit(20)
+               .offset(0)
+               .build();
+co_await sess.query(std::move(sel));   // 分页语法由会话后端在执行时渲染
+
+// 聚合列用 expr；JOIN / GROUP BY / HAVING 也挂在 select_builder 上
+auto agg = db::sql::select()
+               .column(db::identifier_parts{"state"})
+               .column(db::sql::count(), "n")
+               .from(db::identifier_parts{"t"})
+               .group_by(db::identifier_parts{"state"})
+               .having(db::sql::cmp(db::sql::cmp_op::gt, db::sql::count(), db::sql::val(1)))
+               .build();
+
+// 结构化表达式：算术 / CASE / 标量子查询；执行时由同一方言递归渲染
+auto total = db::sql::add(db::sql::col(db::identifier_parts{"qty"}),
+                          db::sql::mul(db::sql::col(db::identifier_parts{"price"}),
+                                       db::sql::val(2)));
+auto size = db::sql::case_when(
+    { { db::sql::cmp(db::sql::cmp_op::gt, db::sql::col(db::identifier_parts{"qty"}),
+                     db::sql::val(10)),
+        db::sql::val(std::string("big")) } },
+    db::sql::val(std::string("small")));
+auto n = db::sql::subquery(db::sql::select().column(db::sql::count())
+                               .from(db::identifier_parts{"t"}).build());
+auto expr_sel = db::sql::select()
+                    .column(total, "total")
+                    .column(size, "size")
+                    .column(n, "n")
+                    .from(db::identifier_parts{"items"})
+                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"id"}),
+                                       db::sql::add(db::sql::val(1), db::sql::val(2))))
+                    .build();
+
+// 集合运算：union_ / union_all / intersect / except_ ...；整体可再排序 / 分页
+auto all_ids = db::sql::compound(db::sql::select().column(db::identifier_parts{"id"})
+                                     .from(db::identifier_parts{"t1"}).build())
+                   .union_all(db::sql::select().column(db::identifier_parts{"id"})
+                                  .from(db::identifier_parts{"t2"}).build())
+                   .order_by(db::identifier_parts{"id"})
+                   .build();
+
+// session::render(statement)：只渲染不执行，便于日志 / EXPLAIN / 断言
+auto sql_text = sess.render(all_ids);
+
+// UPDATE / DELETE 复用同一 where_if，也支持 where_exists / where_in 与 order_by / limit
+// （排序 / 限制属方言能力：MySQL 单表 DML 支持，标准 SQL / SQLite / SQL Server 执行时抛错）
+// INSERT 接 values_clause，on_conflict_update 交给执行后端生成 upsert
+auto del = db::sql::delete_from(db::identifier_parts{"t"})
+               .where_if(true, db::sql::eq(1, db::identifier_parts{"id"}))
+               .build();
+
+// upsert：MySQL 生成 ON DUPLICATE KEY UPDATE，SQLite 生成 ON CONFLICT (target) DO UPDATE；SQL Server 需自行 MERGE
+// 显式冲突键可选：on_conflict_update(target, update)；只有 update 时交给后端隐含（MySQL 主键 / SQLite 任意唯一约束）
+auto upsert = db::sql::insert_into(db::identifier_parts{"t"})
+                  .values(values)
+                  .on_conflict_update({ db::identifier_parts{"id"} }, { db::identifier_parts{"name"} })
+                  .build();
+co_await sess.query(std::move(upsert));
+
+// DO NOTHING：SQLite 生成 ON CONFLICT DO NOTHING；MySQL 用 INSERT IGNORE 模拟
+auto skip = db::sql::insert_into(db::identifier_parts{"t"})
+                .values(values)
+                .on_conflict_do_nothing({ db::identifier_parts{"id"} })
+                .build();
+
+// 结构化 VALUES（列清单 + 行值）与 RETURNING：方言可据此重排 VALUES / 生成 OUTPUT
+// SQLite 支持 RETURNING；MySQL 不支持（执行时抛错）；SQL Server 需 OUTPUT（暂未实现）
+auto returning = db::sql::insert_into(db::identifier_parts{"t"})
+                     .values(rows, db::identifier_parts{"id"}, db::identifier_parts{"name"})
+                     .returning({ db::identifier_parts{"id"} })
+                     .build();
+
+// 子查询条件与行锁：子查询在执行时由同一方言递归编译
+auto sub = db::sql::select()
+               .column(db::identifier_parts{"id"})
+               .from(db::identifier_parts{"u"})
+               .build();
+auto exists = db::sql::select()
+                  .column(db::identifier_parts{"id"})
+                  .from(db::identifier_parts{"t"})
+                  .where_exists(sub)                                    // 还有 where_not_exists / where_in / where_not_in
+                  .for_update(false, true)                              // FOR UPDATE SKIP LOCKED；SQLite 不支持
+                  .build();
+
+// 派生表：from(statement, alias) / join(type, statement, alias, on)，子查询同样递归编译
+auto counts = db::sql::select()
+                  .column(db::identifier_parts{"user_id"})
+                  .column(db::sql::count(), "n")
+                  .from(db::identifier_parts{"orders"})
+                  .group_by(db::identifier_parts{"user_id"})
+                  .build();
+auto derived = db::sql::select()
+                   .column(db::identifier_parts{"u", "id"})
+                   .column(db::identifier_parts{"r", "n"})
+                   .from(db::identifier_parts{"users"}, "u")
+                   .join(db::join_type::left, counts, "r",
+                         db::sql::eq(db::sql::col(db::identifier_parts{"u", "id"}),
+                                     db::sql::col(db::identifier_parts{"r", "user_id"})))
+                   .build();
+
+// WITH [RECURSIVE]：cte(name[, columns], query) 交给四个 builder 的 with()/with_recursive()
+auto cte = db::sql::cte("recent", sub);
+auto with = db::sql::select()
+                .column(db::identifier_parts{"id"})
+                .from(db::identifier_parts{"recent"})
+                .with(cte)
+                .build();
+
+// INSERT ... SELECT：列清单与 from_select 共用一份 columns
+auto archive = db::sql::insert_into(db::identifier_parts{"archive"})
+                   .columns({ db::identifier_parts{"id"} })
+                   .from_select(std::move(sub))
+                   .build();
+
+// 多表 DML：标准形态 `UPDATE ... FROM` / `DELETE ... USING`；MySQL 的 UPDATE 用逗号列表，
+// 多表 DELETE 在 MySQL / SQLite / SQL Server 上编译时报错（各自语法不同，暂不支持）
+auto multi_upd = db::sql::update(db::identifier_parts{"t"})
+                     .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
+                     .from(db::identifier_parts{"u"}, "u")
+                     .where(db::sql::eq(db::sql::col(db::identifier_parts{"t", "id"}),
+                                        db::sql::col(db::identifier_parts{"u", "id"})))
+                     .build();
+auto multi_del = db::sql::delete_from(db::identifier_parts{"t"})
+                     .using_(db::identifier_parts{"u"}, "u")
+                     .where(db::sql::eq(db::sql::col(db::identifier_parts{"t", "id"}),
+                                        db::sql::col(db::identifier_parts{"u", "id"})))
+                     .build();
+
+// upsert 的 SET 是结构化赋值，可引用“本次插入值”并参与运算：
+// incoming(col) 由方言渲染成 excluded.col / new.col，列清单写法只是它的便捷形式
+auto counter = db::sql::insert_into(db::identifier_parts{"t"})
+                   .values(values)
+                   .on_conflict_set({ db::sql::assign(
+                       db::identifier_parts{"n"},
+                       db::sql::add(db::sql::incoming(db::identifier_parts{"n"}), db::sql::val(1))) })
+                   .build();
+
+// DML 目标表可带别名。UPDATE 别名在 MySQL / SQLite 合法；SQL Server 的 UPDATE 与三者的
+// DELETE 别名需要 `... FROM t AS x` 形态，编译时报错（不会发出非法 SQL）
+auto aliased = db::sql::update(db::identifier_parts{"t"}, "x")
+                   .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
+                   .where(db::sql::eq(db::sql::col(db::identifier_parts{"x", "id"}), db::sql::val(7)))
+                   .build();
+
+// 表达式版 IN / BETWEEN：收表达式而非仅值，可放函数、列或子表达式；空 IN 退化成恒假 / 恒真
+auto ranged = db::sql::select()
+                  .column(db::identifier_parts{"id"})
+                  .from(db::identifier_parts{"t"})
+                  .where(db::sql::in_(db::sql::func("LOWER", { db::sql::col(db::identifier_parts{"name"}) }),
+                                      { db::sql::val("a"), db::sql::val("b") }))
+                  .where(db::sql::between(db::sql::col(db::identifier_parts{"n"}),
+                                          db::sql::val(1), db::sql::val(9)))   // 还有 not_in / not_between
+                  .build();
+
+// 注意：同一条 statement / cte / fragment 实例在一次编译中只能出现一次（标识符占位名须唯一）。
+// 上面 sub 分别用于三条独立语句，没问题；若要在同一查询里多处嵌入同一段子查询，
+// 请分别 build() 出多份（拷贝 statement 不会换名，仍会撞）。
 
 // 执行前按后端词法规则解析占位符：缺参数会抛错，多余的命名参数忽略（不访问数据库）
 co_await sess.query(q);                         // 文本与绑定值一起生效
