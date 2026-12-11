@@ -130,6 +130,13 @@
   多项渲染成 `(a AND b ...)`；因为占位名在渲染期生成，同一表达式重复出现是安全的。
   `fragment` 退回它本来的角色 —— 手写 SQL 的值类型：`where(fragment)`、`_sql` 字面量、
   `values_clause`、`returning` 仍然可用，`wrap(fragment)` 可把一段手写 SQL 放进表达式。
+- **字面量 LIKE 走 `like_mode`**：`like` / `not_like` 新增 `(value, target, like_mode)` 重载，
+  `like_mode::contains` / `prefix` / `suffix` 分别表示 `%value%` / `value%` / `%value` ——
+  `like("50% off", {"title"}, like_mode::contains)` 生成
+  `{title} LIKE '%50~% off%' ESCAPE '~'`。值里的 `%` / `_` / 转义符由 `escape_like` 转义，
+  通配符由函数补，转义符固定为 `like_escape`、调用方不必传；列目标（`identifier_parts`）与
+  expr 目标都有重载。需要自定义转义符或原样 pattern 时仍走
+  `like(pattern, target, escape)`（可配合 `escape_like`），两层模型与主流 ORM 一致。
 - **子句内条件不再套冗余括号**：WHERE / HAVING / UPDATE SET 里的条件按子句整体渲染
   （`WHERE "id" = ?`、`HAVING COUNT(*) > ?`），组合由 `and_` / `or_` 自己加括号。
 - **`dsl.hpp` 收窄为片段拼装**：只保留 `unique_ident` / `unique_param`、`order_by` / `order_clause`、

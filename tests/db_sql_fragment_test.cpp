@@ -843,6 +843,31 @@ TEST_CASE("db(sql): like binds pattern and emits ESCAPE", "[db][sql]")
                       std::invalid_argument);
 }
 
+TEST_CASE("db(sql): literal LIKE modes escape values and add wildcards", "[db][sql]")
+{
+    auto c = db::sql::like("50% off", db::identifier_parts{"title"}, db::sql::like_mode::contains)
+                 .to_fragment();
+    REQUIRE(c.text() == "{" + c.identifiers()[0].name + "} LIKE :" + c.binds()[0].name + " ESCAPE '~'");
+    REQUIRE(fmt_param(c.binds()[0].value) == "'%50~% off%'");
+
+    auto p = db::sql::like("k_w", db::identifier_parts{"title"}, db::sql::like_mode::prefix)
+                 .to_fragment();
+    REQUIRE(fmt_param(p.binds()[0].value) == "'k~_w%'");
+
+    auto s = db::sql::like("k_w", db::identifier_parts{"title"}, db::sql::like_mode::suffix)
+                 .to_fragment();
+    REQUIRE(fmt_param(s.binds()[0].value) == "'%k~_w'");
+
+    // not_like 与 expr 目标形式同样覆盖。
+    auto n = db::sql::not_like("k_w", db::sql::col(db::identifier_parts{"title"}), db::sql::like_mode::prefix)
+                 .to_fragment();
+    REQUIRE(n.text().find(" NOT LIKE ") != std::string::npos);
+    REQUIRE(fmt_param(n.binds()[0].value) == "'k~_w%'");
+
+    // 转义符固定为 like_escape；需要自定义时走 raw pattern 重载。
+    REQUIRE(c.text().find(" ESCAPE '~'") != std::string::npos);
+}
+
 TEST_CASE("db(sql): bind_ident accepts dotted strings via implicit conversion", "[db][sql]")
 {
     db::fragment f { "{a}.{b}" };
