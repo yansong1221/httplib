@@ -17,7 +17,8 @@
 /// 后端的私有 `dialect::compile` 把这些子句渲染成该后端的 SQL：方言因此可以重排甚至整句重写
 /// （例如 SQL Server 的 MERGE），而不只是往尾部追加。
 /// \n
-/// 调用方不需要传方言、也不需要知道后端类型：`co_await sess.query(builder.build())` 即可。
+/// 调用方不需要传方言、也不需要知道后端类型：`co_await sess.query(builder)` 即可（builder 会
+/// 隐式转换为 statement，`build()` 仍是显式入口）。
 /// 该类型仅由 \ref select_builder / \ref insert_builder / \ref update_builder /
 /// \ref delete_builder / \ref compound_builder 的 `build()` 产生，不应手工构造。
 /// \n

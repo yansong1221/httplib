@@ -18,7 +18,8 @@
 /// \brief 语句组装器：SELECT / INSERT / UPDATE / DELETE。
 /// \details
 /// 每个 builder 只累积**结构化子句**（列 / FROM / JOIN / WHERE / 分页 / upsert / CTE……），
-/// `build()` 返回 \ref db::statement。把 statement 交给 `session::query` / `session::stmt` 时，
+/// `build()` 返回 \ref db::statement，builder 也可隐式转换为 statement（`sess.query(builder)`
+/// 等价于 `sess.query(builder.build())`）。把 statement 交给 `session::query` / `session::stmt` 时，
 /// 由会话后端的 `dialect::compile` 在执行前把子句渲染成该后端的 SQL（如 MySQL / SQLite 的
 /// `LIMIT ? OFFSET ?`、SQL Server 的 `OFFSET ... FETCH`）。因此 builder、statement 都与具体
 /// 数据库无关，调用方不需要知道后端类型；方言也能拿到子句结构，从而整句重写（如 MERGE）。
@@ -184,6 +185,13 @@ namespace httplib::db
         /// 分页 / 行锁 / 子查询 / CTE 意图原样记录，执行时才由后端方言渲染。
         statement build() const;
 
+        /// 等价于 \ref build()：让 `sess.query(builder)` / `sess.stmt(builder)` /
+        /// `sess.render(builder)` 直接接收 builder。
+        operator statement() const
+        {
+            return build();
+        }
+
       private:
         select_parts parts_;
         std::optional<with_parts> with_;
@@ -266,6 +274,12 @@ namespace httplib::db
         /// `std::invalid_argument`。upsert / RETURNING / CTE 意图原样记录。
         statement build() const;
 
+        /// 等价于 \ref build()：session 的 query / stmt / render 可直接接收 builder。
+        operator statement() const
+        {
+            return build();
+        }
+
       private:
         insert_parts parts_;
         std::optional<with_parts> with_;
@@ -346,6 +360,12 @@ namespace httplib::db
         /// 组装为 \ref db::statement。表或 SET 缺失时抛 `std::invalid_argument`。
         statement build() const;
 
+        /// 等价于 \ref build()：session 的 query / stmt / render 可直接接收 builder。
+        operator statement() const
+        {
+            return build();
+        }
+
       private:
         update_parts parts_;
         std::optional<with_parts> with_;
@@ -420,6 +440,12 @@ namespace httplib::db
         /// 组装为 \ref db::statement。
         statement build() const;
 
+        /// 等价于 \ref build()：session 的 query / stmt / render 可直接接收 builder。
+        operator statement() const
+        {
+            return build();
+        }
+
       private:
         delete_parts parts_;
         std::optional<with_parts> with_;
@@ -460,6 +486,12 @@ namespace httplib::db
 
         /// 组装为 \ref db::statement。没有任何右操作数时抛 `std::invalid_argument`。
         statement build() const;
+
+        /// 等价于 \ref build()：session 的 query / stmt / render 可直接接收 builder。
+        operator statement() const
+        {
+            return build();
+        }
 
       private:
         compound_parts parts_;

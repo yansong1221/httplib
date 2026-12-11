@@ -1936,6 +1936,58 @@ TEST_CASE("db(sql): structured values render columns and rows", "[db][sql]")
         });
 }
 
+TEST_CASE("db(sql): builders convert to statement directly", "[db][sql]")
+{
+    // build() 仍是显式入口；隐式转换只是让 session 调用处省掉它。
+    db::statement converted = db::sql::select()
+                                  .column(db::identifier_parts{"id"})
+                                  .from(db::identifier_parts{"t"});
+    REQUIRE(converted.kind() == db::statement_kind::select);
+
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            co_await sess.query(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(db::identifier_parts{"t"})
+                                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"id"}),
+                                                       db::sql::val(7))));
+            REQUIRE(fx.rec->prepared[0] == "SELECT \"id\" FROM \"t\" WHERE \"id\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7" });
+
+            // stmt / render 同样接收 builder。
+            auto st = sess.stmt(db::sql::delete_from(db::identifier_parts{"t"})
+                                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"id"}),
+                                                       db::sql::val(9))));
+            co_await st.execute();
+            REQUIRE(fx.rec->prepared[1] == "DELETE FROM \"t\" WHERE \"id\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "9" });
+
+            REQUIRE(sess.render(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(db::identifier_parts{"t"}))
+                    == "SELECT \"id\" FROM \"t\"");
+
+            // 嵌套位置（INSERT ... SELECT、派生表）同样接受 builder。
+            REQUIRE(sess.render(db::sql::insert_into(db::identifier_parts{"archive"})
+                                    .from_select(db::sql::select()
+                                                     .column(db::identifier_parts{"id"})
+                                                     .from(db::identifier_parts{"t"})))
+                    == "INSERT INTO \"archive\" SELECT \"id\" FROM \"t\"");
+
+            REQUIRE(sess.render(db::sql::select()
+                                    .column(db::identifier_parts{"id"})
+                                    .from(db::sql::select()
+                                              .column(db::identifier_parts{"id"})
+                                              .from(db::identifier_parts{"t"}),
+                                          "x"))
+                    == "SELECT \"id\" FROM (SELECT \"id\" FROM \"t\") AS \"x\"");
+        });
+}
+
 TEST_CASE("db(sql): derived tables compile as nested statements", "[db][sql]")
 {
     auto fx = make_fixture();

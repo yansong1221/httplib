@@ -95,6 +95,10 @@
   标准 SQL 默认抛错，MySQL 单表 DML 覆写为 `ORDER BY ... LIMIT ?`（不支持 OFFSET）。
 - **构造期校验**：`insert_builder` 同时给 VALUES 与 SELECT 来源时抛 `std::invalid_argument`
   （不再静默选 VALUES）；`limit` / `offset` 负数在调用时即抛错。
+- **builder 可直接当 statement 用**：五个 builder 新增隐式 `operator statement()`（等价于
+  `build()`），`sess.query(builder)` / `sess.stmt(builder)` / `sess.render(builder)` 以及
+  `from(builder, alias)`、`from_select(builder)` 都不必再写 `.build()`；`build()` 仍是唯一的
+  显式入口与实现。
 - **共享子句与 builder 分层**：select / update / delete 里逐字重复的 WHERE 与排序分页收敛成
   `where_parts { conditions, subqueries }` 与 `tail_parts { order, limit, offset }`，由各自的
   `*_parts` 直接持有；五个 builder 也只保存自己的 parts 结构，`build()` 直接交给 `statement`，

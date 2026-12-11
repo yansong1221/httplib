@@ -112,7 +112,8 @@ namespace httplib::db
             co_return res;
         }
 
-        /// 执行 \ref statement（由 builder 的 `build()` 产生）。
+        /// 执行 \ref statement（由 builder 的 `build()` 产生；builder 也可隐式转换为 statement，
+        /// 直接传入）。
         /// \details 执行前用会话后端的 `dialect::compile` 把 statement 的结构化子句渲染成该后端的
         ///          SQL，再走与 `query(fragment)` 相同的路径。其余变参语义同 `query(fragment)`。
         template <typename... Ex>
