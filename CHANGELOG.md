@@ -95,6 +95,16 @@
   标准 SQL 默认抛错，MySQL 单表 DML 覆写为 `ORDER BY ... LIMIT ?`（不支持 OFFSET）。
 - **构造期校验**：`insert_builder` 同时给 VALUES 与 SELECT 来源时抛 `std::invalid_argument`
   （不再静默选 VALUES）；`limit` / `offset` 负数在调用时即抛错。
+- **共享子句与 builder 分层**：select / update / delete 里逐字重复的 WHERE 与排序分页收敛成
+  `where_parts { conditions, subqueries }` 与 `tail_parts { order, limit, offset }`，由各自的
+  `*_parts` 直接持有；五个 builder 也只保存自己的 parts 结构，`build()` 直接交给 `statement`，
+  不再另存一份字段。追加规则（条件 / 子查询 / 排序 / 分页 / RETURNING / CTE）集中在内部头
+  `lib/db/sql/builder/builder_common.hpp`，各 builder 只做「转发 + 返回 `*this`」：加一个共享
+  子句时只改 parts 结构与这里的一处实现，不必在三处各写一遍。实现按类放在 `lib/db/sql/builder/`
+  下（`select.cpp` / `insert.cpp` / `update.cpp` / `delete.cpp` / `compound.cpp`，共用规则在
+  `common.hpp`）。`insert_parts::tail`（手写尾片段）更名为 `raw_tail`，避免与
+  `tail_parts` 混淆；渲染侧相应新增 `render_where_clause` / `render_order_clause`，
+  `dialect::update_delete_tail` 改为整取 `tail_parts`。
 - **结构化表达式 `db::sql::expr`**（`include/httplib/db/sql/expr.hpp` / `expr_node.hpp`）：表达式只保存
   **结构**（列 / 值 / 函数 / 二元与一元运算 / CAST / CASE / 标量子查询 / 预渲染片段），执行时由会话
   后端的方言递归渲染 —— 标识符与值占位名在渲染期才生成，标量子查询也由同一方言 `compile`。

@@ -76,13 +76,11 @@ namespace httplib::db
         row_lock(lock_parts const& lock) const;
 
         /// 生成 UPDATE / DELETE 的 `ORDER BY` / `LIMIT` / `OFFSET` 尾部（含前导空格）。
-        /// 标准 SQL 不允许对 DML 排序或限制：默认在任一参数出现时抛错；支持的方言（如 MySQL）覆写。
+        /// 标准 SQL 不允许对 DML 排序或限制：默认在任一子句出现时抛错；支持的方言（如 MySQL）覆写。
+        /// \param tail 排序与分页意图（\ref db::tail_parts）。
         /// \param multi_table 是否带 `FROM` / `USING` 多表来源（部分方言的多表 DML 不支持排序 / 限制）。
         virtual fragment
-        update_delete_tail(std::vector<order_item> const& order,
-                           std::optional<std::int64_t> limit,
-                           std::optional<std::int64_t> offset,
-                           bool multi_table) const;
+        update_delete_tail(tail_parts const& tail, bool multi_table) const;
 
         /// UPDATE 的目标部分（`UPDATE ` 之后、`SET` 之前）。默认只有目标表；
         /// 把来源放进逗号列表的方言（MySQL）覆写为 `{table}, {source}, ...`。

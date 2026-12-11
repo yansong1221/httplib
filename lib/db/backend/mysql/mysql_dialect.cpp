@@ -41,28 +41,25 @@ namespace httplib::db::detail
             }
 
             fragment
-            update_delete_tail(std::vector<order_item> const& order,
-                               std::optional<std::int64_t> limit,
-                               std::optional<std::int64_t> offset,
-                               bool multi_table) const override
+            update_delete_tail(tail_parts const& tail, bool multi_table) const override
             {
                 // MySQL 的多表 UPDATE / DELETE 不支持 ORDER BY / LIMIT；单表才支持。
-                if (multi_table && (!order.empty() || limit || offset))
+                if (multi_table && (!tail.order.empty() || tail.limit || tail.offset))
                 {
                     throw std::invalid_argument(
                         "db: MySQL multi-table UPDATE/DELETE does not support ORDER BY / LIMIT");
                 }
                 // 单表 UPDATE / DELETE 支持 ORDER BY + LIMIT，但不支持 OFFSET。
-                if (offset)
+                if (tail.offset)
                 {
                     throw std::invalid_argument("db: MySQL UPDATE/DELETE does not support OFFSET");
                 }
                 fragment q;
-                if (!order.empty())
+                if (!tail.order.empty())
                 {
                     std::vector<fragment> rendered;
-                    rendered.reserve(order.size());
-                    for (auto const& item : order)
+                    rendered.reserve(tail.order.size());
+                    for (auto const& item : tail.order)
                     {
                         fragment key = render_expr(item.value, *this);
                         if (item.desc)
@@ -74,12 +71,12 @@ namespace httplib::db::detail
                     q += " ORDER BY ";
                     q += sql::join(", ", std::span<fragment const>(rendered));
                 }
-                if (limit)
+                if (tail.limit)
                 {
                     auto const p = sql::unique_param();
                     q += " LIMIT ";
                     q += p.text;
-                    q.bind(p.name, *limit);
+                    q.bind(p.name, *tail.limit);
                 }
                 return q;
             }

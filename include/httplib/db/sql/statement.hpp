@@ -129,6 +129,28 @@ namespace httplib::db
         bool desc = false;
     };
 
+    /// WHERE 子句：结构化条件 + `EXISTS` / `IN` 子查询条件。
+    /// \details
+    /// 两类条件语义相同（都按 AND 合并），只是子查询要多一层递归编译，所以放在一起、
+    /// 由方言按顺序合并渲染。SELECT / UPDATE / DELETE 共用本结构。
+    struct where_parts
+    {
+        std::vector<sql::expr> conditions;
+        /// 结构化子查询条件（EXISTS / IN），执行时由方言递归编译。
+        std::vector<subquery_condition> subqueries;
+    };
+
+    /// 语句尾部的排序与分页：`ORDER BY` / `LIMIT` / `OFFSET`。
+    /// \details
+    /// 只是意图，语法由方言决定（如 SQL Server 的 `OFFSET ... FETCH`）。SELECT / UPDATE /
+    /// DELETE / 集合运算共用本结构；INSERT 没有这几个子句，因此不持有它。
+    struct tail_parts
+    {
+        std::vector<order_item> order;
+        std::optional<std::int64_t> limit;
+        std::optional<std::int64_t> offset;
+    };
+
     /// SELECT 的结构化子句。所有 identifier / 值占位都已登记在片段里，
     /// 方言 writer 据此组装；分页 / 行锁只是意图，由方言决定语法。
     struct select_parts
@@ -138,14 +160,10 @@ namespace httplib::db
         /// FROM 表来源（普通表或派生表）。
         std::optional<table_source> from;
         std::vector<join_parts> joins;
-        std::vector<sql::expr> where;
-        /// 结构化子查询条件（EXISTS / IN），执行时由方言递归编译。
-        std::vector<subquery_condition> where_subqueries;
+        where_parts where;
         std::vector<sql::expr> group_by;
         std::vector<sql::expr> having;
-        std::vector<order_item> order;
-        std::optional<std::int64_t> limit;
-        std::optional<std::int64_t> offset;
+        tail_parts tail;
         /// 行锁意图（`FOR UPDATE` / `FOR SHARE`）；语法由方言决定。
         std::optional<lock_parts> lock;
     };
@@ -202,10 +220,11 @@ namespace httplib::db
         /// 原始 VALUES 片段（`.values(fragment)` 的兼容路径）。
         std::vector<fragment> raw_values;
 
-        /// `INSERT INTO ... SELECT ...` 的来源查询。
+        /// `INSERT ... SELECT ...` 的来源查询。
         std::shared_ptr<statement const> select_source;
 
-        std::vector<fragment> tail;
+        /// 手写 SQL 的尾部片段（`insert_builder::tail`），原样接在 VALUES 之后。
+        std::vector<fragment> raw_tail;
 
         std::optional<upsert_parts> upsert;
 
@@ -220,12 +239,8 @@ namespace httplib::db
         std::vector<sql::expr> sets;
         /// 多表来源（`UPDATE ... FROM ...`；MySQL 渲染成逗号列表）。空表示单表。
         std::vector<table_source> from_sources;
-        std::vector<sql::expr> where;
-        /// 结构化子查询条件（EXISTS / IN），执行时由方言递归编译。
-        std::vector<subquery_condition> where_subqueries;
-        std::vector<order_item> order;
-        std::optional<std::int64_t> limit;
-        std::optional<std::int64_t> offset;
+        where_parts where;
+        tail_parts tail;
         /// `RETURNING` / `OUTPUT` 的列。
         std::vector<fragment> returning;
     };
@@ -236,12 +251,8 @@ namespace httplib::db
         table_source table;
         /// 多表来源（`DELETE FROM ... USING ...`）。空表示单表。
         std::vector<table_source> using_sources;
-        std::vector<sql::expr> where;
-        /// 结构化子查询条件（EXISTS / IN），执行时由方言递归编译。
-        std::vector<subquery_condition> where_subqueries;
-        std::vector<order_item> order;
-        std::optional<std::int64_t> limit;
-        std::optional<std::int64_t> offset;
+        where_parts where;
+        tail_parts tail;
         /// `RETURNING` / `OUTPUT` 的列。
         std::vector<fragment> returning;
     };
@@ -286,9 +297,7 @@ namespace httplib::db
     {
         std::shared_ptr<statement const> first;
         std::vector<compound_operand> rest;
-        std::vector<order_item> order;
-        std::optional<std::int64_t> limit;
-        std::optional<std::int64_t> offset;
+        tail_parts tail;
     };
 
     class HTTPLIB_API statement

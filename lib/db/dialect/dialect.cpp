@@ -117,15 +117,13 @@ namespace httplib::db
             return q;
         }
 
-        /// 合并普通 WHERE / HAVING 片段与结构化子查询条件（EXISTS / IN）。
+        /// 合并 WHERE 的结构化条件与子查询条件（EXISTS / IN）。
         fragment
-        render_where_conditions(std::vector<sql::expr> const& conditions,
-                                std::vector<subquery_condition> const& subqueries,
-                                dialect const& d)
+        render_where_conditions(where_parts const& where, dialect const& d)
         {
             std::vector<fragment> all;
-            all.reserve(conditions.size() + subqueries.size());
-            for (auto const& c : conditions)
+            all.reserve(where.conditions.size() + where.subqueries.size());
+            for (auto const& c : where.conditions)
             {
                 // 条件作为子句整体渲染：不额外加括号（`and_` / `or_` 自己负责分组）。
                 auto rendered = render_expr(c, d, true);
@@ -134,11 +132,25 @@ namespace httplib::db
                     all.push_back(std::move(rendered));
                 }
             }
-            for (auto const& sub : subqueries)
+            for (auto const& sub : where.subqueries)
             {
                 all.push_back(render_subquery(sub, d));
             }
             return combine_and(all);
+        }
+
+        /// 渲染整个 ` WHERE ...` 子句（含前导空格）；无条件时返回空片段。
+        fragment
+        render_where_clause(where_parts const& where, dialect const& d)
+        {
+            auto conditions = render_where_conditions(where, d);
+            if (conditions.empty())
+            {
+                return {};
+            }
+            fragment q { " WHERE " };
+            q += conditions;
+            return q;
         }
 
         /// 把一组结构化表达式按 AND 合并（空表达式跳过）。
@@ -183,6 +195,25 @@ namespace httplib::db
             {
                 q += " DESC";
             }
+            return q;
+        }
+
+        /// 渲染整个 ` ORDER BY ...` 子句（含前导空格）；无排序键时返回空片段。
+        fragment
+        render_order_clause(tail_parts const& tail, dialect const& d)
+        {
+            if (tail.order.empty())
+            {
+                return {};
+            }
+            std::vector<fragment> rendered;
+            rendered.reserve(tail.order.size());
+            for (auto const& item : tail.order)
+            {
+                rendered.push_back(render_order_item(item, d));
+            }
+            fragment q { " ORDER BY " };
+            q += sql::join(", ", std::span<fragment const>(rendered));
             return q;
         }
 
@@ -322,12 +353,7 @@ namespace httplib::db
                 {
                     q += render_join(j, *this);
                 }
-                auto where = render_where_conditions(p.where, p.where_subqueries, *this);
-                if (!where.empty())
-                {
-                    q += " WHERE ";
-                    q += where;
-                }
+                q += render_where_clause(p.where, *this);
                 if (!p.group_by.empty())
                 {
                     std::vector<fragment> rendered;
@@ -345,20 +371,10 @@ namespace httplib::db
                     q += " HAVING ";
                     q += having;
                 }
-                if (!p.order.empty())
+                q += render_order_clause(p.tail, *this);
+                if (p.tail.limit || p.tail.offset)
                 {
-                    std::vector<fragment> rendered;
-                    rendered.reserve(p.order.size());
-                    for (auto const& item : p.order)
-                    {
-                        rendered.push_back(render_order_item(item, *this));
-                    }
-                    q += " ORDER BY ";
-                    q += sql::join(", ", std::span<fragment const>(rendered));
-                }
-                if (p.limit || p.offset)
-                {
-                    q += pagination(p.limit, p.offset, !p.order.empty());
+                    q += pagination(p.tail.limit, p.tail.offset, !p.tail.order.empty());
                 }
                 if (p.lock)
                 {
@@ -404,7 +420,7 @@ namespace httplib::db
                         q += v;
                     }
                 }
-                for (auto const& t : p.tail)
+                for (auto const& t : p.raw_tail)
                 {
                     q += t;
                 }
@@ -431,13 +447,8 @@ namespace httplib::db
                     q += sql::join(", ", std::span<fragment const>(rendered));
                 }
                 q += update_from(p);
-                auto where = render_where_conditions(p.where, p.where_subqueries, *this);
-                if (!where.empty())
-                {
-                    q += " WHERE ";
-                    q += where;
-                }
-                q += update_delete_tail(p.order, p.limit, p.offset, !p.from_sources.empty());
+                q += render_where_clause(p.where, *this);
+                q += update_delete_tail(p.tail, !p.from_sources.empty());
                 q += returning(p.returning);
                 return q;
             }
@@ -446,13 +457,8 @@ namespace httplib::db
                 auto const& p = st.as_delete();
                 q += "DELETE FROM ";
                 q += delete_target(p);
-                auto where = render_where_conditions(p.where, p.where_subqueries, *this);
-                if (!where.empty())
-                {
-                    q += " WHERE ";
-                    q += where;
-                }
-                q += update_delete_tail(p.order, p.limit, p.offset, !p.using_sources.empty());
+                q += render_where_clause(p.where, *this);
+                q += update_delete_tail(p.tail, !p.using_sources.empty());
                 q += returning(p.returning);
                 return q;
             }
@@ -486,20 +492,10 @@ namespace httplib::db
                     q += set_op_text(operand.op);
                     q += render_operand(*operand.query);
                 }
-                if (!p.order.empty())
+                q += render_order_clause(p.tail, *this);
+                if (p.tail.limit || p.tail.offset)
                 {
-                    std::vector<fragment> rendered;
-                    rendered.reserve(p.order.size());
-                    for (auto const& item : p.order)
-                    {
-                        rendered.push_back(render_order_item(item, *this));
-                    }
-                    q += " ORDER BY ";
-                    q += sql::join(", ", std::span<fragment const>(rendered));
-                }
-                if (p.limit || p.offset)
-                {
-                    q += pagination(p.limit, p.offset, !p.order.empty());
+                    q += pagination(p.tail.limit, p.tail.offset, !p.tail.order.empty());
                 }
                 return q;
             }
@@ -545,13 +541,10 @@ namespace httplib::db
     }
 
     fragment
-    dialect::update_delete_tail(std::vector<order_item> const& order,
-                                std::optional<std::int64_t> limit,
-                                std::optional<std::int64_t> offset,
-                                bool /*multi_table*/) const
+    dialect::update_delete_tail(tail_parts const& tail, bool /*multi_table*/) const
     {
         // 标准 SQL 不允许对 UPDATE / DELETE 排序或限制；需要时由具体方言覆写。
-        if (!order.empty() || limit || offset)
+        if (!tail.order.empty() || tail.limit || tail.offset)
         {
             throw std::invalid_argument("db: this dialect does not support ORDER BY / LIMIT on UPDATE or DELETE");
         }

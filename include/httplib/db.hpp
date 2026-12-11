@@ -35,7 +35,7 @@
 /// | \c sql/expr_node.hpp | `db::sql::expr` / 表达式节点（结构化，执行时由方言渲染） |
 /// | \c sql/expr.hpp | 表达式构造入口与全部条件（`col` / `val` / 函数 / `cmp_op` / `like` / `escape_like` / `and_` …） |
 /// | \c sql/builder.hpp | `db::select_builder` / `insert_builder` / `update_builder` / `delete_builder` / `compound_builder` |
-/// | \c sql/statement.hpp | `db::statement`（builder 产物：select/insert/update/delete/compound 的结构化子句） |
+/// | \c sql/statement.hpp | `db::statement` / 结构化子句（select / insert / update / delete / compound `_parts`，含共享的 `where_parts` / `tail_parts`） |
 /// | \c runtime/statement.hpp | `db::prepared_statement` |
 /// | \c runtime/session.hpp | `db::session` / `db::query_log_entry` |
 /// | \c runtime/pool.hpp | `db::connection_pool` / `db::pool_params` |

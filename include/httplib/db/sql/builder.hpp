@@ -26,6 +26,11 @@
 /// 所有标识符（表/列/别名/CTE 名）都走 `{name}` 占位，渲染时由执行后端按方言引用；
 /// 值参数走 `:name` 占位。计算列用 \ref db::sql::expr（\c expr.hpp）。
 /// \n
+/// 每个 builder 只持有自己的 \ref db::select_parts 等子句结构（`build()` 直接把它交给
+/// \ref db::statement），不另存一份字段。SELECT / UPDATE / DELETE 共用的 WHERE 与
+/// 排序分页由 \ref db::where_parts / \ref db::tail_parts 表达，追加规则只在
+/// `lib/db/sql/builder/` 里实现一次。
+/// \n
 /// 动态条件推荐用 \ref select_builder::where 与 \ref select_builder::where_if：
 /// 前者把非空片段按 AND 追加，后者仅在条件成立时追加。
 
@@ -180,18 +185,7 @@ namespace httplib::db
         statement build() const;
 
       private:
-        bool distinct_ = false;
-        std::vector<select_item> columns_;
-        std::optional<table_source> from_;
-        std::vector<join_parts> joins_;
-        std::vector<sql::expr> where_;
-        std::vector<subquery_condition> where_subqueries_;
-        std::vector<sql::expr> group_by_;
-        std::vector<sql::expr> having_;
-        std::vector<order_item> order_;
-        std::optional<std::int64_t> limit_;
-        std::optional<std::int64_t> offset_;
-        std::optional<lock_parts> lock_;
+        select_parts parts_;
         std::optional<with_parts> with_;
     };
 
@@ -219,7 +213,7 @@ namespace httplib::db
         values(Rows const& rows, Cols&&... columns)
         {
             auto vals = sql::make_values(rows, columns...);
-            columns_.assign({ columns... });
+            parts_.columns.assign({ std::forward<Cols>(columns)... });
             return values(std::move(vals));
         }
 
@@ -273,14 +267,7 @@ namespace httplib::db
         statement build() const;
 
       private:
-        table_source table_;
-        std::vector<identifier_parts> columns_;
-        std::vector<fragment> raw_values_;
-        std::optional<insert_values> structured_values_;
-        std::shared_ptr<statement const> select_source_;
-        std::vector<fragment> tail_;
-        std::optional<upsert_parts> upsert_;
-        std::vector<fragment> returning_;
+        insert_parts parts_;
         std::optional<with_parts> with_;
     };
 
@@ -360,15 +347,7 @@ namespace httplib::db
         statement build() const;
 
       private:
-        table_source table_;
-        std::vector<sql::expr> sets_;
-        std::vector<table_source> from_sources_;
-        std::vector<sql::expr> where_;
-        std::vector<subquery_condition> where_subqueries_;
-        std::vector<order_item> order_;
-        std::optional<std::int64_t> limit_;
-        std::optional<std::int64_t> offset_;
-        std::vector<fragment> returning_;
+        update_parts parts_;
         std::optional<with_parts> with_;
     };
 
@@ -442,14 +421,7 @@ namespace httplib::db
         statement build() const;
 
       private:
-        table_source table_;
-        std::vector<table_source> using_sources_;
-        std::vector<sql::expr> where_;
-        std::vector<subquery_condition> where_subqueries_;
-        std::vector<order_item> order_;
-        std::optional<std::int64_t> limit_;
-        std::optional<std::int64_t> offset_;
-        std::vector<fragment> returning_;
+        delete_parts parts_;
         std::optional<with_parts> with_;
     };
 
@@ -490,11 +462,7 @@ namespace httplib::db
         statement build() const;
 
       private:
-        std::shared_ptr<statement const> first_;
-        std::vector<compound_operand> rest_;
-        std::vector<order_item> order_;
-        std::optional<std::int64_t> limit_;
-        std::optional<std::int64_t> offset_;
+        compound_parts parts_;
         std::optional<with_parts> with_;
     };
 
