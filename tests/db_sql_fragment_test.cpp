@@ -1285,6 +1285,32 @@ TEST_CASE("db(sql): and_/or_ accept runtime expression sequences", "[db][sql]")
     REQUIRE(one.node() == conds[0].node());
 }
 
+TEST_CASE("db(sql): list-shaped builders accept variadic expressions", "[db][sql]")
+{
+    auto a = db::sql::col(db::identifier_parts{"a"});
+    auto b = db::sql::col(db::identifier_parts{"b"});
+
+    // 函数参数直接列出，不必套 `{ }`。
+    REQUIRE(db::sql::func("LOWER", a).to_fragment().text().rfind("LOWER(", 0) == 0);
+    // 无参函数仍走 initializer_list 版本。
+    REQUIRE(db::sql::func("NOW", {}).to_fragment().text() == "NOW()");
+
+    // coalesce / concat 同形。
+    REQUIRE(db::sql::coalesce(a, b).to_fragment().text().rfind("COALESCE(", 0) == 0);
+    REQUIRE(db::sql::concat(a, b).to_fragment().text().rfind("CONCAT(", 0) == 0);
+
+    // and_ / or_ 直接列条件；单项原样返回，不加括号。
+    REQUIRE(db::sql::and_(a, b).to_fragment().text().find(" AND ") != std::string::npos);
+    REQUIRE(db::sql::or_(a, b).to_fragment().text().find(" OR ") != std::string::npos);
+    REQUIRE(db::sql::and_(a).node() == a.node());
+
+    // in_ / not_in 直接列元素；每个元素单独绑定（占位名渲染期生成，两次渲染文本不可逐字比较）。
+    auto in_direct = db::sql::in_(a, db::sql::val(1), db::sql::val(2)).to_fragment();
+    REQUIRE(in_direct.text().find(" IN (") != std::string::npos);
+    REQUIRE(in_direct.binds().size() == 2);
+    REQUIRE(db::sql::not_in(a, db::sql::val(1)).to_fragment().binds().size() == 1);
+}
+
 TEST_CASE("db(sql): expr builds columns, literals, functions and aggregates", "[db][sql]")
 {
     auto col = db::sql::col(db::identifier_parts{"a"});

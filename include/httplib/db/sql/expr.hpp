@@ -2,6 +2,7 @@
 
 #include "httplib/db/sql/expr_node.hpp"
 #include "httplib/export.hpp"
+#include <concepts>
 #include <initializer_list>
 #include <span>
 #include <string>
@@ -26,6 +27,13 @@
 namespace httplib::db::sql
 {
 
+    namespace detail
+    {
+        /// 列表形入口的可变参数约束：至少一个参数，且都能隐式转成 \ref expr。
+        template <typename... Args>
+        concept expr_args = sizeof...(Args) > 0 && (std::convertible_to<Args, expr> && ...);
+    } // namespace detail
+
     /// 列引用：`{col}`（渲染时按方言引用）。
     HTTPLIB_API expr col(identifier_parts parts);
 
@@ -46,6 +54,16 @@ namespace httplib::db::sql
     /// 函数调用：`NAME(arg, ...)`；`name` 必须是合法标识符（字母/数字/下划线）。
     HTTPLIB_API expr func(std::string_view name, std::initializer_list<expr> args);
 
+    /// 同上，参数直接列出，不必套 `{ }`：`func("LOWER", col({"name"}))`。
+    /// 无参函数仍用 `func("NOW", {})`（本重载要求至少一个参数）。
+    template <typename... Args>
+        requires detail::expr_args<Args...>
+    expr
+    func(std::string_view name, Args&&... args)
+    {
+        return func(name, std::initializer_list<expr> { std::forward<Args>(args)... });
+    }
+
     // ---- 聚合 ----
     /// `COUNT(*)`。
     HTTPLIB_API expr count();
@@ -63,6 +81,15 @@ namespace httplib::db::sql
     // ---- 常用函数 ----
     /// `COALESCE(a, b, ...)`。
     HTTPLIB_API expr coalesce(std::initializer_list<expr> args);
+    /// 同上，参数直接列出。
+    template <typename... Args>
+        requires detail::expr_args<Args...>
+    expr
+    coalesce(Args&&... args)
+    {
+        return coalesce(std::initializer_list<expr> { std::forward<Args>(args)... });
+    }
+
     /// `IFNULL(a, b)`。
     HTTPLIB_API expr ifnull(expr a, expr b);
     /// `CAST(e AS type)`；`type` 只接受标识符形态（可带 `(数字[,数字])`）。
@@ -71,6 +98,14 @@ namespace httplib::db::sql
     HTTPLIB_API expr now();
     /// 字符串拼接：`CONCAT(a, ...)`；SQLite 方言渲染成 `a || b`。
     HTTPLIB_API expr concat(std::initializer_list<expr> args);
+    /// 同上，参数直接列出。
+    template <typename... Args>
+        requires detail::expr_args<Args...>
+    expr
+    concat(Args&&... args)
+    {
+        return concat(std::initializer_list<expr> { std::forward<Args>(args)... });
+    }
 
     // ---- 算术 / 一元运算 ----
     HTTPLIB_API expr add(expr lhs, expr rhs);
@@ -132,6 +167,23 @@ namespace httplib::db::sql
     HTTPLIB_API expr in_(expr value, std::span<expr const> items);
     HTTPLIB_API expr not_in(expr value, std::initializer_list<expr> items);
     HTTPLIB_API expr not_in(expr value, std::span<expr const> items);
+
+    /// 同上，元素直接列出，不必套 `{ }`：`in_(value, a, b, c)`。
+    template <typename... Args>
+        requires detail::expr_args<Args...>
+    expr
+    in_(expr value, Args&&... args)
+    {
+        return in_(std::move(value), std::initializer_list<expr> { std::forward<Args>(args)... });
+    }
+
+    template <typename... Args>
+        requires detail::expr_args<Args...>
+    expr
+    not_in(expr value, Args&&... args)
+    {
+        return not_in(std::move(value), std::initializer_list<expr> { std::forward<Args>(args)... });
+    }
 
     /// `{col} [NOT] IN (value, ...)`：值集合 + 列；每个值单独绑定。空集合同上。
     template <typename Range>
@@ -204,10 +256,26 @@ namespace httplib::db::sql
     /// 多项渲染成 `(a AND b ...)`（只有一层括号）。
     HTTPLIB_API expr and_(std::initializer_list<expr> parts);
     HTTPLIB_API expr and_(std::span<expr const> parts);
+    /// 同上，条件直接列出，不必套 `{ }`：`and_(a, b, c)`。
+    template <typename... Args>
+        requires detail::expr_args<Args...>
+    expr
+    and_(Args&&... args)
+    {
+        return and_(std::initializer_list<expr> { std::forward<Args>(args)... });
+    }
 
     /// 用 OR 连接多个条件，规则同 \ref and_。
     HTTPLIB_API expr or_(std::initializer_list<expr> parts);
     HTTPLIB_API expr or_(std::span<expr const> parts);
+    /// 同上，条件直接列出，不必套 `{ }`：`or_(a, b, c)`。
+    template <typename... Args>
+        requires detail::expr_args<Args...>
+    expr
+    or_(Args&&... args)
+    {
+        return or_(std::initializer_list<expr> { std::forward<Args>(args)... });
+    }
 
     /// 等价于 `and_({lhs, rhs})`；重载运算符不短路，两侧都会求值。
     HTTPLIB_API expr operator&&(expr lhs, expr const& rhs);

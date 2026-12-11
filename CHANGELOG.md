@@ -99,7 +99,7 @@
   `where_parts { conditions, subqueries }` 与 `tail_parts { order, limit, offset }`，由各自的
   `*_parts` 直接持有；五个 builder 也只保存自己的 parts 结构，`build()` 直接交给 `statement`，
   不再另存一份字段。追加规则（条件 / 子查询 / 排序 / 分页 / RETURNING / CTE）集中在内部头
-  `lib/db/sql/builder/builder_common.hpp`，各 builder 只做「转发 + 返回 `*this`」：加一个共享
+  `lib/db/sql/builder/common.hpp`，各 builder 只做「转发 + 返回 `*this`」：加一个共享
   子句时只改 parts 结构与这里的一处实现，不必在三处各写一遍。实现按类放在 `lib/db/sql/builder/`
   下（`select.cpp` / `insert.cpp` / `update.cpp` / `delete.cpp` / `compound.cpp`，共用规则在
   `common.hpp`）。`insert_parts::tail`（手写尾片段）更名为 `raw_tail`，避免与
@@ -115,6 +115,11 @@
   表达式可用在 SELECT 列 / GROUP BY / ORDER BY / HAVING / WHERE / JOIN ON，以及 UPDATE 的 SET
   与 WHERE。方言可用 `dialect::render_function` 改写函数拼写（SQLite 已把 `CONCAT(a, b)`
   渲染成 `(a || b)`）。`expr::to_fragment()` 仅供调试，按标准（ANSI）方言渲染，根节点不额外加括号。
+- **列表形构造入口支持可变参数**：`func` / `coalesce` / `concat` / `and_` / `or_` / `in_` /
+  `not_in` 新增可变参数模板重载，参数直接列出即可，不必手写
+  `std::initializer_list<expr>`（`func("LOWER", col({"name"}))`、`and_(a, b, c)`、
+  `in_(value, a, b)`）。原 `initializer_list` / `span` 重载保留：无参函数仍写
+  `func("NOW", {})`，运行时序列仍可直接传 `vector` / `span`。
 - **条件只有一个模型（`expr`）**：`eq` / `cmp` / `in_` / `not_in` / `between` / `is_null` /
   `like` / `and_` / `or_` / `&&` / `||` 全部收、返回 `db::sql::expr`，直接交给
   `where(expr)` / `having(expr)` / `where_if(bool, expr)` / `update::set(expr)`；不再有返回
