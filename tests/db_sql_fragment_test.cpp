@@ -1261,6 +1261,26 @@ TEST_CASE("db(sql): cmp builds comparison conditions", "[db][sql]")
         db::db_exception);
 }
 
+TEST_CASE("db(sql): named comparison operators mirror cmp", "[db][sql]")
+{
+    auto a = db::sql::col(db::identifier_parts{"a"});
+    auto b = db::sql::col(db::identifier_parts{"b"});
+
+    REQUIRE(db::sql::eq(a, b).to_fragment().text().find(" = ") != std::string::npos);
+    REQUIRE(db::sql::ne(a, b).to_fragment().text().find(" <> ") != std::string::npos);
+    REQUIRE(db::sql::lt(a, b).to_fragment().text().find(" < ") != std::string::npos);
+    REQUIRE(db::sql::le(a, b).to_fragment().text().find(" <= ") != std::string::npos);
+    REQUIRE(db::sql::gt(a, b).to_fragment().text().find(" > ") != std::string::npos);
+    REQUIRE(db::sql::ge(a, b).to_fragment().text().find(" >= ") != std::string::npos);
+
+    // 值 + 列：值走绑定，列按方言引用。
+    auto bound = db::sql::ge(5, db::identifier_parts{"age"}).to_fragment();
+    REQUIRE(bound.text().find(" >= :") != std::string::npos);
+    REQUIRE(bound.binds().size() == 1);
+    REQUIRE(bound.identifiers().size() == 1);
+    REQUIRE(bound.identifiers()[0].parts == db::identifier_parts{"age"});
+}
+
 TEST_CASE("db(sql): and_/or_ accept runtime expression sequences", "[db][sql]")
 {
     std::vector<db::sql::expr> conds;

@@ -124,6 +124,7 @@ namespace httplib::db::sql
 
     // ---- 比较 ----
     /// 比较运算符；\ref cmp 只接受这里的枚举，不接受自由字符串，避免注入面。
+    /// 每个枚举值都有同名便捷函数（`eq` / `ne` / `lt` / `le` / `gt` / `ge`）。
     enum class cmp_op
     {
         eq, ///< 等于：`=`
@@ -137,11 +138,46 @@ namespace httplib::db::sql
     /// 生成 `lhs op rhs` 表达式，可直接交给 `where(expr)` / `having(expr)`。
     HTTPLIB_API expr cmp(cmp_op op, expr lhs, expr rhs);
 
-    /// 等价于 `cmp(cmp_op::eq, lhs, rhs)`。
+    /// 比较运算符的便捷写法，等价于 `cmp(cmp_op::eq, lhs, rhs)`。
     inline expr
     eq(expr lhs, expr rhs)
     {
         return cmp(cmp_op::eq, std::move(lhs), std::move(rhs));
+    }
+
+    /// 等价于 `cmp(cmp_op::ne, lhs, rhs)`。
+    inline expr
+    ne(expr lhs, expr rhs)
+    {
+        return cmp(cmp_op::ne, std::move(lhs), std::move(rhs));
+    }
+
+    /// 等价于 `cmp(cmp_op::lt, lhs, rhs)`。
+    inline expr
+    lt(expr lhs, expr rhs)
+    {
+        return cmp(cmp_op::lt, std::move(lhs), std::move(rhs));
+    }
+
+    /// 等价于 `cmp(cmp_op::le, lhs, rhs)`。
+    inline expr
+    le(expr lhs, expr rhs)
+    {
+        return cmp(cmp_op::le, std::move(lhs), std::move(rhs));
+    }
+
+    /// 等价于 `cmp(cmp_op::gt, lhs, rhs)`。
+    inline expr
+    gt(expr lhs, expr rhs)
+    {
+        return cmp(cmp_op::gt, std::move(lhs), std::move(rhs));
+    }
+
+    /// 等价于 `cmp(cmp_op::ge, lhs, rhs)`。
+    inline expr
+    ge(expr lhs, expr rhs)
+    {
+        return cmp(cmp_op::ge, std::move(lhs), std::move(rhs));
     }
 
     // ---- 条件便捷写法：列用 identifier_parts 传入，值仍走绑定 ----
@@ -159,6 +195,46 @@ namespace httplib::db::sql
     eq(T&& value, identifier_parts parts)
     {
         return cmp(cmp_op::eq, std::forward<T>(value), std::move(parts));
+    }
+
+    /// 等价于 `cmp(cmp_op::ne, value, parts)`。
+    template <typename T>
+    expr
+    ne(T&& value, identifier_parts parts)
+    {
+        return cmp(cmp_op::ne, std::forward<T>(value), std::move(parts));
+    }
+
+    /// 等价于 `cmp(cmp_op::lt, value, parts)`。
+    template <typename T>
+    expr
+    lt(T&& value, identifier_parts parts)
+    {
+        return cmp(cmp_op::lt, std::forward<T>(value), std::move(parts));
+    }
+
+    /// 等价于 `cmp(cmp_op::le, value, parts)`。
+    template <typename T>
+    expr
+    le(T&& value, identifier_parts parts)
+    {
+        return cmp(cmp_op::le, std::forward<T>(value), std::move(parts));
+    }
+
+    /// 等价于 `cmp(cmp_op::gt, value, parts)`。
+    template <typename T>
+    expr
+    gt(T&& value, identifier_parts parts)
+    {
+        return cmp(cmp_op::gt, std::forward<T>(value), std::move(parts));
+    }
+
+    /// 等价于 `cmp(cmp_op::ge, value, parts)`。
+    template <typename T>
+    expr
+    ge(T&& value, identifier_parts parts)
+    {
+        return cmp(cmp_op::ge, std::forward<T>(value), std::move(parts));
     }
 
     // ---- IN / BETWEEN ----

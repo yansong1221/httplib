@@ -110,7 +110,9 @@
   后端的方言递归渲染 —— 标识符与值占位名在渲染期才生成，标量子查询也由同一方言 `compile`。
   构造入口有 `col` / `val` / `raw` / `wrap` / `func`、聚合 `count` / `sum` / `avg` / `min` / `max`、
   `coalesce` / `ifnull` / `cast` / `now` / `concat`、算术 `add` / `sub` / `mul` / `div` / `mod`、
-  `neg` / `not_`、`case_when`、比较 `cmp` / `eq`、集合成员 `in_` / `not_in`、`between` / `not_between`、
+  `neg` / `not_`、`case_when`、比较 `cmp` 与便捷写法 `eq` / `ne` / `lt` / `le` / `gt` / `ge`
+  （每种都可用两个表达式，或用「值 + 列」形式 `gt(5, {"age"})` 生成 `{age} > :v`）、
+  集合成员 `in_` / `not_in`、`between` / `not_between`、
   空值判定 `is_null` / `is_not_null`、`like` / `not_like`、SET 赋值 `assign` 与标量子查询 `subquery`。
   表达式可用在 SELECT 列 / GROUP BY / ORDER BY / HAVING / WHERE / JOIN ON，以及 UPDATE 的 SET
   与 WHERE。方言可用 `dialect::render_function` 改写函数拼写（SQLite 已把 `CONCAT(a, b)`
