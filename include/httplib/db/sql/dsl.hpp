@@ -2,6 +2,7 @@
 
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/statement.hpp"
+#include "httplib/export.hpp"
 #include <array>
 #include <cstddef>
 #include <initializer_list>

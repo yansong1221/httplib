@@ -1,5 +1,6 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/forward.hpp"
+#include "httplib/util/use_awaitable.hpp"
 #include <cstddef>
 #include <variant>
 #ifdef HTTPLIB_ENABLED_SSL
@@ -16,7 +17,6 @@
 #endif
 #include "beast_alias.hpp"
 #include "boost/asio/use_awaitable.hpp"
-#include "httplib/util/use_awaitable.hpp"
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/beast/core/basic_stream.hpp>
 #include <boost/system/result.hpp>

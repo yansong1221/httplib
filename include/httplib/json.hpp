@@ -1,4 +1,5 @@
 #pragma once
+/// \file
 /// \brief JSON 模块公共入口（类型分布于 json/ 子目录）。
 ///
 /// 在 Boost.JSON 之上提供 DTO 字段名自定义：`HTTPLIB_DTO` 一次完成

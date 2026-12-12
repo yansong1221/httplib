@@ -1,5 +1,4 @@
-#include "httplib/config.hpp"
-#include "httplib/jwt.hpp" // 公共 API 恒在：失效桩段也按同一签名定义
+#include "httplib/jwt.hpp" // 公共 API 恒在：失效桩段也按同一签名定义"
 #ifdef HTTPLIB_ENABLED_JWT
 /// \brief decoded_jwt —— jwtpp::decoded_jwt<jtraits> 的 PIMPL。
 ///

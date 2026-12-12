@@ -1,5 +1,5 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/forward.hpp"
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/cancellation_type.hpp>

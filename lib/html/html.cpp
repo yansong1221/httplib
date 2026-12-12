@@ -1,4 +1,5 @@
 #include "html.h"
+#include "httplib/fs.hpp"
 #include "httplib/util/misc.hpp"
 #include <array>
 #include <boost/algorithm/string/join.hpp>

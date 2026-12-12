@@ -2,10 +2,10 @@
 #include "beast_alias.hpp"
 #include "client/redirect_util.hpp"
 #include "enum_conv.hpp"
-#include "httplib/headers.hpp"
-#include "util/fnv.hpp"
+#include "httplib/http/headers.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
+#include "util/fnv.hpp"
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <cstdint>

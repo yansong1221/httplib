@@ -182,6 +182,7 @@ Per-topic docs live under `docs/en/`; this file keeps only what is needed to get
 | [JSON Utilities](docs/en/json.md) | DTO ↔ `boost::json::value` |
 | [Query Parameters](docs/en/query.md) | the `query::params` container and query string ↔ DTO |
 | [URL Utilities](docs/en/url.md) | parsing, decoding, encoders |
+| [Include Layout](docs/en/include-layout.md) | what belongs at the top of `include/httplib/`, which base header to include (contributors) |
 
 The full thread-model contract (`docs/zh/thread-model.md`) and the archived design review (`docs/zh/design-review.md`) are currently Chinese-only; the summary below is the English entry point.
 

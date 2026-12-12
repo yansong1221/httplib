@@ -2,8 +2,8 @@
 
 #include "db/dialect/backend.hpp"
 #include "db/dialect/param_args.hpp"
-#include "httplib/db/sql/bind.hpp"
 #include "httplib/db/error.hpp"
+#include "httplib/db/sql/bind.hpp"
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/util/string_hash.hpp"
 #include "db/dialect/lexer.hpp"

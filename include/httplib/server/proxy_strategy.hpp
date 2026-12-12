@@ -1,5 +1,5 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/forward.hpp"
 #include "httplib/server/server_fwd.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/system/error_code.hpp>

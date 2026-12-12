@@ -4,7 +4,7 @@
 /// base64URL 与 JSON 解析完全委托 jwt-cpp；本类不抛出解析异常，
 /// 失败信息经 get_error() / decode() 报告。
 
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
 #include "httplib/jwt/error.hpp"
 #include "httplib/util/throw.hpp"
 #include <boost/json/value.hpp>

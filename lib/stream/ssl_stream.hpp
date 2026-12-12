@@ -1,5 +1,5 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/forward.hpp"
 #include <boost/beast/core/detail/config.hpp>
 #include <memory>
 

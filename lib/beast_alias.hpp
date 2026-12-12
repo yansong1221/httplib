@@ -1,13 +1,14 @@
 // lib/ 私有头：Beast 的命名空间别名。
 //
-// 别名只放在这里，不放在公共的 include/httplib/config.hpp 里——公共面上不应该
+// beast / http / websocket 这三个别名只放在这里，不放在公共头里——公共面上不应该
 // 出现任何指向 boost::beast 的名字，调用方想用 Beast 请自己 #include。
 //
-// lib/ 下所有用到 http:: / websocket:: / beast:: 的文件都需要包含本头。
-// include/httplib/config.hpp 仍会前向声明 boost::beast 的空命名空间，公共头里
-// 只用 net::awaitable 之类，不需要真正的 Beast 定义。
+// lib/ 下所有用到 http:: / websocket:: / beast:: 的文件都需要包含本头。本头同时
+// 转出 include/httplib/forward.hpp 提供的公共别名（net / ssl / tcp），因为 lib 的
+// 实现文件几乎总在用这些别名，逐文件重复包含只是噪音。公共头不要包含本头。
 #pragma once
-#include "httplib/config.hpp"
+
+#include "httplib/forward.hpp"
 
 #include <boost/beast/core/role.hpp>
 #include <boost/beast/http.hpp>

@@ -1,4 +1,5 @@
 #pragma once
+/// \file
 /// \brief DTO 描述/登记/别名模块公共入口。
 ///
 /// 用 `HTTPLIB_DTO(TYPE, BASES, MEMBERS)` 一行完成 `BOOST_DESCRIBE_STRUCT` 与登记，

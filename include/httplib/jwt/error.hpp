@@ -4,7 +4,7 @@
 /// 错误码粒度与 jwt-cpp 对齐：claim 失配统一为 claim_mismatch；仅时间状态
 /// 区分 expired / not_yet_valid。
 
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
 #include <boost/system/error_code.hpp>
 #include <type_traits>
 

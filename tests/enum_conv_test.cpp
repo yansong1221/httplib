@@ -7,7 +7,7 @@
 // enum_conv:: / http::，靠这一行引入，不必逐处写全限定名。
 using namespace httplib;
 
-// 枚举值、字段名和标准状态码来自 include/httplib/enums.hpp 的 X-macro；
+// 枚举值、字段名和标准状态码来自 include/httplib/http/enums.hpp 的 X-macro；
 // lib/enum_conv.hpp 与本文件都从同一份清单展开，不再维护第二 / 第三份名单。
 // 覆盖性仍由本文件兜：名字表漏掉一个枚举值时，该值会静默退回兜底 return。
 

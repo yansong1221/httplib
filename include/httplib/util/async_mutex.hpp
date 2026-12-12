@@ -1,5 +1,6 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
+#include "httplib/forward.hpp"
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <chrono>

@@ -1,12 +1,14 @@
 #pragma once
-#include "httplib/headers.hpp"
+#include "httplib/export.hpp"
+#include "httplib/forward.hpp"
+#include "httplib/fs.hpp"
+#include "httplib/http/headers.hpp"
 #include "httplib/server/mount_point_entry.hpp"
 #include "httplib/server/server_fwd.hpp"
 #include "httplib/server/websocket_conn.hpp"
 #include "httplib/util/type_traits.h"
 #include <algorithm>
 #include <exception>
-#include <filesystem>
 #include <functional>
 #include <list>
 #include <string>

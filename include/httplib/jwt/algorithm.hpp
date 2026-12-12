@@ -5,7 +5,7 @@
 /// base64url 编码由引擎（builder / verifier）负责。错误通道为公共契约的
 /// boost::system::error_code，自定义算法用 make_error_code 报告失败。
 
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
 #include <boost/system/error_code.hpp>
 #include <memory>
 #include <string>

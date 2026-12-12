@@ -1,9 +1,7 @@
 #pragma once
 #include "beast_alias.hpp"
-#include "httplib/body_error.hpp"
-#include "httplib/body_type.hpp"
-#include "httplib/config.hpp"
-#include "httplib/form_data.hpp"
+#include "httplib/http/body.hpp"
+#include "httplib/http/form_data.hpp"
 #include "httplib/query/params.hpp"
 #include <boost/json/value.hpp>
 #include <boost/system/system_error.hpp>

@@ -1,10 +1,10 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/db/config.hpp"
+#include "httplib/db/error.hpp"
+#include "httplib/forward.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
 
 #include "db/dialect/backend.hpp"
-#include "httplib/db/config.hpp"
-#include "httplib/db/error.hpp"
 #include "odbc_async.hpp"
 #include "odbc_lex.hpp"
 #include <boost/asio/this_coro.hpp>

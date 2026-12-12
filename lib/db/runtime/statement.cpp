@@ -1,6 +1,6 @@
+#include "httplib/db/runtime/session.hpp"
 #include "httplib/db/runtime/statement.hpp"
 #include "db/dialect/param_args.hpp"
-#include "httplib/db/runtime/session.hpp"
 #include "db/sql/render.hpp"
 #include <algorithm>
 #include <string>

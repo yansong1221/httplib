@@ -1,6 +1,6 @@
 #pragma once
 #include "httplib/client/cache.hpp"
-#include "httplib/headers.hpp"
+#include "httplib/http/headers.hpp"
 #include "httplib/url/url.hpp"
 #include <atomic>
 #include <chrono>

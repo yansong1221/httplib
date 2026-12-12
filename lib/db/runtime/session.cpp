@@ -1,7 +1,7 @@
 #include "db/runtime/session_impl.hpp"
-#include "httplib/config.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/runtime/session.hpp"
+#include "httplib/forward.hpp"
 #include "db/dialect/registry.hpp"
 #include "db/sql/render.hpp"
 #include <boost/asio/any_io_executor.hpp>

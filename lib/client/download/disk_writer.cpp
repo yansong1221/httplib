@@ -1,5 +1,7 @@
 #include "disk_writer.h"
 #include "httplib/client/error.hpp"
+#include "httplib/forward.hpp"
+#include "httplib/fs.hpp"
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/system/errc.hpp>

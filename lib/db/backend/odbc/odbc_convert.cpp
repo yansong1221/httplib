@@ -1,7 +1,8 @@
+#include "httplib/forward.hpp"
 #include "odbc_convert.hpp"
+#include "odbc_diag.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
 
-#include "odbc_diag.hpp"
 #include <charconv>
 #include <cstdio>
 #include <limits>

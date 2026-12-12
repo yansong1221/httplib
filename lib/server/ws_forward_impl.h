@@ -1,6 +1,6 @@
 #pragma once
 #include "beast_alias.hpp"
-#include "httplib/config.hpp"
+#include "httplib/forward.hpp"
 #include "httplib/server/server.hpp"
 #include "httplib/server/websocket_conn.hpp"
 #include "proxy_util.hpp"

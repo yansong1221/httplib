@@ -1,8 +1,9 @@
 #pragma once
 #include "httplib/client/cache.hpp"
+#include "httplib/export.hpp"
+#include "httplib/fs.hpp"
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>

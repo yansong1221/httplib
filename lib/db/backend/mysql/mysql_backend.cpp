@@ -1,7 +1,7 @@
-#include "httplib/config.hpp"
+#include "httplib/db/error.hpp"
+#include "httplib/forward.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_MYSQL
 #include "db/dialect/registry.hpp"
-#include "httplib/db/error.hpp"
 #include "mysql_backend.hpp"
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>

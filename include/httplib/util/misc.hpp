@@ -1,5 +1,5 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/forward.hpp"
 #include "httplib/util/string_util.hpp"
 #include "httplib/util/type_traits.h"
 #include <functional>

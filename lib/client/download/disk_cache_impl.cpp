@@ -1,4 +1,5 @@
 #include "disk_cache_impl.h"
+#include "httplib/fs.hpp"
 #include "util/fnv.hpp"
 #include <algorithm>
 #include <boost/system/errc.hpp>

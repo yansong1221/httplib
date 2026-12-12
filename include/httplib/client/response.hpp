@@ -1,9 +1,11 @@
 #pragma once
-#include "httplib/body_type.hpp"
 #include "httplib/client/stream_reader.hpp"
-#include "httplib/config.hpp"
-#include "httplib/form_data.hpp"
-#include "httplib/headers.hpp"
+#include "httplib/export.hpp"
+#include "httplib/forward.hpp"
+#include "httplib/fs.hpp"
+#include "httplib/http/body.hpp"
+#include "httplib/http/form_data.hpp"
+#include "httplib/http/headers.hpp"
 #include "httplib/query/params.hpp"
 #include "httplib/util/throw.hpp"
 #include <boost/asio/awaitable.hpp>
@@ -12,7 +14,6 @@
 #include <boost/system/system_error.hpp>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>

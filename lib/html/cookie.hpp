@@ -1,5 +1,4 @@
 #pragma once
-#include "httplib/config.hpp"
 #include "httplib/util/string_hash.hpp"
 #include <memory>
 #include <optional>

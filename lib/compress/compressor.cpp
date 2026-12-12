@@ -1,5 +1,5 @@
 #include "compress/compressor.hpp"
-#include "httplib/config.hpp"
+#include "httplib/forward.hpp"
 
 #ifdef HTTPLIB_ENABLED_COMPRESS
 #include "compress/brotli.hpp"

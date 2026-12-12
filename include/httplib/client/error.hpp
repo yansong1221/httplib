@@ -1,5 +1,5 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
 #include <boost/system/error_code.hpp>
 #include <type_traits>
 

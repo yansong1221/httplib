@@ -6,8 +6,8 @@
 /// 两边都要访问这同一份状态。成员全部在类内定义，不会产生额外的链接符号。
 
 #include "db/dialect/backend.hpp"
-#include "httplib/config.hpp"
 #include "httplib/db/runtime/session.hpp"
+#include "httplib/forward.hpp"
 #include "httplib/util/string_hash.hpp"
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/co_spawn.hpp>

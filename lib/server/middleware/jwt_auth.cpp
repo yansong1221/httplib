@@ -1,9 +1,9 @@
-﻿#include "httplib/config.hpp"
-#ifdef HTTPLIB_ENABLED_JWT
-#include "beast_alias.hpp"
+#include "httplib/jwt.hpp"
 #include "httplib/server/middleware/jwt_auth.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
+#ifdef HTTPLIB_ENABLED_JWT
+#include "beast_alias.hpp"
 #include <spdlog/spdlog.h>
 #include <string>
 
@@ -119,8 +119,6 @@ namespace httplib::server::middleware
 
 #else // !HTTPLIB_ENABLED_JWT —— 运行期失效桩（公共头恒定声明，未启用构建经此收口）
 
-#include "httplib/jwt.hpp"
-#include "httplib/server/middleware/jwt_auth.hpp"
 #include <boost/system/error_code.hpp>
 #include <boost/system/system_error.hpp>
 #include <memory>

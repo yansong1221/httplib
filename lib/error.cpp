@@ -1,6 +1,6 @@
 #include "httplib/error.hpp"
+#include "httplib/http/body.hpp"
 
-#include "httplib/body_error.hpp"
 #include <string>
 
 namespace httplib

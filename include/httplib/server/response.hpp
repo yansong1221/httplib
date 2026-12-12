@@ -1,9 +1,10 @@
 #pragma once
-#include "httplib/form_data.hpp"
-#include "httplib/headers.hpp"
+#include "httplib/export.hpp"
+#include "httplib/fs.hpp"
+#include "httplib/http/form_data.hpp"
+#include "httplib/http/headers.hpp"
 #include "httplib/server/server_fwd.hpp"
 #include <cstddef>
-#include <filesystem>
 #include <memory>
 #include <string_view>
 #include <vector>

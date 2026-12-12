@@ -1,6 +1,7 @@
 #pragma once
 #include "httplib/client/response.hpp"
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
+#include "httplib/forward.hpp"
 #include "httplib/util/throw.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/buffer.hpp>

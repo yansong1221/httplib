@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "beast_alias.hpp"
 #include "body/body_reader.hpp"
 #include "body/sink.hpp"

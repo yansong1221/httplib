@@ -1,5 +1,5 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/jwt/error.hpp"
 /// \brief JWT 错误类别与消息翻译的内部声明（公共头不含本文件）。
 ///
 /// 本文件恒定编译，且不含任何 jwt-cpp 依赖：只放 error.cpp（纯错误类别注册）
@@ -12,7 +12,6 @@
 #include <string>
 #include <system_error>
 
-#include "httplib/jwt/error.hpp"
 
 namespace httplib::jwt::detail
 {

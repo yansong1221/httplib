@@ -1,4 +1,5 @@
 #pragma once
+/// \file
 /// \brief 数据库模块公共入口（按层分布于 \c httplib/db/ 子目录）。
 ///
 /// 只作为「一次拿全」的便利头；按需包含分层子头的编译更省。目录即分层：
@@ -57,17 +58,9 @@
 #include "httplib/db/fwd.hpp"
 #include "httplib/db/options.hpp"
 #include "httplib/db/retry.hpp"
-
-// 值层
-#include "httplib/dto/alias.hpp"
-#include "httplib/db/value/field.hpp"
-#include "httplib/db/value/into.hpp"
-#include "httplib/db/value/mapping.hpp"
-#include "httplib/db/value/result.hpp"
-#include "httplib/db/value/row.hpp"
-#include "httplib/db/value/temporal.hpp"
-
-// SQL 构造层
+#include "httplib/db/runtime/pool.hpp"
+#include "httplib/db/runtime/session.hpp"
+#include "httplib/db/runtime/statement.hpp"
 #include "httplib/db/sql/bind.hpp"
 #include "httplib/db/sql/builder.hpp"
 #include "httplib/db/sql/dsl.hpp"
@@ -76,8 +69,16 @@
 #include "httplib/db/sql/identifier.hpp"
 #include "httplib/db/sql/param.hpp"
 #include "httplib/db/sql/statement.hpp"
+#include "httplib/db/value/field.hpp"
+#include "httplib/db/value/into.hpp"
+#include "httplib/db/value/mapping.hpp"
+#include "httplib/db/value/result.hpp"
+#include "httplib/db/value/row.hpp"
+#include "httplib/db/value/temporal.hpp"
+#include "httplib/dto/alias.hpp"
+
+// 值层
+
+// SQL 构造层
 
 // 运行期层
-#include "httplib/db/runtime/pool.hpp"
-#include "httplib/db/runtime/session.hpp"
-#include "httplib/db/runtime/statement.hpp"

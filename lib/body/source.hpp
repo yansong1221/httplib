@@ -1,8 +1,8 @@
 #pragma once
 #include "beast_alias.hpp"
 #include "html/http_ranges.hpp"
-#include "httplib/config.hpp"
-#include "httplib/form_data.hpp"
+#include "httplib/forward.hpp"
+#include "httplib/http/form_data.hpp"
 #include "httplib/query/params.hpp"
 #include <array>
 #include <boost/asio/buffer.hpp>

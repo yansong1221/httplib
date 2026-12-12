@@ -3,21 +3,21 @@
 #include "db/dialect/registry.hpp"
 #include "db/sql/render.hpp"
 #include "feature_flags.hpp"
-#include "httplib/config.hpp"
+#include "httplib/db/error.hpp"
+#include "httplib/db/runtime/session.hpp"
+#include "httplib/db/runtime/statement.hpp"
+#include "httplib/db/sql/bind.hpp"
+#include "httplib/db/sql/builder.hpp"
+#include "httplib/db/sql/dsl.hpp"
+#include "httplib/db/sql/expr.hpp"
+#include "httplib/db/value/result.hpp"
+#include "httplib/forward.hpp"
 #if HTTPLIB_TEST_DATABASE_MYSQL
 #include "db/backend/mysql/mysql_backend.hpp"
 #endif
 #if HTTPLIB_TEST_DATABASE_SQLITE
 #include "db/backend/sqlite/sqlite_backend.hpp"
 #endif
-#include "httplib/db/sql/bind.hpp"
-#include "httplib/db/error.hpp"
-#include "httplib/db/runtime/statement.hpp"
-#include "httplib/db/value/result.hpp"
-#include "httplib/db/runtime/session.hpp"
-#include "httplib/db/sql/builder.hpp"
-#include "httplib/db/sql/dsl.hpp"
-#include "httplib/db/sql/expr.hpp"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <catch2/catch_test_macros.hpp>

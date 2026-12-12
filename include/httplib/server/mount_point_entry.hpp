@@ -1,7 +1,7 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
+#include "httplib/fs.hpp"
 #include "httplib/server/server_fwd.hpp"
-#include <filesystem>
 #include <memory>
 
 namespace httplib::server

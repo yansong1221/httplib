@@ -1,5 +1,5 @@
-#include "httplib/util/ticker.hpp"
 #include "httplib/util/sleep.hpp"
+#include "httplib/util/ticker.hpp"
 #include <atomic>
 #include <boost/asio/bind_cancellation_slot.hpp>
 #include <boost/asio/cancellation_signal.hpp>

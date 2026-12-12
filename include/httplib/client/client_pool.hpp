@@ -1,6 +1,8 @@
 #pragma once
 #include "httplib/client/client.hpp"
 #include "httplib/client/client_fwd.hpp"
+#include "httplib/export.hpp"
+#include "httplib/forward.hpp"
 #include "httplib/url/scheme.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/system/error_code.hpp>

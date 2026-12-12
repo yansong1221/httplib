@@ -1,9 +1,9 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/db/config.hpp"
+#include "httplib/forward.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_SQLITE
 
 #include "db/dialect/backend.hpp"
-#include "httplib/db/config.hpp"
 #include <memory>
 #include <string>
 

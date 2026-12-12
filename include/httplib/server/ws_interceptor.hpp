@@ -1,6 +1,7 @@
 #pragma once
-#include "httplib/config.hpp"
-#include "httplib/headers.hpp"
+#include "httplib/export.hpp"
+#include "httplib/forward.hpp"
+#include "httplib/http/headers.hpp"
 #include "httplib/server/server_fwd.hpp"
 #include <boost/asio/awaitable.hpp>
 

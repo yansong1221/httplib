@@ -1,4 +1,5 @@
 #pragma once
+#include "httplib/forward.hpp"
 #include "response_impl.h"
 #include <array>
 #include <boost/json/parse.hpp>

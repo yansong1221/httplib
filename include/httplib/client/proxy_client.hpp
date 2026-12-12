@@ -1,7 +1,8 @@
 #pragma once
-#include "httplib/config.hpp"
-#include "httplib/enums.hpp"
-#include "httplib/headers.hpp"
+#include "httplib/export.hpp"
+#include "httplib/forward.hpp"
+#include "httplib/http/enums.hpp"
+#include "httplib/http/headers.hpp"
 #include "httplib/url/scheme.hpp"
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>

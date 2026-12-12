@@ -1,7 +1,7 @@
 #pragma once
 #include "beast_alias.hpp"
 #include "compress/compressor.hpp"
-#include "httplib/config.hpp"
+#include "httplib/forward.hpp"
 #include <boost/asio/buffer.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/result.hpp>

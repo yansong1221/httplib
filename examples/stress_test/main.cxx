@@ -1,5 +1,5 @@
 #include "httplib/client/client.hpp"
-#include "httplib/config.hpp"
+#include "httplib/forward.hpp"
 #include <algorithm>
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>

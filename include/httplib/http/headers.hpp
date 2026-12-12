@@ -1,6 +1,6 @@
 #pragma once
-#include "httplib/config.hpp"
-#include "httplib/enums.hpp"
+#include "httplib/export.hpp"
+#include "httplib/http/enums.hpp"
 #include <cstddef>
 #include <generator>
 #include <memory>

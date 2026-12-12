@@ -1,7 +1,7 @@
 #pragma once
 #include "beast_alias.hpp"
 #include "enum_conv.hpp"
-#include "httplib/headers.hpp"
+#include "httplib/http/headers.hpp"
 #include <boost/beast/http/fields.hpp>
 #include <cstddef>
 #include <stdexcept>

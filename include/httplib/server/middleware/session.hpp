@@ -1,5 +1,5 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
 #include "httplib/server/server_fwd.hpp"
 #include "httplib/util/string_hash.hpp"
 #include <chrono>

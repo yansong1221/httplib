@@ -3,8 +3,8 @@
 #include "body/body_state.hpp"
 #include "body/codec.hpp"
 #include "body/sink.hpp"
-#include "httplib/body_error.hpp"
-#include "httplib/config.hpp"
+#include "httplib/fs.hpp"
+#include "httplib/http/body.hpp"
 #include "httplib/util/async_mutex.hpp"
 #include <array>
 #include <boost/asio/error.hpp>

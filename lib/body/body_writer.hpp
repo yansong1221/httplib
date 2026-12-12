@@ -4,9 +4,9 @@
 #include "body/source.hpp"
 #include "compress/compressor.hpp"
 #include "html/html.h"
-#include "httplib/config.hpp"
-#include "httplib/form_data.hpp"
-#include "httplib/headers.hpp"
+#include "httplib/forward.hpp"
+#include "httplib/http/form_data.hpp"
+#include "httplib/http/headers.hpp"
 #include "httplib/query/params.hpp"
 #include "httplib/util/async_mutex.hpp"
 #include <boost/asio/awaitable.hpp>

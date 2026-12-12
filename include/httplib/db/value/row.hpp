@@ -1,10 +1,10 @@
 #pragma once
 
 #include "httplib/db/error.hpp"
-#include "httplib/dto/alias.hpp"
+#include "httplib/db/fwd.hpp"
 #include "httplib/db/value/field.hpp"
 #include "httplib/db/value/mapping.hpp"
-#include "httplib/db/fwd.hpp"
+#include "httplib/dto/alias.hpp"
 #include "httplib/export.hpp"
 #include <boost/describe/members.hpp>
 #include <boost/json/value.hpp>

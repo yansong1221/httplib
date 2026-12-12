@@ -1,8 +1,8 @@
+#include "httplib/db/sql/dsl.hpp" // 渲染期生成 `{col}` / `:v` 占位符 token"
 #include "httplib/db/sql/expr.hpp"
-#include "httplib/db/sql/dsl.hpp" // 渲染期生成 `{col}` / `:v` 占位符 token
+#include "httplib/db/sql/identifier.hpp"
 #include "db/dialect/dialect.hpp"
 #include "db/sql/expr_render.hpp"
-#include "httplib/db/sql/identifier.hpp"
 #include <cctype>
 #include <memory>
 #include <stdexcept>

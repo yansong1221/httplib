@@ -1,4 +1,5 @@
 #include "progress_tracker.hpp"
+#include "httplib/forward.hpp"
 
 namespace httplib::client
 {

@@ -1,5 +1,5 @@
-﻿#pragma once
-#include "httplib/config.hpp"
+#pragma once
+#include "httplib/forward.hpp"
 #include "httplib/util/action_queue.hpp"
 #include "httplib/util/async_event.hpp"
 #include <boost/asio/any_io_executor.hpp>

@@ -1,6 +1,5 @@
 #pragma once
 #include "compress/brotli_error.hpp"
-#include "httplib/config.hpp"
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/iostreams/filter/zlib.hpp>
 #include <boost/iostreams/filter/zstd.hpp>

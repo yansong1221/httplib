@@ -9,8 +9,6 @@
 // reports "skipped: needs HTTPLIB_ENABLED_COMPRESS" rather than silently disappearing.
 // A silently-absent test looks exactly like a passing one.
 
-#include "httplib/config.hpp"
-
 #ifdef HTTPLIB_ENABLED_SSL
 #define HTTPLIB_TEST_SSL 1
 #else

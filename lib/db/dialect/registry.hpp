@@ -1,7 +1,8 @@
 #pragma once
 #include "db/dialect/backend.hpp"
-#include "httplib/config.hpp"
 #include "httplib/db/options.hpp"
+#include "httplib/export.hpp"
+#include "httplib/forward.hpp"
 #include <functional>
 #include <memory>
 #include <string>

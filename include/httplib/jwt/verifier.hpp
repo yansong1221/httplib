@@ -1,7 +1,7 @@
 #pragma once
 /// \brief JWT 校验器。
 
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
 #include "httplib/util/throw.hpp"
 #include <boost/json/value.hpp>
 #include <boost/system/error_code.hpp>

@@ -1,6 +1,5 @@
 #pragma once
-#include "httplib/config.hpp"
-#include "httplib/headers.hpp"
+#include "httplib/http/headers.hpp"
 #include "httplib/url/scheme.hpp"
 #include <string>
 #include <string_view>

@@ -1,7 +1,6 @@
 // 公共头不能包含 Boost，所以 string_to_method() 的实现放在这里。
 
-#include "httplib/enums.hpp"
-#include "httplib/config.hpp"
+#include "httplib/http/enums.hpp"
 
 #include <boost/beast/http/verb.hpp>
 

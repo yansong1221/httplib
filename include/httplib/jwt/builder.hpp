@@ -1,7 +1,7 @@
 #pragma once
 /// \brief JWT builder（token 组装与签名）。
 
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
 #include <boost/json/value.hpp>
 #include <boost/system/result.hpp>
 #include <chrono>

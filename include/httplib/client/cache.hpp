@@ -1,9 +1,10 @@
 #pragma once
 #include "httplib/client/client_fwd.hpp"
+#include "httplib/export.hpp"
+#include "httplib/fs.hpp"
 #include <boost/system/error_code.hpp>
 #include <chrono>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>

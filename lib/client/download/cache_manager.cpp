@@ -1,5 +1,6 @@
 #include "cache_manager.hpp"
 #include "http_header_util.hpp"
+#include "httplib/fs.hpp"
 #include <algorithm>
 #include <boost/json/object.hpp>
 #include <boost/json/parse.hpp>

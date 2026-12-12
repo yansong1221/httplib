@@ -11,8 +11,8 @@
 /// `all` / `try_all` 返回空列表。
 /// 类型放在 `httplib::query` 里（与目录、`client::http_client` / `server::http_server` 一致），
 /// 根命名空间不再有 `httplib::query_params`。
-#include "httplib/config.hpp"
 #include "httplib/error.hpp"
+#include "httplib/export.hpp"
 #include "httplib/util/misc.hpp"
 #include <boost/system/result.hpp>
 #include <boost/system/system_error.hpp>

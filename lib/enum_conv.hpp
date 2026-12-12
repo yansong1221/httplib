@@ -15,12 +15,11 @@
 //
 // ---- 名字表 ----
 //
-// 名字表来自公共头 httplib/enums.hpp 的 X-macro（HTTPLIB_METHOD_TABLE /
+// 名字表来自公共头 httplib/http/enums.hpp 的 X-macro（HTTPLIB_METHOD_TABLE /
 // HTTPLIB_STATUS_TABLE / HTTPLIB_FIELD_TABLE），本文件只展开 switch/case，
 // 不再维护第二份清单。加枚举值只改 enums.hpp 一处。
 
-#include "httplib/config.hpp"
-#include "httplib/enums.hpp"
+#include "httplib/http/enums.hpp"
 
 #include "beast_alias.hpp"
 

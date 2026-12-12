@@ -9,10 +9,10 @@
 /// SQL Server 专用结构（TIME2 / DATETIMEOFFSET）在缺少 msodbcsql.h 时在此兜底声明，
 /// 并按 \c SQL_C_BINARY 交换 —— 否则小数秒会被截断、时区偏移会被驱动按会话时区抹平。
 
-#include "httplib/config.hpp"
+#include "httplib/db/sql/param.hpp"
+#include "httplib/forward.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
 
-#include "httplib/db/sql/param.hpp"
 #include "odbc_async.hpp"
 #include <sql.h>
 #include <sqlext.h>

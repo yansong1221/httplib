@@ -3,8 +3,9 @@
 /// \file
 /// \brief 仅声明 `HTTPLIB_API` 导出/导入宏。
 /// \details 独立成一个头，是为了让只需要导出宏的公共头不必包含
-///          \c httplib/config.hpp（后者会带进 `<filesystem>` 与 asio 命名空间别名）。
-///          除非同时需要 \c net / \c fs 别名，否则新代码应当包含本头而不是 config.hpp。
+///          \c httplib/fs.hpp（后者会带进 `<filesystem>`）或 \c httplib/forward.hpp
+///          （会带进 asio 命名空间别名）。
+///          只要 \c HTTPLIB_API 就包含本头；需要别名才加对应的底座头。
 
 #ifdef HTTPLIB_SHARED_LIBRARY
 #ifdef _WIN32

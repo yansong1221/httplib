@@ -3,7 +3,6 @@
 #include <string_view>
 
 // 参照 boost::url/scheme.hpp 依赖 boost/url/detail/config.hpp，本头同样依赖 config.hpp。
-#include "httplib/config.hpp"
 
 namespace httplib::url
 {

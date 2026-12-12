@@ -338,6 +338,24 @@
 - `.gitignore` 删掉 `AGENTS.md` 一行：该文件一直接在版本库里，忽略规则既无效又容易误导。
 - `CHANGELOG.md` 底部第二个 `## [1.0.5]` 标题改为 `## 链接`，不再复用版本号。
 
+### 公共头布局（include/httplib）
+
+- 顶层从 16 个文件收敛到 14 个：只剩四个底座头（`export.hpp` / `forward.hpp` / `fs.hpp` / `error.hpp`）、
+  生成头 `version.hpp.in`，以及 9 个模块门面 —— 新增 `server.hpp` / `client.hpp` / `url.hpp` / `util.hpp`，
+  补齐原本缺失的 `db.hpp` / `dto.hpp` / `json.hpp` / `jwt.hpp` / `query.hpp`。至此每个模块都有同名门面。
+- `config.hpp` 更名 `fs.hpp`：它只提供 `fs = std::filesystem`，原名既名不副实，又与 `db/config.hpp`
+  （三后端配置）语义冲突。底座按「要什么取什么」拆开：`export.hpp`（只有 `HTTPLIB_API`）、
+  `forward.hpp`（`net` / `ssl` / `tcp` 别名与前向声明，不含 `<filesystem>`）、`fs.hpp`（唯一会引入
+  `<filesystem>` 的底座）。
+- 需要 `HTTPLIB_API` 的公共头改为直接包含 `export.hpp`：101 个公共头中 59 个包含它，其中 29 个只包含
+  它，不再为拿一个导出宏而连带 `<filesystem>`；`websocket_message.hpp` 与 `version.hpp.in` 的冗余包含直接删除。
+- 服务端与客户端共用的线上词汇下沉到 `http/`：`enums.hpp`、`headers.hpp`、`form_data.hpp`、
+  `websocket_message.hpp`；`body_type.hpp` 与 `body_error.hpp` 合并为 `http/body.hpp`（两者总是一起出现）。
+- 新增 `docs/zh/include-layout.md` 与 `docs/en/include-layout.md`，把「顶层放什么、新头该包含哪个底座头、
+  一个模块值不值得加门面」写成可执行规则。**升级注意**：`httplib/config.hpp`、`httplib/enums.hpp`、
+  `httplib/headers.hpp`、`httplib/body_type.hpp`、`httplib/body_error.hpp`、`httplib/form_data.hpp`、
+  `httplib/websocket_message.hpp` 这几条包含路径已不存在，按上表替换。
+
 ### 已知问题
 
 - **路由正则的 ReDoS 检查是启发式的。** 注册期会拦截嵌套量词（`(a+)+`）与被量词作用且含交替的

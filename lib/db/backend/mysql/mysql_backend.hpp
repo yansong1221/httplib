@@ -1,10 +1,10 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/db/config.hpp"
+#include "httplib/forward.hpp"
+#include "httplib/util/string_hash.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_MYSQL
 
 #include "db/dialect/backend.hpp"
-#include "httplib/db/config.hpp"
-#include "httplib/util/string_hash.hpp"
 #include "mysql_lex.hpp"
 #include <boost/mysql.hpp>
 #include <chrono>

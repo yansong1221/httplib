@@ -1,7 +1,7 @@
 #pragma once
 
-#include "httplib/db/sql/bind.hpp"
 #include "httplib/db/error.hpp"
+#include "httplib/db/sql/bind.hpp"
 #include "httplib/db/sql/fragment.hpp"
 #include <algorithm>
 #include <cctype>

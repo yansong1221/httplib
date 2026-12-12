@@ -1,8 +1,8 @@
 #include "httplib/server/request.hpp"
+#include "httplib/util/misc.hpp"
 #include "beast_alias.hpp"
 #include "enum_conv.hpp"
 #include "headers_impl.hpp"
-#include "httplib/util/misc.hpp"
 #include "request_impl.hpp"
 
 namespace httplib::server

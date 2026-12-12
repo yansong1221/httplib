@@ -1,6 +1,6 @@
 #include "db/runtime/pool_impl.hpp"
-#include "httplib/config.hpp"
 #include "httplib/db/error.hpp"
+#include "httplib/forward.hpp"
 #include "httplib/util/use_awaitable.hpp"
 #include "db/dialect/registry.hpp"
 #include "util/logging.hpp"

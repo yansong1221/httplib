@@ -2,9 +2,11 @@
 #include "httplib/client/client_fwd.hpp"
 #include "httplib/client/request.hpp"
 #include "httplib/client/response.hpp"
+#include "httplib/export.hpp"
+#include "httplib/forward.hpp"
+#include "httplib/fs.hpp"
 #include "httplib/url/scheme.hpp"
 #include <boost/asio/awaitable.hpp>
-#include <filesystem>
 #include <future>
 #include <memory>
 

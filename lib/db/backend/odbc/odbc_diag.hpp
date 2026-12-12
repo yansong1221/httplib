@@ -6,7 +6,6 @@
 /// 它不认识错误分类 —— 失败码到 \ref db::error 的归因由各后端自己的 \c error_classify 决定，
 /// 因此本头既不依赖 \c odbc_backend，也不做 SQL Server 方言判断。
 
-#include "httplib/config.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
 
 // ODBC 头在 Windows 上必须先见到 <windows.h>（sqltypes.h 依赖 INT64 等 Win32 类型），

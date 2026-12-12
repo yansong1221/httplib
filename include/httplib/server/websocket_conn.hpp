@@ -1,7 +1,8 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
+#include "httplib/forward.hpp"
+#include "httplib/http/websocket_message.hpp"
 #include "httplib/server/server_fwd.hpp"
-#include "httplib/websocket_message.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <functional>
 #include <future>

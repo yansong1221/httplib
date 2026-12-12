@@ -1,12 +1,12 @@
 #pragma once
-#include "httplib/config.hpp"
-#include "httplib/form_data.hpp"
-#include "httplib/headers.hpp"
+#include "httplib/export.hpp"
+#include "httplib/fs.hpp"
+#include "httplib/http/form_data.hpp"
+#include "httplib/http/headers.hpp"
 #include "httplib/query/params.hpp"
 #include <boost/json/value.hpp>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <memory>
 #include <string>
 #include <string_view>

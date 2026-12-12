@@ -1,5 +1,4 @@
 #pragma once
-#include "httplib/config.hpp"
 #include <memory>
 
 namespace httplib::client

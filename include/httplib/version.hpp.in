@@ -1,5 +1,4 @@
 #pragma once
-#include "httplib/config.hpp"
 #include <string>
 
 #define HTTPLIB_VERSION_MAJOR @PROJECT_VERSION_MAJOR@

@@ -1,4 +1,4 @@
-﻿#include "beast_alias.hpp"
+#include "beast_alias.hpp"
 #include "html/cookie.hpp"
 #include "httplib/server/middleware/session.hpp"
 #include "httplib/server/request.hpp"

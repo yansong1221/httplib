@@ -1,6 +1,6 @@
 #include "body/body_reader.hpp"
 #include "body/sink.hpp"
-#include "httplib/body_error.hpp"
+#include "httplib/http/body.hpp"
 #include "httplib/util/async_event.hpp"
 #include <array>
 #include <boost/asio/co_spawn.hpp>

@@ -1,5 +1,6 @@
 #pragma once
 #include "compress/compressor_error.hpp"
+#include "httplib/forward.hpp"
 #include "httplib/util/string_hash.hpp"
 #include <boost/asio/buffer.hpp>
 #include <boost/system/error_code.hpp>

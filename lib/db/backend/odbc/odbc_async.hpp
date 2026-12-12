@@ -7,10 +7,10 @@
 /// \c SQLCompleteAsync 在 Win7 的 odbc32.dll（ODBC 3.52）与 unixODBC/iODBC 上都不存在，
 /// 因此一律运行期动态解析，缺失时返回 \c nullptr，调用方据此决定能否走异步路径。
 
-#include "httplib/config.hpp"
+#include "httplib/db/error.hpp"
+#include "httplib/forward.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
 
-#include "httplib/db/error.hpp"
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/use_awaitable.hpp>

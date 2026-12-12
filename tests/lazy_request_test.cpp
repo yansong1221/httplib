@@ -1,5 +1,5 @@
 #include "common.hpp"
-#include "httplib/body_error.hpp"
+#include "httplib/http/body.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
 #include <array>

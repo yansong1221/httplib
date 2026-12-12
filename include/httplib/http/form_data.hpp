@@ -1,5 +1,6 @@
 #pragma once
-#include "httplib/config.hpp"
+#include "httplib/export.hpp"
+#include "httplib/fs.hpp"
 #include <algorithm>
 #include <optional>
 #include <string>

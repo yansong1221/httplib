@@ -1,6 +1,6 @@
 #include "httplib/client/request.hpp"
 #include "httplib/client/response.hpp"
-#include "httplib/headers.hpp"
+#include "httplib/http/headers.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
 #include <algorithm>

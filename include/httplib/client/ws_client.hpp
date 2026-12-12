@@ -1,9 +1,10 @@
 #pragma once
-#include "httplib/config.hpp"
-#include "httplib/headers.hpp"
+#include "httplib/export.hpp"
+#include "httplib/forward.hpp"
+#include "httplib/http/headers.hpp"
+#include "httplib/http/websocket_message.hpp"
 #include "httplib/url/scheme.hpp"
 #include "httplib/util/misc.hpp"
-#include "httplib/websocket_message.hpp"
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/system/error_code.hpp>

@@ -1,4 +1,5 @@
 #pragma once
+#include "httplib/forward.hpp"
 #include "response_impl.h"
 #include "sse_event_parser.hpp"
 #include <array>

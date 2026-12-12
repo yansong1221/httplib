@@ -1,7 +1,4 @@
-#include "httplib/server/request.hpp"
-#include "httplib/server/response.hpp"
-#include "httplib/server/router.hpp"
-#include "httplib/server/server.hpp"
+#include "httplib/server.hpp"
 #include "httplib/version.hpp"
 #include <boost/asio/thread_pool.hpp>
 #include <cstdlib>

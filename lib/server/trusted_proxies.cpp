@@ -1,4 +1,5 @@
 #include "trusted_proxies.hpp"
+#include "httplib/forward.hpp"
 #include <algorithm>
 #include <boost/asio/ip/address_v4.hpp>
 #include <boost/asio/ip/address_v6.hpp>

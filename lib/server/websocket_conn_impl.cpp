@@ -1,4 +1,4 @@
-﻿#include "websocket_conn_impl.hpp"
+#include "websocket_conn_impl.hpp"
 #include "beast_alias.hpp"
 #include "httplib/client/ws_client.hpp"
 #include "request_impl.hpp"
