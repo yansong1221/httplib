@@ -1,5 +1,7 @@
 # httplib 设计审查报告
 
+> 返回 [README](../../README.md)
+
 > 日期：2026-10-20
 > 范围：`include/httplib/`（公共 API）与 `lib/`（实现）全量代码审查；`examples/`、`tests/` 仅作佐证引用。
 > 方法：三路并行深度分析（server / client / body-db-util-middleware），关键高危结论逐一对照源码复核。
@@ -23,7 +25,7 @@
 
 ## 总体评价
 
-库的整体架构方向是健康的：PIMPL 隐藏 Boost 类型、明确的 strand/mutex 拓扑（THREAD_MODEL.md）、
+库的整体架构方向是健康的：PIMPL 隐藏 Boost 类型、明确的 strand/mutex 拓扑（thread-model.md）、
 配置期/运行期 API 分区文档、ctest 六目标 + 特性门控测试。
 
 但存在三类**系统性**设计缺口，几乎贯穿所有模块：
@@ -474,10 +476,10 @@ request/response 持有 `shared_ptr<http_task>`；而 `http_task::read_header/re
 「单请求单窗口」隐含前提：本请求读协程与下一条请求的 header 解析在同一 buffer 上竞争，
 框架没有断言拦截。HTTP/1.0 + `http_proxy_task`（session.cpp:385,500-551）生命周期更长。
 
-**建议**：至少在 THREAD_MODEL / 头文件注明「request/response 须在 handler 内用完」；
+**建议**：至少在 `thread-model.md` / 头文件注明「request/response 须在 handler 内用完」；
 更好：body_reader 用尽后置 invalid 标志，复用前断言。
 
-> **✅ 文档已明确（2026-12）**：`request.hpp` / `response.hpp` 类文档与 `THREAD_MODEL.md`
+> **✅ 文档已明确（2026-12）**：`request.hpp` / `response.hpp` 类文档与 `thread-model.md`
 > §2.5 写明使用窗口：request/response 及其 lazy reader / writer 必须在 handler 协程
 > 返回前用完，不得带出到 detached / 延迟协程；handler 返回后 `http_task::buffer_` /
 > parser 会复用于下一请求。
@@ -680,7 +682,7 @@ last_access 排序的辅助索引，锁内 O(log n) 摘除；或容量满时拒�
 **证据**：`include/httplib/server/request_data.hpp:28-29,49,73,86`（每个操作
 `lock_guard`）、`:100-112`（每次 `typeid(type).name()` 拼 key 字符串）。
 
-request 生命周期内单 strand 独占（THREAD_MODEL 拓扑本身就是为此设计），该锁
+request 生命周期内单 strand 独占（`thread-model.md` 拓扑本身就是为此设计），该锁
 把「谁在并发访问 request」这个本应暴露的问题藏了起来，还付出锁+字符串构造常数。
 
 **建议**：文档化「仅可在会话 strand 上访问」并去锁；key 用编译期 hash 或 MW 注册表 index。
@@ -934,7 +936,7 @@ header::header(header const& other) : impl_(std::make_unique<impl>(*other.impl_)
 
 技术上最值得先做的三件事：
 
-1. **在 THREAD_MODEL.md 同级新增 ERROR_MODEL.md，先给出全库错误模型契约**
+1. **在 thread-model.md 同级新增 ERROR_MODEL.md，先给出全库错误模型契约**
    （§三）—— 一次决策解掉十几个分散问题，收益最大；
 2. **修 §1.1 / §1.2 两处 JWT fail-open**—— 改动量小、无 API 破坏、价值最高；
 3. **给流式响应补 keep-alive 标脏（§1.4）** —— 这是唯一会跨连接产生协议错乱的问题。

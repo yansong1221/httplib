@@ -1,0 +1,25 @@
+# 服务端配置
+
+> 返回 [README](../../README.md)
+
+```cpp
+svr.set_read_timeout(std::chrono::seconds(10));
+svr.set_write_timeout(std::chrono::seconds(10));
+svr.set_header_limit(16 * 1024);        // 请求头最大字节数
+svr.set_body_limit(100 * 1024 * 1024);  // 请求体最大字节数
+svr.set_logger(my_spdlog_logger);
+
+svr.set_form_data_config(httplib::form_data::param{
+    .save_dir = "/tmp/uploads",
+    .max_file_size = 10 * 1024 * 1024,   // 每个 part；0 = 不限
+    .max_fields = 128,
+    .remove_uploaded_files = true });    // 请求结束后删除临时 part
+
+svr.set_compress_content_types([](std::string_view ct) {
+    return ct.starts_with("text/") || ct.starts_with("application/json");
+});
+```
+
+上传的 part 以 `<16 位十六进制>_<客户端文件名>` 落盘，因此并发请求不会互相覆盖；真实路径从 `field::file_path`（即 `form_data::field::file_path`）读取。当 `remove_uploaded_files` 为 true 时，服务器在响应发送后删除每个 part；若想保留文件，请在处理器内把它移走。
+
+本地端点（例如 `listen(port=0)` 之后）可通过 `svr.local_endpoint()` 获取。

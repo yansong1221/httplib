@@ -1,0 +1,74 @@
+# Client Features
+
+> Back to [README](../../README.md)
+
+
+```cpp
+// Async request shorthands
+auto r1 = co_await client.async_get("/api/data");
+auto r2 = co_await client.async_post("/api/json", boost::json::value{{"ok", true}});
+auto r3 = co_await client.async_put("/api/data", "text", "text/plain");
+auto r4 = co_await client.async_del("/api/data/1");
+auto r5 = co_await client.async_options("/api/data");
+
+// Request as an object (method + target + headers + body)
+client::request req{httplib::method::post, "/upload"};
+req.set(httplib::field::content_type, "application/json");
+req.set_body(boost::json::value{{"k", "v"}});
+auto r6 = co_await client.async_send_request(req);
+
+// Lazy request: stream the request body yourself
+auto lr = client.create_lazy_request();
+co_await lr->write_header(httplib::method::post, "/stream", headers);
+co_await lr->write_body(net::buffer(chunk), /*more=*/true);
+auto lresp = co_await lr->read_response_lazy();     // body read later
+
+// Lazy response: read the body on demand
+auto resp = co_await client.async_send_request(req, client::http_client::body_mode::lazy);
+if (resp) {
+    auto body = co_await resp.value().read_string();   // std::string, throws system_error on failure
+    // or stream it straight to a file (throws system_error on failure):
+    // co_await resp.value().read_to_file("download.bin");
+}
+
+// File download to disk (auto chunked + content-encoding)
+co_await client.async_download(httplib::method::get, "/files/large.bin", "local_copy.bin");
+
+// Timeout and redirect policies
+client.set_timeout(std::chrono::seconds(5));
+client.set_timeout_policy(client::http_client::timeout_policy::overall);   // or step / never
+client.set_max_redirects(5);         // 0 = do not follow redirects
+client.set_download_rate_limit(1024 * 1024);
+```
+
+## Downloader
+
+```cpp
+#include <httplib/client/downloader.hpp>
+
+client::downloader dl(ex, pool);   // pool is shared_ptr<client::http_client_pool>
+dl.set_config({ .resume = true });
+dl.set_progress_callback([](client::downloader::progress_info const& p) { /* ... */ });
+co_await dl.async_download("https://example.com/big.iso", "big.iso");
+```
+
+## Disk Cache
+
+```cpp
+#include <httplib/client/disk_cache.hpp>
+
+auto cache = std::make_shared<client::disk_cache>("/tmp/httplib-cache");
+cache->set_max_size(512ull * 1024 * 1024);
+cache->set_max_age(std::chrono::hours(24));
+dl.set_cache(cache);
+```
+
+## Proxy Client (raw tunnel)
+
+```cpp
+#include <httplib/client/proxy_client.hpp>
+
+client::proxy_client pc(ex, "proxy.internal", 3128);
+boost::system::error_code ec;
+co_await pc.async_connect("example.com:443", {}, ec);
+```

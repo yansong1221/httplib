@@ -12,7 +12,7 @@
 namespace httplib::db::detail
 {
 
-    // SQL Server 专用结构体的布局取自 msodbcsql.h、由本地手写复刻（DESIGN_REVIEW 6.10）。
+    // SQL Server 专用结构体的布局取自 msodbcsql.h、由本地手写复刻（docs/zh/design-review.md 6.10）。
     // 读取后先校验字节数和字段范围：驱动若改变布局，会在这里以 type_mismatch 失败，
     // 而不是按错误偏移静默解出一个看似合法却错误的时间。
     static void

@@ -1,0 +1,52 @@
+# Query Parameters
+
+> Back to [README](../../README.md)
+
+
+`httplib::query::params` is the shared type for URL query strings and `application/x-www-form-urlencoded` bodies (`req.query_params()` / `req.as_form_urlencoded()`), with typed access and encoding built in:
+
+```cpp
+auto page  = qp.at<int64_t>("page", 1);    // default when the key is missing; still throws on bad values
+auto size  = qp.try_at<int64_t>("size");   // non-throwing: not_found for a missing key, invalid_value for a bad one
+auto tags  = qp.all("tag");                // all values of a repeated key; throws on a bad one
+auto checked = qp.try_all<int64_t>("id");  // non-throwing variant: a missing key yields an empty list
+bool has_page = qp.has("page");
+std::string body = qp.encoded();           // a=1&b=2 (form-urlencoded, space becomes +)
+```
+
+A whole group of parameters can be read into a struct at once, reusing the same `HTTPLIB_DTO` + `HTTPLIB_DTO_ALIAS` as the database and JSON adapters (an alias is at the same time the database column name, the JSON field name and the query key):
+
+```cpp
+#include <httplib/query.hpp>
+
+struct page_query
+{
+    int64_t index = 0;
+    std::optional<int64_t> size;
+    std::vector<std::string> tags;
+};
+HTTPLIB_DTO(page_query, (), (index, size, tags))
+HTTPLIB_DTO_ALIAS(page_query, index, "page")                     // read ?page=2 instead of ?index=2
+
+auto q = httplib::query::from<page_query>(req.query_params());   // ?page=2&size=20&tags=a&tags=b
+httplib::query::params p = httplib::query::to(q);                // the other direction: build a client query
+```
+
+Semantics and edge cases:
+
+| Case | Behavior |
+| --- | --- |
+| Missing key | Not an error: a `std::optional` member becomes `nullopt`, other members keep the struct default |
+| Unknown key | Ignored (there is no "unknown parameter" check) |
+| Repeated key + `std::vector<T>` member | Collects every value in order; a missing key yields an empty list |
+| Repeated key + scalar member | Takes the first value (same as `at`) |
+| Value cannot be converted | `try_from` returns `error::invalid_value`; `from` throws `boost::system::system_error` (same as `at`) |
+| Unsupported member shape | Compile-time `static_assert`, never a runtime error |
+| Type not registered with `HTTPLIB_DTO` | Compile-time `static_assert` (the same ODR guard that keeps an alias from being visible in only some TUs) |
+
+- Only three member shapes are supported: a scalar (integer / floating-point / `bool` / `std::string`), `std::optional<scalar>` and `std::vector<scalar>`. **Nested described structs are not supported** (a query string is a flat key/value table, there is no `a.b` syntax), and neither are **`std::string_view` members** (the view points into `params`' storage, so a DTO that outlives the request would dangle).
+- `query::to(obj)` writes back: a null `optional` and an empty `vector` **produce no key at all**, a `bool` becomes `true` / `false`, integers and floating-point numbers go through `std::to_string`; percent-encoding is left to `encoded()`.
+- Only public data members participate (whatever `BOOST_DESCRIBE` exposes). Inherited members work too, and a base-class alias applies to derived types (see the alias rules above).
+- Keys are case-sensitive with no `kebab-case` normalization: `?Page=1` and `?page=1` are two different keys. To rename one, bind an alias (which then also becomes the database column name and the JSON field name).
+- A form body is the same type, so the same mapping applies directly: `auto form = co_await req.read_form_urlencoded(); auto q = httplib::query::from<page_query>(form);`
+- `#include <httplib/query.hpp>` pulls in both `params` and `httplib::query`; include `httplib/query/conversion.hpp` alone for DTO mapping only (it drags in Boost.Describe), or `httplib/query/params.hpp` for `params` alone.

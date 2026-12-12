@@ -1,0 +1,41 @@
+# JSON Utilities
+
+> Back to [README](../../README.md)
+
+
+JSON field-name customization is a **standalone module** (`#include <httplib/json.hpp>`, namespace `httplib::json`) that does not depend on the database. The shared `HTTPLIB_DTO` describes and registers the type, the shared `HTTPLIB_DTO_ALIAS` binds a member name, and `value_from` / `value_to` apply the aliases; all other conversion still delegates to Boost.JSON (the names follow Boost.JSON's `value_from` / `value_to` order so the two are drop-in interchangeable):
+
+```cpp
+#include <httplib/json.hpp>
+
+struct user
+{
+    int64_t id = 0;
+    std::string name;
+};
+// Equivalent to BOOST_DESCRIBE_STRUCT(user, (), (id, name)) + registration; omitting it is a compile error
+HTTPLIB_DTO(user, (), (id, name))
+
+// Field aliases: written in the type's namespace, same place as HTTPLIB_DTO; the database column name uses the same name
+HTTPLIB_DTO_ALIAS(user, id, "user_id")
+HTTPLIB_DTO_ALIAS(user, name, "user_name")
+
+auto jv = httplib::json::value_from(u);          // {"user_id":...,"user_name":...}
+user u2 = httplib::json::value_to<user>(jv);     // read back via the aliases
+```
+
+Rules and edge cases:
+
+- Only `httplib::json::value_from` / `value_to` consult it; calling `boost::json::value_from` / `value_to` directly still uses member names.
+- Members without an alias fall back to the member name, so alias only the ones that differ; only public data members participate.
+- `T` may be a described type itself, or an `std::optional` / sequence container / string-keyed map / `pair` / `tuple` whose leaf is a described type (e.g. `value_from(users)` serializes a `vector<user>` directly).
+- `HTTPLIB_DTO(type, bases, members)` expands to `BOOST_DESCRIBE_STRUCT` plus the registration and **must be written in the namespace that declares the type** (global scope for global types); when the type can only be described with `BOOST_DESCRIBE_CLASS`, register it separately with `HTTPLIB_DTO_REGISTER(type)`. The database's whole-row mapping **shares this registration**.
+- `HTTPLIB_DTO_ALIAS` expands to a `constexpr` `httplib_dto_alias(...)` overload and is written **in the namespace that declares the type**; a misplaced alias is a `static_assert` failure, not a silent fallback to the member name. The name must be a string literal. The same name is both the database column name and the JSON field name.
+- Every type that takes part in the mapping (including nested DTO types) must first be **registered**; the registration and the aliases must live in a **header visible to every translation unit that uses `value_from` / `value_to`** (usually the type's own declaration). A missing registration is a **compile-time `static_assert`**, never a silent fallback to member names - this ODR guard turns "the alias is visible in some TUs only" from silent undefined behavior into a compile error. Writing `HTTPLIB_DTO_ALIAS` without registering the type is a compile error too. When the whole type tree has no aliases the adapters pass through without a copy, but the registration check is **not** skipped.
+- Inherited public members are covered too (describe the base and list it in the derived type). An alias is keyed by the **class that declares the member**: a base-class alias applies to derived types, but a derived type **cannot** give an inherited member a different alias (it is the same key, so writing it again is a redefinition).
+- **Aliases apply recursively**, following Boost.JSON's own conversion model: nested described types, `std::optional`, sequence-like containers (`is_sequence_like`, e.g. `vector` / `array` / `deque` / `list` / `set` / custom containers), string-keyed maps (`is_map_like`, e.g. `map` / `unordered_map`) and tuple-like types (`pair` / `tuple`), in any nesting; an empty `optional` (JSON `null`) stops the recursion and map **keys are data** (never renamed).
+- Aliases do not descend into `std::variant` (JSON carries no branch tag) or types with a custom `tag_invoke` conversion (whose keys may not be member names); those members keep Boost.JSON's behavior.
+- Aliases are bound per type, so a **template type must be aliased per instantiation** (`HTTPLIB_DTO_ALIAS(box<int>, value, "v")`).
+- An alias must not collide with another member name (or another alias) of the same level - that is a **compile-time error whose diagnostic names the colliding member** (e.g. `dto_alias_conflicts_with_another_field<&app::user::id>`), instead of silently overwriting data; key order is also not guaranteed to match declaration order.
+- `value_to` takes whatever shape `T` expects (object / array / `null`), accepts both the alias and the member name (**alias wins**), and otherwise follows Boost.JSON's missing-field rules.
+- Renaming needs a mutable copy: `value_to(value const&)` deep-copies the whole JSON tree **for types that actually have aliases** (a tree without any alias is passed through untouched). When you own the value, call `value_to<T>(std::move(jv))` to rewrite in place and skip that copy (a 1 MB aliased payload measured ~3.8x down to ~1.7x the cost of `boost::json::value_to`).

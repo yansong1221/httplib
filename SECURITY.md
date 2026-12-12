@@ -44,7 +44,7 @@
   （`set_verify_ssl(false)`），安全性由你自行承担。
 - **反向代理**：`request::get_client_ip()` 默认**不信任** `X-Forwarded-For`。必须显式调用
   `set_trusted_proxies()` 声明可信代理网段，否则所有请求都会被记为对端 IP。详见
-  `THREAD_MODEL.md` 与 `README.md`。
+  `docs/zh/thread-model.md` 与 `README.md`。
 - **CONNECT / 代理**：`http_server` 默认拒绝 CONNECT（405）。若你打开它，必须自行实现目标
   ACL 与流量限制。
 - **按 IP 的限流无法约束总量**：攻击者换 IP 即可绕过。需要总量保护时应在**前置网关**加一层。

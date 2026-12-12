@@ -325,6 +325,17 @@
   - 「什么算 query 标量」收敛成 `httplib::query::scalar`（`scalar_or_view` 另有只读视图版），
     `params` 的取值接口与适配器共用这一个定义。
 
+### 文档与仓库治理
+
+- 中英 README 都从单文件（1439 / 1259 行）拆成入口 + 语言目录：根目录只保留两个入口，
+  `docs/zh/` 与 `docs/en/` 各放同名主题文档——路由与响应、Body、WebSocket、中间件、
+  反向代理、服务端配置、SSL/TLS、静态文件、客户端、数据库、JSON、查询参数、URL 工具。
+  入口只保留特性、平台、依赖、快速开始与用法，并各带一张「文档」索引表。
+- `THREAD_MODEL.md` → `docs/zh/thread-model.md`，`DESIGN_REVIEW.md` →
+  `docs/zh/design-review.md`（存档）；两者目前只有中文，英文入口保留摘要并注明
+  「Chinese only」。源码与测试注释、中英 README、`SECURITY.md`、`AGENTS.md` 里的引用
+  同步更新。
+
 ### 已知问题
 
 - **路由正则的 ReDoS 检查是启发式的。** 注册期会拦截嵌套量词（`(a+)+`）与被量词作用且含交替的
@@ -455,7 +466,7 @@ tag；以下变更相对仓库初始状态累积。
 
 ### 文档
 
-- `THREAD_MODEL.md`：完整 strand / mutex 拓扑与并发契约。
+- `docs/zh/thread-model.md`：完整 strand / mutex 拓扑与并发契约。
 - `README.md`（中文）与 `README.en.md`（英文）互链。
 - `SECURITY.md`：漏洞报告渠道与部署者责任清单。
 

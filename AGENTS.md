@@ -72,11 +72,18 @@ cmake --build build-asan --config Debug
 - **Middleware**: Per-route aspects, passed as trailing variadic args to `set_http_handler`, or globally via `router::use()`. Each aspect may provide `before(request&, response&)` and/or `after(request&, response&)`, returning `bool` or `net::awaitable<bool>`. Return `false` from `before` to short-circuit (handler + `after` skipped). WebSocket handlers take open/message/close callbacks and do not accept aspects.
 - **Body types**: a runtime `body_state` (a `std::variant` of the body kinds, replaced the old `any_body::value_type`) selected by `Content-Type`. Public access is via typed accessors `as_string()` / `as_json()` / `as_form_data()` / `as_form_urlencoded()`; `type()` returns the `httplib::body_type` enum (`none`, `empty`, `string`, `json`, `form_urlencoded`, `form_data`).
 - **Examples**: `examples/demo/` (server + client + ws), `examples/download_demo/` (downloader/scheduler) and `examples/stress_test/` (wrk-like benchmark). All auto-built via `GLOB_RECURSE` within their own `CMakeLists.txt` when `HTTPLIB_ENABLED_EXAMPLES=ON`; stress test additionally links `Boost::program_options`.
-- **Threading**: full strand/mutex topology is documented in `THREAD_MODEL.md`. Read it before touching socket I/O, session lifetime, or the client connection pool.
+- **Threading**: full strand/mutex topology is documented in `docs/zh/thread-model.md`. Read it before touching socket I/O, session lifetime, or the client connection pool.
+
+## Docs layout
+
+- The repo root holds only entry points and standard files: `README.md` (Chinese entry point), `README.en.md` (English entry point), `CHANGELOG.md`, `SECURITY.md`, `LICENSE`, `CMakeLists.txt`, and the dotfiles. Long-form docs do not live at the root; the two READMEs keep features, platform, dependencies, quick start and usage, then a table indexing their language folder.
+- `docs/zh/` and `docs/en/` hold the same 13 topic docs split out of the READMEs, with identical file names: `routing.md` (routing + response kinds), `body.md`, `websocket.md`, `middleware.md`, `reverse-proxy.md`, `server-config.md`, `tls.md`, `static-files.md`, `client.md`, `db.md`, `json.md`, `query.md`, `url.md`. Each doc starts with a `> 返回 [README]` / `> Back to [README]` breadcrumb.
+- Chinese-only long forms live in `docs/zh/` only: `thread-model.md` (full concurrency contract — code comments reference this exact path) and `design-review.md` (archived early review, cited by test comments via section numbers). When touching them, keep the English README's one-line pointers valid rather than duplicating the text.
+- Moving or renaming a doc means updating every reference: `git grep -n "docs/zh/\|docs/en/"` covers source/test comments, `AGENTS.md`, `SECURITY.md` and both READMEs; every relative markdown link must still resolve. A new topic doc needs both languages or an explicit "Chinese only" note in the English table.
 
 ## Threading invariants
 
-Violating any of these introduces a data race or undefined behavior. `THREAD_MODEL.md` has the full picture; these are the ones that are easy to break by accident:
+Violating any of these introduces a data race or undefined behavior. `docs/zh/thread-model.md` has the full picture; these are the ones that are easy to break by accident:
 
 - **strand serializes, it does not sequence.** Two coroutines on the same strand still interleave at every `co_await`. Anything that must hold across an `co_await` needs a mutex or atomic — not just a strand.
 - **Socket I/O takes no mutex.** Every `async_read`/`async_write` entry point hops onto the target strand and holds nothing during the operation. Never add a lock around a socket op; fix ordering with the strand instead.

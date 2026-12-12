@@ -1,0 +1,339 @@
+# Database
+
+> Back to [README](../../README.md)
+
+
+The database core (`session`, pooling, binding, result decoding) is always built and needs no
+switch. Enable backends individually:
+
+```bash
+# SQLite only
+cmake .. -DHTTPLIB_ENABLED_DATABASE_SQLITE=ON
+# Other backend options: HTTPLIB_ENABLED_DATABASE_MYSQL / HTTPLIB_ENABLED_DATABASE_ODBC
+```
+
+Backend names: `"sqlite"`, `"mysql"`, `"odbc"`. A backend that was not enabled is not registered,
+so `connect()` / `make_pool()` fail with the `unknown_backend` error code.
+
+```cpp
+#include <httplib/db/runtime/session.hpp>
+#include <httplib/db/config.hpp>
+#include <httplib/db/sql/bind.hpp>
+#include <httplib/db/value/into.hpp>
+#include <httplib/db/retry.hpp>
+#include <httplib/db/runtime/pool.hpp>
+
+namespace db = httplib::db;
+
+// Connect with a backend name + connection string
+auto sess = co_await db::session::connect(ex, "sqlite", "db=:memory:");
+// MySQL: "host=127.0.0.1 port=3306 user=root password=... db=main"
+// Configs: db::mysql_config / db::sqlite_config / db::odbc_config, each with to_connection_string()
+
+co_await sess.query("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, n INTEGER)");
+
+// Parameterized query with named binds; NULL via nullptr / std::nullopt
+// query() prepares/executes/closes each time and is never cached; use sess.stmt(...) to reuse
+co_await sess.query("INSERT INTO t VALUES (:id, :name, :n)",
+                    db::bind("id", 1),
+                    db::bind("name", std::string("alice")),
+                    db::bind("n", 42));
+
+// Read rows
+auto r = co_await sess.query("SELECT id, name, n FROM t ORDER BY id");
+for (std::size_t i = 0; i < r.row_count(); ++i) {
+    auto id   = r[i].as_int64("id");     // std::optional
+    auto name = r[i].as_string("name");
+}
+
+// Extract directly into variables (vector = all rows, optional = first row, scalar = first row)
+std::vector<std::string> names;
+co_await sess.query("SELECT name FROM t ORDER BY id", db::into(names));
+
+// Read a whole row into a struct: describe public data members with BOOST_DESCRIBE and the
+// member names default to the column names (single row / all rows / first row / fixed arrays /
+// explicit mapping / JSON columns / inheritance -- see "Reading rows into structs (DTO)" below)
+// #include <boost/describe/class.hpp>
+struct User {
+    int64_t id = 0;
+    std::string name;
+    std::optional<double> score;
+};
+BOOST_DESCRIBE_STRUCT(User, (), (id, name, score))
+
+auto rows = co_await sess.query("SELECT id, name, score FROM users ORDER BY id");
+User one = rows[0].to<User>();                  // single row
+
+std::vector<User> users;                        // all rows (dynamic array)
+co_await sess.query("SELECT id, name, score FROM users", db::into(users));
+
+// Prepared statements: only stmt()/execute() reuse the session's LRU cache; query() does not
+// bind() sets reusable defaults; binds passed to execute(...) apply to that call only
+auto stmt = sess.stmt("INSERT INTO t VALUES (:id, :name, :n)");
+co_await stmt.bind("id", 2).bind("name", "bob").bind("n", 7).execute();
+co_await stmt.execute(db::bind("id", 3)); // id overridden for this call; name/n keep defaults
+
+// Composable SQL fragments: text and binds travel together; join() builds lists
+// #include <httplib/db/sql/fragment.hpp> (text + binds); conditions live in <httplib/db/sql/expr.hpp>
+using namespace httplib::db::literals;
+auto cond = db::fragment { "id = :id" }.bind("id", 1);
+auto tail = " AND name = :name"_sql;
+tail.bind("name", "alice");
+auto q = "SELECT * FROM t WHERE "_sql + db::sql::join(" AND ", { cond, tail });
+
+// Conditions have exactly one type: eq / in_ / is_null / like / and_ all take and return
+// db::sql::expr; placeholder names are generated at render time, so they plug straight
+// into where(expr) / having(expr)
+auto c1 = db::sql::eq(std::string("NG"), db::identifier_parts{"state"});
+auto c2 = db::sql::eq(std::string("OK"), db::identifier_parts{"state"});
+
+// and_/or_: skip empty conditions, wrap multiple ones in one pair of parens joined by AND / OR
+auto where = db::sql::and_({ c1, c2 }); // ({col} = :v AND {col} = :v)
+auto same = c1 && c2;                   // equivalent; c1 || c2 and c1 && (c2 || c3) also work
+// note: && / || are overloaded operators and do not short-circuit
+
+// in_: empty range -> '1 = 0', otherwise '{col} IN (:v, :v, ...)'
+auto in = db::sql::in_(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
+auto in2 = db::sql::in_(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
+
+// values_clause: bulk INSERT VALUES from std::tuple rows; empty range returns an empty fragment
+// one identifier_parts per column, and the count must match the tuple size
+std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
+auto values = db::sql::values_clause(
+    rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
+auto ins = "INSERT INTO t"_sql + values;
+
+// placeholders are resolved with the backend's lexical rules before execution:
+// a missing bind throws, unused named binds are ignored (no DB access)
+co_await sess.query(q);                         // text and binds take effect together
+
+auto s2 = sess.stmt(std::move(q));              // rvalue overload takes the fragment over, no copy
+co_await s2.execute();
+
+// Table/column identifiers use {name} placeholders via bind_ident(parts) / bind_ident(name, parts);
+// each part is validated at bind time (letters/digits/underscore, not starting with a digit)
+// and quoted by the backend instead of being pasted verbatim; invalid parts throw
+// db::error::invalid_identifier.
+// bind_ident only takes identifier_parts; build the list with db::identifier_parts{"a", "b"}.
+co_await sess.query("SELECT {col} FROM {tbl} WHERE id = :id",
+                    db::bind_ident("col", db::identifier_parts{"name"}),
+                    db::bind_ident("tbl", db::identifier_parts{"t"}),
+                    db::bind("id", 1));
+
+// Transactions
+co_await sess.with_transaction([](db::session& s) -> net::awaitable<void> {
+    co_await s.query("INSERT INTO t VALUES (3, 'carol', 9)");
+});
+
+// Retry is opt-in at the call site (the library never retries implicitly).
+// Single statement: pass a retry policy among the variadic args.
+co_await sess.query("UPDATE t SET n = :n WHERE id = :id",
+                    db::bind("n", 10), db::bind("id", 3),
+                    db::retry_deadlock());
+
+// Transaction-level retry: rolls back and re-runs the whole callback.
+// The callback must be safe to execute more than once.
+co_await sess.with_transaction([](db::session& s) -> net::awaitable<void> {
+    co_await s.query("INSERT INTO t VALUES (4, 'dave', 1)");
+}, db::retry_deadlock());
+
+// Connection pool (hand out sessions; returned on handle destruction)
+db::pool_params p;
+p.min_connections = 2;
+p.max_connections = 8;
+auto pool = std::make_shared<db::connection_pool>(
+    db::make_pool(ex, "sqlite", "db=app.db", p));
+auto handle = co_await pool->async_acquire();
+co_await handle->query("SELECT 1");
+```
+
+`sess.set_query_logger(cb)` receives a `db::query_log_entry` (SQL, duration, affected rows, ...) per statement, for slow-query metrics and auditing.
+
+**Retries are off by default and only happen where the caller asks for them**: `db::retry_deadlock()` retries deadlocks / serialization failures only (MySQL 1213, SQL Server 1205, SQLSTATE 40001, SQLite BUSY), `db::retry_transient()` additionally retries lost connections (at-least-once, so the statement may run twice), and `retry_policy` exposes `max_attempts` / backoff / total time budget / `observer`. Statement-level retry inside a transaction throws `error::invalid_retry_scope`; use `with_transaction(f, db::retry_deadlock())` to re-run the whole transaction. Multi-statement text SQL is never replayed, and a lost connection during COMMIT raises `error::outcome_unknown` without retrying.
+
+Errors are thrown as `db::db_exception` carrying a `boost::system::error_code`. Deadlocks, lock-wait timeouts, lost connections and unknown commit outcomes are normalized to `db::error::deadlock` / `lock_timeout` / `connection_lost` / `outcome_unknown`.
+
+## Reading rows into structs (DTO)
+
+One `HTTPLIB_DTO` line both describes the public data members and registers the type; the **member names then default to the column names** -- no hand-written `db::map_columns(...)` mapping needed. The whole DTO mapping only needs two macros:
+
+| Macro | Purpose | Where to write it |
+| --- | --- | --- |
+| `HTTPLIB_DTO(type, bases, members)` | describe + register (shared by the database and JSON) | the type's namespace |
+| `HTTPLIB_DTO_ALIAS(type, member, "name")` | alias (optional; the database column name and the JSON field name share one name) | the namespace that declares the type (same place as `HTTPLIB_DTO`) |
+
+```cpp
+#include <httplib/db.hpp>
+
+struct user
+{
+    int64_t id = 0;
+    std::string name;
+    std::optional<double> score;   // use optional for nullable columns
+};
+// Equivalent to BOOST_DESCRIBE_STRUCT(user, (), (id, name, score)) + registration;
+// a missing registration is a compile error in row::to / db::into
+HTTPLIB_DTO(user, (), (id, name, score))
+```
+
+Member types must be ones `row::get` supports: scalars / text / temporal / `boost::json::value`. A member cannot itself be another struct (see the JSON section below -- interpreting a JSON column is up to you, via Boost.JSON).
+
+### Single row: `row::to`
+
+```cpp
+db::result res = co_await sess.query("SELECT id, name, score FROM users WHERE id = :id", db::bind("id", 1));
+
+user u = res[0].to<user>();                     // member name = column name
+
+// Explicit mapping when the column names differ
+user u2 = res[0].to<user>(db::map_columns(
+    db::map_column<&user::id>("user_id"),
+    db::map_column<&user::name>("nick"),
+    db::map_column<&user::score>("points")));
+```
+
+### Batch: `db::into`
+
+| Target variable | Call | Rows read |
+| --- | --- | --- |
+| `std::vector<T>` | `db::into(v)` | all rows (cleared first) |
+| `std::optional<T>` | `db::into(v)` | first row |
+| `T` (plain object) | `db::into(v)` | first row |
+| `std::array<T, N>` | `db::into(v)` | at most N rows |
+| `T[N]` (C array) | `db::into(v)` | at most N rows |
+
+```cpp
+std::vector<user> users;
+co_await sess.query("SELECT id, name, score FROM users ORDER BY id", db::into(users));
+
+std::optional<user> one;
+co_await sess.query("SELECT id, name, score FROM users WHERE id = :id", db::bind("id", 2), db::into(one));
+
+user bare;
+co_await sess.query("SELECT id, name, score FROM users LIMIT 1", db::into(bare));
+
+std::array<user, 100> page;                     // paginate a fixed number of rows
+co_await sess.query("SELECT id, name, score FROM users LIMIT 100", db::into(page));
+
+user top3[3];                                   // C arrays work too
+co_await sess.query("SELECT id, name, score FROM users LIMIT 3", db::into(top3));
+
+// Multiple extractors share a single pass over the result set
+std::optional<user> first;
+std::vector<user> all;
+co_await sess.query("SELECT id, name, score FROM users ORDER BY id", db::into(first), db::into(all));
+```
+
+Batch read with an explicit mapping:
+
+```cpp
+std::vector<user> users;
+co_await sess.query("SELECT user_id, nick, points FROM users",
+                    db::into(users, db::map_columns(db::map_column<&user::id>("user_id"),
+                                                    db::map_column<&user::name>("nick"),
+                                                    db::map_column<&user::score>("points"))));
+```
+
+### Single-column reads
+
+There are three ways to address a column, and they apply only to single-column extractors (the whole-row DTO overloads take no column name/index):
+
+```cpp
+std::vector<int64_t> ids;
+co_await sess.query("SELECT id FROM users ORDER BY id", db::into(ids, "id")); // by name
+co_await sess.query("SELECT id FROM users ORDER BY id", db::into(ids, 0));    // by index
+co_await sess.query("SELECT id FROM users ORDER BY id", db::into(ids));       // by declaration order (column 0)
+
+std::optional<std::string> name;
+co_await sess.query("SELECT name FROM users WHERE id = 1", db::into(name, "name"));
+```
+
+### JSON columns: delegated to Boost.JSON
+
+The database layer reads a column as a value and never interprets JSON content. Convert it yourself when you need a struct:
+
+```cpp
+// Read: column -> boost::json::value -> struct (same BOOST_DESCRIBE)
+auto jv = res[0].get<boost::json::value>("data"); // std::optional; NULL -> nullopt
+if (jv)
+{
+    user u = boost::json::value_to<user>(*jv);    // or try_value_to for a result instead of throwing
+}
+
+// Batch: value_to the same column for each row
+for (std::size_t i = 0; i < res.row_count(); ++i)
+{
+    if (auto v = res[i].get<boost::json::value>("data"))
+    {
+        auto u = boost::json::value_to<user>(*v);
+    }
+}
+
+// Write: db::bind(boost::json::value_from(u))
+co_await sess.query("INSERT INTO t(data) VALUES (:d)", db::bind("d", boost::json::value_from(u)));
+```
+
+`row::as_json(size_t)` / `as_json(name)` are equivalent to `get<boost::json::value>`. For field-name aliases, use `httplib::json::value_from` / `value_to<T>` (see "JSON Utilities").
+
+### Inherited members
+
+Describe the base with `HTTPLIB_DTO` too and list it in the derived type; base public members map automatically:
+
+```cpp
+struct base { int64_t id = 0; std::string name; };
+HTTPLIB_DTO(base, (), (id, name))
+
+struct derived : base { double score = 0.0; };
+HTTPLIB_DTO(derived, (base), (score))
+
+auto d = res[0].to<derived>();   // id / name / score all map automatically
+```
+
+### Field aliases (`HTTPLIB_DTO_ALIAS`)
+
+When a database column name differs from the member name, you can bind an alias to the member **once** with `HTTPLIB_DTO_ALIAS` instead of repeating `db::map_columns(...)` at every call site. `row::to<T>()` / `db::into(...)` then use it automatically. The same name is also used as the JSON field name (there is no second alias mechanism):
+
+```cpp
+struct user
+{
+    int64_t id = 0;
+    std::string name;
+    std::optional<double> score;
+};
+// Describe + register in one line; a missing registration is a compile error
+HTTPLIB_DTO(user, (), (id, name, score))
+
+// The database column name and the JSON field name share this one; same place as HTTPLIB_DTO (global for a global type)
+HTTPLIB_DTO_ALIAS(user, id, "user_id")
+HTTPLIB_DTO_ALIAS(user, name, "nick")
+
+user u = res[0].to<user>();                     // id reads user_id, name reads nick
+std::vector<user> v;
+co_await sess.query("SELECT user_id, nick, score FROM users", db::into(v));
+```
+
+Rules and edge cases:
+
+- `HTTPLIB_DTO(type, bases, members)` expands to `BOOST_DESCRIBE_STRUCT` plus the registration and **must be written in the namespace that declares the type** (global scope for global types). When the type can only be described with `BOOST_DESCRIBE_CLASS` (inside the class body), register it separately with `HTTPLIB_DTO_REGISTER(type)`. The database and JSON **share this registration**.
+- `HTTPLIB_DTO_ALIAS(type, member, "name")` expands to a `constexpr` `httplib_dto_alias(...)` overload bound by ADL to the member pointer, so it is written **in the namespace that declares the type, like `HTTPLIB_DTO`**. Placed elsewhere (for example at global scope for a namespaced type) the alias is invisible to ADL and the macro's `static_assert` stops the build instead of silently falling back to the member name. The name must be a string literal; members without an alias keep using the member name.
+- The alias is used for both the database column name and the JSON field name; they **can no longer differ**. When a particular query needs a different database column name, override it with an explicit `db::map_columns(...)`.
+- The registration must live in a **header visible to every translation unit that uses `row::to<T>()` / `db::into(...)` / `value_from` / `value_to`** (usually the type's own declaration). A missing registration is a **compile-time `static_assert`**, never a silent fallback to member names - this ODR guard turns "the alias is visible in some TUs only" from silent undefined behavior into a compile error. Explicit column maps (`row::to<T>(db::map_columns(...))` / `db::into(v, db::map_columns(...))`) do not derive names from members and therefore need **no registration**.
+- Column name precedence: explicit `db::map_columns(...)` > `HTTPLIB_DTO_ALIAS` > member name.
+- An alias must not collide with another member name or alias of the same level (two members would resolve to the same column/key) - that is a **compile-time error whose diagnostic names the colliding member**.
+
+### Semantics and edge cases
+
+| Case | Behavior |
+| --- | --- |
+| Member is `std::optional<U>`, column is NULL | -> `nullopt` |
+| Member is plain `U`, column is NULL | keeps the `T{}` default, not overwritten |
+| Member name not found in the result set | `db_exception` with `error::column_not_found` (also on empty results, since columns are resolved up front) |
+| Array too small (rows > N) | `db_exception` with `error::too_many_rows` (no silent truncation); the first N rows were written |
+| Fewer rows than N | remaining elements keep their previous value |
+| Empty result + `vector<T>` | cleared first, ends up empty |
+| Empty result + `optional<T>` / plain `T` / array | keeps its previous value (not `nullopt`) |
+| Single-column `vector<T>` / plain `T` hits NULL | throws `error::null_value` |
+| Single-column `optional<T>` hits NULL | -> `nullopt` |
+| Unsupported DTO member type | compile-time `static_assert`, not a runtime error |
+
+A full runnable version lives in `examples/db_dto_demo` (build with `-DHTTPLIB_ENABLED_EXAMPLES=ON` and `-DHTTPLIB_ENABLED_DATABASE_SQLITE=ON`).

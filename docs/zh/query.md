@@ -1,0 +1,51 @@
+# 查询参数
+
+> 返回 [README](../../README.md)
+
+`httplib::query::params` 是 URL 查询串与 `application/x-www-form-urlencoded` 表单体的共用类型（`req.query_params()` / `req.as_form_urlencoded()`），自带按类型取值与编码：
+
+```cpp
+auto page  = qp.at<int64_t>("page", 1);    // 缺 key 用默认值；值不合法仍抛异常
+auto size  = qp.try_at<int64_t>("size");   // 不抛：缺 key 报 not_found，值不合法报 invalid_value
+auto tags  = qp.all("tag");                // 同名多值；任一值不合法抛异常
+auto checked = qp.try_all<int64_t>("id");  // 同名多值的不抛版本：缺 key 得空列表
+bool has_page = qp.has("page");
+std::string body = qp.encoded();           // a=1&b=2（form-urlencoded 编码，空格为 +）
+```
+
+整组参数可以一次读成结构体，复用数据库 / JSON 那套 `HTTPLIB_DTO` + `HTTPLIB_DTO_ALIAS`（别名同时是数据库列名、JSON 字段名与 query key）：
+
+```cpp
+#include <httplib/query.hpp>
+
+struct page_query
+{
+    int64_t index = 0;
+    std::optional<int64_t> size;
+    std::vector<std::string> tags;
+};
+HTTPLIB_DTO(page_query, (), (index, size, tags))
+HTTPLIB_DTO_ALIAS(page_query, index, "page")                     // 读 ?page=2 而不是 ?index=2
+
+auto q = httplib::query::from<page_query>(req.query_params());   // ?page=2&size=20&tags=a&tags=b
+httplib::query::params p = httplib::query::to(q);                // 反向：客户端拼查询串
+```
+
+语义与边界：
+
+| 情况 | 行为 |
+| --- | --- |
+| 缺 key | 不是错误：`std::optional` 成员 → `nullopt`，其它成员保留结构体默认值 |
+| 多出来的 key | 忽略（不做「未知参数」检查） |
+| 同名多值 + 成员是 `std::vector<T>` | 收全部值，保持出现顺序；缺 key → 空列表 |
+| 同名多值 + 成员是标量 | 取第一个（与 `at` 一致） |
+| 值无法转换 | `try_from` 返回 `error::invalid_value`；`from` 抛 `boost::system::system_error`（与 `at` 一致） |
+| 成员形状不受支持 | 编译期 `static_assert`，不是运行期错误 |
+| 未用 `HTTPLIB_DTO` 登记 | 编译期 `static_assert`（同一条 ODR 保护，防止别名只在部分 TU 可见） |
+
+- 成员形状只有三种：标量（整数 / 浮点 / `bool` / `std::string`）、`std::optional<标量>`、`std::vector<标量>`。**不支持嵌套 described 结构体**（query 是扁平键值表，没有 `a.b` 这种语法），也**不支持 `std::string_view` 成员**（视图指向 `params` 内部存储，DTO 活得比请求长就是悬垂）。
+- 反向写入 `query::to(obj)`：`optional` 为空与 `vector` 为空时**不写键**，`bool` 写成 `true` / `false`，整数与浮点交给 `std::to_string`；不做百分号编码（由 `encoded()` 负责）。
+- 只读公开数据成员（`BOOST_DESCRIBE` 的范围）；继承来的成员同样适用，基类别名照常作用于派生类型（别名规则见上一节）。
+- 键名大小写敏感、不做 `kebab-case` 归一化：`?Page=1` 与 `?page=1` 是两个键。要换名字就绑别名（同一个名字也会成为数据库列名与 JSON 字段名）。
+- 表单体是同一个类型，所以同一套映射直接可用：`auto form = co_await req.read_form_urlencoded(); auto q = httplib::query::from<page_query>(form);`
+- `#include <httplib/query.hpp>` 一次拿全 `params` 与 `httplib::query`；只做 DTO 映射可以只包含 `httplib/query/conversion.hpp`（会拉进 Boost.Describe），只用 `params` 则包含 `httplib/query/params.hpp`。

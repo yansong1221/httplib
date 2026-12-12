@@ -69,7 +69,7 @@ namespace httplib::server
      * @c /api 本身；需要同时代理两者时，分别注册 @c "/api" 与 @c "/api/*"。
      *
      * @note 每个连接在服务器 strand 派生的独立 strand 上执行，连接内串行、连接间并行。
-     *       完整拓扑与停机时序见仓库根目录的 \c THREAD_MODEL.md。
+     *       完整拓扑与停机时序见 \c docs/zh/thread-model.md。
      */
     class HTTPLIB_API http_server
     {
