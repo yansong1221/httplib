@@ -844,6 +844,23 @@ for (std::size_t i = 0; i < r.row_count(); ++i) {
 std::vector<std::string> names;
 co_await sess.query("SELECT name FROM t ORDER BY id", db::into(names));
 
+// Read a whole row into a struct: describe public data members with BOOST_DESCRIBE and the
+// member names default to the column names (single row / all rows / first row / fixed arrays /
+// explicit mapping / JSON columns / inheritance -- see "Reading rows into structs (DTO)" below)
+// #include <boost/describe/class.hpp>
+struct User {
+    int64_t id = 0;
+    std::string name;
+    std::optional<double> score;
+};
+BOOST_DESCRIBE_STRUCT(User, (), (id, name, score))
+
+auto rows = co_await sess.query("SELECT id, name, score FROM users ORDER BY id");
+User one = rows[0].to<User>();                  // single row
+
+std::vector<User> users;                        // all rows (dynamic array)
+co_await sess.query("SELECT id, name, score FROM users", db::into(users));
+
 // Prepared statements: only stmt()/execute() reuse the session's LRU cache; query() does not
 // bind() sets reusable defaults; binds passed to execute(...) apply to that call only
 auto stmt = sess.stmt("INSERT INTO t VALUES (:id, :name, :n)");
@@ -930,6 +947,152 @@ co_await handle->query("SELECT 1");
 
 Errors are thrown as `db::db_exception` carrying a `boost::system::error_code`. Deadlocks, lock-wait timeouts, lost connections and unknown commit outcomes are normalized to `db::error::deadlock` / `lock_timeout` / `connection_lost` / `outcome_unknown`.
 
+### Reading rows into structs (DTO)
+
+Describe public data members with `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` and the **member names default to the column names** -- no hand-written `columns(...)` mapping needed.
+
+```cpp
+#include <boost/describe/class.hpp>
+
+struct user
+{
+    int64_t id = 0;
+    std::string name;
+    std::optional<double> score;   // use optional for nullable columns
+};
+BOOST_DESCRIBE_STRUCT(user, (), (id, name, score))
+```
+
+Member types must be ones `row::get` supports: scalars / text / temporal / `boost::json::value`. A member cannot itself be another struct (see the JSON section below -- interpreting a JSON column is up to you, via Boost.JSON).
+
+#### Single row: `row::to`
+
+```cpp
+db::result res = co_await sess.query("SELECT id, name, score FROM users WHERE id = :id", db::bind("id", 1));
+
+user u = res[0].to<user>();                     // member name = column name
+
+// Explicit mapping when the column names differ
+user u2 = res[0].to<user>(db::columns(
+    db::column<&user::id>("user_id"),
+    db::column<&user::name>("nick"),
+    db::column<&user::score>("points")));
+```
+
+#### Batch: `db::into`
+
+| Target variable | Call | Rows read |
+| --- | --- | --- |
+| `std::vector<T>` | `db::into(v)` | all rows (cleared first) |
+| `std::optional<T>` | `db::into(v)` | first row |
+| `T` (plain object) | `db::into(v)` | first row |
+| `std::array<T, N>` | `db::into(v)` | at most N rows |
+| `T[N]` (C array) | `db::into(v)` | at most N rows |
+
+```cpp
+std::vector<user> users;
+co_await sess.query("SELECT id, name, score FROM users ORDER BY id", db::into(users));
+
+std::optional<user> one;
+co_await sess.query("SELECT id, name, score FROM users WHERE id = :id", db::bind("id", 2), db::into(one));
+
+user bare;
+co_await sess.query("SELECT id, name, score FROM users LIMIT 1", db::into(bare));
+
+std::array<user, 100> page;                     // paginate a fixed number of rows
+co_await sess.query("SELECT id, name, score FROM users LIMIT 100", db::into(page));
+
+user top3[3];                                   // C arrays work too
+co_await sess.query("SELECT id, name, score FROM users LIMIT 3", db::into(top3));
+
+// Multiple extractors share a single pass over the result set
+std::optional<user> first;
+std::vector<user> all;
+co_await sess.query("SELECT id, name, score FROM users ORDER BY id", db::into(first), db::into(all));
+```
+
+Batch read with an explicit mapping:
+
+```cpp
+std::vector<user> users;
+co_await sess.query("SELECT user_id, nick, points FROM users",
+                    db::into(users, db::columns(db::column<&user::id>("user_id"),
+                                                db::column<&user::name>("nick"),
+                                                db::column<&user::score>("points"))));
+```
+
+#### Single-column reads
+
+There are three ways to address a column, and they apply only to single-column extractors (the whole-row DTO overloads take no column name/index):
+
+```cpp
+std::vector<int64_t> ids;
+co_await sess.query("SELECT id FROM users ORDER BY id", db::into(ids, "id")); // by name
+co_await sess.query("SELECT id FROM users ORDER BY id", db::into(ids, 0));    // by index
+co_await sess.query("SELECT id FROM users ORDER BY id", db::into(ids));       // by declaration order (column 0)
+
+std::optional<std::string> name;
+co_await sess.query("SELECT name FROM users WHERE id = 1", db::into(name, "name"));
+```
+
+#### JSON columns: delegated to Boost.JSON
+
+The database layer reads a column as a value and never interprets JSON content. Convert it yourself when you need a struct:
+
+```cpp
+// Read: column -> boost::json::value -> struct (same BOOST_DESCRIBE)
+auto jv = res[0].get<boost::json::value>("data"); // std::optional; NULL -> nullopt
+if (jv)
+{
+    user u = boost::json::value_to<user>(*jv);    // or try_value_to for a result instead of throwing
+}
+
+// Batch: value_to the same column for each row
+for (std::size_t i = 0; i < res.row_count(); ++i)
+{
+    if (auto v = res[i].get<boost::json::value>("data"))
+    {
+        auto u = boost::json::value_to<user>(*v);
+    }
+}
+
+// Write: db::bind(boost::json::value_from(u))
+co_await sess.query("INSERT INTO t(data) VALUES (:d)", db::bind("d", boost::json::value_from(u)));
+```
+
+`row::as_json(size_t)` / `as_json(name)` are equivalent to `get<boost::json::value>`.
+
+#### Inherited members
+
+Describe the base too and list it in the derived type; base public members map automatically:
+
+```cpp
+struct base { int64_t id = 0; std::string name; };
+BOOST_DESCRIBE_STRUCT(base, (), (id, name))
+
+struct derived : base { double score = 0.0; };
+BOOST_DESCRIBE_STRUCT(derived, (base), (score))
+
+auto d = res[0].to<derived>();   // id / name / score all map automatically
+```
+
+#### Semantics and edge cases
+
+| Case | Behavior |
+| --- | --- |
+| Member is `std::optional<U>`, column is NULL | -> `nullopt` |
+| Member is plain `U`, column is NULL | keeps the `T{}` default, not overwritten |
+| Member name not found in the result set | `db_exception` with `error::column_not_found` (also on empty results, since columns are resolved up front) |
+| Array too small (rows > N) | `db_exception` with `error::too_many_rows` (no silent truncation); the first N rows were written |
+| Fewer rows than N | remaining elements keep their previous value |
+| Empty result + `vector<T>` | cleared first, ends up empty |
+| Empty result + `optional<T>` / plain `T` / array | keeps its previous value (not `nullopt`) |
+| Single-column `vector<T>` / plain `T` hits NULL | throws `error::null_value` |
+| Single-column `optional<T>` hits NULL | -> `nullopt` |
+| Unsupported DTO member type | compile-time `static_assert`, not a runtime error |
+
+A full runnable version lives in `examples/db_dto_demo` (build with `-DHTTPLIB_ENABLED_EXAMPLES=ON` and `-DHTTPLIB_ENABLED_DATABASE_SQLITE=ON`).
+
 ## URL Utilities
 
 ```cpp
@@ -958,6 +1121,7 @@ auto form_dec = url::form_urldecode("a+b%2Fc");  // "a b/c", '+' becomes space
 All examples are built when `HTTPLIB_ENABLED_EXAMPLES=ON` (default for root builds):
 
 - `examples/demo` - server + client + WebSocket demo covering routing, middleware, streaming, SSE/NDJSON and the connection pool
+- `examples/db_dto_demo` - read result rows into structs (single row / `vector` / `optional` / fixed array)
 - `examples/download_demo` - downloader demo
 - `examples/stress_test` - wrk-like benchmark (`--url`, `-c`, `-d`, `-X`, `--body`)
 

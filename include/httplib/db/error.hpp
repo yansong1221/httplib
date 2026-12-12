@@ -34,6 +34,8 @@ namespace httplib::db
         type_mismatch,
         /// 需要非 NULL 的位置取到了 NULL（如 \ref into(vector) / \ref into(scalar)）。
         null_value,
+        /// 结果集行数超过固定长度数组（`std::array` / C 数组）的容量。
+        too_many_rows,
         /// 会话尚未连接，或语句尚未 prepare。
         not_initialized,
         /// 在 wait_timeout 内没有从连接池借到连接（含 fail-fast）。

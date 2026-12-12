@@ -4,7 +4,9 @@
 #include "httplib/db/value/field.hpp"
 #include "httplib/db/fwd.hpp"
 #include "httplib/export.hpp"
+#include <boost/describe/members.hpp>
 #include <boost/json/value.hpp>
+#include <boost/mp11/algorithm.hpp>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -137,6 +139,22 @@ namespace httplib::db
         std::optional<T> get(std::string_view name) const;
 
         /**
+         * \brief 按成员名把当前行读成 DTO（无需手写列映射）。
+         * \details 要求 T 用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述了公有数据成员；
+         *          继承来的公有成员也会纳入映射（隐藏成员不外露）。
+         *          每个成员以其名字作为列名取值。NULL 语义与 \ref to(std::tuple) 相同：
+         *          - 成员为 `std::optional<U>`：NULL → `nullopt`；
+         *          - 成员为普通 `U`：NULL → 保留 `T{}` 的默认值，不覆盖。
+         *          \n
+         *          成员类型必须是 \ref get 支持的标量 / 文本 / 时间 / `boost::json::value`。
+         *          JSON 列的内容如何解释（例如转成另一个结构体）由调用方用 Boost.JSON 自行处理，
+         *          数据库层不做特殊解析。
+         * \throws db_exception 列名不存在（\ref error::column_not_found）或类型不匹配。
+         */
+        template <typename T>
+        T to() const;
+
+        /**
          * \brief 按成员映射把当前行读成 DTO。
          * \details \c cols 是 \ref column 组成的 `std::tuple`（通常由 \ref columns 组合）。
          *          逐项按列名取列，NULL 语义按成员类型分流：
@@ -201,6 +219,21 @@ namespace httplib::db
         template <typename U>
         inline constexpr bool is_optional_v<std::optional<U>> = true;
 
+        /// DTO 映射纳入的成员范围：公有成员 + 继承来的公有成员（隐藏成员由 Describe 过滤）。
+        inline constexpr unsigned dto_member_mods = boost::describe::mod_public | boost::describe::mod_inherited;
+
+        /**
+         * \brief T 是否为可用成员名直接映射整行的 DTO。
+         * \details 要求 T 具备 `BOOST_DESCRIBE` 的公有数据成员（含继承来的公有成员）；
+         *          未描述的类型保持 false，从而不会实例化 \ref boost::describe::describe_members 造成硬错误。
+         */
+        template <typename T, bool = boost::describe::has_describe_members<T>::value>
+        inline constexpr bool is_row_mappable_v = false;
+
+        template <typename T>
+        inline constexpr bool is_row_mappable_v<T, true>
+            = (boost::mp11::mp_size<boost::describe::describe_members<T, dto_member_mods>>::value > 0);
+
         /// 读一列到 DTO 成员：optional 成员 NULL → nullopt；普通成员 NULL → 不覆盖已有默认值。
         template <typename T, auto Member>
         void
@@ -214,6 +247,25 @@ namespace httplib::db
             else
             {
                 if (auto v = r.template get<member_type>(name))
+                {
+                    obj.*Member = std::move(*v);
+                }
+            }
+        }
+
+        /// 按列号读一列到 DTO 成员（预解析列号后批量读取用）；NULL 语义同 \ref read_member。
+        template <typename T, auto Member>
+        void
+        read_member_at(T& obj, row const& r, std::size_t col)
+        {
+            using member_type = std::remove_cvref_t<decltype(obj.*Member)>;
+            if constexpr (is_optional_v<member_type>)
+            {
+                obj.*Member = r.template get<typename member_type::value_type>(col);
+            }
+            else
+            {
+                if (auto v = r.template get<member_type>(col))
                 {
                     obj.*Member = std::move(*v);
                 }
@@ -323,6 +375,18 @@ namespace httplib::db
     row::get(std::string_view name) const
     {
         return get<T>(column(name));
+    }
+
+    template <typename T>
+    T
+    row::to() const
+    {
+        static_assert(detail::is_row_mappable_v<T>,
+                      "db: row::to<T>() requires BOOST_DESCRIBE_STRUCT/CLASS with public data members");
+        T obj {};
+        boost::mp11::mp_for_each<boost::describe::describe_members<T, detail::dto_member_mods>>(
+            [this, &obj](auto Md) { detail::read_member<T, decltype(Md)::pointer>(obj, *this, decltype(Md)::name); });
+        return obj;
     }
 
     template <typename T, typename... Cols>

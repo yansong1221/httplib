@@ -33,6 +33,8 @@ namespace httplib::db
                         return "value cannot be converted to the requested type";
                     case error::null_value:
                         return "unexpected NULL value";
+                    case error::too_many_rows:
+                        return "result set has more rows than the fixed-size array holds";
                     case error::not_initialized:
                         return "session is not connected or the statement is not prepared";
                     case error::acquire_timeout:

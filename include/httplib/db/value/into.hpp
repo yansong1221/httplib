@@ -2,12 +2,16 @@
 
 #include "httplib/db/error.hpp"
 #include "httplib/db/value/result.hpp"
+#include <boost/describe/members.hpp>
 #include <boost/json/value.hpp>
+#include <boost/mp11/algorithm.hpp>
+#include <array>
 #include <chrono>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -33,8 +37,10 @@ namespace httplib::db
      * 目标变量支持三种形态：`std::optional<T>`（NULL → nullopt）、`std::vector<T>`（全部行；含 NULL 抛异常）、
      * 裸标量 `T`（仅第一行；NULL 抛异常）。
      * \n
-     * 另有一组成员映射形式：`std::vector<DTO>` 配 \ref columns 映射表可整批读成 DTO，
-     * 单行则用 \ref row::to；这条路径遇到 NULL 不抛异常。
+     * 另有整行映射到 DTO 的形式（遇到 NULL 不抛异常）：
+     * - 免映射：`std::optional<DTO>` / `std::vector<DTO>` / 裸 `DTO`，DTO 用 `BOOST_DESCRIBE_STRUCT` /
+     *   `BOOST_DESCRIBE_CLASS` 描述了公有数据成员后，成员名即列名，单行等价于 \ref row::to\<\>；
+     * - 显式映射：`std::vector<DTO>` 配 \ref columns 映射表整批读取，单行则用 \ref row::to(std::tuple)。
      * \n
      * 多个提取器同时使用时，先统一解析各目标列，再一次性遍历结果集，避免每个提取器各自遍历一遍。
      * \warning 提取器持有目标变量的引用，须保证目标变量在 `query`/`execute` 返回前有效。
@@ -58,6 +64,36 @@ namespace httplib::db
 
         template <typename T>
         inline constexpr bool is_scalar_into_type_v = is_optional_into_type_v<T>;
+
+        /// 是否是 `std::array<T, N>`（用于把固定长度数组路由到 DTO 整行读取）。
+        template <typename>
+        inline constexpr bool is_std_array_v = false;
+
+        template <typename T, std::size_t N>
+        inline constexpr bool is_std_array_v<std::array<T, N>> = true;
+
+        /// 预解析 DTO 成员的列号（顺序与 describe_members 一致）；成员列缺失即抛 column_not_found。
+        template <typename T>
+        std::vector<std::size_t>
+        resolve_member_columns(result const& res)
+        {
+            std::vector<std::size_t> cols;
+            boost::mp11::mp_for_each<boost::describe::describe_members<T, dto_member_mods>>(
+                [&res, &cols](auto Md) { cols.push_back(res.column_index(decltype(Md)::name)); });
+            return cols;
+        }
+
+        /// 按预解析好的列号把一行读成 DTO（批量读取省去逐行按列名查找）。
+        template <typename T>
+        T
+        read_object_cols(row const& r, std::vector<std::size_t> const& cols)
+        {
+            T obj {};
+            std::size_t i = 0;
+            boost::mp11::mp_for_each<boost::describe::describe_members<T, dto_member_mods>>(
+                [&r, &cols, &obj, &i](auto Md) { read_member_at<T, decltype(Md)::pointer>(obj, r, cols[i++]); });
+            return obj;
+        }
 
         /**
          * \brief 列寻址方式：下标 / 列名 / 按声明顺序（位置式）。
@@ -184,7 +220,9 @@ namespace httplib::db
     } // namespace detail
 
     /// 把第一行指定列提取到 optional（NULL → nullopt）；列由 \ref detail::column_ref 指定。
+    /// DTO（described 结构体）走下面免映射整行版本，不走这里。
     template <typename T>
+        requires (!detail::is_row_mappable_v<T>)
     detail::extractor
     into(std::optional<T>& v, detail::column_ref ref = {})
     {
@@ -202,7 +240,9 @@ namespace httplib::db
     }
 
     /// 把所有行指定列提取到 vector（先 clear；含 NULL 抛异常）；列由 \ref detail::column_ref 指定。
+    /// DTO（described 结构体）走下面免映射整行版本，不走这里。
     template <typename T>
+        requires (!detail::is_row_mappable_v<T>)
     detail::extractor
     into(std::vector<T>& v, detail::column_ref ref = {})
     {
@@ -229,7 +269,9 @@ namespace httplib::db
     }
 
     /// 把第一行指定列提取到裸标量（NULL 抛异常）；列由 \ref detail::column_ref 指定。
+    /// DTO（described 结构体）与固定长度数组走下面整行版本，不走这里。
     template <typename T>
+        requires (!detail::is_row_mappable_v<T>) && (!std::is_array_v<T>) && (!detail::is_std_array_v<T>)
     detail::extractor
     into(T& v, detail::column_ref ref = {})
     {
@@ -249,6 +291,150 @@ namespace httplib::db
                          v = std::move(*val);
                          first = false;
                      }
+                 } };
+    }
+
+    /**
+     * \brief 把第一行按成员名整行读成 DTO，放入 optional（免手写列映射）。
+     * \details 要求 T 用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述了公有数据成员；
+     *          成员名即列名，NULL 语义与 \ref row::to 一致（optional 成员 → nullopt，普通成员 → 保留默认值）。
+     */
+    template <typename T>
+        requires detail::is_row_mappable_v<T>
+    detail::extractor
+    into(std::optional<T>& v)
+    {
+        auto cols = std::make_shared<std::vector<std::size_t>>();
+        return { [cols](result const& res, size_t&)
+                 {
+                     *cols = detail::resolve_member_columns<T>(res);
+                     return size_t { 0 };
+                 },
+                 0,
+                 [&v, cols, first = true](row const& r, size_t, size_t) mutable
+                 {
+                     if (first)
+                     {
+                         v = detail::read_object_cols<T>(r, *cols);
+                         first = false;
+                     }
+                 } };
+    }
+
+    /**
+     * \brief 把所有行按成员名整行读成 DTO 追加到 vector（先 clear；免手写列映射）。
+     * \details 要求 T 用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述了公有数据成员；
+     *          成员名即列名，NULL 语义与 \ref row::to 一致。
+     */
+    template <typename T>
+        requires detail::is_row_mappable_v<T>
+    detail::extractor
+    into(std::vector<T>& v)
+    {
+        auto cols = std::make_shared<std::vector<std::size_t>>();
+        return { [cols](result const& res, size_t&)
+                 {
+                     *cols = detail::resolve_member_columns<T>(res);
+                     return size_t { 0 };
+                 },
+                 0,
+                 [&v, cols, first = true](row const& r, size_t, size_t row_count) mutable
+                 {
+                     if (first)
+                     {
+                         v.clear();
+                         v.reserve(row_count);
+                         first = false;
+                     }
+                     v.push_back(detail::read_object_cols<T>(r, *cols));
+                 },
+                 [&v] { v.clear(); } };
+    }
+
+    /**
+     * \brief 把第一行按成员名整行读成 DTO，放入裸对象（免手写列映射）。
+     * \details 要求 T 用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述了公有数据成员；
+     *          成员名即列名，NULL 语义与 \ref row::to 一致。
+     */
+    template <typename T>
+        requires detail::is_row_mappable_v<T>
+    detail::extractor
+    into(T& v)
+    {
+        auto cols = std::make_shared<std::vector<std::size_t>>();
+        return { [cols](result const& res, size_t&)
+                 {
+                     *cols = detail::resolve_member_columns<T>(res);
+                     return size_t { 0 };
+                 },
+                 0,
+                 [&v, cols, first = true](row const& r, size_t, size_t) mutable
+                 {
+                     if (first)
+                     {
+                         v = detail::read_object_cols<T>(r, *cols);
+                         first = false;
+                     }
+                 } };
+    }
+
+    /**
+     * \brief 把整行按成员名读成 DTO，填入固定长度数组（`std::array<T, N>`）。
+     * \details 读入 `min(行数, N)` 行；行数超过 N 抛 \ref error::too_many_rows（不静默截断），
+     *          不足 N 的剩余元素保持原值。NULL 语义与 \ref row::to 一致。
+     */
+    template <typename T, std::size_t N>
+        requires detail::is_row_mappable_v<T>
+    detail::extractor
+    into(std::array<T, N>& v)
+    {
+        auto cols = std::make_shared<std::vector<std::size_t>>();
+        return { [cols](result const& res, size_t&)
+                 {
+                     if (res.row_count() > N)
+                     {
+                         throw db_exception(make_error_code(error::too_many_rows),
+                                            "db: result has more rows than the fixed-size array holds");
+                     }
+                     *cols = detail::resolve_member_columns<T>(res);
+                     return size_t { 0 };
+                 },
+                 0,
+                 [&v, cols, idx = std::size_t { 0 }](row const& r, size_t, size_t) mutable
+                 {
+                     if (idx < N)
+                     {
+                         v[idx] = detail::read_object_cols<T>(r, *cols);
+                     }
+                     ++idx;
+                 } };
+    }
+
+    /// 把整行按成员名读成 DTO，填入 C 数组 `T[N]`；语义同 `std::array` 版本。
+    template <typename T, std::size_t N>
+        requires detail::is_row_mappable_v<T>
+    detail::extractor
+    into(T (&v)[N])
+    {
+        auto cols = std::make_shared<std::vector<std::size_t>>();
+        return { [cols](result const& res, size_t&)
+                 {
+                     if (res.row_count() > N)
+                     {
+                         throw db_exception(make_error_code(error::too_many_rows),
+                                            "db: result has more rows than the fixed-size array holds");
+                     }
+                     *cols = detail::resolve_member_columns<T>(res);
+                     return size_t { 0 };
+                 },
+                 0,
+                 [&v, cols, idx = std::size_t { 0 }](row const& r, size_t, size_t) mutable
+                 {
+                     if (idx < N)
+                     {
+                         v[idx] = detail::read_object_cols<T>(r, *cols);
+                     }
+                     ++idx;
                  } };
     }
 

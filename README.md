@@ -848,6 +848,23 @@ for (std::size_t i = 0; i < r.row_count(); ++i) {
 std::vector<std::string> names;
 co_await sess.query("SELECT name FROM t ORDER BY id", db::into(names));
 
+// 整行读取到结构体：用 BOOST_DESCRIBE 描述公有数据成员后，成员名默认就是列名
+// （单行 / 全部行 / 第一行 / 固定数组 / 显式映射 / JSON 列 / 继承 —— 完整用法见下节
+//  「把结果行读成结构体（DTO）」）
+// #include <boost/describe/class.hpp>
+struct User {
+    int64_t id = 0;
+    std::string name;
+    std::optional<double> score;
+};
+BOOST_DESCRIBE_STRUCT(User, (), (id, name, score))
+
+auto rows = co_await sess.query("SELECT id, name, score FROM users ORDER BY id");
+User one = rows[0].to<User>();                  // 单行
+
+std::vector<User> users;                        // 全部行（动态数组）
+co_await sess.query("SELECT id, name, score FROM users", db::into(users));
+
 // 预编译语句（只有 stmt()/execute() 复用 session 的 LRU 缓存；query() 不缓存）
 // bind() 设默认参数；execute(...) 里的 bind 只对本次执行有效
 auto stmt = sess.stmt("INSERT INTO t VALUES (:id, :name, :n)");
@@ -1110,6 +1127,152 @@ co_await handle->query("SELECT 1");
 
 错误以 `db::db_exception` 抛出，其中携带 `boost::system::error_code`；死锁、锁等待超时、连接断开、提交结果未知分别归一化为 `db::error::deadlock` / `lock_timeout` / `connection_lost` / `outcome_unknown`。
 
+### 把结果行读成结构体（DTO）
+
+用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述公有数据成员后，**成员名默认就是列名**，无需手写 `columns(...)`。
+
+```cpp
+#include <boost/describe/class.hpp>
+
+struct user
+{
+    int64_t id = 0;
+    std::string name;
+    std::optional<double> score;   // 可为 NULL 的列用 optional
+};
+BOOST_DESCRIBE_STRUCT(user, (), (id, name, score))
+```
+
+成员类型必须是 `row::get` 支持的标量 / 文本 / 时间 / `boost::json::value`；成员本身不能是另一个结构体（JSON 列怎么解释见下文，由调用方用 Boost.JSON 自行处理）。
+
+#### 单行：`row::to`
+
+```cpp
+db::result res = co_await sess.query("SELECT id, name, score FROM users WHERE id = :id", db::bind("id", 1));
+
+user u = res[0].to<user>();                     // 成员名 = 列名
+
+// 列名与成员名不一致时显式映射
+user u2 = res[0].to<user>(db::columns(
+    db::column<&user::id>("user_id"),
+    db::column<&user::name>("nick"),
+    db::column<&user::score>("points")));
+```
+
+#### 批量：`db::into`
+
+| 目标变量 | 写法 | 读取内容 |
+| --- | --- | --- |
+| `std::vector<T>` | `db::into(v)` | 全部行（先 `clear` 再填） |
+| `std::optional<T>` | `db::into(v)` | 第一行 |
+| `T`（裸对象） | `db::into(v)` | 第一行 |
+| `std::array<T, N>` | `db::into(v)` | 最多 N 行 |
+| `T[N]`（C 数组） | `db::into(v)` | 最多 N 行 |
+
+```cpp
+std::vector<user> users;
+co_await sess.query("SELECT id, name, score FROM users ORDER BY id", db::into(users));
+
+std::optional<user> one;
+co_await sess.query("SELECT id, name, score FROM users WHERE id = :id", db::bind("id", 2), db::into(one));
+
+user bare;
+co_await sess.query("SELECT id, name, score FROM users LIMIT 1", db::into(bare));
+
+std::array<user, 100> page;                     // 分页取固定条数
+co_await sess.query("SELECT id, name, score FROM users LIMIT 100", db::into(page));
+
+user top3[3];                                   // C 数组同样可用
+co_await sess.query("SELECT id, name, score FROM users LIMIT 3", db::into(top3));
+
+// 多个提取器共用一次遍历
+std::optional<user> first;
+std::vector<user> all;
+co_await sess.query("SELECT id, name, score FROM users ORDER BY id", db::into(first), db::into(all));
+```
+
+显式映射整批读取：
+
+```cpp
+std::vector<user> users;
+co_await sess.query("SELECT user_id, nick, points FROM users",
+                    db::into(users, db::columns(db::column<&user::id>("user_id"),
+                                                db::column<&user::name>("nick"),
+                                                db::column<&user::score>("points"))));
+```
+
+#### 单列读取
+
+列寻址有三种写法，只用于单列提取器（DTO 整行版本不接受列名 / 下标参数）：
+
+```cpp
+std::vector<int64_t> ids;
+co_await sess.query("SELECT id FROM users ORDER BY id", db::into(ids, "id")); // 列名
+co_await sess.query("SELECT id FROM users ORDER BY id", db::into(ids, 0));    // 列下标
+co_await sess.query("SELECT id FROM users ORDER BY id", db::into(ids));       // 按声明顺序取第 0 列
+
+std::optional<std::string> name;
+co_await sess.query("SELECT name FROM users WHERE id = 1", db::into(name, "name"));
+```
+
+#### JSON 列：交给 Boost.JSON
+
+数据库层只把列当值读出，不解释 JSON 内容。需要结构体时自己转：
+
+```cpp
+// 读：列 -> boost::json::value -> 结构体（同一套 BOOST_DESCRIBE）
+auto jv = res[0].get<boost::json::value>("data"); // std::optional；NULL -> nullopt
+if (jv)
+{
+    user u = boost::json::value_to<user>(*jv);    // 或用 try_value_to 拿 result，不抛异常
+}
+
+// 批量：逐行对同一列 value_to
+for (std::size_t i = 0; i < res.row_count(); ++i)
+{
+    if (auto v = res[i].get<boost::json::value>("data"))
+    {
+        auto u = boost::json::value_to<user>(*v);
+    }
+}
+
+// 写：db::bind(boost::json::value_from(u))
+co_await sess.query("INSERT INTO t(data) VALUES (:d)", db::bind("d", boost::json::value_from(u)));
+```
+
+`row::as_json(size_t)` / `as_json(name)` 与 `get<boost::json::value>` 等价。
+
+#### 继承成员
+
+基类也用 `BOOST_DESCRIBE_STRUCT` 描述，并在派生里列出基类，基类公有成员自动纳入映射：
+
+```cpp
+struct base { int64_t id = 0; std::string name; };
+BOOST_DESCRIBE_STRUCT(base, (), (id, name))
+
+struct derived : base { double score = 0.0; };
+BOOST_DESCRIBE_STRUCT(derived, (base), (score))
+
+auto d = res[0].to<derived>();   // id / name / score 全部自动映射
+```
+
+#### 语义与边界
+
+| 情况 | 行为 |
+| --- | --- |
+| 成员是 `std::optional<U>`，列为 NULL | → `nullopt` |
+| 成员是普通 `U`，列为 NULL | 保留 `T{}` 的默认值，不覆盖 |
+| 成员名在结果集里找不到 | `db_exception`，`error::column_not_found`（空结果也会报，列号在 resolve 阶段解析） |
+| 数组容量不够（行数 > N） | `db_exception`，`error::too_many_rows`（不静默截断），前 N 行已写入 |
+| 数组行数 < N | 剩余元素保持原值 |
+| 空结果 + `vector<T>` | 先 `clear()`，得到空 vector |
+| 空结果 + `optional<T>` / 裸 `T` / 数组 | 保持调用前的值（不置 `nullopt`） |
+| 单列 `vector<T>` / 裸 `T` 遇到 NULL | 抛 `error::null_value` |
+| 单列 `optional<T>` 遇到 NULL | → `nullopt` |
+| DTO 成员类型不受支持 | 编译期 `static_assert`，不是运行期错误 |
+
+完整可运行版本见 `examples/db_dto_demo`（需 `-DHTTPLIB_ENABLED_EXAMPLES=ON` 与 `-DHTTPLIB_ENABLED_DATABASE_SQLITE=ON`）。
+
 ## URL 工具
 
 ```cpp
@@ -1138,6 +1301,7 @@ auto form_dec = url::form_urldecode("a+b%2Fc");  // "a b/c"，'+' 还原为空�
 当 `HTTPLIB_ENABLED_EXAMPLES=ON`（根项目默认开启）时，所有示例都会被构建：
 
 - `examples/demo` - 服务端 + 客户端 + WebSocket 演示，覆盖路由、中间件、流式、SSE/NDJSON 与连接池
+- `examples/db_dto_demo` - 把结果行读成结构体（整行 / `vector` / `optional` / 固定数组）
 - `examples/download_demo` - downloader 演示
 - `examples/stress_test` - 类 wrk 压测工具（`--url`、`-c`、`-d`、`-X`、`--body`）
 
