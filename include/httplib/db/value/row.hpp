@@ -1,6 +1,7 @@
 #pragma once
 
 #include "httplib/db/error.hpp"
+#include "httplib/dto/alias.hpp"
 #include "httplib/db/value/field.hpp"
 #include "httplib/db/fwd.hpp"
 #include "httplib/export.hpp"
@@ -140,9 +141,12 @@ namespace httplib::db
 
         /**
          * \brief 按成员名把当前行读成 DTO（无需手写列映射）。
-         * \details 要求 T 用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述了公有数据成员；
+         * \details 要求 T 用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述了公有数据成员，
+         *          并用 \ref HTTPLIB_DTO 登记过（否则编译期 `static_assert`，防止别名只在部分
+         *          翻译单元可见的 ODR 问题）；
          *          继承来的公有成员也会纳入映射（隐藏成员不外露）。
-         *          每个成员以其名字作为列名取值。NULL 语义与 \ref to(std::tuple) 相同：
+         *          每个成员默认以其名字作为列名；需要别的列名时用 \ref HTTPLIB_ALIAS 给成员指定别名。
+         *          NULL 语义与 \ref to(std::tuple) 相同：
          *          - 成员为 `std::optional<U>`：NULL → `nullopt`；
          *          - 成员为普通 `U`：NULL → 保留 `T{}` 的默认值，不覆盖。
          *          \n
@@ -219,9 +223,6 @@ namespace httplib::db
         template <typename U>
         inline constexpr bool is_optional_v<std::optional<U>> = true;
 
-        /// DTO 映射纳入的成员范围：公有成员 + 继承来的公有成员（隐藏成员由 Describe 过滤）。
-        inline constexpr unsigned dto_member_mods = boost::describe::mod_public | boost::describe::mod_inherited;
-
         /**
          * \brief T 是否为可用成员名直接映射整行的 DTO。
          * \details 要求 T 具备 `BOOST_DESCRIBE` 的公有数据成员（含继承来的公有成员）；
@@ -232,7 +233,8 @@ namespace httplib::db
 
         template <typename T>
         inline constexpr bool is_row_mappable_v<T, true>
-            = (boost::mp11::mp_size<boost::describe::describe_members<T, dto_member_mods>>::value > 0);
+            = (boost::mp11::mp_size<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>::value
+               > 0);
 
         /// 读一列到 DTO 成员：optional 成员 NULL → nullopt；普通成员 NULL → 不覆盖已有默认值。
         template <typename T, auto Member>
@@ -383,9 +385,16 @@ namespace httplib::db
     {
         static_assert(detail::is_row_mappable_v<T>,
                       "db: row::to<T>() requires BOOST_DESCRIBE_STRUCT/CLASS with public data members");
+        HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
+        static_assert(::httplib::detail::dto_require_unique_names_v<T>,
+                      "db: duplicate column name: an HTTPLIB_ALIAS alias collides with another member name/alias");
         T obj {};
-        boost::mp11::mp_for_each<boost::describe::describe_members<T, detail::dto_member_mods>>(
-            [this, &obj](auto Md) { detail::read_member<T, decltype(Md)::pointer>(obj, *this, decltype(Md)::name); });
+        boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
+            [this, &obj](auto Md)
+            {
+                detail::read_member<T, decltype(Md)::pointer>(
+                    obj, *this, ::httplib::detail::dto_field_name_of<std::remove_cvref_t<decltype(Md)>>());
+            });
         return obj;
     }
 

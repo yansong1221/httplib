@@ -57,6 +57,7 @@ add_httplib_test(httplib_test_core core
     client_ip_test.cpp
     fnv_test.cpp
     http_stream_test.cpp
+    json_dto_test.cpp
     lazy_request_test.cpp
     middleware_test.cpp
     server_regression_test.cpp

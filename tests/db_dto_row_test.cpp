@@ -1,6 +1,7 @@
 #include "httplib/db/error.hpp"
 #include "httplib/db/value/into.hpp"
 #include "httplib/db/value/result.hpp"
+#include "httplib/json.hpp"
 #include <boost/describe/class.hpp>
 #include <boost/json/value_to.hpp>
 #include <array>
@@ -23,6 +24,8 @@ namespace
         std::optional<double> score;
     };
     BOOST_DESCRIBE_STRUCT(dto_user, (), (id, name, score))
+    // 故意用「描述 + 登记分开写」的形式，覆盖 HTTPLIB_DTO_REGISTER 的用法。
+    HTTPLIB_DTO_REGISTER(dto_user)
 
     /// 普通（非 optional）成员：NULL 时保留默认值。
     struct dto_plain
@@ -30,7 +33,7 @@ namespace
         int64_t id = 0;
         double score = -1.0;
     };
-    BOOST_DESCRIBE_STRUCT(dto_plain, (), (id, score))
+    HTTPLIB_DTO(dto_plain, (), (id, score))
 
     /// 成员名与列名不一致，用于验证显式映射仍然可用。
     struct dto_renamed
@@ -38,7 +41,7 @@ namespace
         int64_t id = 0;
         std::string title;
     };
-    BOOST_DESCRIBE_STRUCT(dto_renamed, (), (id, title))
+    HTTPLIB_DTO(dto_renamed, (), (id, title))
 
     /// 成员在结果集中没有对应列。
     struct dto_missing
@@ -46,7 +49,7 @@ namespace
         int64_t id = 0;
         std::string absent;
     };
-    BOOST_DESCRIBE_STRUCT(dto_missing, (), (id, absent))
+    HTTPLIB_DTO(dto_missing, (), (id, absent))
 
     /// 造一张 id/name/score 的结果集：第 2 行的 score 为 NULL。
     db::result
@@ -70,7 +73,7 @@ namespace
         std::string s;
         std::optional<std::string> os;
     };
-    BOOST_DESCRIBE_STRUCT(dto_types, (), (i, u, d, b, s, os))
+    HTTPLIB_DTO(dto_types, (), (i, u, d, b, s, os))
 
     /// 继承：dto_derived 复用 dto_base 的 id / name。
     struct dto_base
@@ -78,14 +81,42 @@ namespace
         int64_t id = 0;
         std::string name;
     };
-    BOOST_DESCRIBE_STRUCT(dto_base, (), (id, name))
+    HTTPLIB_DTO(dto_base, (), (id, name))
 
     struct dto_derived : dto_base
     {
         double score = 0.0;
     };
-    BOOST_DESCRIBE_STRUCT(dto_derived, (dto_base), (score))
+    HTTPLIB_DTO(dto_derived, (dto_base), (score))
 } // namespace
+
+// 列名别名：类型放在具名命名空间，HTTPLIB_ALIAS 写在全局作用域。
+namespace dto_alias
+{
+    struct user
+    {
+        int64_t id = 0;
+        std::string name;
+        std::optional<double> score;
+    };
+    HTTPLIB_DTO(user, (), (id, name, score))
+
+    struct base
+    {
+        int64_t id = 0;
+    };
+    HTTPLIB_DTO(base, (), (id))
+
+    struct derived : base
+    {
+        std::string name;
+    };
+    HTTPLIB_DTO(derived, (base), (name))
+} // namespace dto_alias
+
+HTTPLIB_ALIAS(dto_alias::user, id, "user_id")
+HTTPLIB_ALIAS(dto_alias::user, name, "nick")
+HTTPLIB_ALIAS(dto_alias::base, id, "base_id")
 
 TEST_CASE("db(dto): row::to<T>() 按成员名读整行", "[db][dto]")
 {
@@ -300,4 +331,147 @@ TEST_CASE("db(dto): 空结果时 optional<DTO> 保持原值", "[db][dto]")
     db::detail::apply_extractors(empty, db::into(one));
     REQUIRE(one.has_value());
     REQUIRE(one->name == "keep");
+}
+
+TEST_CASE("db(dto): HTTPLIB_ALIAS 别名用于单行读取", "[db][dto]")
+{
+    db::result::resultset rs;
+    rs.names = {"user_id", "nick", "score"};
+    rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
+    rs.rows.push_back({db::field {int64_t {7}}, db::field {db::text {std::string("carol")}}, db::field {1.5}});
+    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+
+    auto u = res[0].to<dto_alias::user>();
+    REQUIRE(u.id == 7);
+    REQUIRE(u.name == "carol");
+    REQUIRE(u.score.has_value());
+    REQUIRE(*u.score == 1.5);
+}
+
+TEST_CASE("db(dto): HTTPLIB_ALIAS 别名用于批量与 optional 读取", "[db][dto]")
+{
+    db::result::resultset rs;
+    rs.names = {"user_id", "nick", "score"};
+    rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
+    rs.rows.push_back({db::field {int64_t {1}}, db::field {db::text {std::string("alice")}}, db::field {9.5}});
+    rs.rows.push_back(
+        {db::field {int64_t {2}}, db::field {db::text {std::string("bob")}}, db::field {std::monostate {}}});
+    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+
+    std::vector<dto_alias::user> all;
+    db::detail::apply_extractors(res, db::into(all));
+    REQUIRE(all.size() == 2);
+    REQUIRE(all[0].id == 1);
+    REQUIRE(all[0].name == "alice");
+    REQUIRE(all[1].name == "bob");
+    REQUIRE_FALSE(all[1].score.has_value()); // 别名路径的 NULL 语义不变
+
+    std::optional<dto_alias::user> one;
+    db::detail::apply_extractors(res, db::into(one));
+    REQUIRE(one.has_value());
+    REQUIRE(one->id == 1);
+    REQUIRE(one->name == "alice");
+}
+
+TEST_CASE("db(dto): 显式 columns 优先于 HTTPLIB_ALIAS 别名", "[db][dto]")
+{
+    // 结果集里既没有 user_id 也没有 nick：若显式映射未生效，会去查别名列并报 column_not_found。
+    db::result::resultset rs;
+    rs.names = {"uid", "nickname", "score"};
+    rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
+    rs.rows.push_back({db::field {int64_t {3}}, db::field {db::text {std::string("dave")}}, db::field {2.0}});
+    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+
+    auto u = res[0].to<dto_alias::user>(db::columns(db::column<&dto_alias::user::id>("uid"),
+                                                    db::column<&dto_alias::user::name>("nickname"),
+                                                    db::column<&dto_alias::user::score>("score")));
+    REQUIRE(u.id == 3);
+    REQUIRE(u.name == "dave");
+    REQUIRE(u.score.has_value());
+    REQUIRE(*u.score == 2.0);
+}
+
+TEST_CASE("db(dto): 继承成员的别名", "[db][dto]")
+{
+    db::result::resultset rs;
+    rs.names = {"base_id", "name"};
+    rs.types = {db::column_type::int64, db::column_type::string};
+    rs.rows.push_back({db::field {int64_t {11}}, db::field {db::text {std::string("eve")}}});
+    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+
+    auto d = res[0].to<dto_alias::derived>();
+    REQUIRE(d.id == 11);      // 基类成员用 base 的别名
+    REQUIRE(d.name == "eve"); // 派生成员仍用成员名
+
+    std::vector<dto_alias::derived> all;
+    db::detail::apply_extractors(res, db::into(all));
+    REQUIRE(all.size() == 1);
+    REQUIRE(all[0].id == 11);
+    REQUIRE(all[0].name == "eve");
+}
+
+TEST_CASE("db(dto): 别名列缺失时报 column_not_found", "[db][dto]")
+{
+    db::result::resultset rs;
+    rs.names = {"id", "name", "score"}; // 只有成员名，没有别名列
+    rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
+    rs.rows.push_back({db::field {int64_t {1}}, db::field {db::text {std::string("alice")}}, db::field {9.5}});
+    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+
+    try
+    {
+        std::vector<dto_alias::user> v;
+        db::detail::apply_extractors(res, db::into(v));
+        FAIL("别名列不存在应抛异常");
+    }
+    catch (db::db_exception const& e)
+    {
+        REQUIRE(e.code() == db::make_error_code(db::error::column_not_found));
+    }
+}
+
+// 同一个类型同时配 DB 列名与 JSON 字段名，验证两个模块互不干扰。
+// 描述只写一次（由 DB 的登记宏展开），JSON 侧只登记。
+namespace dto_cross
+{
+    struct user
+    {
+        int64_t id = 0;
+        std::string name;
+    };
+    HTTPLIB_DTO(user, (), (id, name))
+} // namespace dto_cross
+
+HTTPLIB_ALIAS(dto_cross::user, id, "user_id")
+HTTPLIB_ALIAS(dto_cross::user, name, "user_name")
+
+TEST_CASE("db(dto): 同一类型同时用于数据库读取与 JSON 序列化（共享别名）", "[db][dto]")
+{
+    // DB 侧：按 HTTPLIB_ALIAS 的列名读取。
+    db::result::resultset rs;
+    rs.names = {"user_id", "user_name"};
+    rs.types = {db::column_type::int64, db::column_type::string};
+    rs.rows.push_back({db::field {int64_t {42}}, db::field {db::text {std::string("gina")}}});
+    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+
+    auto obj = res[0].to<dto_cross::user>();
+    REQUIRE(obj.id == 42);
+    REQUIRE(obj.name == "gina");
+
+    // JSON 侧：同一个别名既是列名也是 JSON 字段名。
+    auto jv = httplib::json::value_from(obj);
+    auto const& o = jv.as_object();
+    REQUIRE(o.count("user_id") == 1);
+    REQUIRE(o.count("user_name") == 1);
+    REQUIRE(o.count("id") == 0);
+    REQUIRE(o.count("name") == 0);
+
+    auto back = httplib::json::value_to<dto_cross::user>(jv);
+    REQUIRE(back.id == 42);
+    REQUIRE(back.name == "gina");
+
+    // 直接调 Boost.JSON 仍按成员名，证明别名只作用于本库的两个入口。
+    auto native = boost::json::value_from(obj);
+    REQUIRE(native.as_object().count("id") == 1);
+    REQUIRE(native.as_object().count("user_id") == 0);
 }

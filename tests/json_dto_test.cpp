@@ -1,0 +1,448 @@
+#include "httplib/json.hpp"
+#include <boost/describe/class.hpp>
+#include <boost/json/parse.hpp>
+#include <boost/json/value_from.hpp>
+#include <boost/json/value_to.hpp>
+#include <array>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+#include <catch2/catch_test_macros.hpp>
+
+namespace hjson = httplib::json;
+
+namespace json_dto
+{
+    /// 没有任何别名：value_from / value_to 应与 Boost.JSON 默认行为一致。
+    struct plain
+    {
+        int64_t id = 0;
+        std::string name;
+        std::optional<double> score;
+    };
+    BOOST_DESCRIBE_STRUCT(plain, (), (id, name, score))
+    // 故意用「描述 + 登记分开写」的形式，覆盖 HTTPLIB_DTO_REGISTER 的用法。
+    HTTPLIB_DTO_REGISTER(plain)
+
+    /// 配了 JSON 别名。
+    struct renamed
+    {
+        int64_t id = 0;
+        std::string name;
+        std::optional<double> score;
+    };
+    // 描述 + 登记合成一行
+    HTTPLIB_DTO(renamed, (), (id, name, score))
+
+    /// 基类成员带 JSON 别名，派生类型序列化时应生效。
+    struct jbase
+    {
+        int64_t id = 0;
+    };
+    HTTPLIB_DTO(jbase, (), (id))
+
+    struct jderived : jbase
+    {
+        std::string name;
+    };
+    HTTPLIB_DTO(jderived, (jbase), (name))
+
+    /// 内层类型，别名要在嵌套位置也生效。
+    struct inner
+    {
+        int64_t code = 0;
+        std::string label;
+
+        bool operator<(inner const& other) const noexcept { return code < other.code; }
+    };
+    HTTPLIB_DTO(inner, (), (code, label))
+
+    /// 外层类型：成员分别是嵌套对象、容器、optional 与字符串键 map。
+    struct outer
+    {
+        inner one;
+        std::vector<inner> many;
+        std::optional<inner> maybe;
+        std::map<std::string, inner> by_name;
+    };
+    HTTPLIB_DTO(outer, (), (one, many, maybe, by_name))
+
+    /// 自身没有任何别名，只有嵌套类型带别名：验证「整树无别名才透传」的判定不漏层。
+    struct holder
+    {
+        inner one;
+        std::vector<inner> many;
+    };
+    HTTPLIB_DTO(holder, (), (one, many))
+
+    /// 深组合：定长数组、optional 元素的序列、字符串键 map 套序列。
+    struct deep
+    {
+        std::array<inner, 2> fixed;
+        std::vector<std::optional<inner>> list;
+        std::map<std::string, std::vector<inner>> grouped;
+    };
+    HTTPLIB_DTO(deep, (), (fixed, list, grouped))
+
+    /// 递归类型：序列里套自身，别名每层都要生效，且编译期不能无限展开。
+    struct node
+    {
+        std::string name;
+        std::vector<node> children;
+    };
+    HTTPLIB_DTO(node, (), (name, children))
+
+    /// Boost.JSON 支持但不在「vector/map」白名单里的容器：set 与 pair。
+    struct assorted
+    {
+        std::set<inner> unique_items;
+        std::pair<std::string, inner> paired;
+    };
+    HTTPLIB_DTO(assorted, (), (unique_items, paired))
+} // namespace json_dto
+
+// HTTPLIB_DTO 展开为类型所在命名空间里的「描述 + 登记」，必须写在该类型所在命名空间里。
+// HTTPLIB_ALIAS 展开为模板特化，必须写在全局作用域。
+HTTPLIB_ALIAS(json_dto::renamed, id, "userId")
+HTTPLIB_ALIAS(json_dto::renamed, name, "nickName")
+
+HTTPLIB_ALIAS(json_dto::jbase, id, "baseId")
+
+// 内层类型的别名，嵌套在不同位置时都应生效。
+HTTPLIB_ALIAS(json_dto::inner, code, "innerCode")
+HTTPLIB_ALIAS(json_dto::inner, label, "innerLabel")
+// 外层成员自身的别名与内层别名叠加。
+HTTPLIB_ALIAS(json_dto::outer, one, "single")
+// 递归类型成员别名。
+HTTPLIB_ALIAS(json_dto::node, name, "nodeName")
+
+namespace
+{
+    bool
+    has_key(boost::json::value const& jv, std::string_view key)
+    {
+        return jv.as_object().count(key) > 0;
+    }
+} // namespace
+
+TEST_CASE("json(dto): 无别名时与 Boost.JSON 一致", "[json][dto]")
+{
+    json_dto::plain p {1, "alice", 1.25};
+
+    auto jv = hjson::value_from(p);
+    REQUIRE(jv == boost::json::value_from(p)); // 键与值完全一致
+
+    auto back = hjson::value_to<json_dto::plain>(jv);
+    REQUIRE(back.id == 1);
+    REQUIRE(back.name == "alice");
+    REQUIRE(back.score.has_value());
+    REQUIRE(*back.score == 1.25);
+}
+
+TEST_CASE("json(dto): HTTPLIB_ALIAS 用于序列化", "[json][dto]")
+{
+    json_dto::renamed r {7, "carol", 2.5};
+
+    auto jv = hjson::value_from(r);
+    REQUIRE(has_key(jv, "userId"));
+    REQUIRE(has_key(jv, "nickName"));
+    REQUIRE(has_key(jv, "score"));
+    REQUIRE_FALSE(has_key(jv, "id"));
+    REQUIRE_FALSE(has_key(jv, "name"));
+
+    // 直接调 Boost.JSON 仍按成员名，说明别名只作用于适配器。
+    auto native = boost::json::value_from(r);
+    REQUIRE(has_key(native, "id"));
+    REQUIRE(has_key(native, "name"));
+    REQUIRE_FALSE(has_key(native, "userId"));
+}
+
+TEST_CASE("json(dto): HTTPLIB_ALIAS 用于反序列化", "[json][dto]")
+{
+    auto jv = boost::json::parse(R"({"userId":7,"nickName":"carol","score":2.5})");
+
+    auto r = hjson::value_to<json_dto::renamed>(jv);
+    REQUIRE(r.id == 7);
+    REQUIRE(r.name == "carol");
+    REQUIRE(r.score.has_value());
+    REQUIRE(*r.score == 2.5);
+}
+
+TEST_CASE("json(dto): value_from / value_to 往返", "[json][dto]")
+{
+    json_dto::renamed r {9, "dave", std::nullopt};
+
+    auto back = hjson::value_to<json_dto::renamed>(hjson::value_from(r));
+    REQUIRE(back.id == 9);
+    REQUIRE(back.name == "dave");
+    REQUIRE_FALSE(back.score.has_value());
+}
+
+TEST_CASE("json(dto): 继承成员的 JSON 别名", "[json][dto]")
+{
+    json_dto::jderived d;
+    d.id = 11;
+    d.name = "frank";
+
+    auto jv = hjson::value_from(d);
+    REQUIRE(has_key(jv, "baseId"));
+    REQUIRE(has_key(jv, "name"));
+    REQUIRE_FALSE(has_key(jv, "id"));
+
+    auto back = hjson::value_to<json_dto::jderived>(jv);
+    REQUIRE(back.id == 11);
+    REQUIRE(back.name == "frank");
+}
+
+TEST_CASE("json(dto): 嵌套类型的 JSON 别名", "[json][dto]")
+{
+    json_dto::outer o;
+    o.one = json_dto::inner {1, "a"};
+    o.many = {{2, "b"}, {3, "c"}};
+    o.maybe = json_dto::inner {4, "d"};
+    o.by_name["k"] = json_dto::inner {5, "e"};
+
+    auto jv = hjson::value_from(o);
+    auto const& top = jv.as_object();
+
+    // 外层成员别名生效，且内层对象统一用 inner* 字段名。
+    REQUIRE(top.count("single") == 1);
+    REQUIRE(top.count("one") == 0);
+    REQUIRE(top.count("innerCode") == 0);
+
+    auto const& single = top.at("single").as_object();
+    REQUIRE(single.count("innerCode") == 1);
+    REQUIRE(single.count("innerLabel") == 1);
+    REQUIRE(single.count("code") == 0);
+    REQUIRE(single.count("label") == 0);
+
+    // vector 元素
+    auto const& many = top.at("many").as_array();
+    REQUIRE(many.size() == 2);
+    for (auto const& e : many)
+    {
+        REQUIRE(e.as_object().count("innerCode") == 1);
+        REQUIRE(e.as_object().count("innerLabel") == 1);
+    }
+
+    // optional 成员
+    auto const& maybe = top.at("maybe").as_object();
+    REQUIRE(maybe.count("innerCode") == 1);
+    REQUIRE(maybe.count("innerLabel") == 1);
+
+    // std::map<std::string, inner>
+    auto const& by = top.at("by_name").as_object();
+    REQUIRE(by.count("k") == 1);
+    REQUIRE(by.at("k").as_object().count("innerCode") == 1);
+
+    // 直接调 Boost.JSON 仍按成员名，说明别名只在适配器里生效。
+    auto native = boost::json::value_from(o);
+    REQUIRE(has_key(native, "one"));
+    REQUIRE(native.as_object().at("one").as_object().count("code") == 1);
+}
+
+TEST_CASE("json(dto): 嵌套别名往返", "[json][dto]")
+{
+    auto jv = boost::json::parse(R"({
+        "single": {"innerCode": 1, "innerLabel": "a"},
+        "many": [{"innerCode": 2, "innerLabel": "b"}, {"innerCode": 3, "innerLabel": "c"}],
+        "maybe": {"innerCode": 4, "innerLabel": "d"},
+        "by_name": {"k": {"innerCode": 5, "innerLabel": "e"}}
+    })");
+
+    auto o = hjson::value_to<json_dto::outer>(jv);
+    REQUIRE(o.one.code == 1);
+    REQUIRE(o.one.label == "a");
+    REQUIRE(o.many.size() == 2);
+    REQUIRE(o.many[0].code == 2);
+    REQUIRE(o.many[1].label == "c");
+    REQUIRE(o.maybe.has_value());
+    REQUIRE(o.maybe->code == 4);
+    REQUIRE(o.by_name.at("k").label == "e");
+
+    // 往返一遍仍然正确。
+    auto back = hjson::value_to<json_dto::outer>(hjson::value_from(o));
+    REQUIRE(back.one.code == 1);
+    REQUIRE(back.many.size() == 2);
+    REQUIRE(back.many[1].label == "c");
+    REQUIRE(back.maybe->code == 4);
+    REQUIRE(back.by_name.at("k").label == "e");
+
+    // optional 为空时内层不再递归，输出 null 并可读回 nullopt。
+    o.maybe = std::nullopt;
+    auto jv_null = hjson::value_from(o);
+    REQUIRE(jv_null.as_object().at("maybe").is_null());
+    auto back_null = hjson::value_to<json_dto::outer>(jv_null);
+    REQUIRE_FALSE(back_null.maybe.has_value());
+}
+
+TEST_CASE("json(dto): 容器与 optional 深组合的别名", "[json][dto]")
+{
+    json_dto::deep d;
+    d.fixed = {json_dto::inner {1, "a"}, json_dto::inner {2, "b"}};
+    d.list.push_back(json_dto::inner {3, "c"});
+    d.list.push_back(std::nullopt);
+    d.grouped["g"].push_back(json_dto::inner {4, "d"});
+    d.grouped["g"].push_back(json_dto::inner {5, "e"});
+
+    auto jv = hjson::value_from(d);
+    auto const& top = jv.as_object();
+
+    // std::array<inner, N>
+    auto const& fixed = top.at("fixed").as_array();
+    REQUIRE(fixed.size() == 2);
+    REQUIRE(fixed[0].as_object().count("innerCode") == 1);
+    REQUIRE(fixed[1].as_object().count("innerLabel") == 1);
+
+    // std::vector<std::optional<inner>>：null 元素原样保留
+    auto const& list = top.at("list").as_array();
+    REQUIRE(list.size() == 2);
+    REQUIRE(list[0].as_object().count("innerLabel") == 1);
+    REQUIRE(list[1].is_null());
+
+    // std::map<std::string, std::vector<inner>>：键是数据不改写，value 内递归
+    auto const& grouped = top.at("grouped").as_object();
+    REQUIRE(grouped.count("g") == 1);
+    auto const& g = grouped.at("g").as_array();
+    REQUIRE(g.size() == 2);
+    REQUIRE(g[1].as_object().count("innerCode") == 1);
+    REQUIRE(g[1].as_object().count("code") == 0);
+
+    auto back = hjson::value_to<json_dto::deep>(jv);
+    REQUIRE(back.fixed[1].label == "b");
+    REQUIRE(back.list.size() == 2);
+    REQUIRE(back.list[0]->code == 3);
+    REQUIRE_FALSE(back.list[1].has_value());
+    REQUIRE(back.grouped.at("g").size() == 2);
+    REQUIRE(back.grouped.at("g")[1].code == 5);
+}
+
+TEST_CASE("json(dto): 递归类型的别名（每层生效）", "[json][dto]")
+{
+    json_dto::node root;
+    root.name = "root";
+    root.children.push_back(json_dto::node {"a", {}});
+    root.children.push_back(json_dto::node {"b", {json_dto::node {"c", {}}}});
+
+    auto jv = hjson::value_from(root);
+    auto const& top = jv.as_object();
+    REQUIRE(top.count("nodeName") == 1);
+    REQUIRE(top.count("name") == 0);
+    auto const& kids = top.at("children").as_array();
+    REQUIRE(kids.size() == 2);
+    REQUIRE(kids[1].as_object().count("nodeName") == 1);
+    auto const& grand = kids[1].as_object().at("children").as_array()[0].as_object();
+    REQUIRE(grand.count("nodeName") == 1);
+    REQUIRE(grand.at("nodeName").as_string() == "c");
+
+    auto back = hjson::value_to<json_dto::node>(jv);
+    REQUIRE(back.name == "root");
+    REQUIRE(back.children.size() == 2);
+    REQUIRE(back.children[1].children.size() == 1);
+    REQUIRE(back.children[1].children[0].name == "c");
+}
+
+TEST_CASE("json(dto): 顶层就是容器或 optional", "[json][dto]")
+{
+    std::vector<json_dto::inner> v {{1, "a"}, {2, "b"}};
+    auto jv = hjson::value_from(v);
+    REQUIRE(jv.is_array());
+    REQUIRE(jv.as_array()[0].as_object().count("innerCode") == 1);
+
+    auto back = hjson::value_to<std::vector<json_dto::inner>>(jv);
+    REQUIRE(back.size() == 2);
+    REQUIRE(back[1].label == "b");
+
+    std::optional<json_dto::inner> o = json_dto::inner {3, "c"};
+    auto ojv = hjson::value_from(o);
+    REQUIRE(ojv.as_object().count("innerLabel") == 1);
+    auto oback = hjson::value_to<std::optional<json_dto::inner>>(ojv);
+    REQUIRE(oback.has_value());
+    REQUIRE(oback->code == 3);
+
+    std::map<std::string, json_dto::inner> m {{"k", {4, "d"}}};
+    auto mjv = hjson::value_from(m);
+    REQUIRE(mjv.as_object().count("k") == 1);
+    REQUIRE(mjv.as_object().at("k").as_object().count("innerCode") == 1);
+    auto mback = hjson::value_to<std::map<std::string, json_dto::inner>>(mjv);
+    REQUIRE(mback.at("k").label == "d");
+}
+
+TEST_CASE("json(dto): value_to 接受成员名，别名优先", "[json][dto]")
+{
+    // 只有成员名：回退成员名也能读。
+    auto by_member = boost::json::parse(R"({"id":1,"name":"a","score":null})");
+    auto r1 = hjson::value_to<json_dto::renamed>(by_member);
+    REQUIRE(r1.id == 1);
+    REQUIRE(r1.name == "a");
+    REQUIRE_FALSE(r1.score.has_value());
+
+    // 别名与成员名同时出现：别名优先。
+    auto both = boost::json::parse(R"({"id":1,"name":"a","score":null,"userId":2,"nickName":"b"})");
+    auto r2 = hjson::value_to<json_dto::renamed>(both);
+    REQUIRE(r2.id == 2);
+    REQUIRE(r2.name == "b");
+    REQUIRE_FALSE(r2.score.has_value());
+}
+
+TEST_CASE("json(dto): Boost.JSON 支持的非白名单容器（set / pair）也递归", "[json][dto]")
+{
+    json_dto::assorted a;
+    a.unique_items.insert(json_dto::inner {1, "a"});
+    a.unique_items.insert(json_dto::inner {2, "b"});
+    a.paired = {"key", json_dto::inner {3, "c"}};
+
+    auto jv = hjson::value_from(a);
+    auto const& top = jv.as_object();
+
+    // std::set<inner> 被 Boost.JSON 当作数组
+    auto const& items = top.at("unique_items").as_array();
+    REQUIRE(items.size() == 2);
+    REQUIRE(items[0].as_object().count("innerCode") == 1);
+
+    // std::pair<std::string, inner> 被当作二元数组
+    auto const& pair = top.at("paired").as_array();
+    REQUIRE(pair.size() == 2);
+    REQUIRE(pair[0].as_string() == "key");
+    REQUIRE(pair[1].as_object().count("innerCode") == 1);
+    REQUIRE(pair[1].as_object().count("code") == 0);
+
+    auto back = hjson::value_to<json_dto::assorted>(jv);
+    REQUIRE(back.unique_items.size() == 2);
+    REQUIRE(back.unique_items.begin()->label == "a");
+    REQUIRE(back.paired.first == "key");
+    REQUIRE(back.paired.second.code == 3);
+}
+
+TEST_CASE("json(dto): value_to 支持右值（就地改写，免深拷贝）", "[json][dto]")
+{
+    auto r = hjson::value_to<json_dto::renamed>(
+        boost::json::parse(R"({"userId":5,"nickName":"eve","score":1.5})"));
+    REQUIRE(r.id == 5);
+    REQUIRE(r.name == "eve");
+    REQUIRE(r.score.has_value());
+    REQUIRE(*r.score == 1.5);
+}
+
+TEST_CASE("json(dto): 外层无别名时内层别名仍生效", "[json][dto]")
+{
+    // holder 自身没有 HTTPLIB_ALIAS，只有成员类型 inner 带别名：
+    // 「整树是否含别名」的判定必须递归到嵌套类型，不能退化成「只查本层」。
+    json_dto::holder h;
+    h.one = json_dto::inner {1, "a"};
+    h.many = {{2, "b"}};
+
+    auto jv = hjson::value_from(h);
+    auto const& top = jv.as_object();
+    REQUIRE(top.count("one") == 1); // 外层没有别名，保持成员名
+    REQUIRE(top.at("one").as_object().count("innerCode") == 1);
+    REQUIRE(top.at("many").as_array().at(0).as_object().count("innerLabel") == 1);
+
+    auto back = hjson::value_to<json_dto::holder>(jv);
+    REQUIRE(back.one.code == 1);
+    REQUIRE(back.many.at(0).label == "b");
+}

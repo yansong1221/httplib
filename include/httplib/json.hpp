@@ -1,0 +1,21 @@
+#pragma once
+/// \brief JSON 模块公共入口（类型分布于 json/ 子目录）。
+///
+/// 在 Boost.JSON 之上提供 DTO 字段名自定义：`HTTPLIB_DTO` 一次完成
+/// `BOOST_DESCRIBE_STRUCT` 描述与登记（数据库整行映射共用同一份登记），
+/// `HTTPLIB_ALIAS` 给成员绑定字段名（数据库列名与 JSON 字段名共用同一个名字），
+/// `httplib::json::value_from` / `httplib::json::value_to` 在读写时使用别名，
+/// 其余转换仍委托 Boost.JSON，行为与直接调用 `value_from` / `value_to` 一致。
+/// 别名按类型递归生效（嵌套 described 类型、optional、常见序列容器、字符串键 map）。
+///
+/// \code
+///     struct user { int64_t id = 0; std::string name; };
+///     HTTPLIB_DTO(user, (), (id, name))             // 描述 + 登记；漏写时 value_from 编译期报错
+///     HTTPLIB_ALIAS(user, id, "user_id")            // 列名与 JSON 字段名共用
+///
+///     auto jv = httplib::json::value_from(u);       // {"user_id":...,"name":...}
+///     user u2 = httplib::json::value_to<user>(jv);
+/// \endcode
+
+#include "httplib/dto.hpp"
+#include "httplib/json/conversion.hpp"

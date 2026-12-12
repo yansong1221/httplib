@@ -1,0 +1,406 @@
+#pragma once
+/// \brief JSON 适配器：按 \ref HTTPLIB_ALIAS 别名在 DTO 与 `boost::json::value` 之间转换。
+///
+/// `value_from(obj)` 先交给 `boost::json::value_from`，再把带别名成员的键改成别名（递归到
+/// 嵌套类型）；`value_to<T>(jv)` 反向还原后再交给 `boost::json::value_to`。别名的存储与
+/// 重名检查在 `httplib/dto/alias.hpp`，与数据库整行映射共用同一份。
+///
+/// 类型树里没有任何别名时，两个适配器直接透传，不做复制也不遍历。
+
+#include "httplib/dto/alias.hpp"
+
+#include <boost/describe/class.hpp>
+#include <boost/describe/members.hpp>
+#include <boost/json/conversion.hpp>
+#include <boost/json/value.hpp>
+#include <boost/json/value_from.hpp>
+#include <boost/json/value_to.hpp>
+#include <boost/mp11/algorithm.hpp>
+#include <cstddef>
+#include <optional>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+namespace httplib::json
+{
+    namespace detail
+    {
+        template <typename>
+        inline constexpr bool is_optional_v = false;
+
+        template <typename U>
+        inline constexpr bool is_optional_v<std::optional<U>> = true;
+
+        /// 是否有 `std::tuple_size`（pair / tuple / array；array 已被序列分支先接住）。
+        template <typename, typename = void>
+        inline constexpr bool is_tuple_v = false;
+
+        template <typename U>
+        inline constexpr bool is_tuple_v<U, std::void_t<decltype(std::tuple_size<U>::value)>> = true;
+
+        /**
+         * \brief 成员值在 Boost.JSON 转换模型里的形状。
+         * \details 顺序与 Boost.JSON 的转换分派一致（string → optional → map → sequence →
+         *          tuple → described）。别名的递归改写、可映射性判断、别名存在性判断三处
+         *          共用这一份分类，新增一种容器类型只需要改这里。
+         */
+        enum class shape
+        {
+            scalar,   ///< 原子值、std::variant、自定义 tag_invoke：别名不再下探
+            optional, ///< std::optional
+            map,      ///< 字符串键 map
+            sequence, ///< 序列容器
+            tuple,    ///< pair / tuple
+            described ///< BOOST_DESCRIBE 过的类型（别名的载体）
+        };
+
+        template <typename U>
+        constexpr shape
+        shape_of() noexcept
+        {
+            using V = std::remove_cvref_t<U>;
+            if constexpr (boost::json::is_string_like<V>::value)
+            {
+                return shape::scalar;
+            }
+            else if constexpr (is_optional_v<V>)
+            {
+                return shape::optional;
+            }
+            else if constexpr (boost::json::is_map_like<V>::value)
+            {
+                return shape::map;
+            }
+            else if constexpr (boost::json::is_sequence_like<V>::value)
+            {
+                return shape::sequence;
+            }
+            else if constexpr (is_tuple_v<V>)
+            {
+                return shape::tuple;
+            }
+            else if constexpr (boost::describe::has_describe_members<V>::value)
+            {
+                return shape::described;
+            }
+            else
+            {
+                return shape::scalar;
+            }
+        }
+
+        template <typename U>
+        inline constexpr shape shape_of_v = shape_of<U>();
+
+        template <bool ToAlias, typename MT>
+        void rename_member(boost::json::value& jv);
+
+        /**
+         * \brief 把 described 类型 T 当前层与内层成员的键在「成员名 ↔ 别名」之间改写。
+         * \details `ToAlias == true` 时成员名 → 别名（value_from），否则别名 → 成员名
+         *          （value_to）；两个方向共用同一套递归，避免各自维护一份易漂移的实现。
+         */
+        template <bool ToAlias, typename T>
+        void rename_object(boost::json::value& jv)
+        {
+            HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
+            static_assert(::httplib::detail::dto_require_unique_names_v<T>,
+                          "httplib: HTTPLIB_ALIAS alias collides with another member name/alias of the same type");
+            if (!jv.is_object())
+            {
+                return;
+            }
+            auto& o = jv.as_object();
+            boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
+                [&o](auto Md)
+                {
+                    using M = decltype(Md);
+                    using MT = std::remove_cvref_t<decltype(std::declval<T&>().*M::pointer)>;
+                    constexpr std::string_view alias = ::httplib::dto_name<M::pointer>::value;
+                    if constexpr (ToAlias)
+                    {
+                        auto it = o.find(M::name);
+                        if (it == o.end())
+                        {
+                            return;
+                        }
+                        rename_member<true, MT>(it->value());
+                        if constexpr (!alias.empty())
+                        {
+                            boost::json::value v = std::move(it->value());
+                            o.erase(it);
+                            o[alias] = std::move(v);
+                        }
+                    }
+                    else
+                    {
+                        if constexpr (!alias.empty())
+                        {
+                            // 别名优先：输入里同时有别名与成员名时，用别名的值。
+                            if (auto it = o.find(alias); it != o.end())
+                            {
+                                boost::json::value v = std::move(it->value());
+                                o.erase(it);
+                                o[M::name] = std::move(v);
+                            }
+                        }
+                        if (auto it = o.find(M::name); it != o.end())
+                        {
+                            rename_member<false, MT>(it->value());
+                        }
+                    }
+                });
+        }
+
+        /// tuple-like（pair / tuple）逐元素递归；元素个数与 JSON 数组长度不一致时不动。
+        template <bool ToAlias, typename U, std::size_t... I>
+        void rename_tuple(boost::json::value& jv, std::index_sequence<I...>)
+        {
+            if (!jv.is_array() || jv.as_array().size() != sizeof...(I))
+            {
+                return;
+            }
+            (rename_member<ToAlias, std::tuple_element_t<I, U>>(jv.as_array()[I]), ...);
+        }
+
+        /**
+         * \brief 按成员类型把别名递归应用到成员值上（或反向还原）。
+         * \details 形状判定见 \ref shape；`std::variant` 与自定义 `tag_invoke` 归入 scalar，
+         *          因此别名不会深入其中（见模块文档）。
+         */
+        template <bool ToAlias, typename MT>
+        void rename_member(boost::json::value& jv)
+        {
+            using U = std::remove_cvref_t<MT>;
+            if constexpr (shape_of_v<U> == shape::optional)
+            {
+                if (!jv.is_null())
+                {
+                    rename_member<ToAlias, typename U::value_type>(jv);
+                }
+            }
+            else if constexpr (shape_of_v<U> == shape::map)
+            {
+                // map 的键是数据本身，不改写；只递归 value。
+                if (jv.is_object())
+                {
+                    for (auto& kv : jv.as_object())
+                    {
+                        rename_member<ToAlias, typename U::mapped_type>(kv.value());
+                    }
+                }
+            }
+            else if constexpr (shape_of_v<U> == shape::sequence)
+            {
+                if (jv.is_array())
+                {
+                    for (auto& e : jv.as_array())
+                    {
+                        rename_member<ToAlias, typename U::value_type>(e);
+                    }
+                }
+            }
+            else if constexpr (shape_of_v<U> == shape::tuple)
+            {
+                rename_tuple<ToAlias, U>(jv, std::make_index_sequence<std::tuple_size<U>::value> {});
+            }
+            else if constexpr (shape_of_v<U> == shape::described)
+            {
+                rename_object<ToAlias, U>(jv);
+            }
+        }
+
+        /// tuple-like 的元素里是否有可映射的类型（逐元素递归；空 tuple 视为不可映射）。
+        template <typename T>
+        constexpr bool mappable_deep() noexcept;
+
+        template <typename U, std::size_t... I>
+        constexpr bool mappable_tuple(std::index_sequence<I...>) noexcept
+        {
+            return sizeof...(I) > 0 && (mappable_deep<std::tuple_element_t<I, U>>() && ...);
+        }
+
+        /// 递归判定 T 是否可映射：described 类型本身，或包裹它的 optional / 容器 / map / tuple 里有 described 类型。
+        template <typename T>
+        constexpr bool mappable_deep() noexcept
+        {
+            using U = std::remove_cvref_t<T>;
+            if constexpr (shape_of_v<U> == shape::described)
+            {
+                return true;
+            }
+            else if constexpr (shape_of_v<U> == shape::optional)
+            {
+                return mappable_deep<typename U::value_type>();
+            }
+            else if constexpr (shape_of_v<U> == shape::map)
+            {
+                return mappable_deep<typename U::mapped_type>();
+            }
+            else if constexpr (shape_of_v<U> == shape::sequence)
+            {
+                return mappable_deep<typename U::value_type>();
+            }
+            else if constexpr (shape_of_v<U> == shape::tuple)
+            {
+                return mappable_tuple<U>(std::make_index_sequence<std::tuple_size<U>::value> {});
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        template <typename T>
+        inline constexpr bool is_mappable_v = mappable_deep<T>();
+
+        template <typename T, typename Seen>
+        constexpr bool any_alias_impl() noexcept;
+
+        /**
+         * \brief T 的类型树里是否至少有一个成员绑定了别名。
+         * \details 别名存在时两个适配器才需要遍历/复制；否则直接透传给 Boost.JSON。
+         *          `Seen` 记录已进入的 described 类型，用来切断 `struct node { std::vector<node>
+         *          children; }` 这类递归类型（循环里的别名在进入循环时已经检查过）。
+         */
+        template <typename T, typename Seen = boost::mp11::mp_list<>>
+        inline constexpr bool any_alias_v = any_alias_impl<T, Seen>();
+
+        template <typename U, typename Seen, std::size_t... I>
+        constexpr bool any_alias_tuple(std::index_sequence<I...>) noexcept
+        {
+            return sizeof...(I) > 0 && (any_alias_v<std::tuple_element_t<I, U>, Seen> && ...);
+        }
+
+        template <typename T, typename Seen>
+        constexpr bool any_alias_impl() noexcept
+        {
+            using V = std::remove_cvref_t<T>;
+            if constexpr (boost::mp11::mp_contains<Seen, V>::value)
+            {
+                return false;
+            }
+            else if constexpr (shape_of_v<V> == shape::described)
+            {
+                // 无别名时两个适配器会直接透传，不再经过 rename_object，因此登记检查放在这里：
+                // 「映射中每个 described 类型都必须登记」不因快路径而失效。
+                HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(V);
+                using next = boost::mp11::mp_push_front<Seen, V>;
+                bool any = false;
+                boost::mp11::mp_for_each<
+                    boost::describe::describe_members<V, ::httplib::detail::dto_member_mods>>(
+                    [&any](auto Md)
+                    {
+                        using M = decltype(Md);
+                        using MT = std::remove_cvref_t<decltype(std::declval<V&>().*M::pointer)>;
+                        if constexpr (!::httplib::dto_name<M::pointer>::value.empty())
+                        {
+                            any = true;
+                        }
+                        else if constexpr (any_alias_v<MT, next>)
+                        {
+                            any = true;
+                        }
+                    });
+                return any;
+            }
+            else if constexpr (shape_of_v<V> == shape::optional)
+            {
+                return any_alias_v<typename V::value_type, Seen>;
+            }
+            else if constexpr (shape_of_v<V> == shape::map)
+            {
+                return any_alias_v<typename V::mapped_type, Seen>;
+            }
+            else if constexpr (shape_of_v<V> == shape::sequence)
+            {
+                return any_alias_v<typename V::value_type, Seen>;
+            }
+            else if constexpr (shape_of_v<V> == shape::tuple)
+            {
+                return any_alias_tuple<V, Seen>(std::make_index_sequence<std::tuple_size<V>::value> {});
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        template <typename T>
+        inline constexpr bool has_any_alias_v = any_alias_v<T>;
+    } // namespace detail
+
+    /**
+     * \brief 按 \ref HTTPLIB_ALIAS 别名把 DTO 转成 JSON。
+     * \details 内部先调用 `boost::json::value_from`，再把有别名成员的键改写为别名（递归到嵌套类型）。
+     *          T 可以是 described 类型，也可以是包裹 described 类型的 `std::optional`、序列容器、
+     *          字符串键 map 或 pair / tuple（含任意嵌套组合）。没有别名的成员保持成员名，
+     *          行为与直接 `value_from` 一致；整棵类型树都没有别名时不做改写遍历。
+     * \note 参与映射的每个 described 类型都必须在其头文件里用 \ref HTTPLIB_DTO 登记，
+     *       否则编译期 `static_assert` 失败（防止别名特化只在部分翻译单元可见）。
+     */
+    template <typename T>
+    boost::json::value
+    value_from(T const& obj)
+    {
+        static_assert(detail::is_mappable_v<T>,
+                      "json: value_from<T> requires BOOST_DESCRIBE_STRUCT/CLASS with public data members "
+                      "(optionally wrapped in optional / sequence / map / tuple)");
+        auto jv = boost::json::value_from(obj);
+        if constexpr (detail::has_any_alias_v<T>)
+        {
+            detail::rename_member<true, T>(jv);
+        }
+        return jv;
+    }
+
+    /**
+     * \brief 按 \ref HTTPLIB_ALIAS 别名把 JSON 转成 DTO。
+     * \details 先把有别名成员的键递归改回成员名，再交给 `boost::json::value_to`。
+     *          T 可以是 described 类型，也可以是包裹 described 类型的 `std::optional`、序列容器、
+     *          字符串键 map 或 pair / tuple。输入里同时出现别名与成员名时**别名优先**；
+     *          两者都没有的字段按 Boost.JSON 的规则处理（非 optional 成员缺失会报错）。
+     * \note 类型树里没有任何别名时直接转交 `boost::json::value_to`，不做整树深拷贝。
+     * \note 与 \ref value_from 一样，参与映射的每个 described 类型都必须用 \ref HTTPLIB_DTO 登记。
+     */
+    template <typename T>
+    T
+    value_to(boost::json::value const& jv)
+    {
+        static_assert(detail::is_mappable_v<T>,
+                      "json: value_to<T> requires BOOST_DESCRIBE_STRUCT/CLASS with public data members "
+                      "(optionally wrapped in optional / sequence / map / tuple)");
+        if constexpr (!detail::has_any_alias_v<T>)
+        {
+            return boost::json::value_to<T>(jv);
+        }
+        else
+        {
+            boost::json::value copy = jv;
+            detail::rename_member<false, T>(copy);
+            return boost::json::value_to<T>(copy);
+        }
+    }
+
+    /**
+     * \brief 与 `value_to(value const&)` 等价，但直接就地改写传入的 value。
+     * \details 查询由调用方持有、之后不再需要时用 `value_to<T>(std::move(jv))`，可省掉一次
+     *          整棵 JSON 树的深拷贝（别名改写需要可写副本）。没有别名时同样直接透传。
+     */
+    template <typename T>
+    T
+    value_to(boost::json::value&& jv)
+    {
+        static_assert(detail::is_mappable_v<T>,
+                      "json: value_to<T> requires BOOST_DESCRIBE_STRUCT/CLASS with public data members "
+                      "(optionally wrapped in optional / sequence / map / tuple)");
+        if constexpr (detail::has_any_alias_v<T>)
+        {
+            detail::rename_member<false, T>(jv);
+        }
+        return boost::json::value_to<T>(jv);
+    }
+
+} // namespace httplib::json

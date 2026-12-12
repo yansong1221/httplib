@@ -60,6 +60,19 @@
   `error::column_not_found`。批量读取在 resolve 阶段一次性解析列号，逐行按列号取值。
   列名与成员名不一致时仍可用 `row::to<T>(db::columns(...))` /
   `db::into(vector<T>&, db::columns(...))` 显式覆盖。
+- **`HTTPLIB_ALIAS` 给成员绑定字段名（数据库列名与 JSON 字段名共用）**：`HTTPLIB_ALIAS(user, id, "user_id")`
+  展开为 `httplib::dto_name<&user::id>` 特化，之后 `row::to<T>()` / `db::into(...)` 自动按别名取列，
+  免去每个调用点重复写 `db::columns(...)`；同一个名字也是 `httplib::json::value_from` / `value_to`
+  用的 JSON 字段名（只保留这一套别名）。宏必须写在全局作用域（类型在命名空间里时用限定名），
+  名字须为字符串字面量；未绑定的成员仍用成员名，显式 `db::columns(...)` 优先于别名。
+  别名与同层其它成员名/别名重名（两个成员会解析到同一列/同一键）时编译期报错，诊断里带出冲突成员。
+- **整行映射要求类型先登记（`HTTPLIB_DTO`）**：`HTTPLIB_DTO(user, (), (id, name))` 同时展开
+  `BOOST_DESCRIBE_STRUCT` 与登记（ADL 找到的 `httplib_dto_register` 重载，数据库与 JSON 共用），
+  也可用 `HTTPLIB_DTO_REGISTER(user)` 只为已描述过的类型登记。`row::to<T>()`（无显式列映射）与
+  `db::into(...)` 的整行重载要求 T 已登记，否则编译期 `static_assert`，不再静默回退成员名。
+  登记必须写在类型所在命名空间，且与字段别名一起放在对所用 TU 都可见的头文件里，从而把
+  「别名只在部分 TU 可见」的 ODR 事故变成编译错误；`HTTPLIB_ALIAS` 会检查该类型是否已登记。
+  显式 `db::columns(...)` 不按成员名推导，无需登记。
 - **语句组装器 `select_builder` / `insert_builder` / `update_builder` / `delete_builder`**
   （`include/httplib/db/sql/builder.hpp`）：分别由 `db::sql::select()` /
   `insert_into()` / `update()` / `delete_from()` 构造，`build()` 返回 `db::statement`，
@@ -241,6 +254,33 @@
 - **错误消息里的 SQL / 参数只保留短预览**：`db_exception::what()` 附加的原始 SQL 与每个参数
   最多 256 字符（超出以 `...` 标示），避免大 SQL / BLOB 把异常消息和日志撑到数 MB；驱动诊断
   文本仍按各自缓冲钳制（ODBC 1024 字节）。
+
+### JSON
+
+- **新增独立 JSON 模块 `httplib::json`（`#include <httplib/json.hpp>`）**：类型用共用的
+  `HTTPLIB_DTO(user, (), (id, name))` 描述并登记（`BOOST_DESCRIBE_STRUCT` + ADL 找到的
+  `httplib_dto_register` 重载，数据库整行映射共用同一份登记），`HTTPLIB_DTO_REGISTER(user)`
+  只为已描述过的类型登记；`HTTPLIB_ALIAS(user, id, "user_id")`
+  展开为 `httplib::dto_name<&user::id>` 特化（数据库列名与 JSON 字段名共用同一个名字），配合
+  `httplib::json::value_from(obj)` / `value_to<T>(value)`（内部仍走 Boost.JSON 的
+  `value_from` / `value_to`，函数名词序与之一致）在读写 JSON 时使用别名。
+  无别名的成员回退成员名；描述 + 登记宏写在类型所在命名空间，别名宏写在全局作用域。
+  该模块不依赖数据库，`HTTPLIB_ALIAS` 同时决定数据库列名与 JSON 字段名（只此一套别名）；直接调用
+  `boost::json` 的转换仍按成员名。
+  `value_from` / `value_to` 要求映射中每个（含嵌套的）described 类型都已登记，否则编译期
+  `static_assert`，把「别名只在部分 TU 可见」的 ODR 事故变成编译错误；`HTTPLIB_ALIAS`
+  会检查该类型是否已登记。整棵类型树都没有别名时两个适配器直接透传（不复制、不遍历），
+  但登记检查不会因此跳过。
+  别名**递归生效**：嵌套的 described 结构体、`std::optional`、序列容器（`is_sequence_like`）、
+  字符串键 map（`is_map_like`）、tuple-like（pair / tuple）里的成员同样改写（可任意嵌套组合；
+  `optional` 为 `null` 时停止向内递归；map 的键是数据不改写）；`std::variant` 与自定义
+  `tag_invoke` 转换不下探。类型分派、可映射性判断与「是否含别名」判定共用一处 `shape` 分类。
+  顶层 T 也可以是内层为 described 类型的 optional / 容器 / map / tuple（如 `value_from(users)`）；
+  别名与同层其它成员名/别名重名时编译期报错，诊断里带出冲突成员
+  （如 `dto_alias_conflicts_with_another_field<&user::id>`），不会静默覆盖数据；
+  `value_to` 同时接受别名与成员名且别名优先。
+  另提供 `value_to<T>(boost::json::value&&)` 重载：value 归调用方所有时就地改写，省掉
+  别名还原所需的整棵树深拷贝（1 MB 级含别名的 payload 实测额外开销从约 3.8 倍降到约 1.7 倍）。
 
 ### 已知问题
 

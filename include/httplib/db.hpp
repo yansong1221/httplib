@@ -58,6 +58,7 @@
 #include "httplib/db/retry.hpp"
 
 // 值层
+#include "httplib/dto/alias.hpp"
 #include "httplib/db/value/field.hpp"
 #include "httplib/db/value/into.hpp"
 #include "httplib/db/value/result.hpp"

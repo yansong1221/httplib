@@ -3,6 +3,7 @@
 #include "httplib/db/runtime/session.hpp"
 #include "httplib/db/sql/bind.hpp"
 #include "httplib/db/value/into.hpp"
+#include "httplib/dto.hpp"
 #include <array>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/thread_pool.hpp>
@@ -28,7 +29,7 @@ struct address
 };
 BOOST_DESCRIBE_STRUCT(address, (), (city, zip))
 
-/// 整行 DTO：成员名默认即列名。
+/// 整行 DTO：成员名默认即列名。描述 + 登记一次写完（缺登记时 db::into / row::to 编译期报错）。
 struct user
 {
     int64_t id = 0;
@@ -36,7 +37,7 @@ struct user
     std::optional<double> score;
     boost::json::value addr; // JSON 列原文；需要结构体时自己 value_to
 };
-BOOST_DESCRIBE_STRUCT(user, (), (id, name, score, addr))
+HTTPLIB_DTO(user, (), (id, name, score, addr))
 
 static net::awaitable<void>
 run_demo(net::any_io_executor ex)

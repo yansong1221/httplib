@@ -1,6 +1,7 @@
 #pragma once
 
 #include "httplib/db/error.hpp"
+#include "httplib/dto/alias.hpp"
 #include "httplib/db/value/result.hpp"
 #include <boost/describe/members.hpp>
 #include <boost/json/value.hpp>
@@ -77,9 +78,16 @@ namespace httplib::db
         std::vector<std::size_t>
         resolve_member_columns(result const& res)
         {
+            HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
+            static_assert(::httplib::detail::dto_require_unique_names_v<T>,
+                          "httplib: HTTPLIB_ALIAS alias collides with another member name/alias of the same type");
             std::vector<std::size_t> cols;
-            boost::mp11::mp_for_each<boost::describe::describe_members<T, dto_member_mods>>(
-                [&res, &cols](auto Md) { cols.push_back(res.column_index(decltype(Md)::name)); });
+            boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
+                [&res, &cols](auto Md)
+                {
+                    cols.push_back(res.column_index(
+                        ::httplib::detail::dto_field_name_of<std::remove_cvref_t<decltype(Md)>>()));
+                });
             return cols;
         }
 
@@ -90,7 +98,7 @@ namespace httplib::db
         {
             T obj {};
             std::size_t i = 0;
-            boost::mp11::mp_for_each<boost::describe::describe_members<T, dto_member_mods>>(
+            boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
                 [&r, &cols, &obj, &i](auto Md) { read_member_at<T, decltype(Md)::pointer>(obj, r, cols[i++]); });
             return obj;
         }
@@ -296,7 +304,8 @@ namespace httplib::db
 
     /**
      * \brief 把第一行按成员名整行读成 DTO，放入 optional（免手写列映射）。
-     * \details 要求 T 用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述了公有数据成员；
+     * \details 要求 T 用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述了公有数据成员，
+     *          并用 \ref HTTPLIB_DTO 登记过（否则编译期 `static_assert`）；
      *          成员名即列名，NULL 语义与 \ref row::to 一致（optional 成员 → nullopt，普通成员 → 保留默认值）。
      */
     template <typename T>
@@ -323,7 +332,8 @@ namespace httplib::db
 
     /**
      * \brief 把所有行按成员名整行读成 DTO 追加到 vector（先 clear；免手写列映射）。
-     * \details 要求 T 用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述了公有数据成员；
+     * \details 要求 T 用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述了公有数据成员，
+     *          并用 \ref HTTPLIB_DTO 登记过（否则编译期 `static_assert`）；
      *          成员名即列名，NULL 语义与 \ref row::to 一致。
      */
     template <typename T>
@@ -353,7 +363,8 @@ namespace httplib::db
 
     /**
      * \brief 把第一行按成员名整行读成 DTO，放入裸对象（免手写列映射）。
-     * \details 要求 T 用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述了公有数据成员；
+     * \details 要求 T 用 `BOOST_DESCRIBE_STRUCT` / `BOOST_DESCRIBE_CLASS` 描述了公有数据成员，
+     *          并用 \ref HTTPLIB_DTO 登记过（否则编译期 `static_assert`）；
      *          成员名即列名，NULL 语义与 \ref row::to 一致。
      */
     template <typename T>
@@ -382,6 +393,7 @@ namespace httplib::db
      * \brief 把整行按成员名读成 DTO，填入固定长度数组（`std::array<T, N>`）。
      * \details 读入 `min(行数, N)` 行；行数超过 N 抛 \ref error::too_many_rows（不静默截断），
      *          不足 N 的剩余元素保持原值。NULL 语义与 \ref row::to 一致。
+     *          要求 T 已用 \ref HTTPLIB_DTO 登记（否则编译期 `static_assert`）。
      */
     template <typename T, std::size_t N>
         requires detail::is_row_mappable_v<T>
