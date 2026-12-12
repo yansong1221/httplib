@@ -335,6 +335,8 @@
   `docs/zh/design-review.md`（存档）；两者目前只有中文，英文入口保留摘要并注明
   「Chinese only」。源码与测试注释、中英 README、`SECURITY.md`、`AGENTS.md` 里的引用
   同步更新。
+- `.gitignore` 删掉 `AGENTS.md` 一行：该文件一直接在版本库里，忽略规则既无效又容易误导。
+- `CHANGELOG.md` 底部第二个 `## [1.0.5]` 标题改为 `## 链接`，不再复用版本号。
 
 ### 已知问题
 
@@ -492,6 +494,6 @@ tag；以下变更相对仓库初始状态累积。
   `read_body` / `drain` / `read_to_file` 由返回 `error_code` 改为返回 `void`，同样新增
   `ec` 重载。原来判断 `result` / `error_code` 的调用点需改用 `ec` 重载或捕获异常。
 
-## [1.0.5] — 链接
+## 链接
 
 - 许可证：[BSL-1.0](LICENSE)
