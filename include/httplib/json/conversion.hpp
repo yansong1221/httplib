@@ -1,5 +1,5 @@
 #pragma once
-/// \brief JSON 适配器：按 \ref HTTPLIB_ALIAS 别名在 DTO 与 `boost::json::value` 之间转换。
+/// \brief JSON 适配器：按 \ref HTTPLIB_DTO_ALIAS 别名在 DTO 与 `boost::json::value` 之间转换。
 ///
 /// `value_from(obj)` 先交给 `boost::json::value_from`，再把带别名成员的键改成别名（递归到
 /// 嵌套类型）；`value_to<T>(jv)` 反向还原后再交给 `boost::json::value_to`。别名的存储与
@@ -107,7 +107,7 @@ namespace httplib::json
         {
             HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
             static_assert(::httplib::detail::dto_require_unique_names_v<T>,
-                          "httplib: HTTPLIB_ALIAS alias collides with another member name/alias of the same type");
+                          "httplib: HTTPLIB_DTO_ALIAS alias collides with another member name/alias of the same type");
             if (!jv.is_object())
             {
                 return;
@@ -118,7 +118,7 @@ namespace httplib::json
                 {
                     using M = decltype(Md);
                     using MT = std::remove_cvref_t<decltype(std::declval<T&>().*M::pointer)>;
-                    constexpr std::string_view alias = ::httplib::dto_name<M::pointer>::value;
+                    constexpr std::string_view alias = ::httplib::detail::dto_alias_of<M::pointer>();
                     if constexpr (ToAlias)
                     {
                         auto it = o.find(M::name);
@@ -295,7 +295,7 @@ namespace httplib::json
                     {
                         using M = decltype(Md);
                         using MT = std::remove_cvref_t<decltype(std::declval<V&>().*M::pointer)>;
-                        if constexpr (!::httplib::dto_name<M::pointer>::value.empty())
+                        if constexpr (!::httplib::detail::dto_alias_of<M::pointer>().empty())
                         {
                             any = true;
                         }
@@ -333,13 +333,13 @@ namespace httplib::json
     } // namespace detail
 
     /**
-     * \brief 按 \ref HTTPLIB_ALIAS 别名把 DTO 转成 JSON。
+     * \brief 按 \ref HTTPLIB_DTO_ALIAS 别名把 DTO 转成 JSON。
      * \details 内部先调用 `boost::json::value_from`，再把有别名成员的键改写为别名（递归到嵌套类型）。
      *          T 可以是 described 类型，也可以是包裹 described 类型的 `std::optional`、序列容器、
      *          字符串键 map 或 pair / tuple（含任意嵌套组合）。没有别名的成员保持成员名，
      *          行为与直接 `value_from` 一致；整棵类型树都没有别名时不做改写遍历。
      * \note 参与映射的每个 described 类型都必须在其头文件里用 \ref HTTPLIB_DTO 登记，
-     *       否则编译期 `static_assert` 失败（防止别名特化只在部分翻译单元可见）。
+     *       否则编译期 `static_assert` 失败（防止别名只在部分翻译单元可见）。
      */
     template <typename T>
     boost::json::value
@@ -357,7 +357,7 @@ namespace httplib::json
     }
 
     /**
-     * \brief 按 \ref HTTPLIB_ALIAS 别名把 JSON 转成 DTO。
+     * \brief 按 \ref HTTPLIB_DTO_ALIAS 别名把 JSON 转成 DTO。
      * \details 先把有别名成员的键递归改回成员名，再交给 `boost::json::value_to`。
      *          T 可以是 described 类型，也可以是包裹 described 类型的 `std::optional`、序列容器、
      *          字符串键 map 或 pair / tuple。输入里同时出现别名与成员名时**别名优先**；

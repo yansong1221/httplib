@@ -90,7 +90,7 @@ namespace
     HTTPLIB_DTO(dto_derived, (dto_base), (score))
 } // namespace
 
-// 列名别名：类型放在具名命名空间，HTTPLIB_ALIAS 写在全局作用域。
+// 列名别名：HTTPLIB_DTO_ALIAS 与 HTTPLIB_DTO 一样，写在类型所在命名空间里。
 namespace dto_alias
 {
     struct user
@@ -100,12 +100,15 @@ namespace dto_alias
         std::optional<double> score;
     };
     HTTPLIB_DTO(user, (), (id, name, score))
+    HTTPLIB_DTO_ALIAS(user, id, "user_id")
+    HTTPLIB_DTO_ALIAS(user, name, "nick")
 
     struct base
     {
         int64_t id = 0;
     };
     HTTPLIB_DTO(base, (), (id))
+    HTTPLIB_DTO_ALIAS(base, id, "base_id")
 
     struct derived : base
     {
@@ -113,10 +116,6 @@ namespace dto_alias
     };
     HTTPLIB_DTO(derived, (base), (name))
 } // namespace dto_alias
-
-HTTPLIB_ALIAS(dto_alias::user, id, "user_id")
-HTTPLIB_ALIAS(dto_alias::user, name, "nick")
-HTTPLIB_ALIAS(dto_alias::base, id, "base_id")
 
 TEST_CASE("db(dto): row::to<T>() 按成员名读整行", "[db][dto]")
 {
@@ -333,7 +332,7 @@ TEST_CASE("db(dto): 空结果时 optional<DTO> 保持原值", "[db][dto]")
     REQUIRE(one->name == "keep");
 }
 
-TEST_CASE("db(dto): HTTPLIB_ALIAS 别名用于单行读取", "[db][dto]")
+TEST_CASE("db(dto): HTTPLIB_DTO_ALIAS 别名用于单行读取", "[db][dto]")
 {
     db::result::resultset rs;
     rs.names = {"user_id", "nick", "score"};
@@ -348,7 +347,7 @@ TEST_CASE("db(dto): HTTPLIB_ALIAS 别名用于单行读取", "[db][dto]")
     REQUIRE(*u.score == 1.5);
 }
 
-TEST_CASE("db(dto): HTTPLIB_ALIAS 别名用于批量与 optional 读取", "[db][dto]")
+TEST_CASE("db(dto): HTTPLIB_DTO_ALIAS 别名用于批量与 optional 读取", "[db][dto]")
 {
     db::result::resultset rs;
     rs.names = {"user_id", "nick", "score"};
@@ -373,7 +372,7 @@ TEST_CASE("db(dto): HTTPLIB_ALIAS 别名用于批量与 optional 读取", "[db][
     REQUIRE(one->name == "alice");
 }
 
-TEST_CASE("db(dto): 显式 columns 优先于 HTTPLIB_ALIAS 别名", "[db][dto]")
+TEST_CASE("db(dto): 显式 columns 优先于 HTTPLIB_DTO_ALIAS 别名", "[db][dto]")
 {
     // 结果集里既没有 user_id 也没有 nick：若显式映射未生效，会去查别名列并报 column_not_found。
     db::result::resultset rs;
@@ -440,14 +439,13 @@ namespace dto_cross
         std::string name;
     };
     HTTPLIB_DTO(user, (), (id, name))
+    HTTPLIB_DTO_ALIAS(user, id, "user_id")
+    HTTPLIB_DTO_ALIAS(user, name, "user_name")
 } // namespace dto_cross
-
-HTTPLIB_ALIAS(dto_cross::user, id, "user_id")
-HTTPLIB_ALIAS(dto_cross::user, name, "user_name")
 
 TEST_CASE("db(dto): 同一类型同时用于数据库读取与 JSON 序列化（共享别名）", "[db][dto]")
 {
-    // DB 侧：按 HTTPLIB_ALIAS 的列名读取。
+    // DB 侧：按 HTTPLIB_DTO_ALIAS 的列名读取。
     db::result::resultset rs;
     rs.names = {"user_id", "user_name"};
     rs.types = {db::column_type::int64, db::column_type::string};

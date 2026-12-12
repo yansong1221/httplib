@@ -105,20 +105,23 @@ namespace json_dto
     HTTPLIB_DTO(assorted, (), (unique_items, paired))
 } // namespace json_dto
 
-// HTTPLIB_DTO 展开为类型所在命名空间里的「描述 + 登记」，必须写在该类型所在命名空间里。
-// HTTPLIB_ALIAS 展开为模板特化，必须写在全局作用域。
-HTTPLIB_ALIAS(json_dto::renamed, id, "userId")
-HTTPLIB_ALIAS(json_dto::renamed, name, "nickName")
+// HTTPLIB_DTO 展开为类型所在命名空间里的「描述 + 登记」。
+// HTTPLIB_DTO_ALIAS 展开为一个靠 ADL 找到的 constexpr 重载，同样必须写在类型所在命名空间里。
+namespace json_dto
+{
+    HTTPLIB_DTO_ALIAS(renamed, id, "userId")
+    HTTPLIB_DTO_ALIAS(renamed, name, "nickName")
 
-HTTPLIB_ALIAS(json_dto::jbase, id, "baseId")
+    HTTPLIB_DTO_ALIAS(jbase, id, "baseId")
 
-// 内层类型的别名，嵌套在不同位置时都应生效。
-HTTPLIB_ALIAS(json_dto::inner, code, "innerCode")
-HTTPLIB_ALIAS(json_dto::inner, label, "innerLabel")
-// 外层成员自身的别名与内层别名叠加。
-HTTPLIB_ALIAS(json_dto::outer, one, "single")
-// 递归类型成员别名。
-HTTPLIB_ALIAS(json_dto::node, name, "nodeName")
+    // 内层类型的别名，嵌套在不同位置时都应生效。
+    HTTPLIB_DTO_ALIAS(inner, code, "innerCode")
+    HTTPLIB_DTO_ALIAS(inner, label, "innerLabel")
+    // 外层成员自身的别名与内层别名叠加。
+    HTTPLIB_DTO_ALIAS(outer, one, "single")
+    // 递归类型成员别名。
+    HTTPLIB_DTO_ALIAS(node, name, "nodeName")
+} // namespace json_dto
 
 namespace
 {
@@ -143,7 +146,7 @@ TEST_CASE("json(dto): 无别名时与 Boost.JSON 一致", "[json][dto]")
     REQUIRE(*back.score == 1.25);
 }
 
-TEST_CASE("json(dto): HTTPLIB_ALIAS 用于序列化", "[json][dto]")
+TEST_CASE("json(dto): HTTPLIB_DTO_ALIAS 用于序列化", "[json][dto]")
 {
     json_dto::renamed r {7, "carol", 2.5};
 
@@ -161,7 +164,7 @@ TEST_CASE("json(dto): HTTPLIB_ALIAS 用于序列化", "[json][dto]")
     REQUIRE_FALSE(has_key(native, "userId"));
 }
 
-TEST_CASE("json(dto): HTTPLIB_ALIAS 用于反序列化", "[json][dto]")
+TEST_CASE("json(dto): HTTPLIB_DTO_ALIAS 用于反序列化", "[json][dto]")
 {
     auto jv = boost::json::parse(R"({"userId":7,"nickName":"carol","score":2.5})");
 
@@ -430,7 +433,7 @@ TEST_CASE("json(dto): value_to 支持右值（就地改写，免深拷贝）", "
 
 TEST_CASE("json(dto): 外层无别名时内层别名仍生效", "[json][dto]")
 {
-    // holder 自身没有 HTTPLIB_ALIAS，只有成员类型 inner 带别名：
+    // holder 自身没有 HTTPLIB_DTO_ALIAS，只有成员类型 inner 带别名：
     // 「整树是否含别名」的判定必须递归到嵌套类型，不能退化成「只查本层」。
     json_dto::holder h;
     h.one = json_dto::inner {1, "a"};

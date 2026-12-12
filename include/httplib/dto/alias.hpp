@@ -1,17 +1,21 @@
 #pragma once
 /// \brief 字段别名（数据库列名与 JSON 字段名共用）与 DTO 成员名检查。
 ///
-/// `HTTPLIB_ALIAS(TYPE, MEMBER, NAME)` 给成员绑定一个名字：数据库整行映射用它作列名，
+/// `HTTPLIB_DTO_ALIAS(TYPE, MEMBER, NAME)` 给成员绑定一个名字：数据库整行映射用它作列名，
 /// `httplib::json::value_from` / `value_to` 用它作 JSON 字段名。两者共用同一个字符串
 /// （只保留这一套别名机制）。没有绑定的成员仍用成员名。
 ///
-/// 宏展开为 `httplib::dto_name<&TYPE::MEMBER>` 特化，**只能写在全局作用域**；
-/// 类型须先用 `HTTPLIB_DTO` 登记。
+/// 宏展开为 `constexpr` 的 `httplib_dto_alias(...)` 重载，靠 ADL 与成员指针绑定，
+/// **写在 TYPE 所在命名空间、紧跟类型定义**（与 `HTTPLIB_DTO` 同一位置）；写错位置由
+/// 宏里的 `static_assert` 拦下。类型须先登记。
 ///
 /// \code
-///     struct user { int64_t id = 0; std::string name; };
-///     HTTPLIB_DTO(user, (), (id, name))
-///     HTTPLIB_ALIAS(user, id, "user_id")        // 列名与 JSON 字段名都是 user_id
+///     namespace app
+///     {
+///         struct user { int64_t id = 0; std::string name; };
+///         HTTPLIB_DTO(user, (), (id, name))
+///         HTTPLIB_DTO_ALIAS(user, id, "user_id")     // 列名与 JSON 字段名都是 user_id
+///     }
 /// \endcode
 
 #include "httplib/dto/registration.hpp"
@@ -25,29 +29,69 @@
 
 namespace httplib
 {
-    /**
-     * \brief 成员指针 → 字段名（数据库列名与 JSON 字段名共用）。
-     * \details 主模板的 \c value 为空，表示「使用成员名」。用 \ref HTTPLIB_ALIAS 特化后，
-     *          数据库整行映射与 JSON 别名都改用这里给出的名字。
-     */
-    template <auto Member>
-    struct dto_name
-    {
-        static constexpr std::string_view value {};
-    };
-
     namespace detail
     {
-        /// DTO 映射纳入的成员范围：公有成员 + 继承来的公有成员（隐藏成员由 Describe 过滤）。
-        inline constexpr unsigned dto_member_mods = boost::describe::mod_public | boost::describe::mod_inherited;
+        /**
+         * \brief 别名的 ADL 标签：`Owner` 是类型实参，成员指针是非类型实参。
+         * \details 必须带 `Owner`：ADL 只从**类型**模板实参取关联命名空间，成员指针
+         *          （非类型实参）带不进用户命名空间，别名就会找不到。
+         *          `Owner` 固定为声明该成员的类（见 \ref dto_alias_key），因此基类别名
+         *          在派生类型上同样可见。
+         */
+        template <class Owner, auto Member>
+        struct dto_alias_tag
+        {
+        };
+
+        /// 成员指针的「声明类」：`&derived::id` 的类型是 `int base::*`，这里得到 `base`。
+        template <class Member>
+        struct dto_member_owner;
+
+        template <class Owner, class Member>
+        struct dto_member_owner<Member Owner::*>
+        {
+            using type = Owner;
+        };
+
+        /// 别名的实际键：以**声明该成员的类**为 Owner，于是基类的别名自动作用于派生类型。
+        template <auto Member>
+        using dto_alias_key = dto_alias_tag<typename dto_member_owner<decltype(Member)>::type, Member>;
+
+        /// 兜底：没有别名时返回空，调用方回退成员名。由 \ref HTTPLIB_DTO_ALIAS 生成的重载覆盖它。
+        template <class Owner, auto Member>
+        constexpr std::string_view
+        httplib_dto_alias(dto_alias_tag<Owner, Member>) noexcept
+        {
+            return {};
+        }
+
+        /// 成员指针 → 别名；没有绑定时为空。未限定调用，靠 ADL 找用户命名空间里的重载。
+        template <auto Member>
+        constexpr std::string_view
+        dto_alias_of() noexcept
+        {
+            return httplib_dto_alias(dto_alias_key<Member> {});
+        }
 
         /// 成员在映射里的实际名字：有别名用别名，否则用成员名。
         template <class Md>
         constexpr std::string_view
         dto_field_name_of() noexcept
         {
-            constexpr std::string_view alias = dto_name<Md::pointer>::value;
+            constexpr std::string_view alias = dto_alias_of<Md::pointer>();
             return alias.empty() ? std::string_view(Md::name) : alias;
+        }
+
+        /// DTO 映射纳入的成员范围：公有成员 + 继承来的公有成员（隐藏成员由 Describe 过滤）。
+        inline constexpr unsigned dto_member_mods = boost::describe::mod_public | boost::describe::mod_inherited;
+
+        /// 自检：别名必须能经 ADL 找到。写错作用域时别名对 ADL 不可见，会静默回退成员名，
+        /// 所以 \ref HTTPLIB_DTO_ALIAS 用它把这种情况变成编译错误。
+        template <auto Member>
+        constexpr bool
+        dto_alias_visible(std::string_view name) noexcept
+        {
+            return dto_alias_of<Member>() == name;
         }
 
         /// 同层两个成员的实际名字是否冲突；只有涉及别名时才判错（纯成员名重复维持 Describe 原行为）。
@@ -58,7 +102,7 @@ namespace httplib
             using M1 = boost::mp11::mp_at_c<L, I>;
             using M2 = boost::mp11::mp_at_c<L, J>;
             constexpr bool has_alias
-                = !dto_name<M1::pointer>::value.empty() || !dto_name<M2::pointer>::value.empty();
+                = !dto_alias_of<M1::pointer>().empty() || !dto_alias_of<M2::pointer>().empty();
             return has_alias && dto_field_name_of<M1>() == dto_field_name_of<M2>();
         }
 
@@ -150,29 +194,32 @@ namespace httplib
 
 /**
  * \brief 给 DTO 成员绑定字段名（数据库列名与 JSON 字段名共用）。
- * \param TYPE   结构体类型；在命名空间里时要写限定名（如 `app::user`）。
+ * \param TYPE   结构体类型；在命名空间里时写限定名（如 `app::user`）。
  * \param MEMBER 数据成员名。
  * \param NAME   字段名，必须是字符串字面量。
- * \note 宏展开为 `httplib::dto_name<&TYPE::MEMBER>` 特化，**只能写在全局作用域**；
- *       写进用户命名空间会因特化不在主模板所在命名空间而编译失败。
- * \note 必须先用 \ref HTTPLIB_DTO 登记该类型（登记写在类型所在命名空间），否则编译期
- *       `static_assert` 报错。
+ * \note 宏展开为一个 `constexpr` 的 `httplib_dto_alias(...)` 重载，靠 ADL 与成员指针绑定，
+ *       **写在 TYPE 所在命名空间、紧跟类型定义**（与 `HTTPLIB_DTO` 同一位置）。写在别的
+ *       作用域（例如全局作用域）对 ADL 不可见，宏里的 `static_assert` 会直接拦下，不会
+ *       静默回退成员名。
+ * \note 必须先用 \ref HTTPLIB_DTO 登记该类型，否则编译期 `static_assert` 报错。
  * \note 数据库列名与 JSON 字段名是**同一个名字**。若某个调用点需要不同的数据库列名，
  *       用显式的 `db::columns(...)` 覆盖该次查询。
- * \note 别名不能与同层其它成员名或别名重名，否则编译期报错并指出冲突的成员。
- * \note 别名以「声明该成员的类」为键：基类的别名自动作用于派生类型，但派生类型**无法**
- *       给继承来的成员换一个别名（再写一次是重复特化，硬错误）。
- * \note 别名是显式模板特化，只能逐个类型（模板类型则逐个实例化）写出。
+ * \note 别名不能与同层其它成员名或别名重名，否则编译期报错并指出冲突的成员；同一成员
+ *       写两次别名是重复定义，同样是编译错误。
+ * \note 别名以「声明该成员的类 + 成员指针」为键：基类的别名自动作用于派生类型；派生类型
+ *       **不能**给继承来的成员换别名（那是同一个键，再写一次是重复定义）。
+ * \note 别名只能逐个类型（模板类型则逐个实例化）写出。
  */
-#define HTTPLIB_ALIAS(TYPE, MEMBER, NAME)                                                       \
-    static_assert(::httplib::dto_registered<TYPE>::value,                                       \
-                  "httplib: call HTTPLIB_DTO(" #TYPE ") in the namespace of " #TYPE            \
-                  " before HTTPLIB_ALIAS");                                                     \
-    namespace httplib                                                                           \
-    {                                                                                           \
-        template <>                                                                             \
-        struct dto_name<&TYPE::MEMBER>                                                          \
-        {                                                                                       \
-            static constexpr ::std::string_view value = NAME;                                   \
-        };                                                                                      \
-    }
+#define HTTPLIB_DTO_ALIAS(TYPE, MEMBER, NAME)                                                      \
+    static_assert(::httplib::dto_registered<TYPE>::value,                                          \
+                  "httplib: call HTTPLIB_DTO(" #TYPE ") in the namespace of " #TYPE                \
+                  " before HTTPLIB_DTO_ALIAS");                                                    \
+    constexpr ::std::string_view                                                                   \
+    httplib_dto_alias(::httplib::detail::dto_alias_key<&TYPE::MEMBER>) noexcept                    \
+    {                                                                                              \
+        return NAME;                                                                               \
+    }                                                                                              \
+    static_assert(::httplib::detail::dto_alias_visible<&TYPE::MEMBER>(NAME),                       \
+                  "httplib: HTTPLIB_DTO_ALIAS must be written in the namespace that declares "     \
+                  #TYPE "::" #MEMBER " (right below the type definition), otherwise the alias is " \
+                  "invisible to ADL and the member name is used silently");

@@ -80,7 +80,7 @@ namespace httplib::db
         {
             HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
             static_assert(::httplib::detail::dto_require_unique_names_v<T>,
-                          "httplib: HTTPLIB_ALIAS alias collides with another member name/alias of the same type");
+                          "httplib: HTTPLIB_DTO_ALIAS alias collides with another member name/alias of the same type");
             std::vector<std::size_t> cols;
             boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
                 [&res, &cols](auto Md)

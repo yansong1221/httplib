@@ -60,18 +60,20 @@
   `error::column_not_found`。批量读取在 resolve 阶段一次性解析列号，逐行按列号取值。
   列名与成员名不一致时仍可用 `row::to<T>(db::columns(...))` /
   `db::into(vector<T>&, db::columns(...))` 显式覆盖。
-- **`HTTPLIB_ALIAS` 给成员绑定字段名（数据库列名与 JSON 字段名共用）**：`HTTPLIB_ALIAS(user, id, "user_id")`
-  展开为 `httplib::dto_name<&user::id>` 特化，之后 `row::to<T>()` / `db::into(...)` 自动按别名取列，
-  免去每个调用点重复写 `db::columns(...)`；同一个名字也是 `httplib::json::value_from` / `value_to`
-  用的 JSON 字段名（只保留这一套别名）。宏必须写在全局作用域（类型在命名空间里时用限定名），
-  名字须为字符串字面量；未绑定的成员仍用成员名，显式 `db::columns(...)` 优先于别名。
+- **`HTTPLIB_DTO_ALIAS` 给成员绑定字段名（数据库列名与 JSON 字段名共用）**：`HTTPLIB_DTO_ALIAS(user, id, "user_id")`
+  展开为一个 `constexpr` 的 `httplib_dto_alias(...)` 重载（ADL + 成员指针绑定），之后
+  `row::to<T>()` / `db::into(...)` 自动按别名取列，免去每个调用点重复写 `db::columns(...)`；
+  同一个名字也是 `httplib::json::value_from` / `value_to` 用的 JSON 字段名（只保留这一套别名）。
+  宏与 `HTTPLIB_DTO` 一样写在类型所在命名空间、紧跟类型定义；写错作用域时宏里的 `static_assert`
+  直接报错，不会静默回退成员名。名字须为字符串字面量；未绑定的成员仍用成员名，显式
+  `db::columns(...)` 优先于别名。基类别名自动作用于派生类型（别名以「声明该成员的类 + 成员指针」为键）。
   别名与同层其它成员名/别名重名（两个成员会解析到同一列/同一键）时编译期报错，诊断里带出冲突成员。
 - **整行映射要求类型先登记（`HTTPLIB_DTO`）**：`HTTPLIB_DTO(user, (), (id, name))` 同时展开
   `BOOST_DESCRIBE_STRUCT` 与登记（ADL 找到的 `httplib_dto_register` 重载，数据库与 JSON 共用），
   也可用 `HTTPLIB_DTO_REGISTER(user)` 只为已描述过的类型登记。`row::to<T>()`（无显式列映射）与
   `db::into(...)` 的整行重载要求 T 已登记，否则编译期 `static_assert`，不再静默回退成员名。
   登记必须写在类型所在命名空间，且与字段别名一起放在对所用 TU 都可见的头文件里，从而把
-  「别名只在部分 TU 可见」的 ODR 事故变成编译错误；`HTTPLIB_ALIAS` 会检查该类型是否已登记。
+  「别名只在部分 TU 可见」的 ODR 事故变成编译错误；`HTTPLIB_DTO_ALIAS` 会检查该类型是否已登记。
   显式 `db::columns(...)` 不按成员名推导，无需登记。
 - **语句组装器 `select_builder` / `insert_builder` / `update_builder` / `delete_builder`**
   （`include/httplib/db/sql/builder.hpp`）：分别由 `db::sql::select()` /
@@ -260,15 +262,17 @@
 - **新增独立 JSON 模块 `httplib::json`（`#include <httplib/json.hpp>`）**：类型用共用的
   `HTTPLIB_DTO(user, (), (id, name))` 描述并登记（`BOOST_DESCRIBE_STRUCT` + ADL 找到的
   `httplib_dto_register` 重载，数据库整行映射共用同一份登记），`HTTPLIB_DTO_REGISTER(user)`
-  只为已描述过的类型登记；`HTTPLIB_ALIAS(user, id, "user_id")`
-  展开为 `httplib::dto_name<&user::id>` 特化（数据库列名与 JSON 字段名共用同一个名字），配合
+  只为已描述过的类型登记；`HTTPLIB_DTO_ALIAS(user, id, "user_id")`
+  展开为一个 `constexpr` 的 `httplib_dto_alias(...)` 重载（ADL + 成员指针绑定；数据库列名与
+  JSON 字段名共用同一个名字），配合
   `httplib::json::value_from(obj)` / `value_to<T>(value)`（内部仍走 Boost.JSON 的
   `value_from` / `value_to`，函数名词序与之一致）在读写 JSON 时使用别名。
-  无别名的成员回退成员名；描述 + 登记宏写在类型所在命名空间，别名宏写在全局作用域。
-  该模块不依赖数据库，`HTTPLIB_ALIAS` 同时决定数据库列名与 JSON 字段名（只此一套别名）；直接调用
+  无别名的成员回退成员名；描述 + 登记宏与别名宏都写在类型所在命名空间，别名写错作用域由
+  `static_assert` 拦下。基类别名自动作用于派生类型（别名以「声明该成员的类 + 成员指针」为键）。
+  该模块不依赖数据库，`HTTPLIB_DTO_ALIAS` 同时决定数据库列名与 JSON 字段名（只此一套别名）；直接调用
   `boost::json` 的转换仍按成员名。
   `value_from` / `value_to` 要求映射中每个（含嵌套的）described 类型都已登记，否则编译期
-  `static_assert`，把「别名只在部分 TU 可见」的 ODR 事故变成编译错误；`HTTPLIB_ALIAS`
+  `static_assert`，把「别名只在部分 TU 可见」的 ODR 事故变成编译错误；`HTTPLIB_DTO_ALIAS`
   会检查该类型是否已登记。整棵类型树都没有别名时两个适配器直接透传（不复制、不遍历），
   但登记检查不会因此跳过。
   别名**递归生效**：嵌套的 described 结构体、`std::optional`、序列容器（`is_sequence_like`）、

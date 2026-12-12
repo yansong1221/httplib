@@ -145,7 +145,7 @@ namespace httplib::db
          *          并用 \ref HTTPLIB_DTO 登记过（否则编译期 `static_assert`，防止别名只在部分
          *          翻译单元可见的 ODR 问题）；
          *          继承来的公有成员也会纳入映射（隐藏成员不外露）。
-         *          每个成员默认以其名字作为列名；需要别的列名时用 \ref HTTPLIB_ALIAS 给成员指定别名。
+         *          每个成员默认以其名字作为列名；需要别的列名时用 \ref HTTPLIB_DTO_ALIAS 给成员指定别名。
          *          NULL 语义与 \ref to(std::tuple) 相同：
          *          - 成员为 `std::optional<U>`：NULL → `nullopt`；
          *          - 成员为普通 `U`：NULL → 保留 `T{}` 的默认值，不覆盖。
@@ -387,7 +387,7 @@ namespace httplib::db
                       "db: row::to<T>() requires BOOST_DESCRIBE_STRUCT/CLASS with public data members");
         HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
         static_assert(::httplib::detail::dto_require_unique_names_v<T>,
-                      "db: duplicate column name: an HTTPLIB_ALIAS alias collides with another member name/alias");
+                      "db: duplicate column name: an HTTPLIB_DTO_ALIAS alias collides with another member name/alias");
         T obj {};
         boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
             [this, &obj](auto Md)

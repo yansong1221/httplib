@@ -6,13 +6,13 @@
 /// 单独登记。登记必须是 ADL 能找到的重载，所以两个宏都写在 **TYPE 所在的命名空间里**。
 ///
 /// 数据库（`httplib::db`）与 JSON（`httplib::json`）共用同一份登记：写一次，两边都可用；
-/// 字段别名由 `HTTPLIB_ALIAS` 统一提供（数据库列名与 JSON 字段名共用同一个名字）。
+/// 字段别名由 `HTTPLIB_DTO_ALIAS` 统一提供（数据库列名与 JSON 字段名共用同一个名字）。
 ///
 /// \code
 ///     struct user { int64_t id = 0; std::string name; };
 ///     HTTPLIB_DTO(user, (), (id, name))          // 描述 + 登记
 ///
-///     HTTPLIB_ALIAS(user, id, "user_id")         // 可选：列名与 JSON 字段名共用
+///     HTTPLIB_DTO_ALIAS(user, id, "user_id")         // 可选：列名与 JSON 字段名共用
 /// \endcode
 
 #include <boost/describe/class.hpp>
@@ -49,10 +49,10 @@ namespace httplib
      *          `httplib::json::value_from` / `value_to` 都要求映射中**每个** described 类型
      *          已登记，否则编译期 `static_assert` 失败。
      *
-     *          这条要求是 ODR 保护。别名是显式模板特化：若某个翻译单元没有看到别名头文件，
-     *          它会静默按成员名读写，并与看到别名的翻译单元生成行为不同的同一模板实例
-     *          （违反 ODR、行为未定义，且没有任何诊断）。强制登记把这个事故变成编译错误。
-     *          显式 `db::columns(...)` 不按成员名推导，因此不检查登记。
+     *          这条要求是 ODR 保护。别名是靠 ADL 找到的 `constexpr` 重载：若某个翻译单元
+     *          没有看到别名声明，它会静默按成员名读写，并与看到别名的翻译单元生成行为不同的
+     *          同一模板实例（违反 ODR、行为未定义，且没有任何诊断）。强制登记把这个事故变成
+     *          编译错误。显式 `db::columns(...)` 不按成员名推导，因此不检查登记。
      */
     template <typename T>
     struct dto_registered : std::bool_constant<detail::has_dto_registration<std::remove_cvref_t<T>>()>
@@ -74,7 +74,7 @@ namespace httplib
  * \note 等价于 `BOOST_DESCRIBE_STRUCT(TYPE, BASES, MEMBERS)` + \ref HTTPLIB_DTO_REGISTER。
  *       必须写在 **TYPE 所在的命名空间里**（全局类型就写在全局作用域）：`BOOST_DESCRIBE_STRUCT`
  *       依赖 ADL 找描述函数，登记本身也是 ADL 找到的重载，两者都只在类型所在命名空间生效。
- * \note 必须写在该类型的 \ref HTTPLIB_ALIAS 之前（后者会检查登记是否已生效），并放在**所有**
+ * \note 必须写在该类型的 \ref HTTPLIB_DTO_ALIAS 之前（后者会检查登记是否已生效），并放在**所有**
  *       使用 DTO 映射的翻译单元都能看到的头文件里。
  * \note 只做显式 `db::columns(...)` 映射时不需要登记。
  */
