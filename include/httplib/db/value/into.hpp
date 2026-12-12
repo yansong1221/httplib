@@ -41,7 +41,7 @@ namespace httplib::db
      * 另有整行映射到 DTO 的形式（遇到 NULL 不抛异常）：
      * - 免映射：`std::optional<DTO>` / `std::vector<DTO>` / 裸 `DTO`，DTO 用 `BOOST_DESCRIBE_STRUCT` /
      *   `BOOST_DESCRIBE_CLASS` 描述了公有数据成员后，成员名即列名，单行等价于 \ref row::to\<\>；
-     * - 显式映射：`std::vector<DTO>` 配 \ref columns 映射表整批读取，单行则用 \ref row::to(std::tuple)。
+     * - 显式映射：`std::vector<DTO>` 配 \ref map_columns 映射表整批读取，单行则用 \ref row::to(std::tuple)。
      * \n
      * 多个提取器同时使用时，先统一解析各目标列，再一次性遍历结果集，避免每个提取器各自遍历一遍。
      * \warning 提取器持有目标变量的引用，须保证目标变量在 `query`/`execute` 返回前有效。
@@ -452,7 +452,7 @@ namespace httplib::db
 
     /**
      * \brief 把所有行按成员映射读成 DTO 追加到 vector（先 clear）。
-     * \details \c cols 由 \ref columns 组合 \ref column 得到；每行的 NULL 语义与 \ref row::to 一致
+     * \details \c cols 由 \ref map_columns 组合 \ref map_column 得到；每行的 NULL 语义与 \ref row::to 一致
      *          （optional 成员 → nullopt，普通成员 → 保留默认值），遇到 NULL 不抛异常。
      *          列名在 resolve 阶段统一解析，拼错的列名在空结果上也能报出 \ref error::column_not_found。
      */

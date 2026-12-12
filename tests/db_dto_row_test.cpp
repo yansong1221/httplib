@@ -175,18 +175,18 @@ TEST_CASE("db(dto): 成员名无对应列报 column_not_found", "[db][dto]")
     }
 }
 
-TEST_CASE("db(dto): 显式 columns 映射仍可覆盖成员名", "[db][dto]")
+TEST_CASE("db(dto): 显式 map_columns 映射仍可覆盖成员名", "[db][dto]")
 {
     auto res = make_users();
 
-    auto one = res[0].to<dto_renamed>(db::columns(db::column<&dto_renamed::id>("id"),
-                                                 db::column<&dto_renamed::title>("name")));
+    auto one = res[0].to<dto_renamed>(db::map_columns(db::map_column<&dto_renamed::id>("id"),
+                                                     db::map_column<&dto_renamed::title>("name")));
     REQUIRE(one.id == 1);
     REQUIRE(one.title == "alice");
 
     std::vector<dto_renamed> all;
-    db::detail::apply_extractors(res, db::into(all, db::columns(db::column<&dto_renamed::id>("id"),
-                                                               db::column<&dto_renamed::title>("name"))));
+    db::detail::apply_extractors(res, db::into(all, db::map_columns(db::map_column<&dto_renamed::id>("id"),
+                                                                   db::map_column<&dto_renamed::title>("name"))));
     REQUIRE(all.size() == 2);
     REQUIRE(all[1].title == "bob");
 }
@@ -372,7 +372,7 @@ TEST_CASE("db(dto): HTTPLIB_DTO_ALIAS 别名用于批量与 optional 读取", "[
     REQUIRE(one->name == "alice");
 }
 
-TEST_CASE("db(dto): 显式 columns 优先于 HTTPLIB_DTO_ALIAS 别名", "[db][dto]")
+TEST_CASE("db(dto): 显式 map_columns 优先于 HTTPLIB_DTO_ALIAS 别名", "[db][dto]")
 {
     // 结果集里既没有 user_id 也没有 nick：若显式映射未生效，会去查别名列并报 column_not_found。
     db::result::resultset rs;
@@ -381,9 +381,9 @@ TEST_CASE("db(dto): 显式 columns 优先于 HTTPLIB_DTO_ALIAS 别名", "[db][dt
     rs.rows.push_back({db::field {int64_t {3}}, db::field {db::text {std::string("dave")}}, db::field {2.0}});
     db::result res {std::vector<db::result::resultset> {std::move(rs)}};
 
-    auto u = res[0].to<dto_alias::user>(db::columns(db::column<&dto_alias::user::id>("uid"),
-                                                    db::column<&dto_alias::user::name>("nickname"),
-                                                    db::column<&dto_alias::user::score>("score")));
+    auto u = res[0].to<dto_alias::user>(db::map_columns(db::map_column<&dto_alias::user::id>("uid"),
+                                                        db::map_column<&dto_alias::user::name>("nickname"),
+                                                        db::map_column<&dto_alias::user::score>("score")));
     REQUIRE(u.id == 3);
     REQUIRE(u.name == "dave");
     REQUIRE(u.score.has_value());

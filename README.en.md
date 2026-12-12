@@ -949,7 +949,7 @@ Errors are thrown as `db::db_exception` carrying a `boost::system::error_code`. 
 
 ### Reading rows into structs (DTO)
 
-One `HTTPLIB_DTO` line both describes the public data members and registers the type; the **member names then default to the column names** -- no hand-written `columns(...)` mapping needed. The whole DTO mapping only needs two macros:
+One `HTTPLIB_DTO` line both describes the public data members and registers the type; the **member names then default to the column names** -- no hand-written `db::map_columns(...)` mapping needed. The whole DTO mapping only needs two macros:
 
 | Macro | Purpose | Where to write it |
 | --- | --- | --- |
@@ -980,10 +980,10 @@ db::result res = co_await sess.query("SELECT id, name, score FROM users WHERE id
 user u = res[0].to<user>();                     // member name = column name
 
 // Explicit mapping when the column names differ
-user u2 = res[0].to<user>(db::columns(
-    db::column<&user::id>("user_id"),
-    db::column<&user::name>("nick"),
-    db::column<&user::score>("points")));
+user u2 = res[0].to<user>(db::map_columns(
+    db::map_column<&user::id>("user_id"),
+    db::map_column<&user::name>("nick"),
+    db::map_column<&user::score>("points")));
 ```
 
 #### Batch: `db::into`
@@ -1023,9 +1023,9 @@ Batch read with an explicit mapping:
 ```cpp
 std::vector<user> users;
 co_await sess.query("SELECT user_id, nick, points FROM users",
-                    db::into(users, db::columns(db::column<&user::id>("user_id"),
-                                                db::column<&user::name>("nick"),
-                                                db::column<&user::score>("points"))));
+                    db::into(users, db::map_columns(db::map_column<&user::id>("user_id"),
+                                                    db::map_column<&user::name>("nick"),
+                                                    db::map_column<&user::score>("points"))));
 ```
 
 #### Single-column reads
@@ -1085,7 +1085,7 @@ auto d = res[0].to<derived>();   // id / name / score all map automatically
 
 #### Field aliases (`HTTPLIB_DTO_ALIAS`)
 
-When a database column name differs from the member name, you can bind an alias to the member **once** with `HTTPLIB_DTO_ALIAS` instead of repeating `db::columns(...)` at every call site. `row::to<T>()` / `db::into(...)` then use it automatically. The same name is also used as the JSON field name (there is no second alias mechanism):
+When a database column name differs from the member name, you can bind an alias to the member **once** with `HTTPLIB_DTO_ALIAS` instead of repeating `db::map_columns(...)` at every call site. `row::to<T>()` / `db::into(...)` then use it automatically. The same name is also used as the JSON field name (there is no second alias mechanism):
 
 ```cpp
 struct user
@@ -1110,9 +1110,9 @@ Rules and edge cases:
 
 - `HTTPLIB_DTO(type, bases, members)` expands to `BOOST_DESCRIBE_STRUCT` plus the registration and **must be written in the namespace that declares the type** (global scope for global types). When the type can only be described with `BOOST_DESCRIBE_CLASS` (inside the class body), register it separately with `HTTPLIB_DTO_REGISTER(type)`. The database and JSON **share this registration**.
 - `HTTPLIB_DTO_ALIAS(type, member, "name")` expands to a `constexpr` `httplib_dto_alias(...)` overload bound by ADL to the member pointer, so it is written **in the namespace that declares the type, like `HTTPLIB_DTO`**. Placed elsewhere (for example at global scope for a namespaced type) the alias is invisible to ADL and the macro's `static_assert` stops the build instead of silently falling back to the member name. The name must be a string literal; members without an alias keep using the member name.
-- The alias is used for both the database column name and the JSON field name; they **can no longer differ**. When a particular query needs a different database column name, override it with an explicit `db::columns(...)`.
-- The registration must live in a **header visible to every translation unit that uses `row::to<T>()` / `db::into(...)` / `value_from` / `value_to`** (usually the type's own declaration). A missing registration is a **compile-time `static_assert`**, never a silent fallback to member names - this ODR guard turns "the alias is visible in some TUs only" from silent undefined behavior into a compile error. Explicit column maps (`row::to<T>(db::columns(...))` / `db::into(v, db::columns(...))`) do not derive names from members and therefore need **no registration**.
-- Column name precedence: explicit `db::columns(...)` > `HTTPLIB_DTO_ALIAS` > member name.
+- The alias is used for both the database column name and the JSON field name; they **can no longer differ**. When a particular query needs a different database column name, override it with an explicit `db::map_columns(...)`.
+- The registration must live in a **header visible to every translation unit that uses `row::to<T>()` / `db::into(...)` / `value_from` / `value_to`** (usually the type's own declaration). A missing registration is a **compile-time `static_assert`**, never a silent fallback to member names - this ODR guard turns "the alias is visible in some TUs only" from silent undefined behavior into a compile error. Explicit column maps (`row::to<T>(db::map_columns(...))` / `db::into(v, db::map_columns(...))`) do not derive names from members and therefore need **no registration**.
+- Column name precedence: explicit `db::map_columns(...)` > `HTTPLIB_DTO_ALIAS` > member name.
 - An alias must not collide with another member name or alias of the same level (two members would resolve to the same column/key) - that is a **compile-time error whose diagnostic names the colliding member**.
 
 #### Semantics and edge cases

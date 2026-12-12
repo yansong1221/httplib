@@ -52,7 +52,7 @@ namespace httplib
      *          这条要求是 ODR 保护。别名是靠 ADL 找到的 `constexpr` 重载：若某个翻译单元
      *          没有看到别名声明，它会静默按成员名读写，并与看到别名的翻译单元生成行为不同的
      *          同一模板实例（违反 ODR、行为未定义，且没有任何诊断）。强制登记把这个事故变成
-     *          编译错误。显式 `db::columns(...)` 不按成员名推导，因此不检查登记。
+     *          编译错误。显式 `db::map_columns(...)` 不按成员名推导，因此不检查登记。
      */
     template <typename T>
     struct dto_registered : std::bool_constant<detail::has_dto_registration<std::remove_cvref_t<T>>()>
@@ -76,7 +76,7 @@ namespace httplib
  *       依赖 ADL 找描述函数，登记本身也是 ADL 找到的重载，两者都只在类型所在命名空间生效。
  * \note 必须写在该类型的 \ref HTTPLIB_DTO_ALIAS 之前（后者会检查登记是否已生效），并放在**所有**
  *       使用 DTO 映射的翻译单元都能看到的头文件里。
- * \note 只做显式 `db::columns(...)` 映射时不需要登记。
+ * \note 只做显式 `db::map_columns(...)` 映射时不需要登记。
  */
 #define HTTPLIB_DTO(TYPE, BASES, MEMBERS)                                                           \
     BOOST_DESCRIBE_STRUCT(TYPE, BASES, MEMBERS)                                                     \

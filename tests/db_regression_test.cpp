@@ -341,11 +341,11 @@ TEST_CASE("db: member mapping reads a DTO with NULL tolerance", "[db][regression
     auto rows = make_mapped_rows();
 
     // 列名一律显式给出（不做成员名推导）。
-    auto const m = db::columns(db::column<&mapped_panel::id>("id"),
-                               db::column<&mapped_panel::name>("name"),
-                               db::column<&mapped_panel::score>("score"),
-                               db::column<&mapped_panel::level>("level"),
-                               db::column<&mapped_panel::tag>("tag_name"));
+    auto const m = db::map_columns(db::map_column<&mapped_panel::id>("id"),
+                                   db::map_column<&mapped_panel::name>("name"),
+                                   db::map_column<&mapped_panel::score>("score"),
+                                   db::map_column<&mapped_panel::level>("level"),
+                                   db::map_column<&mapped_panel::tag>("tag_name"));
 
     // 单行：optional 成员 NULL → nullopt；普通成员 NULL → 保留默认值。
     auto a = rows[0].to<mapped_panel>(m);
@@ -384,7 +384,7 @@ TEST_CASE("db: member mapping reads a DTO with NULL tolerance", "[db][regression
     // 拼错的列名：resolve 阶段即报 column_not_found（零行时也不静默通过）。
     try
     {
-        db::detail::apply_extractors(empty, db::into(panels, db::columns(db::column<&mapped_panel::id>("nope"))));
+        db::detail::apply_extractors(empty, db::into(panels, db::map_columns(db::map_column<&mapped_panel::id>("nope"))));
         FAIL("expected column_not_found for a misspelled mapped column");
     }
     catch (db::db_exception const& e)

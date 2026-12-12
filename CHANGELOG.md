@@ -49,7 +49,7 @@
 ### 数据库
 
 - **行记录直接映射到结构体（`row::to<T>()` / `db::into`）**：用 `BOOST_DESCRIBE_STRUCT` /
-  `BOOST_DESCRIBE_CLASS` 描述公有数据成员后，成员名默认即列名，无需手写 `columns(...)` 映射。
+  `BOOST_DESCRIBE_CLASS` 描述公有数据成员后，成员名默认即列名，无需手写 `db::map_columns(...)` 映射。
   `row::to<T>()` 读单行；`db::into(std::vector<T>&)` 读全部行；`db::into(std::optional<T>&)` /
   `db::into(T&)` 读第一行；`db::into(std::array<T, N>&)` / `db::into(T (&)[N])` 读入固定长度数组
   （读 `min(行数, N)` 行，行数超过 N 抛新增的 `error::too_many_rows`，不静默截断）。
@@ -58,15 +58,20 @@
   Boost.JSON 自行处理，数据库层不做特殊解析。
   NULL 语义：`optional` 成员 → `nullopt`，普通成员 → 保留默认值；成员无对应列报
   `error::column_not_found`。批量读取在 resolve 阶段一次性解析列号，逐行按列号取值。
-  列名与成员名不一致时仍可用 `row::to<T>(db::columns(...))` /
-  `db::into(vector<T>&, db::columns(...))` 显式覆盖。
+  列名与成员名不一致时仍可用 `row::to<T>(db::map_columns(...))` /
+  `db::into(vector<T>&, db::map_columns(...))` 显式覆盖。
+- **成员指针映射独立成 `db/value/mapping.hpp` 并更名**：映射项类型 `db::member_column`
+  更名 `db::column_mapping`，构造入口 `db::column` / `db::columns` 更名 `db::map_column` /
+  `db::map_columns`，避免与 `row::column(name)`（取行内列下标）和 SQL 构造器的
+  `.columns(...)`（SELECT 列清单）撞名。新头不依赖 `BOOST_DESCRIBE` 与登记，`row.hpp`
+  继续传递包含它；映射语义与用法不变。
 - **`HTTPLIB_DTO_ALIAS` 给成员绑定字段名（数据库列名与 JSON 字段名共用）**：`HTTPLIB_DTO_ALIAS(user, id, "user_id")`
   展开为一个 `constexpr` 的 `httplib_dto_alias(...)` 重载（ADL + 成员指针绑定），之后
-  `row::to<T>()` / `db::into(...)` 自动按别名取列，免去每个调用点重复写 `db::columns(...)`；
+  `row::to<T>()` / `db::into(...)` 自动按别名取列，免去每个调用点重复写 `db::map_columns(...)`；
   同一个名字也是 `httplib::json::value_from` / `value_to` 用的 JSON 字段名（只保留这一套别名）。
   宏与 `HTTPLIB_DTO` 一样写在类型所在命名空间、紧跟类型定义；写错作用域时宏里的 `static_assert`
   直接报错，不会静默回退成员名。名字须为字符串字面量；未绑定的成员仍用成员名，显式
-  `db::columns(...)` 优先于别名。基类别名自动作用于派生类型（别名以「声明该成员的类 + 成员指针」为键）。
+  `db::map_columns(...)` 优先于别名。基类别名自动作用于派生类型（别名以「声明该成员的类 + 成员指针」为键）。
   别名与同层其它成员名/别名重名（两个成员会解析到同一列/同一键）时编译期报错，诊断里带出冲突成员。
 - **整行映射要求类型先登记（`HTTPLIB_DTO`）**：`HTTPLIB_DTO(user, (), (id, name))` 同时展开
   `BOOST_DESCRIBE_STRUCT` 与登记（ADL 找到的 `httplib_dto_register` 重载，数据库与 JSON 共用），
@@ -74,7 +79,7 @@
   `db::into(...)` 的整行重载要求 T 已登记，否则编译期 `static_assert`，不再静默回退成员名。
   登记必须写在类型所在命名空间，且与字段别名一起放在对所用 TU 都可见的头文件里，从而把
   「别名只在部分 TU 可见」的 ODR 事故变成编译错误；`HTTPLIB_DTO_ALIAS` 会检查该类型是否已登记。
-  显式 `db::columns(...)` 不按成员名推导，无需登记。
+  显式 `db::map_columns(...)` 不按成员名推导，无需登记。
 - **语句组装器 `select_builder` / `insert_builder` / `update_builder` / `delete_builder`**
   （`include/httplib/db/sql/builder.hpp`）：分别由 `db::sql::select()` /
   `insert_into()` / `update()` / `delete_from()` 构造，`build()` 返回 `db::statement`，

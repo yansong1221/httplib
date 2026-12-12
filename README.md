@@ -1129,7 +1129,7 @@ co_await handle->query("SELECT 1");
 
 ### 把结果行读成结构体（DTO）
 
-用 `HTTPLIB_DTO` 一行完成「描述公有数据成员 + 登记类型」后，**成员名默认就是列名**，无需手写 `columns(...)`。整块 DTO 映射只有 2 个宏：
+用 `HTTPLIB_DTO` 一行完成「描述公有数据成员 + 登记类型」后，**成员名默认就是列名**，无需手写 `db::map_columns(...)`。整块 DTO 映射只有 2 个宏：
 
 | 宏 | 作用 | 写在哪 |
 | --- | --- | --- |
@@ -1160,10 +1160,10 @@ db::result res = co_await sess.query("SELECT id, name, score FROM users WHERE id
 user u = res[0].to<user>();                     // 成员名 = 列名
 
 // 列名与成员名不一致时显式映射
-user u2 = res[0].to<user>(db::columns(
-    db::column<&user::id>("user_id"),
-    db::column<&user::name>("nick"),
-    db::column<&user::score>("points")));
+user u2 = res[0].to<user>(db::map_columns(
+    db::map_column<&user::id>("user_id"),
+    db::map_column<&user::name>("nick"),
+    db::map_column<&user::score>("points")));
 ```
 
 #### 批量：`db::into`
@@ -1203,9 +1203,9 @@ co_await sess.query("SELECT id, name, score FROM users ORDER BY id", db::into(fi
 ```cpp
 std::vector<user> users;
 co_await sess.query("SELECT user_id, nick, points FROM users",
-                    db::into(users, db::columns(db::column<&user::id>("user_id"),
-                                                db::column<&user::name>("nick"),
-                                                db::column<&user::score>("points"))));
+                    db::into(users, db::map_columns(db::map_column<&user::id>("user_id"),
+                                                    db::map_column<&user::name>("nick"),
+                                                    db::map_column<&user::score>("points"))));
 ```
 
 #### 单列读取
@@ -1265,7 +1265,7 @@ auto d = res[0].to<derived>();   // id / name / score 全部自动映射
 
 #### 字段别名（`HTTPLIB_DTO_ALIAS`）
 
-如果数据库列名与成员名不一致，除了在每个调用点写 `db::columns(...)`，还可以用 `HTTPLIB_DTO_ALIAS` **给成员绑定一次别名**，之后 `row::to<T>()` / `db::into(...)` 都自动使用它。同一个名字也用作 JSON 字段名（没有第二套别名）：
+如果数据库列名与成员名不一致，除了在每个调用点写 `db::map_columns(...)`，还可以用 `HTTPLIB_DTO_ALIAS` **给成员绑定一次别名**，之后 `row::to<T>()` / `db::into(...)` 都自动使用它。同一个名字也用作 JSON 字段名（没有第二套别名）：
 
 ```cpp
 struct user
@@ -1290,9 +1290,9 @@ co_await sess.query("SELECT user_id, nick, score FROM users", db::into(v));
 
 - `HTTPLIB_DTO(类型, 基类列表, 成员列表)` 展开为 `BOOST_DESCRIBE_STRUCT` + 登记，**必须写在该类型所在的命名空间里**（全局类型就写在全局作用域）。类里只能用 `BOOST_DESCRIBE_CLASS` 描述时，改用 `HTTPLIB_DTO_REGISTER(类型)` 单独登记。数据库与 JSON **共用这一份登记**。
 - `HTTPLIB_DTO_ALIAS(类型, 成员, "名字")` 展开为一个 `constexpr` 的 `httplib_dto_alias(...)` 重载（靠 ADL 与成员指针绑定），**和 `HTTPLIB_DTO` 一样写在类型所在命名空间、紧跟类型定义**。写在别的作用域（例如全局作用域）对 ADL 不可见，宏里的 `static_assert` 会直接拦下，不会静默回退成员名。名字须为字符串字面量，未绑定的成员继续用成员名。
-- 别名同时用于数据库列名与 JSON 字段名，**不能再各叫各的**。某个查询需要不同的数据库列名时，用显式 `db::columns(...)` 覆盖那一次。
-- 登记必须出现在**所有会用到 `row::to<T>()` / `db::into(...)` / `value_from` / `value_to` 的翻译单元都可见的头文件**里（通常就是类型声明处）。漏写时**编译期 `static_assert` 报错**，不会静默回退成员名——这条 ODR 保护把「别名只在部分 TU 可见」从静默未定义行为变成编译错误。显式 `db::columns(...)` 不按成员名推导，**不需要**登记。
-- 列名优先级：显式 `db::columns(...)` > `HTTPLIB_DTO_ALIAS` > 成员名。
+- 别名同时用于数据库列名与 JSON 字段名，**不能再各叫各的**。某个查询需要不同的数据库列名时，用显式 `db::map_columns(...)` 覆盖那一次。
+- 登记必须出现在**所有会用到 `row::to<T>()` / `db::into(...)` / `value_from` / `value_to` 的翻译单元都可见的头文件**里（通常就是类型声明处）。漏写时**编译期 `static_assert` 报错**，不会静默回退成员名——这条 ODR 保护把「别名只在部分 TU 可见」从静默未定义行为变成编译错误。显式 `db::map_columns(...)` 不按成员名推导，**不需要**登记。
+- 列名优先级：显式 `db::map_columns(...)` > `HTTPLIB_DTO_ALIAS` > 成员名。
 - 别名不能与同层其它成员名或别名重名（两个成员会解析到同一列/同一键），否则**编译期报错，诊断里会带出冲突的成员**；同一成员写两次别名是重复定义。
 - 别名以「声明该成员的类 + 成员指针」为键：基类的别名自动作用于派生类型；派生类型**不能**给继承来的成员换别名（同一个键，再写一次是重复定义）。
 

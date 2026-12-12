@@ -3,6 +3,7 @@
 #include "httplib/db/error.hpp"
 #include "httplib/dto/alias.hpp"
 #include "httplib/db/value/field.hpp"
+#include "httplib/db/value/mapping.hpp"
 #include "httplib/db/fwd.hpp"
 #include "httplib/export.hpp"
 #include <boost/describe/members.hpp>
@@ -22,41 +23,6 @@
 
 namespace httplib::db
 {
-
-    /**
-     * \brief 成员指针映射项：DTO 成员 ↔ 结果集列名。
-     * \details \c Member 是目标类型的成员指针（`&T::member`），\c name 是查询结果里的列名。
-     *          用 \ref columns 组合成映射表后，即可用 \ref row::to 或 \ref into 一次读出整个 DTO。
-     */
-    template <auto Member>
-    struct member_column
-    {
-        /// 目标成员指针（原样保留，供 \ref row::to 展开）。
-        static constexpr auto member = Member;
-        /// 该成员对应的结果集列名。
-        std::string_view name;
-    };
-
-    /**
-     * \brief 声明「DTO 成员 `Member` 对应列 `name`」。
-     * \details 例：`db::column<&Panel::id>("id")`。
-     */
-    template <auto Member>
-    constexpr member_column<Member>
-    column(std::string_view name) noexcept
-    {
-        static_assert(std::is_member_object_pointer_v<decltype(Member)>,
-                      "db: column<> requires a data member pointer such as &T::member");
-        return member_column<Member> { name };
-    }
-
-    /// 把若干 \ref column 组合成映射表（`std::tuple`），作为 \ref row::to / \ref into 的映射参数。
-    template <typename... Cols>
-    constexpr std::tuple<Cols...>
-    columns(Cols... cols) noexcept
-    {
-        return std::tuple<Cols...> { cols... };
-    }
 
     /**
      * \brief 结果集中的一行。
@@ -160,7 +126,7 @@ namespace httplib::db
 
         /**
          * \brief 按成员映射把当前行读成 DTO。
-         * \details \c cols 是 \ref column 组成的 `std::tuple`（通常由 \ref columns 组合）。
+         * \details \c cols 是 \ref map_column 组成的 `std::tuple`（通常由 \ref map_columns 组合）。
          *          逐项按列名取列，NULL 语义按成员类型分流：
          *          - 成员为 `std::optional<U>`：NULL → `nullopt`；
          *          - 成员为普通 `U`：NULL → 保留 `T{}` 的默认值，不覆盖。

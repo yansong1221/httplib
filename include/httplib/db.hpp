@@ -4,7 +4,7 @@
 /// 只作为「一次拿全」的便利头；按需包含分层子头的编译更省。目录即分层：
 /// - 根：\c fwd.hpp、\c error.hpp、\c options.hpp、\c retry.hpp、\c config.hpp；
 /// - \c value/：读出来的数据 —— \ref db::temporal、\ref db::field、\ref db::row、
-///   \ref db::result，以及提取器 \ref db::into；
+///   \ref db::result、成员映射 \ref db::map_column / \ref db::map_columns，以及提取器 \ref db::into；
 /// - \c sql/：写出去的语句 —— \ref db::identifier_parts、\ref db::param、
 ///   \ref db::fragment，以及 \c db::sql 子命名空间里的表达式与条件；
 /// - \c runtime/：连上之后 —— \ref db::session、\ref db::prepared_statement、
@@ -24,7 +24,8 @@
 /// | \c config.hpp | `db::mysql_config` / `db::sqlite_config` / `db::odbc_config` |
 /// | \c value/temporal.hpp | `db::date` / `db::datetime` / `db::time` / `db::timestamp` |
 /// | \c value/field.hpp | `db::field` / `db::text` / `db::blob` / `db::column_type` |
-/// | \c value/row.hpp | `db::row` / 成员指针映射 `db::column` / `db::columns` |
+/// | \c value/mapping.hpp | 成员指针映射 `db::column_mapping` / `db::map_column` / `db::map_columns` |
+/// | \c value/row.hpp | `db::row` |
 /// | \c value/result.hpp | `db::result` |
 /// | \c value/into.hpp | `row::get<T>` 提取器（无独立类型） |
 /// | \c sql/identifier.hpp | `db::identifier_parts` / `db::identifier_arg` |
@@ -61,6 +62,7 @@
 #include "httplib/dto/alias.hpp"
 #include "httplib/db/value/field.hpp"
 #include "httplib/db/value/into.hpp"
+#include "httplib/db/value/mapping.hpp"
 #include "httplib/db/value/result.hpp"
 #include "httplib/db/value/row.hpp"
 #include "httplib/db/value/temporal.hpp"
