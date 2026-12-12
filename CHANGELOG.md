@@ -291,6 +291,40 @@
   另提供 `value_to<T>(boost::json::value&&)` 重载：value 归调用方所有时就地改写，省掉
   别名还原所需的整棵树深拷贝（1 MB 级含别名的 payload 实测额外开销从约 3.8 倍降到约 1.7 倍）。
 
+### 查询参数
+
+- **`query::params::try_all<T>(key)`**：`all<T>(key)` 的不抛版本（与 `try_at` 对称），返回
+  `result<std::vector<T>>`；缺 key 仍是空列表而非错误，任一值无法转换时携带 `invalid_value`。
+  `all<T>` 内联为 `value_or_throw(try_all<T>(key))`，两条路径只剩一份转换逻辑。
+- **新增查询参数 ↔ 结构体适配器 `httplib::query`**（一次拿全用 `#include <httplib/query.hpp>`，
+  也可以只包含 `httplib/query/conversion.hpp`）：
+  `query::from<T>(params)` / `query::try_from<T>(params)` 按成员名（或 `HTTPLIB_DTO_ALIAS` 别名）
+  把 `httplib::query::params` 整行读成结构体，`query::to(obj)` 反向写出。URL 查询串与
+  `application/x-www-form-urlencoded` 表单体是同一种类型，同一套映射对两者都适用。
+  与数据库整行映射、JSON 适配器共用同一份描述、登记与别名（别名同时决定列名、JSON 字段名与
+  query key）。
+  - 缺 key 不是错误：`std::optional` 成员 → `nullopt`，其它成员保留结构体默认值；多出来的 key
+    忽略；同名多值由 `std::vector<T>` 成员收下并保持顺序，标量成员取第一个。
+  - 值无法转换时 `try_from` 返回、`from` 抛出 `httplib::error::invalid_value`
+    （`boost::system::system_error`，与 `params::at` 一致）。
+  - 成员形状只支持标量（整数 / 浮点 / `bool` / `std::string`）、`std::optional<标量>`、
+    `std::vector<标量>`，其余编译期 `static_assert`：嵌套 described 结构体（query 是扁平
+    键值表）与 `std::string_view`（会指向 `params` 内部存储）都不支持。
+  - 类型必须先用 `HTTPLIB_DTO` 描述并登记，漏写是编译期 `static_assert`（同一条 ODR 保护，
+    防止别名只在部分 TU 可见）。
+  - 反向写入：`optional` 为空与 `vector` 为空时不写键，`bool` 写 `true` / `false`，整数与浮点
+    交给 `std::to_string`；不做百分号编码（由 `params::encoded()` 负责）。
+  - 头文件布局与 `db` / `dto` / `jwt` 同构（门面 + 同名子目录，类型在同名命名空间里）：
+    `httplib/query.hpp` 是门面，`query/params.hpp` 是容器（不拉进 Boost.Describe），
+    `query/conversion.hpp` 是 DTO 适配（会带上容器）。容器类型由 `httplib::query_params`
+    移入 `httplib::query::params`（与 `client::http_client` / `server::http_server` 一致），
+    遍历接口 `params()` 随类名一起改名为 `entries()`；实现移到 `lib/query/params.cpp`，
+    原 `httplib/query_params.hpp` 与根命名空间里的 `query_params` 都不再存在。
+    `request::query_params()` 这个访问器名字保留（它说的是「请求里的查询参数」，用来和
+    `as_form_urlencoded()` 区分）。
+  - 「什么算 query 标量」收敛成 `httplib::query::scalar`（`scalar_or_view` 另有只读视图版），
+    `params` 的取值接口与适配器共用这一个定义。
+
 ### 已知问题
 
 - **路由正则的 ReDoS 检查是启发式的。** 注册期会拦截嵌套量词（`(a+)+`）与被量词作用且含交替的

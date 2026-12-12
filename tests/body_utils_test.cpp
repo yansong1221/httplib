@@ -1,5 +1,5 @@
 #include "httplib/form_data.hpp"
-#include "httplib/query_params.hpp"
+#include "httplib/query/params.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
 #include <catch2/catch_test_macros.hpp>
@@ -9,9 +9,9 @@
 
 using namespace std::string_view_literals;
 
-TEST_CASE("query_params: decode form-urlencoded string", "[body-utils]")
+TEST_CASE("query::params: decode form-urlencoded string", "[body-utils]")
 {
-    httplib::query_params qp;
+    httplib::query::params qp;
     REQUIRE(qp.decode("name=John+Doe&age=30&active=true"));
 
     REQUIRE(qp.at("name") == "John Doe");
@@ -19,32 +19,32 @@ TEST_CASE("query_params: decode form-urlencoded string", "[body-utils]")
     REQUIRE(qp.at("active") == "true");
 }
 
-TEST_CASE("query_params: form round-trip keeps plus and space distinct", "[body-utils]")
+TEST_CASE("query::params: form round-trip keeps plus and space distinct", "[body-utils]")
 {
-    httplib::query_params qp;
+    httplib::query::params qp;
     qp.add("name", "John Doe");
     qp.add("expr", "a+b");
 
     REQUIRE(qp.encoded() == "expr=a%2Bb&name=John+Doe");
 
-    httplib::query_params decoded;
+    httplib::query::params decoded;
     REQUIRE(decoded.decode(qp.encoded()));
     REQUIRE(decoded.at("name") == "John Doe");
     REQUIRE(decoded.at("expr") == "a+b");
 }
 
-TEST_CASE("query_params: at_number returns integer", "[body-utils]")
+TEST_CASE("query::params: at_number returns integer", "[body-utils]")
 {
-    httplib::query_params qp;
+    httplib::query::params qp;
     REQUIRE(qp.decode("count=42&neg=-17"));
 
     REQUIRE(qp.at<int64_t>("count") == 42);
     REQUIRE(qp.at<int64_t>("neg") == -17);
 }
 
-TEST_CASE("query_params: at_bool returns boolean", "[body-utils]")
+TEST_CASE("query::params: at_bool returns boolean", "[body-utils]")
 {
-    httplib::query_params qp;
+    httplib::query::params qp;
     REQUIRE(qp.decode("flag=true&off=false&yes=1&no=0"));
 
     REQUIRE(qp.at<bool>("flag"));
@@ -53,9 +53,9 @@ TEST_CASE("query_params: at_bool returns boolean", "[body-utils]")
     REQUIRE_FALSE(qp.at<bool>("no"));
 }
 
-TEST_CASE("query_params: at with default value", "[body-utils]")
+TEST_CASE("query::params: at with default value", "[body-utils]")
 {
-    httplib::query_params qp;
+    httplib::query::params qp;
     REQUIRE(qp.decode("count=42&flag=true&name=alice"));
 
     // 缺 key 时返回 fallback；显式指定 T 时返回类型必须就是 T
@@ -80,9 +80,9 @@ TEST_CASE("query_params: at with default value", "[body-utils]")
     REQUIRE_THROWS(qp.at<int64_t>("name", -1));
 }
 
-TEST_CASE("query_params: try_at reports error codes", "[body-utils]")
+TEST_CASE("query::params: try_at reports error codes", "[body-utils]")
 {
-    httplib::query_params qp;
+    httplib::query::params qp;
     REQUIRE(qp.decode("count=42&flag=true&name=alice&bad=oops"));
 
     auto name = qp.try_at("name");
@@ -113,9 +113,9 @@ TEST_CASE("query_params: try_at reports error codes", "[body-utils]")
     REQUIRE(ec == httplib::make_error_code(httplib::error::not_found));
 }
 
-TEST_CASE("query_params: all returns multiple values", "[body-utils]")
+TEST_CASE("query::params: all returns multiple values", "[body-utils]")
 {
-    httplib::query_params qp;
+    httplib::query::params qp;
     REQUIRE(qp.decode("tag=cpp&tag=rust&tag=python"));
 
     auto tags = qp.all("tag");
@@ -125,27 +125,46 @@ TEST_CASE("query_params: all returns multiple values", "[body-utils]")
     REQUIRE(tags[2] == "python");
 }
 
-TEST_CASE("query_params: exists check", "[body-utils]")
+TEST_CASE("query::params: try_all reports conversion errors instead of throwing", "[body-utils]")
 {
-    httplib::query_params qp;
+    httplib::query::params qp;
+    REQUIRE(qp.decode("n=1&n=2&bad=1&bad=oops"));
+
+    auto numbers = qp.try_all<int64_t>("n");
+    REQUIRE(numbers.has_value());
+    REQUIRE(numbers->size() == 2);
+    REQUIRE((*numbers)[1] == 2);
+
+    auto missing = qp.try_all<int64_t>("missing");
+    REQUIRE(missing.has_value()); // 缺 key 是空列表，不是错误
+    REQUIRE(missing->empty());
+
+    auto bad = qp.try_all<int64_t>("bad");
+    REQUIRE_FALSE(bad.has_value());
+    REQUIRE(bad.error() == httplib::make_error_code(httplib::error::invalid_value));
+}
+
+TEST_CASE("query::params: exists check", "[body-utils]")
+{
+    httplib::query::params qp;
     REQUIRE(qp.decode("key=val"));
 
     REQUIRE(qp.has("key"));
     REQUIRE_FALSE(qp.has("missing"));
 }
 
-TEST_CASE("query_params: empty check", "[body-utils]")
+TEST_CASE("query::params: empty check", "[body-utils]")
 {
-    httplib::query_params qp;
+    httplib::query::params qp;
     REQUIRE(qp.empty());
 
     qp.decode("a=1");
     REQUIRE_FALSE(qp.empty());
 }
 
-TEST_CASE("query_params: add and encode round-trip", "[body-utils]")
+TEST_CASE("query::params: add and encode round-trip", "[body-utils]")
 {
-    httplib::query_params qp;
+    httplib::query::params qp;
     qp.add("hello", "world");
     qp.add("foo", "bar");
 
@@ -153,15 +172,15 @@ TEST_CASE("query_params: add and encode round-trip", "[body-utils]")
     REQUIRE(encoded.find("hello=world") != std::string::npos);
     REQUIRE(encoded.find("foo=bar") != std::string::npos);
 
-    httplib::query_params qp2;
+    httplib::query::params qp2;
     REQUIRE(qp2.decode(encoded));
     REQUIRE(qp2.at("hello") == "world");
     REQUIRE(qp2.at("foo") == "bar");
 }
 
-TEST_CASE("query_params: at_number throws on invalid input", "[body-utils]")
+TEST_CASE("query::params: at_number throws on invalid input", "[body-utils]")
 {
-    httplib::query_params qp;
+    httplib::query::params qp;
     REQUIRE(qp.decode("val=not-a-number"));
 
     try

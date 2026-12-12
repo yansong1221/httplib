@@ -3,7 +3,7 @@
 #include "html/http_ranges.hpp"
 #include "httplib/config.hpp"
 #include "httplib/form_data.hpp"
-#include "httplib/query_params.hpp"
+#include "httplib/query/params.hpp"
 #include <array>
 #include <boost/asio/buffer.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
@@ -112,7 +112,7 @@ namespace httplib::body
     class query_params_source : public source
     {
       public:
-        explicit query_params_source(httplib::query_params value) : buffer_(value.encoded()) {}
+        explicit query_params_source(httplib::query::params value) : buffer_(value.encoded()) {}
 
         chunk_t
         next(boost::system::error_code& ec) override

@@ -4,7 +4,7 @@
 #include "httplib/config.hpp"
 #include "httplib/form_data.hpp"
 #include "httplib/headers.hpp"
-#include "httplib/query_params.hpp"
+#include "httplib/query/params.hpp"
 #include "httplib/util/throw.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/buffer.hpp>
@@ -86,7 +86,7 @@ namespace httplib::client
         boost::json::value const& as_json() const;
         httplib::form_data const& as_form_data() const;
         /// \brief \c application/x-www-form-urlencoded body。
-        httplib::query_params const& as_form_urlencoded() const;
+        httplib::query::params const& as_form_urlencoded() const;
         /// @}
 
         /// \brief 已物化 body 的类型（未读取时为 \c body_type::none）。
@@ -128,7 +128,7 @@ namespace httplib::client
         }
         net::awaitable<httplib::form_data> read_form_data(boost::system::error_code& ec);
 
-        net::awaitable<httplib::query_params>
+        net::awaitable<httplib::query::params>
         read_form_urlencoded()
         {
             boost::system::error_code ec;
@@ -136,7 +136,7 @@ namespace httplib::client
             util::throw_if_error(ec);
             co_return body;
         }
-        net::awaitable<httplib::query_params> read_form_urlencoded(boost::system::error_code& ec);
+        net::awaitable<httplib::query::params> read_form_urlencoded(boost::system::error_code& ec);
         /// @}
 
         /// \brief 读取剩余 body 并物化到本响应（eager），之后用 as_* 取引用。

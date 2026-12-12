@@ -1,13 +1,13 @@
-#include "httplib/query_params.hpp"
+#include "httplib/query/params.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
 #include <boost/algorithm/string/join.hpp>
 #include <stdexcept>
 
-namespace httplib
+namespace httplib::query
 {
     std::string_view
-    query_params::at_raw(std::string const& key) const
+    params::at_raw(std::string const& key) const
     {
         auto iter = params_.find(key);
         if (iter == params_.end())
@@ -18,7 +18,7 @@ namespace httplib
     }
 
     std::vector<std::string_view>
-    query_params::all_raw(std::string const& key) const
+    params::all_raw(std::string const& key) const
     {
         std::vector<std::string_view> values;
         auto range = params_.equal_range(key);
@@ -30,13 +30,13 @@ namespace httplib
     }
 
     bool
-    query_params::has(std::string const& key) const
+    params::has(std::string const& key) const
     {
         return params_.find(key) != params_.end();
     }
 
     bool
-    query_params::decode(std::string_view content)
+    params::decode(std::string_view content)
     {
         params_.clear();
         if (content.empty())
@@ -64,7 +64,7 @@ namespace httplib
     }
 
     std::string
-    query_params::encoded() const
+    params::encoded() const
     {
         std::vector<std::string> tokens;
         for (auto const& item : params_)
@@ -79,21 +79,21 @@ namespace httplib
     }
 
     bool
-    query_params::empty() const
+    params::empty() const
     {
         return params_.empty();
     }
 
-    query_params::container_type const&
-    query_params::params() const
+    params::container_type const&
+    params::entries() const
     {
         return params_;
     }
 
     void
-    query_params::add_raw(std::string const& key, std::string const& val)
+    params::add_raw(std::string const& key, std::string const& val)
     {
         params_.emplace(key, val);
     }
 
-} // namespace httplib
+} // namespace httplib::query

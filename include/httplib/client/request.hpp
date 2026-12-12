@@ -2,7 +2,7 @@
 #include "httplib/config.hpp"
 #include "httplib/form_data.hpp"
 #include "httplib/headers.hpp"
-#include "httplib/query_params.hpp"
+#include "httplib/query/params.hpp"
 #include <boost/json/value.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -16,7 +16,7 @@ namespace httplib::client
 
     /// \brief 客户端要发送的 HTTP 请求：方法、target、头与 body 的纯数据描述。
     /// \details 不持有连接、不参与收发；交给 http_client 发送时才落到某条连接上。
-    /// target 原样保存，不归一化、不做百分号解码；需要拼接 query 时用带 query_params 的构造。
+    /// target 原样保存，不归一化、不做百分号解码；需要拼接 query 时用带 `httplib::query::params` 的构造。
     class HTTPLIB_API request
     {
       public:
@@ -32,7 +32,7 @@ namespace httplib::client
         /// \param headers 附加请求头。
         request(httplib::method method,
                 std::string_view path,
-                httplib::query_params const& params,
+                httplib::query::params const& params,
                 httplib::headers const& headers = {});
 
         request(request&&) noexcept;
@@ -103,7 +103,7 @@ namespace httplib::client
         void set_body(std::string&& data, std::string_view content_type);
         void set_body(boost::json::value&& data);
         void set_body(httplib::form_data&& data);
-        void set_body(httplib::query_params&& data);
+        void set_body(httplib::query::params&& data);
         void set_file_body(fs::path const& path, boost::system::error_code& ec);
         /// @}
 

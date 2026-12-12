@@ -4,7 +4,7 @@
 #include "httplib/config.hpp"
 #include "httplib/form_data.hpp"
 #include "httplib/headers.hpp"
-#include "httplib/query_params.hpp"
+#include "httplib/query/params.hpp"
 #include "httplib/server/request_data.hpp"
 #include "httplib/server/server_fwd.hpp"
 #include "httplib/util/misc.hpp"
@@ -94,7 +94,7 @@ namespace httplib::server
         std::span<std::string const> decoded_segments() const;
 
         /// \brief URL query 参数（已解码），与 body 的 \ref as_form_urlencoded 不同。
-        httplib::query_params const& query_params() const;
+        httplib::query::params const& query_params() const;
 
         /// \brief 客户端 IP（依 \c trusted_proxies 决定是否采信 X-Forwarded-For）。
         net::ip::address get_client_ip() const;
@@ -122,7 +122,7 @@ namespace httplib::server
         std::string const& as_string() const;
         boost::json::value const& as_json() const;
         httplib::form_data const& as_form_data() const;
-        httplib::query_params const& as_form_urlencoded() const;
+        httplib::query::params const& as_form_urlencoded() const;
         /// @}
 
         /// \brief 已物化的 body 类型（\ref body_type）；未读取为 \c none，无 body 为 \c empty。
@@ -163,7 +163,7 @@ namespace httplib::server
         }
         net::awaitable<httplib::form_data> read_form_data(boost::system::error_code& ec);
 
-        net::awaitable<httplib::query_params>
+        net::awaitable<httplib::query::params>
         read_form_urlencoded()
         {
             boost::system::error_code ec;
@@ -171,7 +171,7 @@ namespace httplib::server
             util::throw_if_error(ec);
             co_return body;
         }
-        net::awaitable<httplib::query_params> read_form_urlencoded(boost::system::error_code& ec);
+        net::awaitable<httplib::query::params> read_form_urlencoded(boost::system::error_code& ec);
         /// @}
 
         /// \brief 读取剩余 body 并物化到本请求（按 content-type 自动派发 body 类型，用 as_* 取引用）。

@@ -1,0 +1,212 @@
+#include "httplib/query.hpp"
+#include <boost/system/system_error.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace query_dto
+{
+    /// 覆盖标量 / optional / vector 三种成员形状，以及一个连字符别名。
+    struct filter
+    {
+        int64_t page = 1;
+        int64_t size = 20;
+        std::optional<double> min_score;
+        std::vector<std::string> tags;
+        bool active = false;
+        std::string sort = "id";
+    };
+    HTTPLIB_DTO(filter, (), (page, size, min_score, tags, active, sort))
+    HTTPLIB_DTO_ALIAS(filter, size, "page-size")
+
+    /// 基类成员带别名，派生类型读取时应沿用。
+    struct base_query
+    {
+        int64_t tenant = 0;
+    };
+    HTTPLIB_DTO(base_query, (), (tenant))
+    HTTPLIB_DTO_ALIAS(base_query, tenant, "tenant-id")
+
+    struct derived_query : base_query
+    {
+        int64_t page = 1;
+    };
+    HTTPLIB_DTO(derived_query, (base_query), (page))
+
+    /// 四种原子类型，用于核对文本约定。
+    struct numbers
+    {
+        int64_t i = 0;
+        double d = 0;
+        bool b = false;
+        std::string s;
+    };
+    HTTPLIB_DTO(numbers, (), (i, d, b, s))
+} // namespace query_dto
+
+using query_dto::filter;
+
+TEST_CASE("query(dto): 成员名与 HTTPLIB_DTO_ALIAS 别名都可作为 key", "[query][dto]")
+{
+    httplib::query::params params;
+    REQUIRE(params.decode("page=3&page-size=50&min_score=9.5&active=true&sort=name"));
+
+    auto f = httplib::query::from<filter>(params);
+    REQUIRE(f.page == 3);
+    REQUIRE(f.size == 50);
+    REQUIRE(f.min_score == 9.5);
+    REQUIRE(f.active);
+    REQUIRE(f.sort == "name");
+    REQUIRE(f.tags.empty());
+}
+
+TEST_CASE("query(dto): 缺 key 不是错误", "[query][dto]")
+{
+    httplib::query::params params;
+    REQUIRE(params.decode("page=3"));
+
+    auto f = httplib::query::from<filter>(params);
+    REQUIRE(f.page == 3);
+    REQUIRE(f.size == 20); // 普通成员保留默认值
+    REQUIRE_FALSE(f.min_score.has_value());
+    REQUIRE(f.tags.empty());
+    REQUIRE_FALSE(f.active);
+    REQUIRE(f.sort == "id");
+}
+
+TEST_CASE("query(dto): 多余的 key 被忽略", "[query][dto]")
+{
+    httplib::query::params params;
+    REQUIRE(params.decode("page=2&junk=1&junk=2&whatever=x"));
+
+    auto f = httplib::query::from<filter>(params);
+    REQUIRE(f.page == 2);
+    REQUIRE(f.size == 20);
+    REQUIRE(f.tags.empty());
+}
+
+TEST_CASE("query(dto): vector 收同名多值，标量取第一个", "[query][dto]")
+{
+    httplib::query::params params;
+    REQUIRE(params.decode("tags=cpp&tags=rust&page=1&page=2"));
+
+    auto f = httplib::query::from<filter>(params);
+    REQUIRE(f.tags.size() == 2);
+    REQUIRE(f.tags[0] == "cpp");
+    REQUIRE(f.tags[1] == "rust");
+    REQUIRE(f.page == 1);
+}
+
+TEST_CASE("query(dto): 值无法转换时报 invalid_value", "[query][dto]")
+{
+    httplib::query::params params;
+    REQUIRE(params.decode("page=abc"));
+
+    auto bad = httplib::query::try_from<filter>(params);
+    REQUIRE_FALSE(bad.has_value());
+    REQUIRE(bad.error() == httplib::make_error_code(httplib::error::invalid_value));
+
+    try
+    {
+        (void)httplib::query::from<filter>(params);
+        FAIL("query::from<T>() should throw on an invalid value");
+    }
+    catch (boost::system::system_error const& e)
+    {
+        REQUIRE(e.code() == httplib::make_error_code(httplib::error::invalid_value));
+    }
+}
+
+TEST_CASE("query(dto): 空 optional 与空 vector 不写键", "[query][dto]")
+{
+    filter f;
+    f.page = 2;
+    f.size = 50;
+    f.active = true;
+    f.sort = "name";
+    f.tags = { "a", "b" };
+    // min_score 留空
+
+    auto params = httplib::query::to(f);
+    REQUIRE(params.at<int64_t>("page") == 2);
+    REQUIRE(params.at<int64_t>("page-size") == 50);
+    REQUIRE(params.at<bool>("active"));
+    REQUIRE(params.at("sort") == "name");
+    REQUIRE(params.all("tags").size() == 2);
+    REQUIRE_FALSE(params.has("min_score"));
+
+    filter empty_tags;
+    empty_tags.tags.clear();
+    REQUIRE_FALSE(httplib::query::to(empty_tags).has("tags"));
+}
+
+TEST_CASE("query(dto): to 与 from 往返", "[query][dto]")
+{
+    filter f;
+    f.page = 7;
+    f.size = 33;
+    f.min_score = 2.5;
+    f.tags = { "x" };
+    f.active = true;
+    f.sort = "score";
+
+    auto back = httplib::query::from<filter>(httplib::query::to(f));
+    REQUIRE(back.page == f.page);
+    REQUIRE(back.size == f.size);
+    REQUIRE(back.min_score == f.min_score);
+    REQUIRE(back.tags == f.tags);
+    REQUIRE(back.active == f.active);
+    REQUIRE(back.sort == f.sort);
+}
+
+TEST_CASE("query(dto): 继承成员沿用基类别名", "[query][dto]")
+{
+    httplib::query::params params;
+    REQUIRE(params.decode("tenant-id=42&page=7"));
+
+    auto q = httplib::query::from<query_dto::derived_query>(params);
+    REQUIRE(q.tenant == 42);
+    REQUIRE(q.page == 7);
+}
+
+TEST_CASE("query(dto): bool 与数字的文本约定", "[query][dto]")
+{
+    httplib::query::params params;
+    REQUIRE(params.decode("i=-17&d=1.5&b=1&s=hi"));
+
+    auto n = httplib::query::from<query_dto::numbers>(params);
+    REQUIRE(n.i == -17);
+    REQUIRE(n.d == 1.5);
+    REQUIRE(n.b);
+    REQUIRE(n.s == "hi");
+
+    auto back = httplib::query::to(n);
+    REQUIRE(back.at("b") == "true");
+    REQUIRE(back.at<int64_t>("i") == -17);
+    REQUIRE(back.at<double>("d") == 1.5);
+}
+
+TEST_CASE("query(dto): 空字符串仍写出键", "[query][dto]")
+{
+    query_dto::numbers n;
+    n.s.clear();
+
+    auto params = httplib::query::to(n);
+    REQUIRE(params.has("s"));
+    REQUIRE(params.at("s").empty());
+    REQUIRE(httplib::query::from<query_dto::numbers>(params).s.empty());
+}
+
+TEST_CASE("query(dto): 表单体与查询串共用同一套映射", "[query][dto]")
+{
+    // req.as_form_urlencoded() 与 req.query_params() 都是 query_params，
+    // 这里直接用 decode 模拟表单体内容。
+    httplib::query::params form;
+    REQUIRE(form.decode("tenant-id=9&page=4"));
+
+    auto q = httplib::query::from<query_dto::derived_query>(form);
+    REQUIRE(q.tenant == 9);
+    REQUIRE(q.page == 4);
+}

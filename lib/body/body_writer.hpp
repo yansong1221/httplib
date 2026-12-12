@@ -7,7 +7,7 @@
 #include "httplib/config.hpp"
 #include "httplib/form_data.hpp"
 #include "httplib/headers.hpp"
-#include "httplib/query_params.hpp"
+#include "httplib/query/params.hpp"
 #include "httplib/util/async_mutex.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/beast/http/buffer_body.hpp>
@@ -160,7 +160,7 @@ namespace httplib::detail
         }
 
         void
-        set_query_params(httplib::query_params data)
+        set_query_params(httplib::query::params data)
         {
             reset();
             msg_.set(http::field::content_type, "application/x-www-form-urlencoded");

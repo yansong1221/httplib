@@ -309,7 +309,7 @@ TEST_CASE("source: json_source serializes incrementally", "[body_pipeline]")
 
 TEST_CASE("source: query_params_source encodes", "[body_pipeline]")
 {
-    httplib::query_params params;
+    httplib::query::params params;
     params.add("a", "1");
     params.add("b", "2");
     body::query_params_source src(params);
@@ -341,8 +341,8 @@ TEST_CASE("sink: form_urlencoded_sink decodes", "[body_pipeline]")
 {
     body::form_urlencoded_sink s;
     auto p = push(s, "a=1&b=2", 2);
-    REQUIRE(p.as<httplib::query_params>().at<std::string>("a") == "1");
-    REQUIRE(p.as<httplib::query_params>().at<std::string>("b") == "2");
+    REQUIRE(p.as<httplib::query::params>().at<std::string>("a") == "1");
+    REQUIRE(p.as<httplib::query::params>().at<std::string>("b") == "2");
 }
 
 TEST_CASE("form_data_source builds, form_data_sink parses", "[body_pipeline]")

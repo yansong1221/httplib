@@ -181,12 +181,12 @@ namespace httplib::body
         void
         commit(body_state& out) override
         {
-            out.set<httplib::query_params>(std::move(params_));
+            out.set<httplib::query::params>(std::move(params_));
         }
 
       private:
         std::string buf_;
-        httplib::query_params params_;
+        httplib::query::params params_;
     };
 
     /// 增量解析 multipart/form-data。

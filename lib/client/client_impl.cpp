@@ -665,21 +665,25 @@ namespace httplib::client
     // =============================================================================
 
     net::awaitable<http_client::response_result>
-    http_client::async_get(std::string_view path, httplib::query_params const& params, httplib::headers const& headers)
+    http_client::async_get(std::string_view path, httplib::query::params const& params, httplib::headers const& headers)
     {
         request req(method::get, path, params, headers);
         co_return co_await async_send_request(req);
     }
 
     net::awaitable<http_client::response_result>
-    http_client::async_head(std::string_view path, httplib::query_params const& params, httplib::headers const& headers)
+    http_client::async_head(std::string_view path,
+                            httplib::query::params const& params,
+                            httplib::headers const& headers)
     {
         request req(method::head, path, params, headers);
         co_return co_await async_send_request(req);
     }
 
     net::awaitable<http_client::response_result>
-    http_client::async_post(std::string_view path, httplib::query_params const& params, httplib::headers const& headers)
+    http_client::async_post(std::string_view path,
+                            httplib::query::params const& params,
+                            httplib::headers const& headers)
     {
         request req(method::post, path, params, headers);
 
@@ -687,7 +691,7 @@ namespace httplib::client
     }
 
     net::awaitable<http_client::response_result>
-    http_client::async_put(std::string_view path, httplib::query_params const& params, httplib::headers const& headers)
+    http_client::async_put(std::string_view path, httplib::query::params const& params, httplib::headers const& headers)
     {
         request req(method::put, path, params, headers);
 
@@ -696,7 +700,7 @@ namespace httplib::client
 
     net::awaitable<http_client::response_result>
     http_client::async_patch(std::string_view path,
-                             httplib::query_params const& params,
+                             httplib::query::params const& params,
                              httplib::headers const& headers)
     {
         request req(method::patch, path, params, headers);
@@ -705,7 +709,7 @@ namespace httplib::client
     }
 
     net::awaitable<http_client::response_result>
-    http_client::async_del(std::string_view path, httplib::query_params const& params, httplib::headers const& headers)
+    http_client::async_del(std::string_view path, httplib::query::params const& params, httplib::headers const& headers)
     {
         request req(method::delete_, path, params, headers);
 
@@ -714,7 +718,7 @@ namespace httplib::client
 
     net::awaitable<http_client::response_result>
     http_client::async_options(std::string_view path,
-                               httplib::query_params const& params,
+                               httplib::query::params const& params,
                                httplib::headers const& headers)
     {
         request req(method::options, path, params, headers);
@@ -730,7 +734,7 @@ namespace httplib::client
     http_client::async_post(std::string_view path,
                             std::string_view body,
                             std::string_view content_type,
-                            httplib::query_params const& params,
+                            httplib::query::params const& params,
                             httplib::headers const& headers)
     {
         auto req = request(method::post, path, params, headers);
@@ -742,7 +746,7 @@ namespace httplib::client
     net::awaitable<http_client::response_result>
     http_client::async_post(std::string_view path,
                             boost::json::value&& body,
-                            httplib::query_params const& params,
+                            httplib::query::params const& params,
                             httplib::headers const& headers)
     {
         auto req = request(method::post, path, params, headers);
@@ -755,7 +759,7 @@ namespace httplib::client
     http_client::async_put(std::string_view path,
                            std::string_view body,
                            std::string_view content_type,
-                           httplib::query_params const& params,
+                           httplib::query::params const& params,
                            httplib::headers const& headers)
     {
         auto req = request(method::put, path, params, headers);
@@ -767,7 +771,7 @@ namespace httplib::client
     net::awaitable<http_client::response_result>
     http_client::async_put(std::string_view path,
                            boost::json::value&& body,
-                           httplib::query_params const& params,
+                           httplib::query::params const& params,
                            httplib::headers const& headers)
     {
         auto req = request(method::put, path, params, headers);
@@ -779,7 +783,7 @@ namespace httplib::client
     http_client::async_patch(std::string_view path,
                              std::string_view body,
                              std::string_view content_type,
-                             httplib::query_params const& params,
+                             httplib::query::params const& params,
                              httplib::headers const& headers)
     {
         auto req = request(method::patch, path, params, headers);
@@ -791,7 +795,7 @@ namespace httplib::client
     net::awaitable<http_client::response_result>
     http_client::async_patch(std::string_view path,
                              boost::json::value&& body,
-                             httplib::query_params const& params,
+                             httplib::query::params const& params,
                              httplib::headers const& headers)
     {
         auto req = request(method::patch, path, params, headers);

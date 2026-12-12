@@ -185,14 +185,14 @@ namespace httplib::client
         return impl_->state().as<httplib::form_data>();
     }
 
-    httplib::query_params const&
+    httplib::query::params const&
     response::as_form_urlencoded() const
     {
         if (!impl_)
         {
             throw_not_initialized();
         }
-        return impl_->state().as<httplib::query_params>();
+        return impl_->state().as<httplib::query::params>();
     }
 
     body_type
@@ -275,19 +275,19 @@ namespace httplib::client
         co_return std::move(*r);
     }
 
-    net::awaitable<httplib::query_params>
+    net::awaitable<httplib::query::params>
     response::read_form_urlencoded(boost::system::error_code& ec)
     {
         if (!impl_)
         {
             ec = make_error_code(error::not_initialized);
-            co_return httplib::query_params {};
+            co_return httplib::query::params {};
         }
         auto r = co_await impl_->read_form_urlencoded();
         if (!r)
         {
             ec = r.error();
-            co_return httplib::query_params {};
+            co_return httplib::query::params {};
         }
         ec.clear();
         co_return std::move(*r);

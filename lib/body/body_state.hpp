@@ -4,7 +4,7 @@
 #include "httplib/body_type.hpp"
 #include "httplib/config.hpp"
 #include "httplib/form_data.hpp"
-#include "httplib/query_params.hpp"
+#include "httplib/query/params.hpp"
 #include <boost/json/value.hpp>
 #include <boost/system/system_error.hpp>
 #include <string>
@@ -30,12 +30,12 @@ namespace httplib::body
         用共用体 `std::variant` 存储（取代旧 `any_body::value_type`），由 sink 写入，
         内部以模板存取：`as<T>()` / `take<T>()` 取回、`set<T>()` 写入。
     */
-    using body_variant = std::variant<none_tag,              // 尚未读取
-                                      empty_tag,             // 显式空
-                                      std::string,           // string
-                                      boost::json::value,    // json
-                                      httplib::query_params, // query_params
-                                      httplib::form_data>;   // form_data
+    using body_variant = std::variant<none_tag,               // 尚未读取
+                                      empty_tag,              // 显式空
+                                      std::string,            // string
+                                      boost::json::value,     // json
+                                      httplib::query::params, // params
+                                      httplib::form_data>;    // form_data
 
     /** 方向无关的读取结果（server request / client request / client response 共用）。
      */
@@ -74,7 +74,7 @@ namespace httplib::body
                     {
                         return kind::json;
                     }
-                    else if constexpr (std::is_same_v<T, httplib::query_params>)
+                    else if constexpr (std::is_same_v<T, httplib::query::params>)
                     {
                         return kind::form_urlencoded;
                     }

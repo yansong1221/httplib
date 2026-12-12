@@ -1,4 +1,16 @@
 #pragma once
+/// \file
+/// \brief 查询参数容器 `httplib::query::params`：URL 查询串与
+///        `application/x-www-form-urlencoded` 表单体共用的有序键值表。
+///
+/// 模块门面是 `httplib/query.hpp`（连同 `httplib::query` 的 DTO 适配器一起带出）；只需要
+/// 容器就包含本头，不会拉进 Boost.Describe。DTO 适配入口在 `httplib/query/conversion.hpp`。
+///
+/// 取值按类型分派（`at` / `at(key, fallback)` / `try_at` / `all` / `try_all`）：值无法转换
+/// 报 `httplib::error::invalid_value`；缺 key 时 `at` / `try_at` 报 `not_found`，
+/// `all` / `try_all` 返回空列表。
+/// 类型放在 `httplib::query` 里（与目录、`client::http_client` / `server::http_server` 一致），
+/// 根命名空间不再有 `httplib::query_params`。
 #include "httplib/config.hpp"
 #include "httplib/error.hpp"
 #include "httplib/util/misc.hpp"
@@ -14,9 +26,20 @@
 #include <utility>
 #include <vector>
 
-namespace httplib
+namespace httplib::query
 {
-    class HTTPLIB_API query_params
+    /// \brief 能与参数字符串双向转换的标量类型（`bool` 属于整数，无需单列）。
+    /// \details 「什么算 query 标量」只有这一处定义：`params` 的取值接口与
+    ///          `httplib::query` 的 DTO 适配器共用；适配器额外把 `std::string_view` 排除在外
+    ///          （视图指向容器内部存储，不适合放长生命周期的 DTO）。
+    template <typename T>
+    concept scalar = std::integral<T> || std::floating_point<T> || std::same_as<T, std::string>;
+
+    /// \brief 标量，外加指向内部存储的只读 `std::string_view`。
+    template <typename T>
+    concept scalar_or_view = scalar<T> || std::same_as<T, std::string_view>;
+
+    class HTTPLIB_API params
     {
       public:
         /// \brief 有序 multimap：同 key 的多值按插入顺序（\c equal_range 遍历顺序稳定，跨平台一致）。
@@ -30,8 +53,7 @@ namespace httplib
         /// \throws boost::system::system_error 值无法转换为 \c T 时（携带 \c invalid_value ）。
         /// \note 返回的 \c std::string_view 指向内部存储，对象被修改后失效。
         template <typename T = std::string_view>
-            requires std::integral<T> || std::floating_point<T> || std::same_as<T, bool> || std::same_as<T, std::string>
-                     || std::same_as<T, std::string_view>
+            requires scalar_or_view<T>
         T
         at(std::string const& key) const
         {
@@ -46,7 +68,7 @@ namespace httplib
         /// \throws boost::system::system_error key 存在但值无法转换为 \c T 时（携带 \c invalid_value ）。
         /// \note 非字符串类型必须显式指定 \c T （如 \c at<int64_t>("k", 0) ）。
         template <typename T = std::string>
-            requires std::integral<T> || std::floating_point<T> || std::same_as<T, bool> || std::same_as<T, std::string>
+            requires scalar<T>
         T
         at(std::string const& key, std::type_identity_t<T> const& fallback) const
         {
@@ -65,8 +87,7 @@ namespace httplib
         ///         \c not_found 或 \c invalid_value 。
         /// \note 返回的 \c std::string_view 指向内部存储，对象被修改后失效。
         template <typename T = std::string_view>
-            requires std::integral<T> || std::floating_point<T> || std::same_as<T, bool> || std::same_as<T, std::string>
-                     || std::same_as<T, std::string_view>
+            requires scalar_or_view<T>
         boost::system::result<T>
         try_at(std::string const& key) const
         {
@@ -85,15 +106,33 @@ namespace httplib
         /// \throws boost::system::system_error 任一值无法转换为 \c T 时（携带 \c invalid_value ）。
         /// \note 返回的视图指向内部存储，对象被修改后失效。
         template <typename T = std::string_view>
-            requires std::integral<T> || std::floating_point<T> || std::same_as<T, bool> || std::same_as<T, std::string>
-                     || std::same_as<T, std::string_view>
+            requires scalar_or_view<T>
         std::vector<T>
         all(std::string const& key) const
+        {
+            return value_or_throw(try_all<T>(key));
+        }
+
+        /// \brief 取 key 对应的全部值，按插入顺序，失败时返回错误码而不抛异常。
+        /// \tparam T 返回类型，默认 \c std::string_view 。
+        /// \param key 键。
+        /// \return 成功时返回转换后的值列表（key 不存在时为空列表，不是错误）；
+        ///         失败时返回 \ref httplib::error 中的 \c invalid_value 。
+        /// \note 返回的视图指向内部存储，对象被修改后失效。
+        template <typename T = std::string_view>
+            requires scalar_or_view<T>
+        boost::system::result<std::vector<T>>
+        try_all(std::string const& key) const
         {
             std::vector<T> result {};
             for (auto const& sv : all_raw(key))
             {
-                result.push_back(value_or_throw(convert<T>(sv)));
+                auto value = convert<T>(sv);
+                if (!value)
+                {
+                    return value.error();
+                }
+                result.push_back(*std::move(value));
             }
             return result;
         }
@@ -103,8 +142,7 @@ namespace httplib
         /// \param val 值；\c bool 存为 \c "true" / \c "false" ，整数与浮点数走 \c std::to_string ，
         ///        其余可转换为 \c std::string_view 的类型按原文存入。
         template <typename T>
-            requires std::integral<T> || std::floating_point<T> || std::same_as<T, bool>
-                     || std::convertible_to<T, std::string_view>
+            requires scalar<T> || std::convertible_to<T, std::string_view>
         void
         add(std::string const& key, T const& val)
         {
@@ -137,7 +175,7 @@ namespace httplib
 
         /// \brief 底层有序 multimap，同 key 的多值保持插入顺序。
         /// \return 内部存储的常量引用。
-        container_type const& params() const;
+        container_type const& entries() const;
 
         /// \brief 解析 \c application/x-www-form-urlencoded 内容，覆盖现有参数。
         ///        `+` 还原为空格；非法 `%` 转义所在的 key/value 原样保留。
@@ -176,8 +214,7 @@ namespace httplib
         /// \brief 把原始字符串转换为 \c T 。
         /// \return 成功时返回值；失败时返回 \c error::invalid_value 。
         template <typename T>
-            requires std::integral<T> || std::floating_point<T> || std::same_as<T, bool> || std::same_as<T, std::string>
-                     || std::same_as<T, std::string_view>
+            requires scalar_or_view<T>
         static boost::system::result<T>
         convert(std::string_view sv)
         {
@@ -216,4 +253,4 @@ namespace httplib
         /// \brief 底层存储，同 key 的多值按插入顺序。
         container_type params_;
     };
-} // namespace httplib
+} // namespace httplib::query

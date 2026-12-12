@@ -1,5 +1,5 @@
 #include "common.hpp"
-#include "httplib/query_params.hpp"
+#include "httplib/query/params.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
 #include <boost/json.hpp>
@@ -24,10 +24,10 @@ namespace
         return resp.as_json();
     }
 
-    httplib::query_params
+    httplib::query::params
     params(std::initializer_list<std::pair<std::string, std::string>> vals)
     {
-        httplib::query_params out;
+        httplib::query::params out;
         for (auto const& [key, val] : vals)
         {
             out.add(key, val);
@@ -473,10 +473,10 @@ TEST_CASE("Form-urlencoded body parsing", "[http-methods]")
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
                     auto const& params = req.as_form_urlencoded();
-                    auto it_name = params.params().find("name");
-                    auto it_value = params.params().find("value");
-                    REQUIRE(it_name != params.params().end());
-                    REQUIRE(it_value != params.params().end());
+                    auto it_name = params.entries().find("name");
+                    auto it_value = params.entries().find("value");
+                    REQUIRE(it_name != params.entries().end());
+                    REQUIRE(it_value != params.entries().end());
                     auto name = it_name->second;
                     auto value = it_value->second;
                     resp.set_string_content(name + "=" + value, "text/plain"sv);
@@ -1594,8 +1594,8 @@ TEST_CASE("Body: urlencoded with special characters", "[http-methods]")
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
                     auto const& params = req.as_form_urlencoded();
-                    auto it = params.params().find("msg");
-                    REQUIRE(it != params.params().end());
+                    auto it = params.entries().find("msg");
+                    REQUIRE(it != params.entries().end());
                     REQUIRE(it->second == "hello world");
                     set_text(resp, "decoded-ok"sv);
                 });
@@ -1777,7 +1777,7 @@ TEST_CASE("Query params randomized round-trip", "[http-methods]")
 
     for (int round = 0; round < 15; ++round)
     {
-        httplib::query_params sent;
+        httplib::query::params sent;
         std::vector<std::pair<std::string, std::string>> expected;
         int npairs = npairs_dist(rng);
         for (int i = 0; i < npairs; ++i)
@@ -1802,7 +1802,7 @@ TEST_CASE("Query params randomized round-trip", "[http-methods]")
                     [&](httplib::server::request& req, httplib::server::response& resp)
                     {
                         auto const& pq = req.as_form_urlencoded();
-                        auto const& map = pq.params();
+                        auto const& map = pq.entries();
                         REQUIRE(map.size() == expected.size());
                         resp.set_string_content("ok"sv, "text/plain"sv);
                     });

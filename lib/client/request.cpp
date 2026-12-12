@@ -13,7 +13,7 @@ namespace httplib::client
     {
 
         static std::string
-        make_target(std::string_view path, httplib::query_params const& params)
+        make_target(std::string_view path, httplib::query::params const& params)
         {
             std::string target(path);
             if (!params.empty())
@@ -52,7 +52,7 @@ namespace httplib::client
 
     request::request(httplib::method method,
                      std::string_view path,
-                     httplib::query_params const& params,
+                     httplib::query::params const& params,
                      httplib::headers const& headers)
         : request(method, detail::make_target(path, params))
     {
@@ -234,7 +234,7 @@ namespace httplib::client
     }
 
     void
-    request::set_body(httplib::query_params&& data)
+    request::set_body(httplib::query::params&& data)
     {
         impl_->set_query_params(std::move(data));
         impl_->prepare_payload();

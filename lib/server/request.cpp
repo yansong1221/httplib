@@ -170,7 +170,7 @@ namespace httplib::server
         return impl_->data();
     }
 
-    httplib::query_params const&
+    httplib::query::params const&
     request::query_params() const
     {
         return impl_->query_params();
@@ -194,10 +194,10 @@ namespace httplib::server
         return impl_->state().as<httplib::form_data>();
     }
 
-    httplib::query_params const&
+    httplib::query::params const&
     request::as_form_urlencoded() const
     {
-        return impl_->state().as<httplib::query_params>();
+        return impl_->state().as<httplib::query::params>();
     }
 
     body_type
@@ -245,14 +245,14 @@ namespace httplib::server
         co_return std::move(*r);
     }
 
-    net::awaitable<httplib::query_params>
+    net::awaitable<httplib::query::params>
     request::read_form_urlencoded(boost::system::error_code& ec)
     {
         auto r = co_await impl_->read_form_urlencoded();
         if (!r)
         {
             ec = r.error();
-            co_return httplib::query_params {};
+            co_return httplib::query::params {};
         }
         ec.clear();
         co_return std::move(*r);

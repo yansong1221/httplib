@@ -204,25 +204,25 @@ namespace httplib::client
         /// \param params 附加到路径的查询参数。
         /// \param headers 附加请求头。
         net::awaitable<response_result> async_get(std::string_view path,
-                                                  httplib::query_params const& params = {},
+                                                  httplib::query::params const& params = {},
                                                   httplib::headers const& headers = httplib::headers());
         net::awaitable<response_result> async_head(std::string_view path,
-                                                   httplib::query_params const& params = {},
+                                                   httplib::query::params const& params = {},
                                                    httplib::headers const& headers = httplib::headers());
         net::awaitable<response_result> async_post(std::string_view path,
-                                                   httplib::query_params const& params = {},
+                                                   httplib::query::params const& params = {},
                                                    httplib::headers const& headers = httplib::headers());
         net::awaitable<response_result> async_put(std::string_view path,
-                                                  httplib::query_params const& params = {},
+                                                  httplib::query::params const& params = {},
                                                   httplib::headers const& headers = httplib::headers());
         net::awaitable<response_result> async_patch(std::string_view path,
-                                                    httplib::query_params const& params = {},
+                                                    httplib::query::params const& params = {},
                                                     httplib::headers const& headers = httplib::headers());
         net::awaitable<response_result> async_del(std::string_view path,
-                                                  httplib::query_params const& params = {},
+                                                  httplib::query::params const& params = {},
                                                   httplib::headers const& headers = httplib::headers());
         net::awaitable<response_result> async_options(std::string_view path,
-                                                      httplib::query_params const& params = {},
+                                                      httplib::query::params const& params = {},
                                                       httplib::headers const& headers = httplib::headers());
 
         // ---- HTTP method shorthands (with body) ----
@@ -231,29 +231,29 @@ namespace httplib::client
         net::awaitable<response_result> async_post(std::string_view path,
                                                    std::string_view body,
                                                    std::string_view content_type,
-                                                   httplib::query_params const& params = {},
+                                                   httplib::query::params const& params = {},
                                                    httplib::headers const& headers = httplib::headers());
         net::awaitable<response_result> async_post(std::string_view path,
                                                    boost::json::value&& body,
-                                                   httplib::query_params const& params = {},
+                                                   httplib::query::params const& params = {},
                                                    httplib::headers const& headers = httplib::headers());
         net::awaitable<response_result> async_put(std::string_view path,
                                                   std::string_view body,
                                                   std::string_view content_type,
-                                                  httplib::query_params const& params = {},
+                                                  httplib::query::params const& params = {},
                                                   httplib::headers const& headers = httplib::headers());
         net::awaitable<response_result> async_put(std::string_view path,
                                                   boost::json::value&& body,
-                                                  httplib::query_params const& params = {},
+                                                  httplib::query::params const& params = {},
                                                   httplib::headers const& headers = httplib::headers());
         net::awaitable<response_result> async_patch(std::string_view path,
                                                     std::string_view body,
                                                     std::string_view content_type,
-                                                    httplib::query_params const& params = {},
+                                                    httplib::query::params const& params = {},
                                                     httplib::headers const& headers = httplib::headers());
         net::awaitable<response_result> async_patch(std::string_view path,
                                                     boost::json::value&& body,
-                                                    httplib::query_params const& params = {},
+                                                    httplib::query::params const& params = {},
                                                     httplib::headers const& headers = httplib::headers());
 
         // ---- download ----

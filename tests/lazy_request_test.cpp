@@ -137,7 +137,7 @@ TEST_CASE("server lazy: read_form_urlencoded", "[server-lazy]")
         },
         [](auto& client) -> net::awaitable<void>
         {
-            httplib::query_params params;
+            httplib::query::params params;
             params.add("key", "url-value");
             auto req = httplib::client::request(httplib::method::post, "/params");
             req.set_body(std::move(params));

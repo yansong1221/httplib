@@ -73,7 +73,7 @@ namespace httplib::server
         {
             return decoded_segments_;
         }
-        httplib::query_params const&
+        httplib::query::params const&
         query_params() const
         {
             return query_params_;
@@ -190,7 +190,7 @@ namespace httplib::server
         /// decoded_path() 不缓存：它只用于展示，按需解码即可。
         std::string_view raw_path_;
         std::vector<std::string> decoded_segments_;
-        httplib::query_params query_params_;
+        httplib::query::params query_params_;
 
         tcp::endpoint local_endpoint_;
         tcp::endpoint remote_endpoint_;

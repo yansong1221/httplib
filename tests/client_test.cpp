@@ -30,7 +30,7 @@ namespace
     auto
     make_params()
     {
-        httplib::query_params p;
+        httplib::query::params p;
         p.add("msg", "hello");
         return p;
     }
@@ -1206,7 +1206,7 @@ TEST_CASE("client: async_send_request form_data", "[client]")
         });
 }
 
-TEST_CASE("client: async_send_request query_params body", "[client]")
+TEST_CASE("client: async_send_request query::params body", "[client]")
 {
     run(
         [](auto& server)
@@ -1221,7 +1221,7 @@ TEST_CASE("client: async_send_request query_params body", "[client]")
         },
         [](auto& client) -> net::awaitable<void>
         {
-            httplib::query_params body;
+            httplib::query::params body;
             body.add("key", "url-value");
             auto req = httplib::client::request(httplib::method::post, "/form-post");
             req.set_body(std::move(body));

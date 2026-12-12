@@ -4,7 +4,7 @@
 #include "httplib/client/stream_reader.hpp"
 #include "httplib/client/ws_client.hpp"
 #include "httplib/form_data.hpp"
-#include "httplib/query_params.hpp"
+#include "httplib/query/params.hpp"
 #include "httplib/server/middleware/auth.hpp"
 #include "httplib/server/middleware/cors.hpp"
 #include "httplib/server/middleware/rate_limit.hpp"
@@ -145,7 +145,7 @@ setup_http_routes(httplib::server::router& router)
                                               {
                                                   auto const& params = req.as_form_urlencoded();
                                                   boost::json::object obj;
-                                                  for (auto const& [k, v] : params.params())
+                                                  for (auto const& [k, v] : params.entries())
                                                   {
                                                       obj[k] = v;
                                                   }

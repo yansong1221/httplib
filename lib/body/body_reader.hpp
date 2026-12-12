@@ -187,7 +187,7 @@ namespace httplib::detail
             co_return take_materialized<boost::json::value>();
         }
 
-        net::awaitable<boost::system::result<httplib::query_params>>
+        net::awaitable<boost::system::result<httplib::query::params>>
         read_form_urlencoded()
         {
             auto ec = co_await read_body(std::make_unique<body::form_urlencoded_sink>());
@@ -195,7 +195,7 @@ namespace httplib::detail
             {
                 co_return ec;
             }
-            co_return take_materialized<httplib::query_params>();
+            co_return take_materialized<httplib::query::params>();
         }
 
         net::awaitable<boost::system::result<httplib::form_data>>
