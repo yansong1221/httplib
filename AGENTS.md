@@ -9,6 +9,12 @@ cmake --build .
 ```
 
 - Build output goes to `bin/x64/[Debug|Release]/` on 64-bit, `bin/x86/` on 32-bit.
+- Precompiled headers are ON by default (`-DHTTPLIB_ENABLED_PCH=OFF` to disable). The PCH
+  (`cmake/httplib_pch.hpp`) holds only Boost.Asio/Beast, which is the single largest chunk of
+  per-TU parse time; tests add Catch2 on top (`cmake/httplib_pch_tests.hpp`). Every target gets
+  its own copy (~370 MB under Debug), so disk usage grows; turn it off when the PCH files
+  dominate a small checkout. Never add `lib/` or `include/httplib/` headers to the PCH — editing
+  them would force a full rebuild.
 - Add `-DHTTPLIB_ENABLED_SSL=ON` for HTTPS/WSS (requires OpenSSL).
 - Add `-DHTTPLIB_ENABLED_COMPRESS=ON` for Brotli (requires Boost.Iostreams + unofficial-brotli).
 - The DB core (`session`/pool/binding) is always built. Enable backends individually:
@@ -111,8 +117,8 @@ Violating any of these introduces a data race or undefined behavior. `docs/zh/th
   - **SSL**：`use_ssl` / `http_stream::create` 等抛/返回 `protocol_not_supported`（`server_impl.cpp`、`http_stream.hpp` 的 `#else` 分支）。
   - **JWT**：`lib/jwt/*.cpp` 与 `server/middleware/jwt_auth.cpp` 各自以 `#ifdef/#else` 双段编译，失效桩段兜底定义全部公共入口——对象构造/移动正常（空壳），纯查询接口静默返回默认值，带 `error_code&` 的入口置 `jwt::error::not_enabled`，`sign()` 返回该错误的 result；`jwt_auth_middleware::before()` 抛 `not_enabled` 拒绝请求（不可静默放行）。
   - **DATABASE**：核心模块常编；未启用的后端不注册，`connect` / `make_pool` 经注册表返回 `db: unknown backend '...'` 错误码。
-  - **COMPRESS**：无公共 API，仅 lib 内部 TU 门控。
-- `HTTPLIB_ENABLED_UNITY_BUILD` turns on CMAKE_UNITY_BUILD for the library; tests stay TU-isolated. `HTTPLIB_ENABLED_EXAMPLES` / `HTTPLIB_ENABLED_TESTS` default ON for root builds.
+  - **COMPRESS**：无公共 API，仅 lib 内部 TU 门控。`compress/compressor_error.hpp` 只放 `error` 与 `make_error_code`——四套编解码头（gzip/zlib/zstd/brotli）和把异常收敛成 `error_code` 的 `map_*_error` 只属于 `compressor.cpp`，**不要**把它们挪回头文件：这条包含链经 `body_writer.hpp` 进了十多个 TU，是单 TU 前端时间的大头。
+- `HTTPLIB_ENABLED_UNITY_BUILD` turns on CMAKE_UNITY_BUILD for the library; tests stay TU-isolated. `HTTPLIB_ENABLED_PCH` (default ON) adds a precompiled header of Boost.Asio/Beast to the library, tests and examples. `HTTPLIB_ENABLED_EXAMPLES` / `HTTPLIB_ENABLED_TESTS` default ON for root builds.
 - `HTTPLIB_SHARED_LIBRARY` switches library type; `HTTPLIB_API` controls dllimport/dllexport on Windows.
 
 ## Stress Test

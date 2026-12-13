@@ -52,6 +52,10 @@ if (MSVC)
     target_compile_options(${MODULE} PRIVATE /bigobj)
 endif()
 
+if(HTTPLIB_ENABLED_PCH)
+    target_precompile_headers(${MODULE} PRIVATE ${HTTPLIB_PCH_HEADERS})
+endif()
+
 # 能力特征位只注入本库编译单元：公共头零宏，未启用能力的运行期收口见
 # server_impl.cpp / http_stream.hpp 的 #else 分支与 lib/jwt/*.cpp 的失效桩段。
 target_compile_definitions(${MODULE} PRIVATE ${HTTPLIB_FEATURE_DEFINITIONS})

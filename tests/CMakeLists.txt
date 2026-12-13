@@ -34,6 +34,12 @@ function(add_httplib_test name label)
     target_link_libraries(${name} PRIVATE httplib_test_support)
     set_target_properties(${name} PROPERTIES FOLDER "tests")
 
+    if(HTTPLIB_ENABLED_PCH)
+        target_precompile_headers(${name} PRIVATE
+            ${HTTPLIB_PCH_HEADERS}
+            ${HTTPLIB_PCH_DIR}/httplib_pch_tests.hpp)
+    endif()
+
     add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}>)
     set_tests_properties(${name} PROPERTIES LABELS "${label}" TIMEOUT 300)
 
