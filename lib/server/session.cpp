@@ -236,6 +236,76 @@ namespace httplib::server
         return server_impl_->write_timeout();
     }
 
+    net::awaitable<void>
+    session::http_task::read_header(http::request_parser<http::empty_body>& parser, boost::system::error_code& ec)
+    {
+        co_return co_await net::co_spawn(
+            stream_.get_executor(),
+            [&]() -> net::awaitable<void>
+            {
+                stream_.expires_after(read_timeout());
+                co_await http::async_read_header(stream_, buffer_, parser, util::net_awaitable[ec]);
+                stream_.expires_never();
+            },
+            net::use_awaitable);
+    }
+
+    net::awaitable<void>
+    session::http_task::read_some(http::request_parser<http::buffer_body>& parser, boost::system::error_code& ec)
+    {
+        co_return co_await net::co_spawn(
+            stream_.get_executor(),
+            [&]() -> net::awaitable<void>
+            {
+                stream_.expires_after(read_timeout());
+                co_await http::async_read_some(stream_, buffer_, parser, util::net_awaitable[ec]);
+                stream_.expires_never();
+            },
+            net::use_awaitable);
+    }
+
+    net::awaitable<void>
+    session::http_task::write_header(http::response_serializer<http::buffer_body>& sr, boost::system::error_code& ec)
+    {
+        co_return co_await net::co_spawn(
+            stream_.get_executor(),
+            [&]() -> net::awaitable<void>
+            {
+                stream_.expires_after(write_timeout());
+                co_await http::async_write_header(stream_, sr, util::net_awaitable[ec]);
+                stream_.expires_never();
+            },
+            net::use_awaitable);
+    }
+
+    net::awaitable<void>
+    session::http_task::write_some(http::response_serializer<http::buffer_body>& sr, boost::system::error_code& ec)
+    {
+        co_return co_await net::co_spawn(
+            stream_.get_executor(),
+            [&]() -> net::awaitable<void>
+            {
+                stream_.expires_after(write_timeout());
+                co_await http::async_write_some(stream_, sr, util::net_awaitable[ec]);
+                stream_.expires_never();
+            },
+            net::use_awaitable);
+    }
+
+    net::awaitable<void>
+    session::http_task::write(http::response_serializer<http::buffer_body>& sr, boost::system::error_code& ec)
+    {
+        co_return co_await net::co_spawn(
+            stream_.get_executor(),
+            [&]() -> net::awaitable<void>
+            {
+                stream_.expires_after(write_timeout());
+                co_await http::async_write(stream_, sr, util::net_awaitable[ec]);
+                stream_.expires_never();
+            },
+            net::use_awaitable);
+    }
+
     net::awaitable<session::task::ptr>
     session::http_task::then()
 

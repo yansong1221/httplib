@@ -89,85 +89,26 @@ namespace httplib::server
         net::awaitable<task::ptr> then() override;
         void abort() override;
 
-        // ---- 连接级读取接口（对照 client 的 http_client::impl::async_read_some）----
+        // 连接级读取接口（对照 client 的 http_client::impl::async_read_some）
         // http_task 拥有 stream_/buffer_ 与本连接的读取超时，是本连接唯一的读取者；
         // request::impl 的 lazy body 读取与 header/body 解析都经由这里完成。
         // 每个操作整体 co_spawn 到 stream_ 的 executor（本连接的 strand），因此
         // 可从任意线程/执行器发起，实际读写始终在连接 executor 上串行执行。
-        template <typename Parser>
-        net::awaitable<void>
-        read_header(Parser& parser, boost::system::error_code& ec)
-        {
-            co_return co_await net::co_spawn(
-                stream_.get_executor(),
-                [&]() -> net::awaitable<void>
-                {
-                    stream_.expires_after(read_timeout());
-                    co_await http::async_read_header(stream_, buffer_, parser, util::net_awaitable[ec]);
-                    stream_.expires_never();
-                },
-                net::use_awaitable);
-        }
-
-        template <typename Parser>
-        net::awaitable<void>
-        read_some(Parser& parser, boost::system::error_code& ec)
-        {
-            co_return co_await net::co_spawn(
-                stream_.get_executor(),
-                [&]() -> net::awaitable<void>
-                {
-                    stream_.expires_after(read_timeout());
-                    co_await http::async_read_some(stream_, buffer_, parser, util::net_awaitable[ec]);
-                    stream_.expires_never();
-                },
-                net::use_awaitable);
-        }
+        //
+        // 参数类型是固定的（header 用 empty_body、body 用 buffer_body），实现放在
+        // session.cpp：Beast 的 async_read/write 操作链按 Stream×Parser 类型实例化，
+        // 没有理由让每个包含本头的 TU 各展开一遍。
+        net::awaitable<void> read_header(http::request_parser<http::empty_body>& parser, boost::system::error_code& ec);
+        net::awaitable<void> read_some(http::request_parser<http::buffer_body>& parser, boost::system::error_code& ec);
 
         // ---- 连接级写入接口（与读取接口对称，内部统一带写超时）----
         // response 的 stream_writer 与 session 的全量回写都经由这里调用。
-        template <typename Serializer>
-        net::awaitable<void>
-        write_header(Serializer& sr, boost::system::error_code& ec)
-        {
-            co_return co_await net::co_spawn(
-                stream_.get_executor(),
-                [&]() -> net::awaitable<void>
-                {
-                    stream_.expires_after(write_timeout());
-                    co_await http::async_write_header(stream_, sr, util::net_awaitable[ec]);
-                    stream_.expires_never();
-                },
-                net::use_awaitable);
-        }
-        template <typename Serializer>
-        net::awaitable<void>
-        write_some(Serializer& sr, boost::system::error_code& ec)
-        {
-            co_return co_await net::co_spawn(
-                stream_.get_executor(),
-                [&]() -> net::awaitable<void>
-                {
-                    stream_.expires_after(write_timeout());
-                    co_await http::async_write_some(stream_, sr, util::net_awaitable[ec]);
-                    stream_.expires_never();
-                },
-                net::use_awaitable);
-        }
-        template <typename Serializer>
-        net::awaitable<void>
-        write(Serializer& sr, boost::system::error_code& ec)
-        {
-            co_return co_await net::co_spawn(
-                stream_.get_executor(),
-                [&]() -> net::awaitable<void>
-                {
-                    stream_.expires_after(write_timeout());
-                    co_await http::async_write(stream_, sr, util::net_awaitable[ec]);
-                    stream_.expires_never();
-                },
-                net::use_awaitable);
-        }
+        // 实现同样在 session.cpp（serializer 恒为 serializer<false, buffer_body>）。
+        net::awaitable<void> write_header(http::response_serializer<http::buffer_body>& sr,
+                                          boost::system::error_code& ec);
+        net::awaitable<void> write_some(http::response_serializer<http::buffer_body>& sr,
+                                        boost::system::error_code& ec);
+        net::awaitable<void> write(http::response_serializer<http::buffer_body>& sr, boost::system::error_code& ec);
 
         // 读取/写入配置由本连接统一提供（request 的 reader_ / response 的 task_ 均经此取值）。
         std::uint64_t body_limit() const;

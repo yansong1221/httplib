@@ -404,6 +404,35 @@
   （`.h` = 声明 + 同名 `.cpp`，`.hpp` = header-only，含 3 个例外）；`AGENTS.md` 的 Examples
   列表补上 `examples/db_dto_demo`。
 
+### 构建
+
+- **新增预编译头（`HTTPLIB_ENABLED_PCH`，默认 ON）**：`cmake/httplib_pch.hpp` 只装
+  Boost.Asio / Beast（含 SSL 头），测试另加 `cmake/httplib_pch_tests.hpp`（再叠加 Catch2）。
+  单 TU 前端时间里约一半花在这些头的包含树上——`boost/beast/http.hpp` 一家就约 2s，而它经
+  `lib/beast_alias.hpp` 进了 50 多个 TU。实测（8 核 Debug，全特性）：
+  clean 全量构建 254s → 209s（-18%），`lib/client/client_impl.cpp` 单 TU 前端 10.33s → 7.18s
+  （-31%），改一个 `.cpp` 重编约 11.7s → 9.1s。
+- PCH 刻意**不**收 STL、`boost::json`、spdlog、fmt：它们只被部分 TU 用到，塞进来只会让
+  每份 PCH 更大（Debug 下各 target 一份，约 370 MB）、读取更慢。也**不要**把 `lib/` 或
+  `include/httplib/` 下会经常改动的头放进去——改了会触发全量重编。
+- 关闭方式：`-DHTTPLIB_ENABLED_PCH=OFF`（例如需要逐 TU 验证头文件自包含时）。
+- **`compressor_error.hpp` 只留错误码**：`map_*_error`（把 gzip/zlib/zstd/brotli 的异常收敛成
+  `error_code`）只被 `compressor.cpp` 使用，定义随之搬进该 `.cpp`，头文件不再包含四套编解码头。
+  这条包含链原本经 `body_writer.hpp` → `compressor.hpp` 进了十多个 TU，是 PCH 之后单 TU 前端
+  时间的最大残余项。单 TU 前端实测：`lib/server/response.cpp` 8.01s → 2.57s、
+  `lib/server/reverse_proxy_impl.cpp` 9.66s → 6.36s、`lib/server/websocket_conn_impl.cpp`
+  13.98s → 11.37s、`lib/client/client_impl.cpp` 7.73s → 6.37s；8 个最重 TU 合计 62.8s → 48.7s
+  （-22%）。副作用是改这个头现在只重编 `compressor.cpp` 一个 TU。
+- **`session::http_task` 的读写原语改为非模板**：参数类型本就固定（header 用 `empty_body`、
+  body 用 `buffer_body`、写用 `serializer<false, buffer_body>`），实现从 `session.hpp` 移到
+  `session.cpp`，Beast 的 async read/write 操作链不必在每个调用方 TU 里各实例化一遍。
+- **需要说明的是，这两项都不改变 clean 全量构建的墙钟时间**（209s → 210s，在噪声内）：
+  81 个库 TU 已经能并行，构建受限于最长的单个 TU、11 份 PCH 的生成与链接这些固定成本，
+  而不是总 CPU 量。收益体现在「改一个头之后的重编」上——`touch lib/compress/compressor.hpp`
+  的重编 58s → 52s，`touch lib/body/body_writer.hpp` 50s → 46s。全量构建里真正的下一个大头
+  已不在库：库目标只占 76s/207s，测试与示例（6 份带 Catch2 的 PCH + 50 个测试 TU + 11 次
+  Debug 链接）占 131s。
+
 ### 已知问题
 
 - **路由正则的 ReDoS 检查是启发式的。** 注册期会拦截嵌套量词（`(a+)+`）与被量词作用且含交替的
