@@ -47,9 +47,9 @@ namespace httplib::db
         bool operator==(date const&) const = default;
     };
 
-    date operator+(date d, std::chrono::days n);
-    date operator-(date d, std::chrono::days n);
-    std::chrono::days operator-(date const& a, date const& b);
+    HTTPLIB_API date operator+(date d, std::chrono::days n);
+    HTTPLIB_API date operator-(date d, std::chrono::days n);
+    HTTPLIB_API std::chrono::days operator-(date const& a, date const& b);
 
     /**
      * \brief 时间（时/分/秒/微秒）。
@@ -104,7 +104,7 @@ namespace httplib::db
     };
 
     /// 两个日期时间的差值（微秒）。
-    std::chrono::microseconds operator-(datetime const& a, datetime const& b);
+    HTTPLIB_API std::chrono::microseconds operator-(datetime const& a, datetime const& b);
 
 } // namespace httplib::db
 
