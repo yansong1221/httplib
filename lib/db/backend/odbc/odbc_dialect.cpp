@@ -65,6 +65,22 @@ namespace httplib::db::detail
             }
 
             fragment
+            render_date_add(fragment const& base,
+                            fragment const& amount,
+                            sql::expr_interval_add::unit unit) const override
+            {
+                // SQL Server：DATEADD(minute, n, base)；单位取固定关键字，n 仍是绑定占位。
+                fragment q { "DATEADD(" };
+                q += interval_unit_text(unit);
+                q += ", ";
+                q += amount;
+                q += ", ";
+                q += base;
+                q += ")";
+                return q;
+            }
+
+            fragment
             row_lock(lock_parts const& /*lock*/) const override
             {
                 throw std::invalid_argument("db: SQL Server row locks use table hints; not supported yet");

@@ -168,6 +168,22 @@ namespace httplib::db::detail
             }
 
             fragment
+            render_date_add(fragment const& base,
+                            fragment const& amount,
+                            sql::expr_interval_add::unit unit) const override
+            {
+                // MySQL：DATE_ADD(base, INTERVAL n MINUTE)；n 仍是绑定占位。
+                fragment q { "DATE_ADD(" };
+                q += base;
+                q += ", INTERVAL ";
+                q += amount;
+                q += " ";
+                q += interval_unit_text(unit);
+                q += ")";
+                return q;
+            }
+
+            fragment
             returning(std::vector<fragment> const& columns) const override
             {
                 if (!columns.empty())

@@ -219,6 +219,12 @@ namespace httplib::db::sql
     }
 
     expr
+    date_add(expr base, std::int64_t amount, expr_interval_add::unit unit)
+    {
+        return make(expr_interval_add { std::move(base), val(amount), unit });
+    }
+
+    expr
     concat(std::initializer_list<expr> args)
     {
         return func("CONCAT", args);
@@ -538,6 +544,11 @@ namespace httplib::db::detail
                         args.push_back(render_expr(a, d));
                     }
                     return d.render_function(n.name, args);
+                }
+                else if constexpr (std::is_same_v<T, sql::expr_interval_add>)
+                {
+                    // base / amount 各渲染成片段（amount 已回退为绑定占位），拼写交给方言。
+                    return d.render_date_add(render_expr(n.base, d), render_expr(n.amount, d), n.kind);
                 }
                 else if constexpr (std::is_same_v<T, sql::expr_binary>)
                 {

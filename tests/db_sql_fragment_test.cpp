@@ -33,6 +33,7 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace db = httplib::db;
@@ -2251,6 +2252,62 @@ TEST_CASE("db(sql): structured values validate upsert update columns", "[db][sql
     REQUIRE_THROWS_AS(empty.build(), std::invalid_argument);
 }
 
+TEST_CASE("db(sql): date_add renders cross-dialect time arithmetic", "[db][sql]")
+{
+    using namespace db::sql;
+
+    auto const from = db::identifier_parts { "t" };
+
+    // amount 走绑定参数：ANSI 形如 `(base + :p * INTERVAL '1' MINUTE)`，只带一个绑定值。
+    auto st = select().column(add_minutes(now(), 5)).from(from).build();
+    auto frag = db::ansi_dialect().compile(st);
+    REQUIRE(frag.text().find(" + ") != std::string::npos);
+    REQUIRE(frag.text().find("INTERVAL '1' MINUTE") != std::string::npos);
+    // 值只以占位符出现：整条语句恰好一个绑定（5 被参数化）。
+    REQUIRE(frag.binds().size() == 1);
+    REQUIRE(frag.text().find("* INTERVAL") != std::string::npos);
+
+    // 各单位映射成对应关键字。
+    for (auto [unit, word] : std::array<std::pair<expr_interval_add::unit, std::string_view>, 4> {
+             { { expr_interval_add::unit::second, "SECOND" },
+               { expr_interval_add::unit::minute, "MINUTE" },
+               { expr_interval_add::unit::hour, "HOUR" },
+               { expr_interval_add::unit::day, "DAY" } } })
+    {
+        auto one = select().column(date_add(now(), 1, unit)).from(from).build();
+        REQUIRE(db::ansi_dialect().compile(one).text().find(word) != std::string::npos);
+    }
+
+    // 便捷入口覆盖四个单位：绑定值原样透传。
+    struct convention
+    {
+        expr (*make)(expr, std::int64_t);
+        std::string_view word;
+    };
+    for (auto const& c : std::array {
+             convention { &add_seconds, "SECOND" },
+             convention { &add_minutes, "MINUTE" },
+             convention { &add_hours, "HOUR" },
+             convention { &add_days, "DAY" },
+         })
+    {
+        auto q = select().column(c.make(now(), 7)).from(from).build();
+        auto f = db::ansi_dialect().compile(q);
+        REQUIRE(f.text().find(c.word) != std::string::npos);
+        REQUIRE(f.text().find("INTERVAL '1' ") != std::string::npos);
+        REQUIRE(f.binds().size() == 1);
+        REQUIRE(std::get<std::int64_t>(f.binds()[0].value) == 7);
+    }
+
+    // 减时间就是负区间：绑定为负，SQL 拼写与加法完全一样。
+    auto minus = select().column(add_minutes(now(), -3)).from(from).build();
+    auto combined = db::ansi_dialect().compile(minus);
+    REQUIRE(combined.text().find("INTERVAL '1' MINUTE") != std::string::npos);
+    REQUIRE(combined.text().find(" + ") != std::string::npos);
+    REQUIRE(combined.binds().size() == 1);
+    REQUIRE(std::get<std::int64_t>(combined.binds()[0].value) == -3);
+}
+
 #if HTTPLIB_TEST_DATABASE_MYSQL
 TEST_CASE("db(sql): mysql dialect compiles upsert and validates pagination", "[db][sql]")
 {
@@ -2323,6 +2380,29 @@ TEST_CASE("db(sql): mysql dialect compiles upsert and validates pagination", "[d
                        .offset(1)
                        .build();
     REQUIRE_THROWS_AS(d.compile(upd_off), std::invalid_argument);
+
+    // date_add 渲染成 DATE_ADD(base, INTERVAL n MINUTE)；n 保持占位，单位固定关键字。
+    auto date_added = db::sql::select()
+                          .column(db::sql::add_minutes(db::sql::now(), 30))
+                          .from(db::identifier_parts{"t"})
+                          .build();
+    auto const date_frag = d.compile(date_added);
+    auto const& date_sql = date_frag.text();
+    REQUIRE(date_sql.find("DATE_ADD(") != std::string::npos);
+    REQUIRE(date_sql.find("INTERVAL ") != std::string::npos);
+    REQUIRE(date_sql.find("MINUTE") != std::string::npos);
+    REQUIRE(date_frag.binds().size() == 1);
+    REQUIRE(std::get<std::int64_t>(date_frag.binds()[0].value) == 30);
+
+    // 减时间是负区间（DATE_ADD 接受负数），不生成 DATE_SUB：只有绑定为负。
+    auto subtracted = db::sql::select()
+                          .column(db::sql::add_minutes(db::sql::now(), -30))
+                          .from(db::identifier_parts{"t"})
+                          .build();
+    auto const sub_frag = d.compile(subtracted);
+    REQUIRE(sub_frag.text().find("DATE_ADD(") != std::string::npos);
+    REQUIRE(sub_frag.text().find("DATE_SUB") == std::string::npos);
+    REQUIRE(std::get<std::int64_t>(sub_frag.binds()[0].value) == -30);
 
     // upsert 的 SET 是结构化赋值：`new.{col}` 由方言渲染，可参与运算。
     auto expr_upsert = db::sql::insert_into(db::identifier_parts{"t"})
@@ -2454,6 +2534,28 @@ TEST_CASE("db(sql): sqlite dialect renders explicit conflict target", "[db][sql]
                                    .build();
             REQUIRE(sess.render(expr_upsert)
                     == "INSERT INTO \"t\" VALUES (1) ON CONFLICT DO UPDATE SET \"n\" = (excluded.\"n\" + ?)");
+
+            // date_add 渲染成 datetime(base, n || ' minutes')；n 保持占位。
+            auto date_added = db::sql::select()
+                                  .column(db::sql::add_minutes(db::sql::now(), 30))
+                                  .from(db::identifier_parts{"t"})
+                                  .build();
+            auto const date_frag = db::detail::sqlite_sql_dialect().compile(date_added);
+            auto const& date_sql = date_frag.text();
+            REQUIRE(date_sql.find("datetime(") != std::string::npos);
+            REQUIRE(date_sql.find("minutes") != std::string::npos);
+            REQUIRE(date_frag.binds().size() == 1);
+            REQUIRE(std::get<std::int64_t>(date_frag.binds()[0].value) == 30);
+
+            // 减时间走负区间：`datetime(base, '-n minutes')`，SQLite 原生支持。
+            auto subtracted = db::sql::select()
+                                  .column(db::sql::add_minutes(db::sql::now(), -30))
+                                  .from(db::identifier_parts{"t"})
+                                  .build();
+            auto const sub_frag = db::detail::sqlite_sql_dialect().compile(subtracted);
+            REQUIRE(sub_frag.text().find("datetime(") != std::string::npos);
+            REQUIRE(sub_frag.text().find("minutes") != std::string::npos);
+            REQUIRE(std::get<std::int64_t>(sub_frag.binds()[0].value) == -30);
         });
 }
 

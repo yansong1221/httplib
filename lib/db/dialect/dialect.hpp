@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -39,6 +40,12 @@ namespace httplib::db
         /// （如 SQLite 把 `CONCAT(a, b)` 渲染成 `a || b`）。库内部使用。
         virtual fragment
         render_function(std::string_view name, std::vector<fragment> const& args) const;
+
+        /// 渲染「时间 + n 单位」（\ref db::sql::date_add）。`base`/`amount` 已渲染成片段
+        /// （`amount` 通常是绑定占位）。默认给 ANSI 形式 `(base + amount * INTERVAL '1' UNIT)`，
+        /// MySQL / SQLite / SQL Server 各自覆写。库内部使用。
+        virtual fragment
+        render_date_add(fragment const& base, fragment const& amount, sql::expr_interval_add::unit unit) const;
 
         /// 渲染 upsert 更新表达式里的“本次插入值”引用（\ref db::sql::incoming）。
         /// 默认 `excluded.{col}`（SQLite / PostgreSQL）；MySQL 覆写为 `new.{col}`。库内部使用。
@@ -105,5 +112,24 @@ namespace httplib::db
     /// 未实现自身方言的后端使用它。
     dialect const&
     ansi_dialect();
+
+    /// \ref db::sql::date_add 的时间单位映射成 SQL 关键字文本；未知值抛 std::invalid_argument。
+    /// 供各方言渲染 \ref dialect::render_date_add 复用（只接受固定枚举，无注入面）。
+    inline std::string_view
+    interval_unit_text(sql::expr_interval_add::unit unit)
+    {
+        switch (unit)
+        {
+            case sql::expr_interval_add::unit::second:
+                return "SECOND";
+            case sql::expr_interval_add::unit::minute:
+                return "MINUTE";
+            case sql::expr_interval_add::unit::hour:
+                return "HOUR";
+            case sql::expr_interval_add::unit::day:
+                return "DAY";
+        }
+        throw std::invalid_argument("db: unknown interval unit");
+    }
 
 } // namespace httplib::db

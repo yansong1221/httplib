@@ -628,6 +628,21 @@ namespace httplib::db
         return q;
     }
 
+    fragment
+    dialect::render_date_add(fragment const& base, fragment const& amount, sql::expr_interval_add::unit unit) const
+    {
+        // ANSI：`(base + amount * INTERVAL '1' UNIT)`；amount 仍是绑定占位，单位取固定关键字。
+        fragment q;
+        q += "(";
+        q += base;
+        q += " + ";
+        q += amount;
+        q += " * INTERVAL '1' ";
+        q += interval_unit_text(unit);
+        q += ")";
+        return q;
+    }
+
     namespace
     {
         /// 通用方言：`LIMIT ? OFFSET ?`。供默认后端使用。

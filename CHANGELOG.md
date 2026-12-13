@@ -159,6 +159,15 @@
   表达式可用在 SELECT 列 / GROUP BY / ORDER BY / HAVING / WHERE / JOIN ON，以及 UPDATE 的 SET
   与 WHERE。方言可用 `dialect::render_function` 改写函数拼写（SQLite 已把 `CONCAT(a, b)`
   渲染成 `(a || b)`）。`expr::to_fragment()` 仅供调试，按标准（ANSI）方言渲染，根节点不额外加括号。
+- **跨方言时间加减 `db::sql::date_add(base, n, unit)`**：
+  语义固定为「时间 + n 个单位」（`unit` 取 `second` / `minute` / `hour` / `day`），
+  由方言 `dialect::render_date_add` 渲染成各自写法 —— MySQL `DATE_ADD(base, INTERVAL n MINUTE)`、
+  SQLite `datetime(base, n || ' minutes')`、SQL Server `DATEADD(minute, n, base)`，
+  ANSI 默认 `(base + n * INTERVAL '1' UNIT)`。`n` 始终是绑定参数（不内联），单位由固定枚举映射成
+  关键字，无注入面。默认 ANSI 实现保证 `expr::to_fragment()` 也能渲染出合法文本。
+  减时间就传负数（各后端都接受负区间，不额外生成 `DATE_SUB`），不另设 `sub_*`。
+  便捷入口 `add_seconds` / `add_minutes` / `add_hours` / `add_days` 只是固定单位。
+
 - **列表形构造入口支持可变参数**：`func` / `coalesce` / `concat` / `and_` / `or_` / `in_` /
   `not_in` 新增可变参数模板重载，参数直接列出即可，不必手写
   `std::initializer_list<expr>`（`func("LOWER", col({"name"}))`、`and_(a, b, c)`、

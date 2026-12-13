@@ -3,6 +3,7 @@
 #include "httplib/db/sql/expr_node.hpp"
 #include "httplib/export.hpp"
 #include <concepts>
+#include <cstdint>
 #include <initializer_list>
 #include <span>
 #include <stdexcept>
@@ -101,6 +102,42 @@ namespace httplib::db::sql
     HTTPLIB_API expr cast(expr e, std::string_view type);
     /// 当前时间：`CURRENT_TIMESTAMP`（标准写法，各后端一致）。
     HTTPLIB_API expr now();
+
+    /// 时间加减 n 个单位：语义「base + n unit」，由方言渲染成各自写法
+    /// （MySQL `DATE_ADD(base, INTERVAL n MINUTE)`、SQLite `datetime(base, n || ' minutes')`、
+    /// SQL Server `DATEADD(minute, n, base)`）。`amount` 走绑定参数，不内联；
+    /// 可为负，减时间即传负数（各后端都接受负区间）。
+    /// \param unit 单位（秒/分/时/天），渲染期映射成固定字符串，不接受自由输入。
+    HTTPLIB_API expr date_add(expr base, std::int64_t amount, expr_interval_add::unit unit);
+
+    /// 便捷写法：加 n 秒，等价 `date_add(base, n, second)`。
+    inline expr
+    add_seconds(expr base, std::int64_t n)
+    {
+        return date_add(std::move(base), n, expr_interval_add::unit::second);
+    }
+
+    /// 便捷写法：加 n 分钟，等价 `date_add(base, n, minute)`。
+    inline expr
+    add_minutes(expr base, std::int64_t n)
+    {
+        return date_add(std::move(base), n, expr_interval_add::unit::minute);
+    }
+
+    /// 便捷写法：加 n 小时，等价 `date_add(base, n, hour)`。
+    inline expr
+    add_hours(expr base, std::int64_t n)
+    {
+        return date_add(std::move(base), n, expr_interval_add::unit::hour);
+    }
+
+    /// 便捷写法：加 n 天，等价 `date_add(base, n, day)`。
+    inline expr
+    add_days(expr base, std::int64_t n)
+    {
+        return date_add(std::move(base), n, expr_interval_add::unit::day);
+    }
+
     /// 字符串拼接：`CONCAT(a, ...)`；SQLite 方言渲染成 `a || b`。
     HTTPLIB_API expr concat(std::initializer_list<expr> args);
     /// 同上，参数直接列出。

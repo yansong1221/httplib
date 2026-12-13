@@ -119,6 +119,25 @@ namespace httplib::db::sql
         std::string type;
     };
 
+    /// 时间加减 n 个单位：语义固定为「时间 + n 单位」，具体拼写由方言渲染
+    /// （MySQL `DATE_ADD(base, INTERVAL n MINUTE)`、SQLite `datetime(base, n || ' minutes')`、
+    /// SQL Server `DATEADD(minute, n, base)`）。`amount` 是绑定值，不拼字面量。
+    struct expr_interval_add
+    {
+        /// 时间单位；只允许这几种，渲染时映射成固定字符串，不接受自由输入。
+        enum class unit
+        {
+            second,
+            minute,
+            hour,
+            day,
+        };
+
+        expr base;
+        expr amount;
+        unit kind = unit::minute;
+    };
+
     /// `{column} = value` 赋值（UPDATE SET 用；不包外层括号，符合 SET 语法）。
     struct expr_assign
     {
@@ -197,6 +216,7 @@ namespace httplib::db::sql
                                       expr_binary,
                                       expr_unary,
                                       expr_cast,
+                                      expr_interval_add,
                                       expr_assign,
                                       expr_incoming,
                                       expr_in,

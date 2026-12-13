@@ -3,7 +3,9 @@
 
 #include "db/sql/expr_render.hpp"
 #include "httplib/db/sql/dsl.hpp"
+#include <cctype>
 #include <stdexcept>
+#include <string>
 
 namespace httplib::db::detail
 {
@@ -120,6 +122,29 @@ namespace httplib::db::detail
                     return q;
                 }
                 return dialect::render_function(name, args);
+            }
+
+            fragment
+            render_date_add(fragment const& base,
+                            fragment const& amount,
+                            sql::expr_interval_add::unit unit) const override
+            {
+                // SQLite：datetime(base, n || ' minutes')；n 是数值绑定占位，拼成修饰符字符串。
+                std::string modifier = std::string(interval_unit_text(unit));
+                for (auto& c : modifier)
+                {
+                    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                }
+                modifier += "s";
+
+                fragment q { "datetime(" };
+                q += base;
+                q += ", ";
+                q += amount;
+                q += " || ' ";
+                q += modifier;
+                q += "')";
+                return q;
             }
         };
     } // namespace
