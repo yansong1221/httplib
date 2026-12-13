@@ -61,18 +61,19 @@
 
 由此推出四条约束：
 
-- `lib/` 的目录名**不**产生命名空间。`lib/html/`、`lib/body/` 里的代码在 `httplib::detail`（cookie、range、内容协商、body 读写与编解码），不是 `httplib::html` / `httplib::body`。唯一保留自己命名空间的是 `httplib::compress` —— 它是一整套自洽的压缩后端抽象。
+- `lib/` 的目录名**不**产生命名空间。`lib/http/`（cookie、内容协商、Range、HTTP Date）、`lib/html/`（目录列表渲染）、`lib/body/`（body 读写、编解码、multipart 边界）、`lib/stream/`（socket 流层）里的代码全在 `httplib::detail`，不是 `httplib::html` / `httplib::body` / `httplib::stream`。唯一保留自己命名空间的是 `httplib::compress` —— 它是一整套自洽的压缩后端抽象。
 - 不要拿「功能」当命名空间。`http_header_util` / `redirect` / `enum_conv` / `helper` 这类函数袋一律并入所属模块的 `detail`（`client::detail` / `httplib::detail` / `server::detail`）。
 - `detail` 只装**跨类型共用的辅助**；一个模块自己的实现类留在模块命名空间里：`server::router_impl`（`lib/server/router_impl.h`）、`client::impl`、`util::get_mime_type`（`lib/util/mime_types.hpp`）。不是「只要不在公共头里就往 `detail` 塞」。
 - 根命名空间的内部辅助在 `httplib` 内部引用时必须写全 `httplib::detail::`，因为 `client` / `server` 里也有同名的 `detail`，短写会被解析到 `client::detail` / `server::detail`。
 
 ## 命名约定
 
-子目录内的头按内容命名，不强制与主要类型同名：`value/into.hpp` 里没有 `into` 类型、`runtime/pool.hpp` 里是 `connection_pool`。三条固定下来的名字：
+子目录内的头按内容命名，不强制与主要类型同名：`value/into.hpp` 里没有 `into` 类型、`runtime/pool.hpp` 里是 `connection_pool`。四条固定下来的规则：
 
 - 前向声明头一律叫 `fwd.hpp`（`db/fwd.hpp` / `client/fwd.hpp` / `server/fwd.hpp`），不叫 `xxx_fwd.hpp`。
 - 模块的错误码头一律叫 `error.hpp`（`db/`、`client/`、`jwt/`），不叫 `errors.hpp`。
 - 扩展名只用 `.hpp`；`.inl` 只给必须包含在类定义之后的模板实现（`server/router.inl`），`.h` 只出现在 `lib/` 内部。
+- `lib/` 内部的后缀有分工：`.h` 是类声明、定义在同名 `.cpp` 里，`.hpp` 是 header-only（模板 / `inline`）。三个例外：`client/request_impl.h` 与 `client/response_impl.h` 的实现在 `request.cpp` / `response.cpp`；`server/websocket_conn_impl.hpp` 另有一个 `.cpp`。
 
 ## 新增头文件放哪
 

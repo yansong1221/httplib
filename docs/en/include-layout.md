@@ -61,18 +61,19 @@ One sentence: **a namespace is decided by who owns the types, not by the directo
 
 Four consequences:
 
-- A directory under `lib/` does **not** create a namespace. The code in `lib/html/` and `lib/body/` lives in `httplib::detail` (cookies, ranges, content negotiation, body readers/writers and codecs), not in `httplib::html` / `httplib::body`. The only subsystem that keeps its own namespace is `httplib::compress`, which is a self-contained set of compression backends.
+- A directory under `lib/` does **not** create a namespace. The code in `lib/http/` (cookies, content negotiation, ranges, HTTP date), `lib/html/` (directory listing rendering), `lib/body/` (body readers/writers, codecs, multipart boundaries) and `lib/stream/` (the socket stream layer) all lives in `httplib::detail`, never in `httplib::html` / `httplib::body` / `httplib::stream`. The only subsystem that keeps its own namespace is `httplib::compress`, which is a self-contained set of compression backends.
 - Never name a namespace after a feature. Function bags such as `http_header_util`, `redirect`, `enum_conv` and `helper` belong in their module's `detail` (`client::detail` / `httplib::detail` / `server::detail`).
 - `detail` holds **helpers shared across types**; a module's own implementation class stays in the module namespace: `server::router_impl` (`lib/server/router_impl.h`), `client::impl`, `util::get_mime_type` (`lib/util/mime_types.hpp`). It is not "anything without a public header goes into `detail`".
 - Inside `httplib`, root-level helpers must be written out as `httplib::detail::` — `client` and `server` have their own `detail`, so the short form would bind to `client::detail` / `server::detail`.
 
 ## Naming
 
-Headers inside a subdirectory are named after the capability, not the main type: `value/into.hpp` holds no `into` type, `runtime/pool.hpp` holds `connection_pool`. Three names are fixed:
+Headers inside a subdirectory are named after the capability, not the main type: `value/into.hpp` holds no `into` type, `runtime/pool.hpp` holds `connection_pool`. Four rules are fixed:
 
 - A forward-declaration header is always `fwd.hpp` (`db/fwd.hpp` / `client/fwd.hpp` / `server/fwd.hpp`), never `xxx_fwd.hpp`.
 - A module's error-code header is always `error.hpp` (`db/`, `client/`, `jwt/`), never `errors.hpp`.
 - The extension is `.hpp`; `.inl` is only for template implementations that must follow the class definition (`server/router.inl`), and `.h` only appears inside `lib/`.
+- Inside `lib/` the two suffixes have distinct jobs: `.h` is a class declaration whose definitions live in the same-named `.cpp`; `.hpp` is header-only (templates / `inline`). Three exceptions: `client/request_impl.h` and `client/response_impl.h` are implemented in `request.cpp` / `response.cpp`; `server/websocket_conn_impl.hpp` has a `.cpp` of its own.
 
 ## Where a new header goes
 

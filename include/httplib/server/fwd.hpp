@@ -9,7 +9,6 @@ namespace httplib::server
     class router;
     class websocket_conn;
     class mount_point_entry;
-    class session;
 
     class stream_writer;
     class sse_writer;

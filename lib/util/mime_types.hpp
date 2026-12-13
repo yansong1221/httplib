@@ -1,10 +1,11 @@
 #pragma once
-#include <map>
 #include <string_view>
+#include <unordered_map>
 
 namespace httplib::util
 {
-    static std::map<std::string_view, std::string_view> const mime_map = {
+    /// 扩展名 → MIME。inline：所有 TU 共用一份，不再每个包含者各建一张表。
+    inline std::unordered_map<std::string_view, std::string_view> const mime_map = {
         {           ".323",                                    "text/h323"                           },
         {           ".3gp",                                                              "video/3gpp" },
         {           ".aab",                                             "application/x-authoware-bin" },

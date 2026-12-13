@@ -371,7 +371,7 @@
   | --- | --- | --- |
   | `server::helper` | `server::detail` | `include/httplib/server/router.inl` |
   | `httplib::body` | `httplib::detail` | `lib/body/`（reader / writer / sink / source / codec / multipart） |
-  | `httplib::html` | `httplib::detail` | `lib/html/`（cookie / 内容协商 / range / 目录列表 / HTTP Date） |
+  | `httplib::html` | `httplib::detail` | `lib/http/` 与 `lib/html/`（cookie / 内容协商 / range / HTTP Date、目录列表） |
   | `httplib::enum_conv` | `httplib::detail` | `lib/enum_conv.hpp`（原内层 `::detail` 一并展平） |
   | `httplib::mime` | `httplib::util` | `lib/util/mime_types.hpp`（`mime::get_mime_type` → `util::get_mime_type`） |
   | `client::http_header_util` | `client::detail` | `lib/client/download/http_header_util.hpp` |
@@ -380,6 +380,29 @@
 - `httplib::compress` 保留自有命名空间：它是一整套自洽的压缩后端抽象，不属于任何公开模块的 detail。
 - 根命名空间的内部实现在 `httplib` 内部一律写全 `httplib::detail::`：`client` / `server` 各有一个
   `detail`，短写会被解析到 `client::detail` / `server::detail`。
+- 内部类型不再占用根命名空间：`lib/stream/` 的 `http_stream` / `ssl_stream` / `websocket_stream`
+  没有公共头、只被 client 与 server 共用，改为 `httplib::detail`。根 `httplib::` 现在只剩公共词汇、
+  `error`、DTO 宏，以及它们的实现（`enums.cpp` / `error.cpp` / `form_data.cpp` / `headers.cpp`）。
+
+### 内部结构
+
+- **`lib/html/` 按语义拆开**：其余内容与 HTML 无关 —— `cookie.hpp`、`accept_content.*`、
+  `http_ranges.*` 移到新增的 `lib/http/`（纯 HTTP 语义），`format_http_gmt_date` /
+  `parse_http_gmt_date` 拆到 `lib/http/http_date.{hpp,cpp}`；`lib/html/` 只剩
+  `format_dir_to_html` / `format_dir_to_json` / `file_last_write_time`。
+- **`generate_boundary()` 移到 `lib/body/boundary.hpp`**：调用方是 multipart 的读写与 server 的
+  multipart 响应，原先 `lib/body/` 与 `lib/server/` 反向依赖 `lib/html/`。
+- **`mime_types.hpp` 的表改为 `inline std::unordered_map`**：原先是头文件里的 `static std::map`，
+  486 条目被 8 个 TU 各建一份、静态初始化期插入 8×486 个节点；现在跨 TU 共用一份，查找也从
+  O(log n) 次字符串比较变成均摊 O(1)。
+- 平台时间包装（`localtime_r` / `gmtime_r` 的 Windows 分支）收进 `lib/util/time_compat.hpp`，
+  不再在目录列表与 HTTP Date 两处各写一遍。
+- 清理：去掉 `lib/client/download/http_header_util.hpp`、`lib/server/response.cpp` 的无用 include；
+  删掉 `include/httplib/server/fwd.hpp` 里指向内部 TCP 会话的 `class session;`（公共头不再替
+  内部类型做前向声明）。
+- 文档：`AGENTS.md` 与 `docs/{zh,en}/include-layout.md` 补上 `lib/` 内部 `.h` / `.hpp` 的分工
+  （`.h` = 声明 + 同名 `.cpp`，`.hpp` = header-only，含 3 个例外）；`AGENTS.md` 的 Examples
+  列表补上 `examples/db_dto_demo`。
 
 ### 已知问题
 
