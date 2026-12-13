@@ -1,5 +1,6 @@
 #include "body/codec.hpp"
 #include "compress/compressor.hpp"
+#include "compress/compressor_error.hpp"
 #include <boost/asio/buffer.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <string>

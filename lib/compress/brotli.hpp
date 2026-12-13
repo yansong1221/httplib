@@ -1,5 +1,5 @@
 #pragma once
-#include "compress/compressor_error.hpp"
+#include "compress/brotli_error.hpp"
 #include <boost/iostreams/concepts.hpp>
 #include <boost/iostreams/filter/symmetric.hpp>
 #include <boost/iostreams/filtering_stream.hpp>
