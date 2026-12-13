@@ -28,9 +28,40 @@ if(MSVC)
     target_compile_options(httplib_test_support INTERFACE /bigobj)
 endif()
 
+# shared 构建下 DLL 只导出公共 API（HTTPLIB_API 只标注在 include/httplib/ 上），
+# 而白盒测试直接调用 lib 内部类型（detail:: / db:: / server:: 的内部实现、
+# compress::compressor_factory 等），这些符号不在导出表里，链接必然 LNK2019。
+# 这类文件继续在静态配置里跑；shared 只保留走公共 API 的黑盒测试。
+function(httplib_is_whitebox out src)
+    file(READ ${src} _txt)
+    if(_txt MATCHES "#include[ \t]+\"(beast_alias\\.hpp|body/|compress/|db/|client/|server/|stream/|util/|html/|jwt/|enum_conv\\.hpp)")
+        set(${out} TRUE PARENT_SCOPE)
+    else()
+        set(${out} FALSE PARENT_SCOPE)
+    endif()
+endfunction()
+
 function(add_httplib_test name label)
-    add_executable(${name} ${ARGN})
-    source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${ARGN})
+    set(_sources ${ARGN})
+    if(HTTPLIB_SHARED_LIBRARY)
+        set(_kept "")
+        foreach(_src IN LISTS _sources)
+            httplib_is_whitebox(_whitebox ${CMAKE_CURRENT_SOURCE_DIR}/${_src})
+            if(_whitebox)
+                message(STATUS "HTTPLIB: ${name}: skipping white-box ${_src} (shared build exports public API only)")
+            else()
+                list(APPEND _kept ${_src})
+            endif()
+        endforeach()
+        set(_sources ${_kept})
+        if(NOT _sources)
+            message(STATUS "HTTPLIB: skipping ${name} (shared build: no black-box sources left)")
+            return()
+        endif()
+    endif()
+
+    add_executable(${name} ${_sources})
+    source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${_sources})
     target_link_libraries(${name} PRIVATE httplib_test_support)
     set_target_properties(${name} PROPERTIES FOLDER "tests")
 

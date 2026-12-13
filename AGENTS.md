@@ -15,6 +15,13 @@ cmake --build .
   its own copy (~370 MB under Debug), so disk usage grows; turn it off when the PCH files
   dominate a small checkout. Never add `lib/` or `include/httplib/` headers to the PCH — editing
   them would force a full rebuild.
+- **`<boost/asio/ssl.hpp>` is not in the shared PCH.** `cmake/httplib_pch_ssl.hpp` is attached to
+  the library target only, from `lib/CMakeLists.txt`. Its inline `ssl_category::message()`
+  references libcrypto's `ERR_lib_error_string` / `ERR_reason_error_string`, so a PCH that
+  contains it makes *every* target using that PCH link OpenSSL. OpenSSL is a `PRIVATE` dependency
+  of `httplib`, and `PRIVATE` link items do not propagate through a `SHARED` library — the
+  examples then fail to link with `LNK2019`. A header belongs in the shared PCH only if every
+  consumer links all of its transitive libraries.
 - Add `-DHTTPLIB_ENABLED_SSL=ON` for HTTPS/WSS (requires OpenSSL).
 - Add `-DHTTPLIB_ENABLED_COMPRESS=ON` for Brotli (requires Boost.Iostreams + unofficial-brotli).
 - The DB core (`session`/pool/binding) is always built. Enable backends individually:
@@ -37,6 +44,10 @@ All four feature combinations build and pass. Two mechanisms, pick per situation
 
 - **Whole target needs a feature** — gate the target in `tests/CMakeLists.txt` (see `httplib_test_jwt` on `HTTPLIB_ENABLED_SSL`). `jwt_test.cpp` is entirely SSL-dependent, so per-test guards there would be noise. `httplib_test_db` is always built: each backend suite is compiled only when its backend macro is on, with a visible `SKIP` case otherwise.
 - **A single test case needs a feature** — put `SKIP_WITHOUT_COMPRESS()` / `SKIP_WITHOUT_SSL()` (from `tests/feature_flags.hpp`, re-exported by `tests/common.hpp`) as the first statement in the `TEST_CASE`. Use this over `#ifdef`/`#endif`: `SKIP` keeps the case registered so the run reports *"skipped: requires HTTPLIB_ENABLED_COMPRESS"*, whereas `#ifdef` makes it vanish and a vanished test is indistinguishable from a passing one.
+
+### Shared-library builds test the public API only
+
+`HTTPLIB_API` is declared on `include/httplib/` and nothing else, so `HTTPLIB_SHARED_LIBRARY=ON` exports the public API and only that. A test file that `#include`s a `lib/` internal header (`body/`, `compress/`, `db/`, `server/`, `client/`, `stream/`, `util/`, `beast_alias.hpp`, `enum_conv.hpp`) calls symbols the DLL does not export and fails to link with `LNK2019`. `add_httplib_test()` detects those files and drops them under a shared build (it prints a `skipping white-box <file>` line at configure time); they still run in the static configuration. That is also why a **public** header declaring a function must carry `HTTPLIB_API` — a declaration without it links in a static build and fails only once someone builds a DLL.
 
 ### Shared output directory
 

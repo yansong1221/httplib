@@ -432,6 +432,24 @@
   的重编 58s → 52s，`touch lib/body/body_writer.hpp` 50s → 46s。全量构建里真正的下一个大头
   已不在库：库目标只占 76s/207s，测试与示例（6 份带 Catch2 的 PCH + 50 个测试 TU + 11 次
   Debug 链接）占 131s。
+- **`<boost/asio/ssl.hpp>` 只挂给库自身的 PCH**（`cmake/httplib_pch_ssl.hpp`，由
+  `lib/CMakeLists.txt` 在 `HTTPLIB_ENABLED_SSL` 下追加）：它的 inline
+  `ssl_category::message()` 引用 libcrypto 的 `ERR_lib_error_string` /
+  `ERR_reason_error_string`，放进公共 PCH 会让每个挂 PCH 的 target 都产生一份对 OpenSSL
+  的硬依赖。静态库下 CMake 把 PRIVATE 依赖以 `LINK_ONLY` 传播给消费者，所以没暴露；改用
+  `HTTPLIB_SHARED_LIBRARY=ON` 后，4 个 example 立刻以这两个符号的 `LNK2019` 失败。
+- **shared 构建下的测试只跑公共 API 黑盒用例**：`HTTPLIB_API` 只标注在
+  `include/httplib/` 上，DLL 不导出 `lib/` 的内部类型（`detail::stream_decoder`、
+  `compress::compressor_factory`、`db::dialect` 的实现、`server::upstream_group` 等）。
+  `tests/CMakeLists.txt` 的 `add_httplib_test()` 在 `HTTPLIB_SHARED_LIBRARY=ON` 时
+  自动剔除直接 include `lib/` 内部头的 17 个白盒文件（configure 阶段打印
+  `skipping white-box <file>`），它们仍完整跑在静态配置里。shared 全量构建 219s、
+  ctest 6/6（100.33s）。
+- **补齐 `db::date` / `db::datetime` 运算符的导出**：
+  `include/httplib/db/value/temporal.hpp` 里 `operator+(date, days)`、
+  `operator-(date, days)`、`operator-(date, date)`、`operator-(datetime, datetime)`
+  一直缺 `HTTPLIB_API`，静态库下看不见，shared 构建的 `mysql_test` 立刻以 `LNK2019`
+  失败。公共头里声明却不标 `HTTPLIB_API` 的函数，在 DLL 模式下不可用。
 
 ### 已知问题
 
