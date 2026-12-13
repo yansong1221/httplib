@@ -69,7 +69,7 @@ namespace httplib::client
                                        boost::system::error_code& ec);
 
       private:
-        std::shared_ptr<websocket_stream> get_stream(boost::system::error_code& ec) const;
+        std::shared_ptr<httplib::detail::websocket_stream> get_stream(boost::system::error_code& ec) const;
 
       private:
         net::strand<net::any_io_executor> strand_;
@@ -79,7 +79,7 @@ namespace httplib::client
         std::atomic<bool> verify_ssl_ = true;
         std::atomic<std::shared_ptr<std::string const>> ca_cert_;
 
-        std::atomic<std::shared_ptr<websocket_stream>> stream_;
+        std::atomic<std::shared_ptr<httplib::detail::websocket_stream>> stream_;
 
         util::async_mutex write_mutex_;
         util::async_mutex read_mutex_;

@@ -5,8 +5,8 @@
 #include <variant>
 #ifdef HTTPLIB_ENABLED_SSL
 #include "ssl_stream.hpp"
-#include <boost/asio/ssl/host_name_verification.hpp>
 #include <atomic>
+#include <boost/asio/ssl/host_name_verification.hpp>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -21,7 +21,7 @@
 #include <boost/beast/core/basic_stream.hpp>
 #include <boost/system/result.hpp>
 
-namespace httplib
+namespace httplib::detail
 {
 
     class http_stream
@@ -366,7 +366,11 @@ namespace httplib
         struct ssl_context_cache_state
         {
             std::mutex mutex;
-            std::unordered_map<ssl_context_key, std::shared_ptr<ssl::context>, ssl_context_key_hash, ssl_context_key_equal> cache;
+            std::unordered_map<ssl_context_key,
+                               std::shared_ptr<ssl::context>,
+                               ssl_context_key_hash,
+                               ssl_context_key_equal>
+                cache;
             std::atomic<std::size_t> creations { 0 };
         };
 
@@ -416,4 +420,4 @@ namespace httplib
         stream_t stream_;
     };
 
-} // namespace httplib
+} // namespace httplib::detail

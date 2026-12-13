@@ -1,18 +1,13 @@
 #include "html.h"
 #include "httplib/fs.hpp"
 #include "httplib/util/misc.hpp"
-#include <array>
-#include <boost/algorithm/string/join.hpp>
+#include "util/time_compat.hpp"
 #include <boost/algorithm/string/replace.hpp>
-#include <boost/algorithm/string/trim.hpp>
-#include <boost/asio/io_context.hpp>
 #include <boost/system/error_code.hpp>
-#include <cctype>
-#include <charconv>
 #include <chrono>
+#include <cstdio>
+#include <ctime>
 #include <fmt/format.h>
-#include <random>
-#include <sstream>
 
 namespace httplib::detail
 {
@@ -24,25 +19,6 @@ namespace httplib::detail
             = R"(<html><head><meta charset="UTF-8"><title>Index of {}</title></head><body bgcolor="white"><h1>Index of {}</h1><hr><pre>)";
         inline constexpr auto tail_fmt = "</pre><hr></body></html>";
         inline constexpr auto body_fmt = "<a href=\"{}\">{}</a>{} {}       {}\r\n";
-
-        static void
-        _localtime(struct tm* _Tm, time_t const* _Time)
-        {
-#ifdef _WIN32
-            localtime_s(_Tm, _Time);
-#else
-            localtime_r(_Time, _Tm);
-#endif
-        }
-        static void
-        _gmtime(struct tm* _Tm, time_t const* _Time)
-        {
-#ifdef _WIN32
-            gmtime_s(_Tm, _Time);
-#else
-            gmtime_r(_Time, _Tm);
-#endif
-        }
 
         inline static std::string
         html_escape(std::string_view s)
@@ -155,21 +131,6 @@ namespace httplib::detail
                 endpoint - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
         }
 
-        inline static long
-        get_gmt_timezone_offset()
-        {
-            static long offset = []()
-            {
-                std::time_t now = std::time(nullptr);
-                std::tm local_tm;
-                std::tm gmt_tm;
-                _localtime(&local_tm, &now);
-                _gmtime(&gmt_tm, &now);
-                return std::mktime(&local_tm) - std::mktime(&gmt_tm);
-            }();
-            return offset;
-        }
-
         inline static std::string
         make_unc_path(fs::path const& path)
         {
@@ -209,7 +170,7 @@ namespace httplib::detail
                 auto time = std::chrono::system_clock::to_time_t(cast(ftime));
 
                 struct tm loc_tm;
-                _localtime(&loc_tm, &time);
+                localtime_safe(&loc_tm, &time);
 
                 char tmbuf[64] = { 0 };
                 std::strftime(tmbuf, sizeof(tmbuf), "%m-%d-%Y %H:%M", &loc_tm);
@@ -353,68 +314,6 @@ namespace httplib::detail
 
         auto sctp = cast(ftime);
         return std::chrono::system_clock::to_time_t(sctp);
-    }
-
-    std::string
-    format_http_gmt_date(std::time_t const& time)
-    {
-        using namespace std::chrono;
-
-        // Convert the time to UTC using gmtime_s (Windows) or gmtime_r (Unix-like systems)
-        std::tm tm {};
-
-        _gmtime(&tm, &time);
-
-        static std::array<char const*, 7> const WEEKDAY = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
-        static std::array<char const*, 12> const MONTH
-            = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-
-        char buf[64] = { 0 };
-        std::snprintf(buf,
-                      sizeof(buf),
-                      "%s, %02d %s %04d %02d:%02d:%02d GMT",
-                      WEEKDAY[tm.tm_wday],
-                      tm.tm_mday,
-                      MONTH[tm.tm_mon],
-                      tm.tm_year + 1900,
-                      tm.tm_hour,
-                      tm.tm_min,
-                      tm.tm_sec);
-        return buf;
-    }
-    std::time_t
-    parse_http_gmt_date(std::string const& http_date)
-    {
-        std::tm tm = {};
-        std::istringstream iss(http_date);
-
-        // Parse the HTTP date string into a tm struct
-        iss >> std::get_time(&tm, "%a, %d %b %Y %H:%M:%S GMT");
-
-        if (iss.fail())
-        {
-            throw std::runtime_error("Failed to parse HTTP date string");
-        }
-        // Convert tm to time_t (seconds since epoch)
-        std::time_t tt = mktime(&tm); // timegm is not standard but widely available
-
-        tt += get_gmt_timezone_offset();
-
-        // Convert time_t to system_clock::time_point
-        return tt;
-    }
-
-    std::string
-    generate_boundary()
-    {
-        auto now = std::chrono::system_clock::now().time_since_epoch();
-        auto millis = std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
-
-        std::random_device rd;
-        std::mt19937 gen(rd());
-        std::uniform_int_distribution<int> dist(100000, 999999);
-
-        return "----------------" + std::to_string(millis) + std::to_string(dist(gen));
     }
 
 } // namespace httplib::detail

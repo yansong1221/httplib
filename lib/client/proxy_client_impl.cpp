@@ -58,14 +58,18 @@ namespace httplib::client
                 auto verify = verify_ssl_.load();
                 auto ca_view = ca ? std::string_view(*ca) : std::string_view {};
 
-                auto stream_result = http_stream::create(strand_, host_, scheme_ == url::scheme::tls, verify, ca_view);
+                auto stream_result = httplib::detail::http_stream::create(strand_,
+                                                                          host_,
+                                                                          scheme_ == url::scheme::tls,
+                                                                          verify,
+                                                                          ca_view);
                 if (!stream_result)
                 {
                     ec = stream_result.error();
                     get_logger()->error("proxy connect failed {}:{}: {}", host_, port_, ec.message());
                     co_return;
                 }
-                auto stream = std::make_shared<http_stream>(std::move(*stream_result));
+                auto stream = std::make_shared<httplib::detail::http_stream>(std::move(*stream_result));
 
                 auto endpoints
                     = co_await resolver_.async_resolve(host_, std::to_string(port_), util::net_awaitable[ec]);
@@ -199,7 +203,7 @@ namespace httplib::client
         }
     }
 
-    std::shared_ptr<httplib::http_stream>
+    std::shared_ptr<httplib::detail::http_stream>
     proxy_client::impl::get_stream(boost::system::error_code& ec) const
     {
         if (auto s = stream_.load(); s && s->is_open())

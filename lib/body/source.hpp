@@ -1,6 +1,6 @@
 #pragma once
 #include "beast_alias.hpp"
-#include "html/http_ranges.hpp"
+#include "http/http_ranges.hpp"
 #include "httplib/forward.hpp"
 #include "httplib/http/form_data.hpp"
 #include "httplib/query/params.hpp"

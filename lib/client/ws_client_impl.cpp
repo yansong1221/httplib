@@ -47,18 +47,19 @@ namespace httplib::client
                 get_logger()->trace("connecting ws://{}:{}{}", host_, port_, target);
 
                 auto ca_cert = ca_cert_.load();
-                auto stream_result = http_stream::create(strand_,
-                                                         host_,
-                                                         scheme_ == url::scheme::tls,
-                                                         verify_ssl_.load(),
-                                                         ca_cert ? std::string_view(*ca_cert) : std::string_view {});
+                auto stream_result
+                    = httplib::detail::http_stream::create(strand_,
+                                                           host_,
+                                                           scheme_ == url::scheme::tls,
+                                                           verify_ssl_.load(),
+                                                           ca_cert ? std::string_view(*ca_cert) : std::string_view {});
                 if (!stream_result)
                 {
                     ec = stream_result.error();
                     get_logger()->error("ws connect failed {}:{}: {}", host_, port_, ec.message());
                     co_return;
                 }
-                http_stream stream(std::move(*stream_result));
+                httplib::detail::http_stream stream(std::move(*stream_result));
                 tcp::resolver resolver(strand_);
                 stream.expires_after(timeout);
                 auto endpoints = co_await resolver.async_resolve(host_, std::to_string(port_), util::net_awaitable[ec]);
@@ -74,7 +75,7 @@ namespace httplib::client
                     get_logger()->error("ws connect failed {}:{}: {}", host_, port_, ec.message());
                     co_return;
                 }
-                auto s = std::make_shared<websocket_stream>(std::move(stream));
+                auto s = std::make_shared<httplib::detail::websocket_stream>(std::move(stream));
                 s->set_option(websocket::stream_base::decorator(
                     [&](websocket::request_type& req)
                     {
@@ -495,7 +496,7 @@ namespace httplib::client
         s->close(ec);
     }
 
-    std::shared_ptr<httplib::websocket_stream>
+    std::shared_ptr<httplib::detail::websocket_stream>
     ws_client::impl::get_stream(boost::system::error_code& ec) const
     {
         if (auto s = stream_.load(); s && s->is_open())

@@ -1,8 +1,9 @@
 #pragma once
 #include "httplib/fs.hpp"
 #include <boost/json/value.hpp>
-#include <chrono>
-#include <vector>
+#include <ctime>
+#include <string>
+#include <string_view>
 
 namespace httplib::detail
 {
@@ -16,12 +17,5 @@ namespace httplib::detail
                                    boost::system::error_code& ec,
                                    bool include_parent = true);
     boost::json::value format_dir_to_json(fs::path const& path, boost::system::error_code& ec);
-
-    // 格式化当前时间为 HTTP Date 格式
-    std::string format_http_gmt_date(std::time_t const& time);
-
-    std::time_t parse_http_gmt_date(std::string const& http_date);
-
-    std::string generate_boundary();
 
 } // namespace httplib::detail

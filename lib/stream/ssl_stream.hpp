@@ -13,7 +13,7 @@
 #include <boost/asio/ssl/error.hpp>
 #include <boost/asio/ssl/stream.hpp>
 
-namespace httplib
+namespace httplib::detail
 {
 
     template <class NextLayer>
@@ -55,4 +55,4 @@ namespace httplib
                        std::forward<TeardownHandler>(handler));
     }
 
-} // namespace httplib
+} // namespace httplib::detail

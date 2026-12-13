@@ -1,8 +1,10 @@
 #pragma once
 #include "beast_alias.hpp"
 #include "body/body_writer.hpp"
+#include "body/boundary.hpp"
 #include "body/source.hpp"
 #include "html/html.h"
+#include "http/http_date.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/server/stream_writer.hpp"
 #include "session.hpp"

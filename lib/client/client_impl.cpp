@@ -1,5 +1,5 @@
-#include "beast_alias.hpp"
 #include "client_impl.h"
+#include "beast_alias.hpp"
 #include "compress/compressor.hpp"
 #include "headers_impl.hpp"
 #include "httplib/client/error.hpp"
@@ -441,17 +441,18 @@ namespace httplib::client
             co_await async_close();
 
             auto ca_cert = ca_cert_.load();
-            auto stream_result = http_stream::create(strand_,
-                                                     host_,
-                                                     scheme_ == url::scheme::tls,
-                                                     verify_ssl_.load(),
-                                                     ca_cert ? std::string_view(*ca_cert) : std::string_view {});
+            auto stream_result
+                = httplib::detail::http_stream::create(strand_,
+                                                       host_,
+                                                       scheme_ == url::scheme::tls,
+                                                       verify_ssl_.load(),
+                                                       ca_cert ? std::string_view(*ca_cert) : std::string_view {});
             if (!stream_result)
             {
                 ec = stream_result.error();
                 co_return;
             }
-            auto s = std::make_shared<http_stream>(std::move(*stream_result));
+            auto s = std::make_shared<httplib::detail::http_stream>(std::move(*stream_result));
             stream_.store(s);
 
             apply_rate_limits();

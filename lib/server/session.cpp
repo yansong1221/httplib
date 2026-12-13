@@ -2,7 +2,7 @@
 #include "beast_alias.hpp"
 #include "body/source.hpp"
 #include "compress/compressor.hpp"
-#include "html/accept_content.hpp"
+#include "http/accept_content.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/server/router.hpp"
 #include "httplib/server/server.hpp"
@@ -75,7 +75,7 @@ namespace httplib::server
     class session::ssl_handshake_task : public session::task
     {
       public:
-        explicit ssl_handshake_task(http_stream::tls_stream&& stream,
+        explicit ssl_handshake_task(httplib::detail::http_stream::tls_stream&& stream,
                                     beast::flat_buffer&& buffer,
                                     std::shared_ptr<http_server::impl> server_impl)
             : server_impl_(std::move(server_impl))
@@ -100,7 +100,7 @@ namespace httplib::server
             }
             buffer_.consume(bytes_used);
 
-            http_stream variant_stream(std::move(stream_));
+            httplib::detail::http_stream variant_stream(std::move(stream_));
             co_return std::make_shared<http_task>(std::move(variant_stream), std::move(buffer_), server_impl_);
         }
 
@@ -113,7 +113,7 @@ namespace httplib::server
 
       private:
         std::shared_ptr<http_server::impl> server_impl_;
-        http_stream::tls_stream stream_;
+        httplib::detail::http_stream::tls_stream stream_;
         beast::flat_buffer buffer_;
     };
 #endif
@@ -188,13 +188,13 @@ namespace httplib::server
             if (is_ssl)
             {
                 co_return std::make_shared<session::ssl_handshake_task>(
-                    http_stream::tls_stream(std::move(stream_), ssl_ctx),
+                    httplib::detail::http_stream::tls_stream(std::move(stream_), ssl_ctx),
                     std::move(buffer),
                     server_impl_);
             }
         }
 #endif
-        co_return std::make_shared<session::http_task>(http_stream(std::move(stream_)),
+        co_return std::make_shared<session::http_task>(httplib::detail::http_stream(std::move(stream_)),
                                                        std::move(buffer),
                                                        server_impl_);
     }
@@ -205,7 +205,7 @@ namespace httplib::server
         stream_.socket().close(ec);
     }
 
-    session::http_task::http_task(http_stream&& stream,
+    session::http_task::http_task(httplib::detail::http_stream&& stream,
                                   beast::flat_buffer&& buffer,
                                   std::shared_ptr<http_server::impl> server_impl)
         : server_impl_(std::move(server_impl))
@@ -283,7 +283,7 @@ namespace httplib::server
                 auto ws_entry = _router.query_ws_handler(req);
                 if (ws_entry)
                 {
-                    co_return std::make_shared<websocket_task>(websocket_stream(std::move(stream_)),
+                    co_return std::make_shared<websocket_task>(httplib::detail::websocket_stream(std::move(stream_)),
                                                                std::move(req),
                                                                server_impl_,
                                                                std::move(*ws_entry));
@@ -343,16 +343,16 @@ namespace httplib::server
                 // 统一由 dispatch 收口，未命中路由也走同一条管线。
                 h_start = std::chrono::steady_clock::now();
                 bool const executed = co_await _router.dispatch(match, req, resp);
-                handler_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()
-                                                                                   - h_start);
+                handler_ms
+                    = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - h_start);
 
-                if (!executed && resp.result() == httplib::status::not_found
-                    && !get_impl(resp).header_sent())
+                if (!executed && resp.result() == httplib::status::not_found && !get_impl(resp).header_sent())
                 {
                     // before 返回 false 却没写响应：会落回默认 404 页，通常是中间件的 bug。
-                    server_impl_->get_logger()->debug("{} {} global before short-circuited without writing a response; serving default 404",
-                                                      req.method_string(),
-                                                      req.target());
+                    server_impl_->get_logger()->debug(
+                        "{} {} global before short-circuited without writing a response; serving default 404",
+                        req.method_string(),
+                        req.target());
                 }
 
                 if (!match.node)
@@ -484,7 +484,7 @@ namespace httplib::server
         co_return true;
     }
 
-    session::websocket_task::websocket_task(websocket_stream&& stream,
+    session::websocket_task::websocket_task(httplib::detail::websocket_stream&& stream,
                                             request&& req,
                                             std::shared_ptr<http_server::impl> server_impl,
                                             router_impl::ws_handler_entry entry)
@@ -505,7 +505,7 @@ namespace httplib::server
         conn_->abort();
     }
 
-    session::http_proxy_task::http_proxy_task(http_stream&& stream,
+    session::http_proxy_task::http_proxy_task(httplib::detail::http_stream&& stream,
                                               request&& req,
                                               std::shared_ptr<http_server::impl> server_impl)
         : stream_(std::move(stream))

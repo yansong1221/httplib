@@ -9,7 +9,7 @@
 #include <boost/beast/websocket/stream.hpp>
 #include <functional>
 
-namespace httplib
+namespace httplib::detail
 {
 
     class websocket_stream
@@ -196,4 +196,4 @@ namespace httplib
         stream_t stream_;
     };
 
-} // namespace httplib
+} // namespace httplib::detail

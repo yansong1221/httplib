@@ -76,13 +76,13 @@ namespace httplib::server
 
       private:
         std::shared_ptr<http_server::impl> server_impl_;
-        http_stream::plain_stream stream_;
+        httplib::detail::http_stream::plain_stream stream_;
     };
 
     class session::http_task : public session::task
     {
       public:
-        explicit http_task(http_stream&& stream,
+        explicit http_task(httplib::detail::http_stream&& stream,
                            beast::flat_buffer&& buffer,
                            std::shared_ptr<http_server::impl> server_impl);
 
@@ -190,14 +190,14 @@ namespace httplib::server
       private:
         std::shared_ptr<http_server::impl> server_impl_;
 
-        http_stream stream_;
+        httplib::detail::http_stream stream_;
         beast::flat_buffer buffer_;
     };
 
     class session::websocket_task : public session::task
     {
       public:
-        explicit websocket_task(websocket_stream&& stream,
+        explicit websocket_task(httplib::detail::websocket_stream&& stream,
                                 request&& req,
                                 std::shared_ptr<http_server::impl> server_impl,
                                 router_impl::ws_handler_entry entry);
@@ -213,7 +213,9 @@ namespace httplib::server
     class session::http_proxy_task : public session::task
     {
       public:
-        explicit http_proxy_task(http_stream&& stream, request&& req, std::shared_ptr<http_server::impl> server_impl);
+        explicit http_proxy_task(httplib::detail::http_stream&& stream,
+                                 request&& req,
+                                 std::shared_ptr<http_server::impl> server_impl);
 
       public:
         net::awaitable<task::ptr> then() override;
@@ -240,7 +242,7 @@ namespace httplib::server
         }
 
       private:
-        http_stream stream_;
+        httplib::detail::http_stream stream_;
         tcp::resolver resolver_;
         tcp::socket proxy_socket_;
 

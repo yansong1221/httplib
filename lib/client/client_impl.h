@@ -307,7 +307,7 @@ namespace httplib::client
         /// 原子快照：set_ca_cert / copy_settings_from 写，co_connect 读，跨线程安全。
         std::atomic<std::shared_ptr<std::string const>> ca_cert_ { nullptr };
 
-        std::atomic<std::shared_ptr<http_stream>> stream_;
+        std::atomic<std::shared_ptr<httplib::detail::http_stream>> stream_;
         mutable std::recursive_mutex stream_mutex_;
         /// 仅由 strand（strand_）串行访问：所有基于 Beast parser 的读取都投递到
         /// strand 后共享该缓冲。

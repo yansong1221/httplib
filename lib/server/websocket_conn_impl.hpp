@@ -23,7 +23,7 @@ namespace httplib::server
     {
       public:
         websocket_conn_impl(std::shared_ptr<http_server::impl> server_impl,
-                            websocket_stream&& stream,
+                            httplib::detail::websocket_stream&& stream,
                             request&& req,
                             router_impl::ws_handler_entry entry);
         ~websocket_conn_impl();
@@ -71,7 +71,7 @@ namespace httplib::server
 
         request req_;
         router_impl::ws_handler_entry entry_;
-        websocket_stream ws_;
+        httplib::detail::websocket_stream ws_;
         net::steady_timer idle_timer_;
         util::async_mutex write_mutex_;
         std::chrono::steady_clock::duration idle_timeout_ { std::chrono::steady_clock::duration::zero() };
