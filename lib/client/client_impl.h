@@ -26,7 +26,7 @@ namespace httplib::client
 {
 
     class http_client::impl
-        : public detail::logger
+        : public httplib::detail::logger
         , public std::enable_shared_from_this<http_client::impl>
     {
       public:

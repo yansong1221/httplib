@@ -3,7 +3,7 @@
 #include <boost/algorithm/string/trim.hpp>
 #include <charconv>
 
-namespace httplib::html
+namespace httplib::detail
 {
     bool
     http_ranges::parse(std::string_view range_str, size_t file_size)
@@ -178,4 +178,4 @@ namespace httplib::html
         ranges_.push_back(range);
     }
 
-} // namespace httplib::html
+} // namespace httplib::detail

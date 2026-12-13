@@ -146,7 +146,7 @@ namespace httplib::detail
         {
             reset();
             msg_.set(http::field::content_type, content_type);
-            source_ = std::make_shared<body::string_source>(std::move(data));
+            source_ = std::make_shared<httplib::detail::string_source>(std::move(data));
         }
 
         void
@@ -156,7 +156,7 @@ namespace httplib::detail
             msg_.set(http::field::content_type, "application/json; charset=utf-8");
             msg_.set(http::field::cache_control, "no-store");
 
-            source_ = std::make_shared<body::json_source>(std::move(data));
+            source_ = std::make_shared<httplib::detail::json_source>(std::move(data));
         }
 
         void
@@ -164,7 +164,7 @@ namespace httplib::detail
         {
             reset();
             msg_.set(http::field::content_type, "application/x-www-form-urlencoded");
-            source_ = std::make_shared<body::query_params_source>(std::move(data));
+            source_ = std::make_shared<httplib::detail::query_params_source>(std::move(data));
         }
 
         void
@@ -172,29 +172,29 @@ namespace httplib::detail
         {
             reset();
             msg_.set(http::field::content_type, "multipart/form-data; boundary=" + data.boundary);
-            source_ = std::make_shared<body::form_data_source>(std::move(data));
+            source_ = std::make_shared<httplib::detail::form_data_source>(std::move(data));
         }
 
         void
-        set_file(std::ifstream file, std::string content_type, httplib::html::http_ranges ranges)
+        set_file(std::ifstream file, std::string content_type, httplib::detail::http_ranges ranges)
         {
             reset();
             if (ranges.empty() || ranges.size() == 1)
             {
                 msg_.set(http::field::content_type, content_type);
-                source_ = std::make_shared<body::file_source>(std::move(file),
-                                                              std::move(ranges),
-                                                              std::move(content_type),
-                                                              "");
+                source_ = std::make_shared<httplib::detail::file_source>(std::move(file),
+                                                                         std::move(ranges),
+                                                                         std::move(content_type),
+                                                                         "");
             }
             else
             {
-                std::string boundary = httplib::html::generate_boundary();
+                std::string boundary = httplib::detail::generate_boundary();
                 msg_.set(http::field::content_type, std::format("multipart/byteranges; boundary={}", boundary));
-                source_ = std::make_shared<body::file_source>(std::move(file),
-                                                              std::move(ranges),
-                                                              std::move(content_type),
-                                                              std::move(boundary));
+                source_ = std::make_shared<httplib::detail::file_source>(std::move(file),
+                                                                         std::move(ranges),
+                                                                         std::move(content_type),
+                                                                         std::move(boundary));
             }
         }
         void
@@ -203,7 +203,7 @@ namespace httplib::detail
             reset();
             // 空 body 也挂一个 source（长度 0、不产字节），使分帧统一走 source 长度这条路径，
             // 而不是在 prepare_payload() 里再对"无 source"分一种情况。空 source 无状态，共享单例。
-            source_ = body::shared_empty_source();
+            source_ = httplib::detail::shared_empty_source();
         }
 
         /// 丢弃 body payload 与编码器状态，但保留 header（含 Content-Length 及其分帧）。
@@ -479,7 +479,7 @@ namespace httplib::detail
             // 所以不能因为"没有 body"就整个跳过。
             for (;;)
             {
-                body::source::chunk_t chunk;
+                httplib::detail::source::chunk_t chunk;
                 if (source_)
                 {
                     chunk = source_->next(ec);
@@ -577,7 +577,7 @@ namespace httplib::detail
             boost::system::error_code ec;
             if (!encoder_)
             {
-                encoder_ = std::make_unique<body::stream_encoder>();
+                encoder_ = std::make_unique<httplib::detail::stream_encoder>();
                 encoder_->reset(msg_[http::field::content_encoding], ec);
                 if (ec)
                 {
@@ -629,13 +629,13 @@ namespace httplib::detail
         Task* task_ = nullptr;
         std::unique_ptr<util::async_mutex> write_mutex_;
 
-        body::source_ptr source_;
+        httplib::detail::source_ptr source_;
 
         /// header 写出成功事实闩锁，见 @ref header_sent。
         bool header_sent_ = false;
 
         std::unique_ptr<serializer_t> sr_;
         /// Content-Encoding 编码器，按需懒初始化（仅在需要压缩时存在）。
-        std::unique_ptr<body::stream_encoder> encoder_;
+        std::unique_ptr<httplib::detail::stream_encoder> encoder_;
     };
 } // namespace httplib::detail

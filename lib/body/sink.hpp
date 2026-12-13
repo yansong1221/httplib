@@ -19,7 +19,7 @@
 #include <string_view>
 #include <utility>
 
-namespace httplib::body
+namespace httplib::detail
 {
     namespace json = boost::json;
 
@@ -293,4 +293,4 @@ namespace httplib::body
         return std::make_unique<string_sink>();
     }
 
-} // namespace httplib::body
+} // namespace httplib::detail

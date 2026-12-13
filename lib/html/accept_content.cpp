@@ -3,7 +3,7 @@
 #include "httplib/util/misc.hpp"
 #include <boost/algorithm/string/trim.hpp>
 
-namespace httplib::html
+namespace httplib::detail
 {
 
     bool
@@ -68,4 +68,4 @@ namespace httplib::html
         return {};
     }
 
-} // namespace httplib::html
+} // namespace httplib::detail

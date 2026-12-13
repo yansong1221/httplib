@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace body = httplib::body;
+namespace body = httplib::detail;
 
 TEST_CASE("Compressor: factory instance is singleton", "[compressor]")
 {

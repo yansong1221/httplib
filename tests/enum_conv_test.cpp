@@ -3,8 +3,8 @@
 #include <set>
 #include <string_view>
 
-// 名字表在 httplib::enum_conv，Beast 侧类型经 httplib::http 暴露；测试用例统一写
-// enum_conv:: / http::，靠这一行引入，不必逐处写全限定名。
+// 名字表在 httplib::detail（lib/enum_conv.hpp），Beast 侧类型经 httplib::http 暴露；
+// 测试用例统一写 detail:: / http::，靠这一行引入，不必逐处写全限定名。
 using namespace httplib;
 
 // 枚举值、字段名和标准状态码来自 include/httplib/http/enums.hpp 的 X-macro；
@@ -52,8 +52,8 @@ TEST_CASE("enum_conv: method 与 http::verb 双向全覆盖")
 {
     check_pair<httplib::method, http::verb>(
         kMethodCount,
-        [](httplib::method v) { return enum_conv::to_verb(v); },
-        [](http::verb v) { return enum_conv::to_method(v); });
+        [](httplib::method v) { return detail::to_verb(v); },
+        [](http::verb v) { return detail::to_method(v); });
 }
 
 TEST_CASE("enum_conv: field 与本库字段名字面值双向一致")
@@ -63,23 +63,23 @@ TEST_CASE("enum_conv: field 与本库字段名字面值双向一致")
     for (unsigned i = 1; i < kFieldCount; ++i)
     {
         auto const mine = static_cast<httplib::field>(i);
-        auto const name = enum_conv::field_name(mine);
+        auto const name = detail::field_name(mine);
 
         CAPTURE(i);
         REQUIRE_FALSE(name.empty());
         CHECK(names.insert(name).second);
-        CHECK(enum_conv::field_from_name(name) == mine);
+        CHECK(detail::field_from_name(name) == mine);
     }
 
-    CHECK(enum_conv::field_name(httplib::field::unknown).empty());
+    CHECK(detail::field_name(httplib::field::unknown).empty());
 }
 
 TEST_CASE("enum_conv: 字段名匹配大小写不敏感")
 {
-    CHECK(enum_conv::field_from_name("content-type") == httplib::field::content_type);
-    CHECK(enum_conv::field_from_name("CONTENT-TYPE") == httplib::field::content_type);
-    CHECK(enum_conv::field_from_name("X-No-Such-Header") == httplib::field::unknown);
-    CHECK(enum_conv::field_from_name("") == httplib::field::unknown);
+    CHECK(detail::field_from_name("content-type") == httplib::field::content_type);
+    CHECK(detail::field_from_name("CONTENT-TYPE") == httplib::field::content_type);
+    CHECK(detail::field_from_name("X-No-Such-Header") == httplib::field::unknown);
+    CHECK(detail::field_from_name("") == httplib::field::unknown);
 }
 
 TEST_CASE("enum_conv: status 与 http::status 双向全覆盖，且数值是标准 HTTP 码")
@@ -87,14 +87,14 @@ TEST_CASE("enum_conv: status 与 http::status 双向全覆盖，且数值是标�
     for (auto const code : kStatusCodes)
     {
         auto const mine = static_cast<httplib::status>(code);
-        auto const theirs = enum_conv::to_status(mine);
+        auto const theirs = detail::to_status(mine);
 
         CAPTURE(code);
         if (code != 0)
         {
             CHECK(theirs != http::status::unknown);
         }
-        CHECK(enum_conv::to_status(theirs) == mine);
+        CHECK(detail::to_status(theirs) == mine);
     }
 }
 
@@ -102,10 +102,10 @@ TEST_CASE("enum_conv: 枚举外的数值退回 unknown")
 {
     // 与 enum_conv.hpp 里的 static_assert 同一件事，从调用方角度再验一次，确认
     // 兜底 return 没被改成 UB。
-    CHECK(enum_conv::to_verb(static_cast<httplib::method>(9999)) == http::verb::unknown);
-    CHECK(enum_conv::to_method(static_cast<http::verb>(9999)) == httplib::method::unknown);
-    CHECK(enum_conv::to_status(static_cast<httplib::status>(9999)) == http::status::unknown);
-    CHECK(enum_conv::to_status(static_cast<http::status>(9999)) == httplib::status::unknown);
-    CHECK(enum_conv::field_name(static_cast<httplib::field>(9999)).empty());
-    CHECK(enum_conv::field_from_name("X-No-Such-Header") == httplib::field::unknown);
+    CHECK(detail::to_verb(static_cast<httplib::method>(9999)) == http::verb::unknown);
+    CHECK(detail::to_method(static_cast<http::verb>(9999)) == httplib::method::unknown);
+    CHECK(detail::to_status(static_cast<httplib::status>(9999)) == http::status::unknown);
+    CHECK(detail::to_status(static_cast<http::status>(9999)) == httplib::status::unknown);
+    CHECK(detail::field_name(static_cast<httplib::field>(9999)).empty());
+    CHECK(detail::field_from_name("X-No-Such-Header") == httplib::field::unknown);
 }

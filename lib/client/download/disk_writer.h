@@ -6,7 +6,6 @@
 #include <boost/asio/strand.hpp>
 #include <boost/system/error_code.hpp>
 #include <cstdint>
-#include <filesystem>
 #include <fstream>
 #include <span>
 

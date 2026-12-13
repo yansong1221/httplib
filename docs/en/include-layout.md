@@ -48,6 +48,24 @@ A facade is a convenience header, not the default way to include: production cod
 | `db/` | see the layer table in [Database](db.md) |
 | `dto/` `json/` `query/` `jwt/` `url/` `util/` | their own modules |
 
+## Namespaces
+
+One sentence: **a namespace is decided by who owns the types, not by the directory; a module's internal helper facilities live in `<that namespace>::detail`.**
+
+| Layer | Namespace |
+| --- | --- |
+| Public types | `httplib::client` / `server` / `db` / `json` / `query` / `jwt` / `url` / `util`; middleware under `server::middleware` |
+| Root `httplib::` | the shared wire vocabulary (`method` / `status` / `field` / `header` / `headers` / `body_type` / `form_data` / `websocket_message`), `error`, the DTO macros and `dto_*` helpers |
+| Real sub-languages | `db::sql` (expressions and fragment assembly), `db::literals` (SQL literals) |
+| Internal helpers | `db::detail` / `server::detail` / `client::detail` / `jwt::detail` / `util::detail`; the root namespace's helpers sit in `httplib::detail` |
+
+Four consequences:
+
+- A directory under `lib/` does **not** create a namespace. The code in `lib/html/` and `lib/body/` lives in `httplib::detail` (cookies, ranges, content negotiation, body readers/writers and codecs), not in `httplib::html` / `httplib::body`. The only subsystem that keeps its own namespace is `httplib::compress`, which is a self-contained set of compression backends.
+- Never name a namespace after a feature. Function bags such as `http_header_util`, `redirect`, `enum_conv` and `helper` belong in their module's `detail` (`client::detail` / `httplib::detail` / `server::detail`).
+- `detail` holds **helpers shared across types**; a module's own implementation class stays in the module namespace: `server::router_impl` (`lib/server/router_impl.h`), `client::impl`, `util::get_mime_type` (`lib/util/mime_types.hpp`). It is not "anything without a public header goes into `detail`".
+- Inside `httplib`, root-level helpers must be written out as `httplib::detail::` — `client` and `server` have their own `detail`, so the short form would bind to `client::detail` / `server::detail`.
+
 ## Naming
 
 Headers inside a subdirectory are named after the capability, not the main type: `value/into.hpp` holds no `into` type, `runtime/pool.hpp` holds `connection_pool`. Three names are fixed:

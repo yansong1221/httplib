@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace httplib::html
+namespace httplib::detail
 {
 
     struct cookie
@@ -173,4 +173,4 @@ namespace httplib::html
         std::unique_ptr<impl> impl_;
     };
 
-} // namespace httplib::html
+} // namespace httplib::detail

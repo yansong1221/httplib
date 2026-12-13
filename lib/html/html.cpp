@@ -10,15 +10,14 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
-#include <filesystem>
 #include <fmt/format.h>
 #include <random>
 #include <sstream>
 
-namespace httplib::html
+namespace httplib::detail
 {
 
-    namespace detail
+    namespace
     {
 
         inline constexpr auto head_fmt
@@ -249,8 +248,8 @@ namespace httplib::html
                         show_path += u8"..&gt;";
                     }
                     auto str = fmt::format((char const*)body_fmt,
-                                           detail::href_encode(rpath),
-                                           detail::html_escape(show_path),
+                                           href_encode(rpath),
+                                           html_escape(show_path),
                                            space,
                                            time_string,
                                            "-");
@@ -282,8 +281,8 @@ namespace httplib::html
                         show_path += u8"..&gt;";
                     }
                     auto str = fmt::format((char const*)body_fmt,
-                                           detail::href_encode(rpath),
-                                           detail::html_escape(show_path),
+                                           href_encode(rpath),
+                                           html_escape(show_path),
                                            space,
                                            time_string,
                                            filesize);
@@ -297,7 +296,7 @@ namespace httplib::html
             std::copy(file_list.begin(), file_list.end(), std::back_inserter(path_list));
             return path_list;
         }
-    } // namespace detail
+    } // namespace
 
     std::string
     format_dir_to_html(std::string_view target,
@@ -305,26 +304,26 @@ namespace httplib::html
                        boost::system::error_code& ec,
                        bool include_parent)
     {
-        auto path_list = detail::format_path_list(path, ec);
+        auto path_list = format_path_list(path, ec);
         if (ec)
         {
             return {};
         }
 
-        auto escaped_target = detail::html_escape(target);
-        std::string head = fmt::format((char const*)detail::head_fmt, escaped_target, escaped_target);
+        auto escaped_target = html_escape(target);
+        std::string head = fmt::format((char const*)head_fmt, escaped_target, escaped_target);
 
         std::string body;
         if (include_parent)
         {
-            body = fmt::format((char const*)detail::body_fmt, "../", "../", "", "", "");
+            body = fmt::format((char const*)body_fmt, "../", "../", "", "", "");
         }
 
         for (auto& s : path_list)
         {
             body += s;
         }
-        body = head + body + (char const*)detail::tail_fmt;
+        body = head + body + (char const*)tail_fmt;
 
         return body;
     }
@@ -352,7 +351,7 @@ namespace httplib::html
             return {};
         }
 
-        auto sctp = detail::cast(ftime);
+        auto sctp = cast(ftime);
         return std::chrono::system_clock::to_time_t(sctp);
     }
 
@@ -364,7 +363,7 @@ namespace httplib::html
         // Convert the time to UTC using gmtime_s (Windows) or gmtime_r (Unix-like systems)
         std::tm tm {};
 
-        detail::_gmtime(&tm, &time);
+        _gmtime(&tm, &time);
 
         static std::array<char const*, 7> const WEEKDAY = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
         static std::array<char const*, 12> const MONTH
@@ -399,7 +398,7 @@ namespace httplib::html
         // Convert tm to time_t (seconds since epoch)
         std::time_t tt = mktime(&tm); // timegm is not standard but widely available
 
-        tt += detail::get_gmt_timezone_offset();
+        tt += get_gmt_timezone_offset();
 
         // Convert time_t to system_clock::time_point
         return tt;
@@ -418,4 +417,4 @@ namespace httplib::html
         return "----------------" + std::to_string(millis) + std::to_string(dist(gen));
     }
 
-} // namespace httplib::html
+} // namespace httplib::detail

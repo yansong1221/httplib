@@ -16,7 +16,7 @@ namespace httplib::client
         make_key(url::url_info const& ui, httplib::headers const& headers)
         {
             auto key = ui.to_url();
-            auto scope = http_header_util::cache_auth_scope(headers);
+            auto scope = cache_auth_scope(headers);
             if (!scope.empty())
             {
                 key.append("|auth=");
@@ -38,10 +38,9 @@ namespace httplib::client
             meta.last_modified = take(field::last_modified);
 
             std::string cache_control = take(field::cache_control);
-            meta.must_revalidate = http_header_util::header_has_token(cache_control, "no-cache");
+            meta.must_revalidate = header_has_token(cache_control, "no-cache");
 
-            if (auto max_age = http_header_util::header_directive_int(cache_control, "max-age");
-                max_age && *max_age >= 0)
+            if (auto max_age = header_directive_int(cache_control, "max-age"); max_age && *max_age >= 0)
             {
                 std::int64_t age = 0;
                 if (auto age_header = response[field::age]; !age_header.empty())

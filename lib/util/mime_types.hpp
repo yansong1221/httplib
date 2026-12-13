@@ -2,7 +2,7 @@
 #include <map>
 #include <string_view>
 
-namespace httplib::mime
+namespace httplib::util
 {
     static std::map<std::string_view, std::string_view> const mime_map = {
         {           ".323",                                    "text/h323"                           },
@@ -506,4 +506,4 @@ namespace httplib::mime
 
         return it->second;
     }
-} // namespace httplib::mime
+} // namespace httplib::util

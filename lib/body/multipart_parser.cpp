@@ -10,7 +10,7 @@
 #include <random>
 #include <utility>
 
-namespace httplib::body
+namespace httplib::detail
 {
     using namespace std::string_view_literals;
 
@@ -499,4 +499,4 @@ namespace httplib::body
         }
     }
 
-} // namespace httplib::body
+} // namespace httplib::detail

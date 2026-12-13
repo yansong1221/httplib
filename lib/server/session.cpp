@@ -451,7 +451,7 @@ namespace httplib::server
         {
             if (auto accept_encoding = req[field::accept_encoding]; !accept_encoding.empty())
             {
-                html::accept_encoding_content encoding_content;
+                httplib::detail::accept_encoding_content encoding_content;
                 if (encoding_content.parse(accept_encoding))
                 {
                     if (auto encoding = encoding_content.server_apply_encoding(); !encoding.empty())

@@ -161,13 +161,13 @@ TEST_CASE("body_reader: materialize string body via fake source", "[body-reader]
     auto fut = net::co_spawn(
         ioc,
         [&]() -> net::awaitable<void>
-        { read_ec = co_await reader.read_body(std::make_unique<httplib::body::string_sink>()); },
+        { read_ec = co_await reader.read_body(std::make_unique<httplib::detail::string_sink>()); },
         net::use_future);
     ioc.run();
     fut.get();
 
     REQUIRE_FALSE(read_ec);
-    REQUIRE(reader.state().type() == httplib::body::body_state::kind::string);
+    REQUIRE(reader.state().type() == httplib::detail::body_state::kind::string);
     REQUIRE(reader.state().as<std::string>() == "hello world");
     REQUIRE(reader.is_body_done());
 }
@@ -339,7 +339,7 @@ TEST_CASE("body_reader: read_body is idempotent and keeps materialized reference
         ioc,
         [&]() -> net::awaitable<void>
         {
-            ec1 = co_await reader.read_body(std::make_unique<httplib::body::json_sink>());
+            ec1 = co_await reader.read_body(std::make_unique<httplib::detail::json_sink>());
             REQUIRE_FALSE(ec1);
             auto const& body = reader.state().as<boost::json::value>();
             auto const* addr = &body;
@@ -531,7 +531,7 @@ TEST_CASE("body_reader: is_body_done() does not preempt decoder flush", "[body-r
         body += "payload-" + std::to_string(i) + "-abcdefghijklmnop\n";
     }
 
-    auto wire = httplib::body::encode(body, "gzip");
+    auto wire = httplib::detail::encode(body, "gzip");
     REQUIRE(wire.has_value());
 
     auto source = std::make_unique<memory_source>(ex, make_response(*wire, "Content-Encoding: gzip\r\n"));
@@ -572,7 +572,7 @@ TEST_CASE("body_reader: is_body_done() does not preempt decoder flush", "[body-r
 
 TEST_CASE("body_state: as throws body_error", "[body-reader]")
 {
-    httplib::body::body_state state;
+    httplib::detail::body_state state;
     auto error_of = [](auto const& fn)
     {
         try
@@ -594,6 +594,6 @@ TEST_CASE("body_state: as throws body_error", "[body-reader]")
     REQUIRE(error_of([&] { (void)state.as<boost::json::value>(); })
             == httplib::make_error_code(httplib::body_error::type_mismatch));
 
-    state.set<httplib::body::empty_tag>();
+    state.set<httplib::detail::empty_tag>();
     REQUIRE(state.as<std::string>().empty());
 }

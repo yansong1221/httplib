@@ -13,7 +13,7 @@ namespace httplib
     method
     string_to_method(std::string_view s) noexcept
     {
-        return enum_conv::to_method(http::string_to_verb(s));
+        return httplib::detail::to_method(http::string_to_verb(s));
     }
 
 } // namespace httplib

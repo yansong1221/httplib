@@ -74,7 +74,7 @@ namespace httplib::server
                 co_return;
             }
 
-            resp->base().result(enum_conv::to_status(status));
+            resp->base().result(httplib::detail::to_status(status));
             resp->replace_fields(headers);
 
             mode_ = m;

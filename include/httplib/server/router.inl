@@ -7,7 +7,7 @@
 namespace httplib::server
 {
 
-    namespace helper
+    namespace detail
     {
 
         template <class, class = void>
@@ -126,7 +126,7 @@ namespace httplib::server
             }
             co_return;
         }
-    } // namespace helper
+    } // namespace detail
 
     template <typename... Aspects>
     void
@@ -134,18 +134,18 @@ namespace httplib::server
     {
         auto do_use = [this]<typename T>(T&& asp)
         {
-            auto m = helper::own_aspect(std::forward<T>(asp));
+            auto m = detail::own_aspect(std::forward<T>(asp));
             use_impl(
                 [m](request& req, response& resp) mutable -> net::awaitable<bool>
                 {
                     bool ok = true;
-                    co_await helper::do_before(helper::unwrap_aspect(*m), req, resp, ok);
+                    co_await detail::do_before(detail::unwrap_aspect(*m), req, resp, ok);
                     co_return ok;
                 },
                 [m](request& req, response& resp) mutable -> net::awaitable<bool>
                 {
                     bool ok = true;
-                    co_await helper::do_after(helper::unwrap_aspect(*m), req, resp, ok);
+                    co_await detail::do_after(detail::unwrap_aspect(*m), req, resp, ok);
                     co_return ok;
                 });
         };
@@ -163,7 +163,7 @@ namespace httplib::server
             // 注册即拥有：与 router::use() 一致，rvalue 移入、lvalue 拷贝入 shared_ptr。
             // 不能存 T&——传 lvalue 时闭包会长期持有调用方栈对象的地址。
             // 需要共享不可拷贝的有状态实例时用 std::ref(instance) 显式借用。
-            auto aspects = std::make_tuple(helper::own_aspect(std::forward<Aspects>(asps))...);
+            auto aspects = std::make_tuple(detail::own_aspect(std::forward<Aspects>(asps))...);
 
             return [this,
                     coro_handler = std::move(coro_handler),
@@ -173,7 +173,7 @@ namespace httplib::server
 
                 co_await std::apply(
                     [&](auto&... aspect) -> net::awaitable<void>
-                    { ((co_await helper::do_before(helper::unwrap_aspect(*aspect), req, resp, ok)), ...); },
+                    { ((co_await detail::do_before(detail::unwrap_aspect(*aspect), req, resp, ok)), ...); },
                     aspects);
 
                 std::exception_ptr eptr;
@@ -210,7 +210,7 @@ namespace httplib::server
                 ok = true;
                 co_await std::apply(
                     [&](auto&... aspect) -> net::awaitable<void>
-                    { ((co_await helper::do_after(helper::unwrap_aspect(*aspect), req, resp, ok)), ...); },
+                    { ((co_await detail::do_after(detail::unwrap_aspect(*aspect), req, resp, ok)), ...); },
                     aspects);
 
                 if (eptr)

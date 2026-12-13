@@ -3,7 +3,7 @@
 #include <string_view>
 #include <vector>
 
-namespace httplib::html
+namespace httplib::detail
 {
     class http_ranges
     {
@@ -33,4 +33,4 @@ namespace httplib::html
         ranges_type ranges_;
         std::size_t max_ranges_ = max_ranges_default;
     };
-} // namespace httplib::html
+} // namespace httplib::detail

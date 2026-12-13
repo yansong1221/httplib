@@ -119,7 +119,7 @@ namespace httplib::server
         {
             for (auto const& entry : node->handlers)
             {
-                allows.insert(to_string(enum_conv::to_verb(entry.first)));
+                allows.insert(to_string(httplib::detail::to_verb(entry.first)));
             }
             if (node->ws_handler)
             {

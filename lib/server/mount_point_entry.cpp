@@ -269,7 +269,7 @@ namespace httplib::server
         {
             case mount_point_entry::dir_format_type::json:
             {
-                auto doc = html::format_dir_to_json(path, html_ec);
+                auto doc = httplib::detail::format_dir_to_json(path, html_ec);
                 res.set_json_content(std::move(doc));
             }
             break;
@@ -277,7 +277,7 @@ namespace httplib::server
             {
                 // 挂载根目录没有 mount point 内的父目录：生成 "../" 会让浏览器
                 // 跳到宿主 URL 空间（例如 /static/ 的上一级是 /）。
-                auto body = html::format_dir_to_html(req.path(), path, html_ec, !relative_path.empty());
+                auto body = httplib::detail::format_dir_to_html(req.path(), path, html_ec, !relative_path.empty());
                 res.set_string_content(body, "text/html; charset=utf-8");
             }
             break;

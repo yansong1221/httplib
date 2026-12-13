@@ -18,7 +18,7 @@
 #include <utility>
 #include <vector>
 
-namespace httplib::body
+namespace httplib::detail
 {
     namespace json = boost::json;
 
@@ -196,7 +196,10 @@ namespace httplib::body
     class file_source : public source
     {
       public:
-        file_source(std::ifstream file, html::http_ranges ranges, std::string content_type, std::string boundary);
+        file_source(std::ifstream file,
+                    httplib::detail::http_ranges ranges,
+                    std::string content_type,
+                    std::string boundary);
 
         std::optional<std::uint64_t>
         content_length() const override
@@ -225,7 +228,7 @@ namespace httplib::body
 
         std::ifstream file_;
         std::size_t file_size_ = 0;
-        html::http_ranges ranges_;
+        httplib::detail::http_ranges ranges_;
         std::string content_type_;
         std::string boundary_;
 
@@ -243,4 +246,4 @@ namespace httplib::body
         char buf_[65535] = {};
     };
 
-} // namespace httplib::body
+} // namespace httplib::detail

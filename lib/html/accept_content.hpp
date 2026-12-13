@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-namespace httplib::html
+namespace httplib::detail
 {
     class basic_accept_content
     {
@@ -32,4 +32,4 @@ namespace httplib::html
         std::string server_apply_encoding() const;
     };
 
-} // namespace httplib::html
+} // namespace httplib::detail

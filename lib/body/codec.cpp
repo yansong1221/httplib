@@ -4,7 +4,7 @@
 #include <boost/beast/http/error.hpp>
 #include <cstring>
 
-namespace httplib::body
+namespace httplib::detail
 {
     namespace
     {
@@ -280,4 +280,4 @@ namespace httplib::body
         return std::string(static_cast<char const*>(buffer.data()), buffer.size());
     }
 
-} // namespace httplib::body
+} // namespace httplib::detail

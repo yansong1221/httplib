@@ -48,6 +48,24 @@
 | `db/` | 分层见 [数据库](db.md) |
 | `dto/` `json/` `query/` `jwt/` `url/` `util/` | 各自模块 |
 
+## 命名空间
+
+一句话：**命名空间由「这些类型归谁」决定，目录不产生命名空间；模块的内部辅助设施挂到 `<那个命名空间>::detail` 下。**
+
+| 层 | 命名空间 |
+| --- | --- |
+| 公共类型 | `httplib::client` / `server` / `db` / `json` / `query` / `jwt` / `url` / `util`；中间件是 `server::middleware` |
+| 根 `httplib::` | 线上共享词汇（`method` / `status` / `field` / `header` / `headers` / `body_type` / `form_data` / `websocket_message`）、`error`、DTO 宏与 `dto_*` 辅助 |
+| 真正的子语言 | `db::sql`（表达式与片段拼装）、`db::literals`（SQL 字面量） |
+| 内部辅助 | `db::detail` / `server::detail` / `client::detail` / `jwt::detail` / `util::detail`；根命名空间的内部辅助集中在 `httplib::detail` |
+
+由此推出四条约束：
+
+- `lib/` 的目录名**不**产生命名空间。`lib/html/`、`lib/body/` 里的代码在 `httplib::detail`（cookie、range、内容协商、body 读写与编解码），不是 `httplib::html` / `httplib::body`。唯一保留自己命名空间的是 `httplib::compress` —— 它是一整套自洽的压缩后端抽象。
+- 不要拿「功能」当命名空间。`http_header_util` / `redirect` / `enum_conv` / `helper` 这类函数袋一律并入所属模块的 `detail`（`client::detail` / `httplib::detail` / `server::detail`）。
+- `detail` 只装**跨类型共用的辅助**；一个模块自己的实现类留在模块命名空间里：`server::router_impl`（`lib/server/router_impl.h`）、`client::impl`、`util::get_mime_type`（`lib/util/mime_types.hpp`）。不是「只要不在公共头里就往 `detail` 塞」。
+- 根命名空间的内部辅助在 `httplib` 内部引用时必须写全 `httplib::detail::`，因为 `client` / `server` 里也有同名的 `detail`，短写会被解析到 `client::detail` / `server::detail`。
+
 ## 命名约定
 
 子目录内的头按内容命名，不强制与主要类型同名：`value/into.hpp` 里没有 `into` 类型、`runtime/pool.hpp` 里是 `connection_pool`。三条固定下来的名字：

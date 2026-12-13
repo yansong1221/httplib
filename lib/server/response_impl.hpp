@@ -29,7 +29,7 @@ namespace httplib::server
             auto now = time(nullptr);
             if (last_time != now)
             {
-                cache = html::format_http_gmt_date(now);
+                cache = httplib::detail::format_http_gmt_date(now);
                 last_time = now;
             }
             return cache;
@@ -138,14 +138,14 @@ namespace httplib::server
                 set_error_content(http::status::not_found);
                 return;
             }
-            auto file_write_time = html::file_last_write_time(path, ec);
+            auto file_write_time = httplib::detail::file_last_write_time(path, ec);
             if (ec)
             {
                 set_error_content(http::status::not_found);
                 return;
             }
 
-            html::http_ranges ranges;
+            httplib::detail::http_ranges ranges;
             if (!ranges.parse(req_header[http::field::range], file_size))
             {
                 this->base().set(http::field::content_range, fmt::format("bytes */{}", file_size));
@@ -160,7 +160,7 @@ namespace httplib::server
                 return;
             }
             // last modified
-            auto file_gmt_date_str = html::format_http_gmt_date(file_write_time);
+            auto file_gmt_date_str = httplib::detail::format_http_gmt_date(file_write_time);
             if (req_header[http::field::if_modified_since] == file_gmt_date_str)
             {
                 set_empty_content(http::status::not_modified);
@@ -174,7 +174,7 @@ namespace httplib::server
                 return;
             }
 
-            std::string content_type(mime::get_mime_type(path.extension().string()));
+            std::string content_type(util::get_mime_type(path.extension().string()));
 
             this->base().set(http::field::etag, file_etag_str);
             this->base().set(http::field::last_modified, file_gmt_date_str);
@@ -201,7 +201,7 @@ namespace httplib::server
                 return;
             }
             httplib::form_data value;
-            value.boundary = html::generate_boundary();
+            value.boundary = httplib::detail::generate_boundary();
             value.fields = std::move(data);
             // 响应里的 file_path 属于调用方，不能随响应对象销毁而删除。
             value.params.remove_uploaded_files = false;

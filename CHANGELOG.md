@@ -360,6 +360,27 @@
   `httplib/websocket_message.hpp`、`httplib/client/client_fwd.hpp`、`httplib/server/server_fwd.hpp`、
   `httplib/util/type_traits.h` 这几条包含路径已不存在，按上表替换。
 
+### 命名空间
+
+- 统一规则：**命名空间由公开类型的归属模块决定，`lib/` 的目录名不产生命名空间；实现代码一律挂在
+  `<该模块>::detail` 下。** 子命名空间只留给真正的子语言（`db::sql` / `db::literals`）。
+- 7 处以「功能」为名的命名空间并入所属模块，全部是 `lib/` 内部实现（`server/router.inl` 的
+  `helper` 是唯一随公共头下发的模板实现，但它同样只服务 `router`）：
+
+  | 原命名空间 | 现命名空间 | 位置 |
+  | --- | --- | --- |
+  | `server::helper` | `server::detail` | `include/httplib/server/router.inl` |
+  | `httplib::body` | `httplib::detail` | `lib/body/`（reader / writer / sink / source / codec / multipart） |
+  | `httplib::html` | `httplib::detail` | `lib/html/`（cookie / 内容协商 / range / 目录列表 / HTTP Date） |
+  | `httplib::enum_conv` | `httplib::detail` | `lib/enum_conv.hpp`（原内层 `::detail` 一并展平） |
+  | `httplib::mime` | `httplib::util` | `lib/util/mime_types.hpp`（`mime::get_mime_type` → `util::get_mime_type`） |
+  | `client::http_header_util` | `client::detail` | `lib/client/download/http_header_util.hpp` |
+  | `client::redirect` | `client::detail` | `lib/client/redirect_util.hpp` |
+
+- `httplib::compress` 保留自有命名空间：它是一整套自洽的压缩后端抽象，不属于任何公开模块的 detail。
+- 根命名空间的内部实现在 `httplib` 内部一律写全 `httplib::detail::`：`client` / `server` 各有一个
+  `detail`，短写会被解析到 `client::detail` / `server::detail`。
+
 ### 已知问题
 
 - **路由正则的 ReDoS 检查是启发式的。** 注册期会拦截嵌套量词（`(a+)+`）与被量词作用且含交替的

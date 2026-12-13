@@ -24,7 +24,7 @@
 #include <string_view>
 #include <vector>
 
-namespace body = httplib::body;
+namespace body = httplib::detail;
 namespace http = httplib::http;
 namespace net = httplib::net;
 namespace json = boost::json;
@@ -396,7 +396,7 @@ TEST_CASE("file_source streams file content", "[body_pipeline]")
     body::file_source src(std::move(file), {}, "", "");
     REQUIRE(pull(src) == content);
 
-    httplib::html::http_ranges ranges;
+    httplib::detail::http_ranges ranges;
     ranges.add({ 0, 4 });
     std::ifstream ranged_file(path, std::ios::binary | std::ios::in);
     REQUIRE(ranged_file.is_open());

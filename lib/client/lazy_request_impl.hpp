@@ -135,7 +135,7 @@ namespace httplib::client
 
             this->reset();
             this->base().clear();
-            this->base().method(enum_conv::to_verb(method));
+            this->base().method(httplib::detail::to_verb(method));
             this->base().target(target);
             this->base().version(11);
             this->base().set(http::field::user_agent, BOOST_BEAST_VERSION_STRING);

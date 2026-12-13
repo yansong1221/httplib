@@ -9,7 +9,7 @@
 #include <string>
 #include <string_view>
 
-namespace httplib::body
+namespace httplib::detail
 {
     /** 流式 Content-Encoding 解码器。
 
@@ -121,4 +121,4 @@ namespace httplib::body
     /// 一次性压缩，`encoding` 为 identity/未知时原样返回。
     boost::system::result<std::string> encode(std::string_view bytes, std::string_view encoding);
 
-} // namespace httplib::body
+} // namespace httplib::detail

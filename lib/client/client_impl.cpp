@@ -57,7 +57,7 @@ namespace httplib::client
         , host_value_(url::make_host_value(host, port, s))
         , port_(port)
         , scheme_(s)
-        , detail::logger("httplib.client")
+        , httplib::detail::logger("httplib.client")
     {
     }
 
@@ -287,7 +287,7 @@ namespace httplib::client
             // Absolute URL (cross-domain) create new impl; network-path
             // references ("//host/path") inherit the current scheme.
             std::string target;
-            auto classified = redirect::classify_location(loc, scheme_);
+            auto classified = detail::classify_location(loc, scheme_);
             if (classified.absolute)
             {
                 auto parsed = url::parse_url(classified.value);
@@ -306,7 +306,7 @@ namespace httplib::client
                     // CL-02: 跨 origin 重定向时移除 origin-bound 敏感头，避免认证凭据泄露到新主机
                     // req_msg.base() 是 beast message，借一个 httplib::headers 视图过去
                     auto req_headers = httplib::headers::impl::borrow(req_msg.base());
-                    redirect::strip_origin_bound_headers(req_headers);
+                    detail::strip_origin_bound_headers(req_headers);
 
                     req_msg.base().target(new_target);
 

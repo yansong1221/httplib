@@ -46,7 +46,7 @@ namespace httplib::server
     void
     response::set(httplib::field name, std::string_view value)
     {
-        impl_->base().set(enum_conv::field_name(name), value);
+        impl_->base().set(httplib::detail::field_name(name), value);
     }
 
     void
@@ -58,7 +58,7 @@ namespace httplib::server
     void
     response::insert(httplib::field name, std::string_view value)
     {
-        impl_->base().insert(enum_conv::field_name(name), value);
+        impl_->base().insert(httplib::detail::field_name(name), value);
     }
 
     void
@@ -70,7 +70,7 @@ namespace httplib::server
     std::string_view
     response::operator[](httplib::field name) const
     {
-        return impl_->base()[enum_conv::field_name(name)];
+        return impl_->base()[httplib::detail::field_name(name)];
     }
 
     std::string_view
@@ -82,7 +82,7 @@ namespace httplib::server
     std::string_view
     response::at(httplib::field name) const
     {
-        return impl_->base().at(enum_conv::field_name(name));
+        return impl_->base().at(httplib::detail::field_name(name));
     }
 
     std::string_view
@@ -94,7 +94,7 @@ namespace httplib::server
     bool
     response::has(httplib::field name) const
     {
-        return impl_->base().find(enum_conv::field_name(name)) != impl_->base().end();
+        return impl_->base().find(httplib::detail::field_name(name)) != impl_->base().end();
     }
 
     bool
@@ -106,7 +106,7 @@ namespace httplib::server
     void
     response::erase(httplib::field name)
     {
-        impl_->base().erase(enum_conv::field_name(name));
+        impl_->base().erase(httplib::detail::field_name(name));
     }
 
     void
@@ -118,7 +118,7 @@ namespace httplib::server
     std::size_t
     response::count(httplib::field name) const
     {
-        return impl_->base().count(enum_conv::field_name(name));
+        return impl_->base().count(httplib::detail::field_name(name));
     }
 
     std::size_t
@@ -130,13 +130,13 @@ namespace httplib::server
     httplib::status
     response::result() const
     {
-        return enum_conv::to_status(impl_->base().result());
+        return httplib::detail::to_status(impl_->base().result());
     }
 
     void
     response::result(httplib::status status)
     {
-        impl_->set_result(enum_conv::to_status(status));
+        impl_->set_result(httplib::detail::to_status(status));
     }
 
     unsigned
@@ -160,19 +160,19 @@ namespace httplib::server
     void
     response::set_empty_content(httplib::status status)
     {
-        impl_->set_empty_content(enum_conv::to_status(status));
+        impl_->set_empty_content(httplib::detail::to_status(status));
     }
 
     void
     response::set_error_content(httplib::status status)
     {
-        impl_->set_error_content(enum_conv::to_status(status));
+        impl_->set_error_content(httplib::detail::to_status(status));
     }
 
     void
     response::set_string_content(std::string&& data, std::string_view content_type, httplib::status status)
     {
-        impl_->set_string_content(std::move(data), content_type, enum_conv::to_status(status));
+        impl_->set_string_content(std::move(data), content_type, httplib::detail::to_status(status));
     }
 
     void
@@ -184,7 +184,7 @@ namespace httplib::server
     void
     response::set_json_content(boost::json::value&& data, httplib::status status)
     {
-        impl_->set_json_content(std::move(data), enum_conv::to_status(status));
+        impl_->set_json_content(std::move(data), httplib::detail::to_status(status));
     }
 
     void
@@ -202,7 +202,7 @@ namespace httplib::server
     void
     response::set_redirect(std::string_view url, httplib::status status)
     {
-        impl_->set_redirect(url, enum_conv::to_status(status));
+        impl_->set_redirect(url, httplib::detail::to_status(status));
     }
 
     std::unique_ptr<server::sse_writer>

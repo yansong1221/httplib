@@ -5,7 +5,7 @@
 #include <string_view>
 #include <utility>
 
-namespace httplib::client::redirect
+namespace httplib::client::detail
 {
 
     struct classified_location
@@ -47,4 +47,4 @@ namespace httplib::client::redirect
         headers.erase("Cookie2");
     }
 
-} // namespace httplib::client::redirect
+} // namespace httplib::client::detail

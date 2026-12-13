@@ -39,7 +39,7 @@ namespace httplib::client
     }
 
     request::request(httplib::method method, std::string_view target, httplib::headers const& headers)
-        : impl_(std::make_shared<impl>(enum_conv::to_verb(method), target))
+        : impl_(std::make_shared<impl>(httplib::detail::to_verb(method), target))
     {
         replace(headers);
     }
@@ -62,13 +62,13 @@ namespace httplib::client
     httplib::method
     request::method() const
     {
-        return enum_conv::to_method(impl_->base().method());
+        return httplib::detail::to_method(impl_->base().method());
     }
 
     void
     request::method(httplib::method v)
     {
-        impl_->base().method(enum_conv::to_verb(v));
+        impl_->base().method(httplib::detail::to_verb(v));
     }
 
     std::string_view
@@ -86,7 +86,7 @@ namespace httplib::client
     std::string_view
     request::operator[](httplib::field name) const
     {
-        return impl_->base()[enum_conv::field_name(name)];
+        return impl_->base()[httplib::detail::field_name(name)];
     }
 
     std::string_view
@@ -98,7 +98,7 @@ namespace httplib::client
     std::string_view
     request::at(httplib::field name) const
     {
-        return impl_->base().at(enum_conv::field_name(name));
+        return impl_->base().at(httplib::detail::field_name(name));
     }
 
     std::string_view
@@ -109,7 +109,7 @@ namespace httplib::client
     void
     request::insert(httplib::field name, std::string_view value)
     {
-        impl_->base().insert(enum_conv::field_name(name), value);
+        impl_->base().insert(httplib::detail::field_name(name), value);
     }
 
     void
@@ -121,7 +121,7 @@ namespace httplib::client
     void
     request::set(httplib::field name, std::string_view value)
     {
-        impl_->base().set(enum_conv::field_name(name), value);
+        impl_->base().set(httplib::detail::field_name(name), value);
     }
 
     void
@@ -133,7 +133,7 @@ namespace httplib::client
     void
     request::erase(httplib::field name)
     {
-        impl_->base().erase(enum_conv::field_name(name));
+        impl_->base().erase(httplib::detail::field_name(name));
     }
 
     void
@@ -145,7 +145,7 @@ namespace httplib::client
     bool
     request::has(httplib::field name) const
     {
-        return impl_->base().find(enum_conv::field_name(name)) != impl_->base().end();
+        return impl_->base().find(httplib::detail::field_name(name)) != impl_->base().end();
     }
 
     bool
@@ -157,7 +157,7 @@ namespace httplib::client
     std::size_t
     request::count(httplib::field name) const
     {
-        return impl_->base().count(enum_conv::field_name(name));
+        return impl_->base().count(httplib::detail::field_name(name));
     }
 
     std::size_t
@@ -249,8 +249,8 @@ namespace httplib::client
             ec = boost::system::errc::make_error_code(boost::system::errc::no_such_file_or_directory);
             return;
         }
-        std::string content_type(mime::get_mime_type(path.extension().string()));
-        impl_->set_file(std::move(file), content_type, html::http_ranges {});
+        std::string content_type(util::get_mime_type(path.extension().string()));
+        impl_->set_file(std::move(file), content_type, httplib::detail::http_ranges {});
     }
 
 } // namespace httplib::client

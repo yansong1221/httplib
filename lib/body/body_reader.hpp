@@ -18,7 +18,6 @@
 #include <boost/system/error_code.hpp>
 #include <boost/system/result.hpp>
 #include <cstdint>
-#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -30,7 +29,7 @@ namespace httplib::detail
     /** 通用 lazy body 读取器（非 CRTP）。
 
         线上固定用 Beast `http::buffer_body` 逐块读取：每次给 parser 挂上暂存缓冲，
-        读到的字节喂给 `body::stream_decoder`（自写解压），解压结果再喂给 sink。业务结果
+        读到的字节喂给 `httplib::detail::stream_decoder`（自写解压），解压结果再喂给 sink。业务结果
         写入 @ref body_state，是读方向的唯一入口。
 
         所有读取任务都收在这里：
@@ -53,7 +52,7 @@ namespace httplib::detail
       public:
         using header_parser_t = http::parser<IsRequest, http::empty_body>;
         using raw_parser_t = http::parser<IsRequest, http::buffer_body>;
-        using state_t = httplib::body::body_state;
+        using state_t = httplib::detail::body_state;
 
         static constexpr std::size_t staging_size = 64 * 1024;
 
@@ -160,7 +159,7 @@ namespace httplib::detail
 
         /// 读剩余 body 进指定 sink 并物化（强制类型，即使无 body 也产出该类型）。
         net::awaitable<boost::system::error_code>
-        read_body(body::sink_ptr sink)
+        read_body(httplib::detail::sink_ptr sink)
         {
             co_return co_await read_body_impl(std::move(sink));
         }
@@ -168,7 +167,7 @@ namespace httplib::detail
         net::awaitable<boost::system::result<std::string>>
         read_string()
         {
-            auto ec = co_await read_body(std::make_unique<body::string_sink>());
+            auto ec = co_await read_body(std::make_unique<httplib::detail::string_sink>());
             if (ec)
             {
                 co_return ec;
@@ -179,7 +178,7 @@ namespace httplib::detail
         net::awaitable<boost::system::result<boost::json::value>>
         read_json()
         {
-            auto ec = co_await read_body(std::make_unique<body::json_sink>());
+            auto ec = co_await read_body(std::make_unique<httplib::detail::json_sink>());
             if (ec)
             {
                 co_return ec;
@@ -190,7 +189,7 @@ namespace httplib::detail
         net::awaitable<boost::system::result<httplib::query::params>>
         read_form_urlencoded()
         {
-            auto ec = co_await read_body(std::make_unique<body::form_urlencoded_sink>());
+            auto ec = co_await read_body(std::make_unique<httplib::detail::form_urlencoded_sink>());
             if (ec)
             {
                 co_return ec;
@@ -203,7 +202,7 @@ namespace httplib::detail
         {
             std::string content_type = raw_parser_.get()[http::field::content_type];
             auto ec = co_await read_body(
-                std::make_unique<body::form_data_sink>(std::move(content_type), std::move(params)));
+                std::make_unique<httplib::detail::form_data_sink>(std::move(content_type), std::move(params)));
             if (ec)
             {
                 co_return ec;
@@ -214,7 +213,7 @@ namespace httplib::detail
         net::awaitable<boost::system::error_code>
         read_to_file(fs::path path)
         {
-            co_return co_await read_body(std::make_unique<body::file_sink>(std::move(path)));
+            co_return co_await read_body(std::make_unique<httplib::detail::file_sink>(std::move(path)));
         }
 
       private:
@@ -252,7 +251,7 @@ namespace httplib::detail
         }
 
         net::awaitable<boost::system::error_code>
-        read_body_impl(body::sink_ptr sink)
+        read_body_impl(httplib::detail::sink_ptr sink)
         {
             // body 已经物化。
             if (state_.has())
@@ -291,7 +290,7 @@ namespace httplib::detail
             // 无 sink（自动分发）：无 body 时记为 empty（与旧 any_body 行为一致）。
             if (!sink && raw_parser_.is_done())
             {
-                state_.set<body::empty_tag>();
+                state_.set<httplib::detail::empty_tag>();
                 if (on_stored_)
                 {
                     on_stored_();
@@ -302,7 +301,7 @@ namespace httplib::detail
             if (!sink)
             {
                 auto content_type = raw_parser_.get()[http::field::content_type];
-                sink = body::make_sink_for(content_type, std::move(form_params_));
+                sink = httplib::detail::make_sink_for(content_type, std::move(form_params_));
             }
 
             boost::system::error_code ec;
@@ -340,7 +339,7 @@ namespace httplib::detail
                 co_return ec;
             }
 
-            body::body_state out;
+            httplib::detail::body_state out;
             sink->commit(out);
             state_ = std::move(out);
             if (on_stored_)
@@ -408,7 +407,7 @@ namespace httplib::detail
             stream_started_ = true;
             if (!stream_decoder_)
             {
-                stream_decoder_ = std::make_unique<body::stream_decoder>();
+                stream_decoder_ = std::make_unique<httplib::detail::stream_decoder>();
                 // 线上压缩字节的额度由 raw_parser_ 自己管（它带同一个 body_limit），这里只管
                 // 解压产出，所以不必也不该再把 Content-Length 传进去复查一遍。
                 stream_decoder_->reset(raw_parser_.get()[http::field::content_encoding], body_limit_, ec);
@@ -488,7 +487,7 @@ namespace httplib::detail
         raw_parser_t raw_parser_;
         bool stream_started_ = false;
 
-        std::unique_ptr<body::stream_decoder> stream_decoder_;
+        std::unique_ptr<httplib::detail::stream_decoder> stream_decoder_;
         std::uint64_t body_limit_ = 0;
         std::function<void()> on_stored_;
         httplib::form_data::param form_params_;

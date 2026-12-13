@@ -151,7 +151,7 @@ namespace httplib::client
     void
     downloader::impl::store_suggested_filename(httplib::headers const& headers)
     {
-        auto fname = http_header_util::parse_content_disposition_filename(headers);
+        auto fname = detail::parse_content_disposition_filename(headers);
         if (fname.empty())
         {
             return;
@@ -298,7 +298,7 @@ namespace httplib::client
                                      || status == status::permanent_redirect;
             if (is_redirect)
             {
-                auto rt = http_header_util::parse_redirect(resp.headers(), s);
+                auto rt = detail::parse_redirect(resp.headers(), s);
                 if (rt.has_value())
                 {
                     // Drain the redirect body before the handle returns to the
@@ -325,7 +325,7 @@ namespace httplib::client
                         // 同 origin 重定向保留原头。
                         if (rt->host != h || rt->port != p || rt->transport() != s)
                         {
-                            redirect::strip_origin_bound_headers(req_headers);
+                            detail::strip_origin_bound_headers(req_headers);
                         }
                         h = rt->host;
                         p = rt->port == 0 ? p : rt->port;
@@ -441,7 +441,7 @@ namespace httplib::client
         }
         else if (!dl->from_cache && !save_path.empty())
         {
-            if (http_header_util::response_is_cacheable(dl->headers))
+            if (detail::response_is_cacheable(dl->headers))
             {
                 // Store under the URL that actually served the body: retention
                 // is governed by the cache's max_age (so stale entries stay
@@ -602,7 +602,7 @@ namespace httplib::client
             }
 
             auto content_length = result->response.content_length().value_or(0);
-            auto content_range_total = http_header_util::parse_content_range_total(result->response.headers());
+            auto content_range_total = detail::parse_content_range_total(result->response.headers());
             if (status == status::ok && existing_size > 0)
             {
                 existing_size = 0;
@@ -611,7 +611,7 @@ namespace httplib::client
             {
                 // Guard against a server that returns 206 with an unexpected
                 // starting offset, which would corrupt the appended data.
-                if (auto start = http_header_util::parse_content_range_start(result->response.headers());
+                if (auto start = detail::parse_content_range_start(result->response.headers());
                     start.has_value() && *start != existing_size)
                 {
                     if (attempt >= cfg.max_retries)
@@ -678,7 +678,7 @@ namespace httplib::client
             // reported as a successful download: the file would be silently
             // truncated. Retry (resuming from what we kept), and only fail once
             // the retry budget is exhausted.
-            bool const validate_size = !http_header_util::response_is_encoded(result->response.headers());
+            bool const validate_size = !detail::response_is_encoded(result->response.headers());
             if (validate_size && file_total > existing_size && session_bytes != file_total - existing_size)
             {
                 co_await disk_.close();

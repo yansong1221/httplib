@@ -35,7 +35,7 @@ namespace httplib::server
     httplib::method
     request::method() const
     {
-        return enum_conv::to_method(impl_->get().method());
+        return httplib::detail::to_method(impl_->get().method());
     }
 
     std::string_view
@@ -66,7 +66,7 @@ namespace httplib::server
     std::string_view
     request::operator[](httplib::field name) const
     {
-        return impl_->get()[enum_conv::field_name(name)];
+        return impl_->get()[httplib::detail::field_name(name)];
     }
 
     std::string_view
@@ -78,7 +78,7 @@ namespace httplib::server
     std::string_view
     request::at(httplib::field name) const
     {
-        return impl_->get().at(enum_conv::field_name(name));
+        return impl_->get().at(httplib::detail::field_name(name));
     }
 
     std::string_view
@@ -90,7 +90,7 @@ namespace httplib::server
     bool
     request::has(httplib::field name) const
     {
-        return impl_->get().find(enum_conv::field_name(name)) != impl_->get().end();
+        return impl_->get().find(httplib::detail::field_name(name)) != impl_->get().end();
     }
 
     bool
@@ -102,7 +102,7 @@ namespace httplib::server
     std::size_t
     request::count(httplib::field name) const
     {
-        return impl_->get().count(enum_conv::field_name(name));
+        return impl_->get().count(httplib::detail::field_name(name));
     }
 
     std::size_t

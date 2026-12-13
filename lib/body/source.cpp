@@ -4,7 +4,7 @@
 #include <boost/beast/http/error.hpp>
 #include <fmt/format.h>
 
-namespace httplib::body
+namespace httplib::detail
 {
     // ---- form_data_source ----
 
@@ -111,7 +111,7 @@ namespace httplib::body
     // ---- file_source ----
 
     file_source::file_source(std::ifstream file,
-                             html::http_ranges ranges,
+                             httplib::detail::http_ranges ranges,
                              std::string content_type,
                              std::string boundary)
         : file_(std::move(file))
@@ -138,7 +138,7 @@ namespace httplib::body
 
         if (ranges_.size() == 1 || ranges_.empty())
         {
-            html::http_ranges::range_type range;
+            httplib::detail::http_ranges::range_type range;
             if (ranges_.empty())
             {
                 range = { 0, static_cast<std::int64_t>(file_size_) };
@@ -244,4 +244,4 @@ namespace httplib::body
         return std::nullopt;
     }
 
-} // namespace httplib::body
+} // namespace httplib::detail

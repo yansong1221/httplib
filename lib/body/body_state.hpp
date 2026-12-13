@@ -10,7 +10,7 @@
 #include <utility>
 #include <variant>
 
-namespace httplib::body
+namespace httplib::detail
 {
     /// 尚未读取（默认态）。
     struct none_tag
@@ -149,4 +149,4 @@ namespace httplib::body
       private:
         body_variant state_;
     };
-} // namespace httplib::body
+} // namespace httplib::detail

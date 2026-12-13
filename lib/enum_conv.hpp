@@ -26,7 +26,7 @@
 #include <boost/beast/core/string.hpp>
 #include <string_view>
 
-namespace httplib::enum_conv
+namespace httplib::detail
 {
 
     // ---- 方法 ----
@@ -110,15 +110,12 @@ namespace httplib::enum_conv
         return {};
     }
 
-    namespace detail
+    /// Beast 的 iequals 只做低 ASCII 大小写折叠，正是 HTTP 字段名语义。
+    inline bool
+    field_name_equals(std::string_view a, std::string_view b) noexcept
     {
-        /// Beast 的 iequals 只做低 ASCII 大小写折叠，正是 HTTP 字段名语义。
-        inline bool
-        field_name_equals(std::string_view a, std::string_view b) noexcept
-        {
-            return beast::iequals(beast::string_view(a.data(), a.size()), beast::string_view(b.data(), b.size()));
-        }
-    } // namespace detail
+        return beast::iequals(beast::string_view(a.data(), a.size()), beast::string_view(b.data(), b.size()));
+    }
 
     /// 线上字段名 -> field，按 HTTP 的大小写不敏感规则匹配；未知返回 unknown。
     inline field
@@ -129,10 +126,10 @@ namespace httplib::enum_conv
             return field::unknown;
         }
 
-#define HTTPLIB_FIELD_MATCH(N, V, S)        \
-    if (detail::field_name_equals(name, S)) \
-    {                                       \
-        return field::N;                    \
+#define HTTPLIB_FIELD_MATCH(N, V, S) \
+    if (field_name_equals(name, S))  \
+    {                                \
+        return field::N;             \
     }
         HTTPLIB_FIELD_TABLE(HTTPLIB_FIELD_MATCH)
 #undef HTTPLIB_FIELD_MATCH
@@ -148,4 +145,4 @@ namespace httplib::enum_conv
     static_assert(to_status(static_cast<httplib::status>(9999)) == http::status::unknown);
     static_assert(to_status(static_cast<http::status>(9999)) == httplib::status::unknown);
     static_assert(field_name(field::content_type) == "Content-Type");
-} // namespace httplib::enum_conv
+} // namespace httplib::detail

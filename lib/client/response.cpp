@@ -50,7 +50,7 @@ namespace httplib::client
     httplib::status
     response::result() const
     {
-        return impl_ ? enum_conv::to_status(impl_->get().result()) : httplib::status::unknown;
+        return impl_ ? httplib::detail::to_status(impl_->get().result()) : httplib::status::unknown;
     }
 
     unsigned
@@ -62,7 +62,7 @@ namespace httplib::client
     std::string_view
     response::operator[](httplib::field name) const
     {
-        return impl_ ? std::string_view(impl_->get()[enum_conv::field_name(name)]) : std::string_view {};
+        return impl_ ? std::string_view(impl_->get()[httplib::detail::field_name(name)]) : std::string_view {};
     }
 
     std::string_view
@@ -78,7 +78,7 @@ namespace httplib::client
         {
             throw std::out_of_range("response::at: empty response");
         }
-        return impl_->get().at(enum_conv::field_name(name));
+        return impl_->get().at(httplib::detail::field_name(name));
     }
 
     std::string_view
@@ -94,7 +94,7 @@ namespace httplib::client
     bool
     response::has(httplib::field name) const
     {
-        return impl_ && impl_->get().find(enum_conv::field_name(name)) != impl_->get().end();
+        return impl_ && impl_->get().find(httplib::detail::field_name(name)) != impl_->get().end();
     }
 
     bool
@@ -106,7 +106,7 @@ namespace httplib::client
     std::size_t
     response::count(httplib::field name) const
     {
-        return impl_ ? impl_->get().count(enum_conv::field_name(name)) : 0;
+        return impl_ ? impl_->get().count(httplib::detail::field_name(name)) : 0;
     }
 
     std::size_t

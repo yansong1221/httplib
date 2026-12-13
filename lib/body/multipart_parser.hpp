@@ -8,7 +8,7 @@
 #include <string>
 #include <string_view>
 
-namespace httplib::body
+namespace httplib::detail
 {
     /** 增量 multipart/form-data 解析器。
 
@@ -70,4 +70,4 @@ namespace httplib::body
         fs::path current_file_path_;
         std::uint64_t field_bytes_ = 0;
     };
-} // namespace httplib::body
+} // namespace httplib::detail

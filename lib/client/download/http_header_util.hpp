@@ -14,7 +14,7 @@
 #include <string_view>
 #include <utility>
 
-namespace httplib::client::http_header_util
+namespace httplib::client::detail
 {
 
     inline bool
@@ -231,7 +231,7 @@ namespace httplib::client::http_header_util
         {
             return std::nullopt;
         }
-        auto classified = redirect::classify_location(loc, current);
+        auto classified = classify_location(loc, current);
         if (classified.absolute)
         {
             auto r = url::parse_url(classified.value);
@@ -250,4 +250,4 @@ namespace httplib::client::http_header_util
         return t;
     }
 
-} // namespace httplib::client::http_header_util
+} // namespace httplib::client::detail

@@ -108,7 +108,7 @@ namespace httplib::client
                 }
 
                 auto const status = parser.get().result_int();
-                http_status_.store(enum_conv::to_status(parser.get().result()), std::memory_order_relaxed);
+                http_status_.store(httplib::detail::to_status(parser.get().result()), std::memory_order_relaxed);
                 if (status < 200 || status >= 300)
                 {
                     ec = make_error_code(error::http_status);

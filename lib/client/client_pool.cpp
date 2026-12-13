@@ -64,12 +64,12 @@ namespace httplib::client
     } // namespace
 
     class http_client_pool::impl
-        : public detail::logger
+        : public httplib::detail::logger
         , public util::ticker
     {
       public:
         impl(net::any_io_executor const& ex, pool_params cfg)
-            : detail::logger("httplib.client_pool")
+            : httplib::detail::logger("httplib.client_pool")
             , ticker(net::make_strand(ex))
             , executor_(ex)
             , cfg_(std::move(cfg))
