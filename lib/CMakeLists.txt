@@ -53,7 +53,14 @@ if (MSVC)
 endif()
 
 if(HTTPLIB_ENABLED_PCH)
-    target_precompile_headers(${MODULE} PRIVATE ${HTTPLIB_PCH_HEADERS})
+    # SSL 头只挂给库自身：它经 ssl_category::message() 引 libcrypto 符号，而
+    # OpenSSL 是本库的 PRIVATE 依赖，不向 examples 等消费者传播（见 cmake/
+    # httplib_pch.hpp 顶部的说明）。
+    set(_httplib_pch_headers ${HTTPLIB_PCH_HEADERS})
+    if(HTTPLIB_ENABLED_SSL)
+        list(APPEND _httplib_pch_headers ${HTTPLIB_PCH_DIR}/httplib_pch_ssl.hpp)
+    endif()
+    target_precompile_headers(${MODULE} PRIVATE ${_httplib_pch_headers})
 endif()
 
 # 能力特征位只注入本库编译单元：公共头零宏，未启用能力的运行期收口见

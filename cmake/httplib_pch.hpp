@@ -26,6 +26,9 @@
 #include <boost/beast/http.hpp>
 #include <boost/beast/websocket.hpp>
 
-#if defined(HTTPLIB_ENABLED_SSL)
-#include <boost/asio/ssl.hpp>
-#endif
+// 刻意**不**放 <boost/asio/ssl.hpp>：它的 ssl_category::message() 是 inline 定义，
+// 引用 libcrypto 的 ERR_lib_error_string / ERR_reason_error_string。PCH 里的 inline
+// 定义会落进每个 target 的 cmake_pch.obj，于是凡挂本 PCH 的 target（examples 也算）
+// 都要链 OpenSSL；SHARED 构建下 OpenSSL 只是 httplib 的 PRIVATE 依赖、不向消费者
+// 传播，examples 会以 LNK2019 失败。SSL 头只挂给库自身（cmake/httplib_pch_ssl.hpp，
+// 见 lib/CMakeLists.txt）——examples 走的是 PIMPL 公共头，本就用不到它。
