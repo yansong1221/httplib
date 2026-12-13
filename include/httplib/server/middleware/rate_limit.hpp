@@ -1,6 +1,6 @@
 #pragma once
 #include "httplib/export.hpp"
-#include "httplib/server/server_fwd.hpp"
+#include "httplib/server/fwd.hpp"
 #include <chrono>
 #include <cstddef>
 #include <cstdint>

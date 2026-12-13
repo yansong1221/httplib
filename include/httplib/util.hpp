@@ -23,6 +23,6 @@
 #include "httplib/util/string_util.hpp"
 #include "httplib/util/throw.hpp"
 #include "httplib/util/ticker.hpp"
-#include "httplib/util/type_traits.h"
+#include "httplib/util/type_traits.hpp"
 #include "httplib/util/use_awaitable.hpp"
 #include "httplib/util/when_all.hpp"

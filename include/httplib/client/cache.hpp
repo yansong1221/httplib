@@ -1,5 +1,5 @@
 #pragma once
-#include "httplib/client/client_fwd.hpp"
+#include "httplib/client/fwd.hpp"
 #include "httplib/export.hpp"
 #include "httplib/fs.hpp"
 #include <boost/system/error_code.hpp>

@@ -3,7 +3,7 @@
 #include "httplib/fs.hpp"
 #include "httplib/http/form_data.hpp"
 #include "httplib/http/headers.hpp"
-#include "httplib/server/server_fwd.hpp"
+#include "httplib/server/fwd.hpp"
 #include <cstddef>
 #include <memory>
 #include <string_view>

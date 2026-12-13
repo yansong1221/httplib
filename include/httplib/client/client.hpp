@@ -1,5 +1,5 @@
 #pragma once
-#include "httplib/client/client_fwd.hpp"
+#include "httplib/client/fwd.hpp"
 #include "httplib/client/request.hpp"
 #include "httplib/client/response.hpp"
 #include "httplib/export.hpp"

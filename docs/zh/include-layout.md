@@ -48,6 +48,14 @@
 | `db/` | 分层见 [数据库](db.md) |
 | `dto/` `json/` `query/` `jwt/` `url/` `util/` | 各自模块 |
 
+## 命名约定
+
+子目录内的头按内容命名，不强制与主要类型同名：`value/into.hpp` 里没有 `into` 类型、`runtime/pool.hpp` 里是 `connection_pool`。三条固定下来的名字：
+
+- 前向声明头一律叫 `fwd.hpp`（`db/fwd.hpp` / `client/fwd.hpp` / `server/fwd.hpp`），不叫 `xxx_fwd.hpp`。
+- 模块的错误码头一律叫 `error.hpp`（`db/`、`client/`、`jwt/`），不叫 `errors.hpp`。
+- 扩展名只用 `.hpp`；`.inl` 只给必须包含在类定义之后的模板实现（`server/router.inl`），`.h` 只出现在 `lib/` 内部。
+
 ## 新增头文件放哪
 
 1. 只被一个模块用 → 放该模块目录，不要放顶层。

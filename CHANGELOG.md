@@ -351,10 +351,14 @@
   它，不再为拿一个导出宏而连带 `<filesystem>`；`websocket_message.hpp` 与 `version.hpp.in` 的冗余包含直接删除。
 - 服务端与客户端共用的线上词汇下沉到 `http/`：`enums.hpp`、`headers.hpp`、`form_data.hpp`、
   `websocket_message.hpp`；`body_type.hpp` 与 `body_error.hpp` 合并为 `http/body.hpp`（两者总是一起出现）。
+- 子目录命名统一：`client/client_fwd.hpp` / `server/server_fwd.hpp` 更名 `client/fwd.hpp` /
+  `server/fwd.hpp`（与 `db/fwd.hpp` 一致），`util/type_traits.h` 更名 `util/type_traits.hpp`（公共头不再有
+  `.h`）；约定写进 include-layout 文档。
 - 新增 `docs/zh/include-layout.md` 与 `docs/en/include-layout.md`，把「顶层放什么、新头该包含哪个底座头、
   一个模块值不值得加门面」写成可执行规则。**升级注意**：`httplib/config.hpp`、`httplib/enums.hpp`、
   `httplib/headers.hpp`、`httplib/body_type.hpp`、`httplib/body_error.hpp`、`httplib/form_data.hpp`、
-  `httplib/websocket_message.hpp` 这几条包含路径已不存在，按上表替换。
+  `httplib/websocket_message.hpp`、`httplib/client/client_fwd.hpp`、`httplib/server/server_fwd.hpp`、
+  `httplib/util/type_traits.h` 这几条包含路径已不存在，按上表替换。
 
 ### 已知问题
 

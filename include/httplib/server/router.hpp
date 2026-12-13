@@ -3,10 +3,10 @@
 #include "httplib/forward.hpp"
 #include "httplib/fs.hpp"
 #include "httplib/http/headers.hpp"
+#include "httplib/server/fwd.hpp"
 #include "httplib/server/mount_point_entry.hpp"
-#include "httplib/server/server_fwd.hpp"
 #include "httplib/server/websocket_conn.hpp"
-#include "httplib/util/type_traits.h"
+#include "httplib/util/type_traits.hpp"
 #include <algorithm>
 #include <exception>
 #include <functional>

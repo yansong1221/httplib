@@ -1,6 +1,6 @@
 #pragma once
 #include "httplib/forward.hpp"
-#include "httplib/server/server_fwd.hpp"
+#include "httplib/server/fwd.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/system/error_code.hpp>
 #include <cstdint>

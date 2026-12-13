@@ -1,6 +1,6 @@
 #pragma once
 #include "httplib/client/client.hpp"
-#include "httplib/client/client_fwd.hpp"
+#include "httplib/client/fwd.hpp"
 #include "httplib/export.hpp"
 #include "httplib/forward.hpp"
 #include "httplib/url/scheme.hpp"

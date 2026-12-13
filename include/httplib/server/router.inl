@@ -1,5 +1,5 @@
 #pragma once
-#include "httplib/server/server_fwd.hpp"
+#include "httplib/server/fwd.hpp"
 #include "httplib/util/misc.hpp"
 #include <exception>
 #include <functional>

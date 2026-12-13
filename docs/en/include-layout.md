@@ -48,6 +48,14 @@ A facade is a convenience header, not the default way to include: production cod
 | `db/` | see the layer table in [Database](db.md) |
 | `dto/` `json/` `query/` `jwt/` `url/` `util/` | their own modules |
 
+## Naming
+
+Headers inside a subdirectory are named after the capability, not the main type: `value/into.hpp` holds no `into` type, `runtime/pool.hpp` holds `connection_pool`. Three names are fixed:
+
+- A forward-declaration header is always `fwd.hpp` (`db/fwd.hpp` / `client/fwd.hpp` / `server/fwd.hpp`), never `xxx_fwd.hpp`.
+- A module's error-code header is always `error.hpp` (`db/`, `client/`, `jwt/`), never `errors.hpp`.
+- The extension is `.hpp`; `.inl` is only for template implementations that must follow the class definition (`server/router.inl`), and `.h` only appears inside `lib/`.
+
 ## Where a new header goes
 
 1. Used by one module only → that module's directory, never the top level.

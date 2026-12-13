@@ -3,9 +3,9 @@
 #include "httplib/forward.hpp"
 #include "httplib/fs.hpp"
 #include "httplib/http/form_data.hpp"
+#include "httplib/server/fwd.hpp"
 #include "httplib/server/proxy_interceptor.hpp"
 #include "httplib/server/proxy_strategy.hpp"
-#include "httplib/server/server_fwd.hpp"
 #include "httplib/server/ws_interceptor.hpp"
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
