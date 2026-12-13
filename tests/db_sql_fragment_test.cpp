@@ -2308,6 +2308,38 @@ TEST_CASE("db(sql): date_add renders cross-dialect time arithmetic", "[db][sql]"
     REQUIRE(std::get<std::int64_t>(combined.binds()[0].value) == -3);
 }
 
+TEST_CASE("db(sql): SELECT without FROM serves as INSERT row source", "[db][sql]")
+{
+    // `SELECT 1, CURRENT_TIMESTAMP`：无 FROM 是标准写法，也是 INSERT ... SELECT 的行源。
+    auto const row = db::sql::select()
+                         .column(db::sql::val(1), "a")
+                         .column(db::sql::now(), "b")
+                         .build();
+    auto const frag = db::ansi_dialect().compile(row);
+    REQUIRE(frag.text().find("SELECT ") == 0);
+    REQUIRE(frag.text().find(" FROM ") == std::string::npos);
+    REQUIRE(frag.text().find("CURRENT_TIMESTAMP") != std::string::npos);
+    REQUIRE(frag.binds().size() == 1);
+
+    auto const insert = db::sql::insert_into(db::identifier_parts { "t" })
+                            .columns({ "a", "b" })
+                            .from_select(row)
+                            .build();
+    auto const ins = db::ansi_dialect().compile(insert);
+    REQUIRE(ins.text().find("INSERT INTO") == 0);
+    REQUIRE(ins.text().find("SELECT") != std::string::npos);
+    REQUIRE(ins.text().find(" FROM ") == std::string::npos);
+    REQUIRE(ins.binds().size() == 1);
+
+    // JOIN / 行锁没有作用的表，仍要提前报错。
+    REQUIRE_THROWS_AS(db::sql::select()
+                          .column(db::sql::val(1))
+                          .join(db::join_type::inner, "u", "u", db::sql::eq(db::sql::val(1), db::sql::val(1)))
+                          .build(),
+                      std::invalid_argument);
+    REQUIRE_THROWS_AS(db::sql::select().column(db::sql::val(1)).for_update().build(), std::invalid_argument);
+}
+
 #if HTTPLIB_TEST_DATABASE_MYSQL
 TEST_CASE("db(sql): mysql dialect compiles upsert and validates pagination", "[db][sql]")
 {
@@ -2591,9 +2623,16 @@ TEST_CASE("db(sql): sqlite supports update-from but rejects delete using", "[db]
 
 TEST_CASE("db(sql): builder validation rejects incomplete statements", "[db][sql]")
 {
-    // SELECT 缺列 / 缺表。
+    // SELECT 缺列仍报错；缺 FROM 合法（无 FROM 的常量 SELECT / INSERT ... SELECT 行源），
+    // 但 JOIN 与行锁没有作用的表要报错。
     REQUIRE_THROWS_AS(db::sql::select().from(db::identifier_parts{"t"}).build(), std::invalid_argument);
-    REQUIRE_THROWS_AS(db::sql::select().column(db::identifier_parts{"c"}).build(), std::invalid_argument);
+    REQUIRE_NOTHROW(db::sql::select().column(db::identifier_parts{"c"}).build());
+    REQUIRE_THROWS_AS(db::sql::select()
+                          .column(db::identifier_parts{"c"})
+                          .join(db::join_type::inner, "u", "u", db::sql::eq(db::sql::val(1), db::sql::val(1)))
+                          .build(),
+                      std::invalid_argument);
+    REQUIRE_THROWS_AS(db::sql::select().column(db::identifier_parts{"c"}).for_update().build(), std::invalid_argument);
 
     // UPDATE 缺 SET。
     REQUIRE_THROWS_AS(db::sql::update(db::identifier_parts{"t"}).build(), std::invalid_argument);

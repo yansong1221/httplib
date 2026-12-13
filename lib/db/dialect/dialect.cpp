@@ -343,15 +343,14 @@ namespace httplib::db
                     return sql::join(", ", std::span<fragment const>(rendered));
                 };
                 q += join_columns(p.columns);
-                q += " FROM ";
-                if (!p.from)
+                if (p.from)
                 {
-                    throw std::invalid_argument("db: select requires a FROM table");
-                }
-                q += render_source(*p.from, *this);
-                for (auto const& j : p.joins)
-                {
-                    q += render_join(j, *this);
+                    q += " FROM ";
+                    q += render_source(*p.from, *this);
+                    for (auto const& j : p.joins)
+                    {
+                        q += render_join(j, *this);
+                    }
                 }
                 q += render_where_clause(p.where, *this);
                 if (!p.group_by.empty())

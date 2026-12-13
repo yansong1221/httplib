@@ -300,9 +300,15 @@ namespace httplib::db
         {
             throw std::invalid_argument("db: select requires at least one column");
         }
-        if (!parts_.from)
+        // 无 FROM 的 SELECT 是标准写法（`SELECT 1`，也用作 INSERT ... SELECT 的行源）。
+        // 但 JOIN / 行锁必须有表可作用，不放行以免渲染出非法 SQL。
+        if (!parts_.from && !parts_.joins.empty())
         {
-            throw std::invalid_argument("db: select requires a FROM table");
+            throw std::invalid_argument("db: JOIN requires a FROM table");
+        }
+        if (!parts_.from && parts_.lock)
+        {
+            throw std::invalid_argument("db: row lock requires a FROM table");
         }
 
         statement st;

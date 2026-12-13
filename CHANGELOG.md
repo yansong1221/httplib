@@ -167,6 +167,10 @@
   关键字，无注入面。默认 ANSI 实现保证 `expr::to_fragment()` 也能渲染出合法文本。
   减时间就传负数（各后端都接受负区间，不额外生成 `DATE_SUB`），不另设 `sub_*`。
   便捷入口 `add_seconds` / `add_minutes` / `add_hours` / `add_days` 只是固定单位。
+- **SELECT 允许不带 FROM**：`select().column(...).build()` 不再强制 FROM，渲染成标准写法
+  `SELECT <cols>`（`WHERE` / `ORDER BY` / `LIMIT` 等照常可用），因此可直接作
+  `insert_into(t).from_select(...)` 的行源，列值支持表达式（如 `now()`）。JOIN 与 `FOR UPDATE`
+  之类的行锁仍要求有 FROM，缺表时提前抛 `invalid_argument`，避免渲染出非法 SQL。
 
 - **列表形构造入口支持可变参数**：`func` / `coalesce` / `concat` / `and_` / `or_` / `in_` /
   `not_in` 新增可变参数模板重载，参数直接列出即可，不必手写
