@@ -33,7 +33,7 @@
 /// | \c sql/param.hpp | `db::param` / `db::param_arg` / `db::to_param` |
 /// | \c sql/bind.hpp | `db::bind()` / `db::bind_ident()` |
 /// | \c sql/fragment.hpp | `db::fragment` / `db::literals` / `db::sql::join` |
-/// | \c sql/dsl.hpp | 片段拼装工具（`order_by` / `values_clause` / 占位符 / CTE） |
+/// | \c sql/dsl.hpp | 片段拼装工具（`order_by` / `values_clause` / `make_values` 含 DTO 反射 / 占位符 / CTE） |
 /// | \c sql/expr_node.hpp | `db::sql::expr` / 表达式节点（结构化，执行时由方言渲染） |
 /// | \c sql/expr.hpp | 表达式构造入口与全部条件（`col` / `val` / 函数 / `cmp_op` / `like` / `escape_like` / `and_` …） |
 /// | \c sql/builder.hpp | `db::select_builder` / `insert_builder` / `update_builder` / `delete_builder` / `compound_builder` |

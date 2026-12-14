@@ -246,6 +246,18 @@ namespace httplib::db
             return values(std::move(vals));
         }
 
+        /// 由已登记的 DTO 行集合构造结构化 VALUES：列名按成员顺序 / 别名推导，
+        /// 省去手写 tuple 类型、列清单和 emplace_back 顺序三份重复。
+        template <typename Rows>
+            requires(sql::dto_row<std::decay_t<decltype(*std::begin(std::declval<Rows const&>()))>>)
+        insert_builder&
+        values(Rows const& rows)
+        {
+            using row_type = std::decay_t<decltype(*std::begin(rows))>;
+            parts_.columns = sql::dto_columns<row_type>();
+            return values(sql::make_values(rows));
+        }
+
         /// `INSERT INTO t (cols) <select>`；与 \ref values 二选一（同时设置会在 `build()` 抛错）。
         insert_builder& from_select(statement query);
 

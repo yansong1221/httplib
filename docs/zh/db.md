@@ -108,7 +108,8 @@ auto ins = "INSERT INTO t"_sql + values;
 //   select().columns("id", "name").from("t")      // 批量列
 //   select().column(db::sql::star()).from("t")    // SELECT *
 //   update("t").set("n", 1)                       // 自动 val
-//   insert_into("t").values(rows, "id", "name")   // VALUES 的列名
+//   insert_into("t").values(rows, "id", "name")   // VALUES 的列名（tuple 行）
+//   insert_into("t").values(dto_rows)             // 行是登记过的 DTO 时列名由成员推导
 std::optional<std::string> filter_name;
 std::optional<int64_t> filter_min_id;
 auto sel = db::sql::select()
@@ -509,5 +510,34 @@ co_await sess.query("SELECT user_id, nick, score FROM users", db::into(v));
 | 单列 `vector<T>` / 裸 `T` 遇到 NULL | 抛 `error::null_value` |
 | 单列 `optional<T>` 遇到 NULL | → `nullopt` |
 | DTO 成员类型不受支持 | 编译期 `static_assert`，不是运行期错误 |
+
+### 写回：反射插入（`insert_builder::values(rows)`）
+
+同一份 `HTTPLIB_DTO` 登记也用于批量 INSERT：行是登记过的结构体时，`values(rows)`（单参数）**按成员顺序推导列清单**——成员名即列名，`HTTPLIB_DTO_ALIAS` 优先。省去手写 `std::tuple` 行类型、`values(rows, "c1", "c2", ...)` 列清单和 `emplace_back` 顺序三份重复。
+
+```cpp
+struct item
+{
+    int64_t task_id = 0;
+    int64_t image_id = 0;
+    std::optional<boost::json::value> roi; // 空值落 SQL NULL
+    std::string content;
+};
+HTTPLIB_DTO(item, (), (task_id, image_id, roi, content))
+
+std::vector<item> rows {
+    { 1, 100, boost::json::parse(R"({"x":1})"), "a" },
+    { 1, 101, std::nullopt, "b" },
+};
+// 列名由成员推导：task_id, image_id, roi, content；无需再传列清单
+auto ins = db::sql::insert_into(db::identifier_parts{"annotation_roi"}).values(rows).build();
+co_await sess.query(ins);
+```
+
+- 行类型须先用 `HTTPLIB_DTO`（或 `HTTPLIB_DTO_REGISTER`）登记，否则 `values(rows)` 不参与重载、编译期报错。这与读侧是同一条 ODR 保护。
+- 成员名须唯一；`HTTPLIB_DTO_ALIAS` 的别名也参与唯一性检查，冲突时编译期报错。
+- `std::optional<U>` 的 `nullopt` → SQL NULL；`boost::json::value` → 序列化为文本，与读侧 JSON 列一致。
+- 与 `from_select` / `on_conflict_*` 可以组合；upsert 的赋值表达式仍按列名手写（那是表达式，不是行值），例如 `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`。
+- 仍要手写列名的场景（联表别名、部分列、同一成员在不同查询里叫不同名字）继续用 tuple 版 `values(rows, cols...)` 或显式 `columns(...)` + `values(fragment)`；DTO 版不取代它们。
 
 完整可运行版本见 `examples/db_dto_demo`（需 `-DHTTPLIB_ENABLED_EXAMPLES=ON` 与 `-DHTTPLIB_ENABLED_DATABASE_SQLITE=ON`）。

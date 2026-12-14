@@ -1732,6 +1732,84 @@ TEST_CASE("db(sql): insert builder", "[db][sql]")
         });
 }
 
+namespace
+{
+    // 反射插入的测试行：成员名即列名，别名列改名，optional 空值落 NULL。
+    struct insert_dto
+    {
+        int64_t id = 0;
+        std::string name;
+        std::optional<int64_t> parent;
+    };
+    HTTPLIB_DTO(insert_dto, (), (id, name, parent))
+    HTTPLIB_DTO_ALIAS(insert_dto, name, "display_name")
+
+    struct insert_dto_renamed
+    {
+        int64_t id = 0;
+        int64_t fk = 0;
+    };
+    HTTPLIB_DTO(insert_dto_renamed, (), (id, fk))
+    HTTPLIB_DTO_ALIAS(insert_dto_renamed, fk, "parent_id")
+} // namespace
+
+TEST_CASE("db(sql): dto_columns 由成员名/别名推导列清单", "[db][sql][dto]")
+{
+    auto const cols = db::sql::dto_columns<insert_dto>();
+    REQUIRE(cols.size() == 3);
+    REQUIRE(cols[0] == db::identifier_parts { "id" });
+    REQUIRE(cols[1] == db::identifier_parts { "display_name" }); // 别名覆盖成员名
+    REQUIRE(cols[2] == db::identifier_parts { "parent" });
+
+    auto const renamed = db::sql::dto_columns<insert_dto_renamed>();
+    REQUIRE(renamed.size() == 2);
+    REQUIRE(renamed[0] == db::identifier_parts { "id" });
+    REQUIRE(renamed[1] == db::identifier_parts { "parent_id" });
+}
+
+TEST_CASE("db(sql): make_values 反射绑定 DTO 行，optional 空值落 NULL", "[db][sql][dto]")
+{
+    std::vector<insert_dto> rows {
+        { 1, "a", std::nullopt },
+        { 2, "b", int64_t { 9 } },
+    };
+    auto vals = db::sql::make_values(rows);
+    REQUIRE(vals.rows.size() == 2);
+    REQUIRE(vals.rows[0].size() == 3);
+    auto row_params = [](std::vector<db::fragment> const& cells)
+    {
+        std::vector<db::param> out;
+        for (auto const& cell : cells)
+        {
+            for (auto const& b : cell.binds())
+            {
+                out.push_back(b.value);
+            }
+        }
+        return out;
+    };
+    REQUIRE(fmt_params(row_params(vals.rows[0])) == std::vector<std::string> { "1", "'a'", "NULL" });
+    REQUIRE(fmt_params(row_params(vals.rows[1])) == std::vector<std::string> { "2", "'b'", "9" });
+}
+
+TEST_CASE("db(sql): insert_builder.values(rows) 走反射并按别名渲染", "[db][sql][dto]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            std::vector<insert_dto_renamed> rows { { 1, 7 }, { 2, 8 } };
+            auto ins = db::sql::insert_into(db::identifier_parts { "t" }).values(rows).build();
+            co_await sess.query(ins);
+            REQUIRE(fx.rec->prepared[0]
+                    == "INSERT INTO \"t\" (\"id\", \"parent_id\") VALUES (?, ?), (?, ?)");
+            REQUIRE(fmt_params(fx.rec->executed[0])
+                    == std::vector<std::string> { "1", "7", "2", "8" });
+        });
+}
+
 TEST_CASE("db(sql): update builder", "[db][sql]")
 {
     auto fx = make_fixture();

@@ -102,6 +102,8 @@ std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
 auto values = db::sql::values_clause(
     rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
 auto ins = "INSERT INTO t"_sql + values;
+// When rows are a registered DTO, insert_into("t").values(dto_rows) derives column
+// names from members instead -- see "Writing back: reflected insert" below.
 
 // placeholders are resolved with the backend's lexical rules before execution:
 // a missing bind throws, unused named binds are ignored (no DB access)
@@ -335,5 +337,34 @@ Rules and edge cases:
 | Single-column `vector<T>` / plain `T` hits NULL | throws `error::null_value` |
 | Single-column `optional<T>` hits NULL | -> `nullopt` |
 | Unsupported DTO member type | compile-time `static_assert`, not a runtime error |
+
+### Writing back: reflected insert (`insert_builder::values(rows)`)
+
+The same `HTTPLIB_DTO` registration also serves bulk INSERT: when the row type is a registered struct, the single-argument `values(rows)` **derives the column list from the members** in declaration order -- member name is the column name, with `HTTPLIB_DTO_ALIAS` taking precedence. This removes the usual three copies to keep in sync: the `std::tuple` row type, the `values(rows, "c1", "c2", ...)` column list, and the `emplace_back` order.
+
+```cpp
+struct item
+{
+    int64_t task_id = 0;
+    int64_t image_id = 0;
+    std::optional<boost::json::value> roi; // empty value -> SQL NULL
+    std::string content;
+};
+HTTPLIB_DTO(item, (), (task_id, image_id, roi, content))
+
+std::vector<item> rows {
+    { 1, 100, boost::json::parse(R"({"x":1})"), "a" },
+    { 1, 101, std::nullopt, "b" },
+};
+// Columns come from the members: task_id, image_id, roi, content; no column list needed.
+auto ins = db::sql::insert_into(db::identifier_parts{"annotation_roi"}).values(rows).build();
+co_await sess.query(ins);
+```
+
+- The row type must first be registered with `HTTPLIB_DTO` (or `HTTPLIB_DTO_REGISTER`); otherwise `values(rows)` does not participate in overload resolution and the build fails. This is the same ODR guard as the read side.
+- Member names must be unique; `HTTPLIB_DTO_ALIAS` names participate in the uniqueness check, and collisions fail at compile time.
+- `std::optional<U>` with `nullopt` -> SQL NULL; `boost::json::value` -> serialized text, matching the read side's JSON columns.
+- It composes with `from_select` / `on_conflict_*`; upsert assignments are still written by column name (they are expressions, not row values), e.g. `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`.
+- When you need explicit column names (join aliases, partial columns, or the same member named differently across queries), keep using the tuple overload `values(rows, cols...)` or explicit `columns(...)` + `values(fragment)`; the DTO overload does not replace them.
 
 A full runnable version lives in `examples/db_dto_demo` (build with `-DHTTPLIB_ENABLED_EXAMPLES=ON` and `-DHTTPLIB_ENABLED_DATABASE_SQLITE=ON`).

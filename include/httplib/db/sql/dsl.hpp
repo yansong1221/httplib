@@ -2,8 +2,12 @@
 
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/statement.hpp"
+#include "httplib/dto/alias.hpp"
+#include "httplib/dto/registration.hpp"
 #include "httplib/export.hpp"
 #include <array>
+#include <boost/describe/members.hpp>
+#include <boost/mp11/algorithm.hpp>
 #include <cstddef>
 #include <initializer_list>
 #include <iterator>
@@ -129,6 +133,54 @@ namespace httplib::db
                         (append(values), ...);
                     },
                     row);
+                out.rows.push_back(std::move(cells));
+            }
+            return out;
+        }
+
+        /// 可作为反射插入行：必须已用 HTTPLIB_DTO 登记且描述过成员。
+        template <typename T>
+        concept dto_row = ::httplib::dto_registered_v<std::decay_t<T>>
+                       && ::boost::describe::has_describe_members<std::remove_cvref_t<T>>::value;
+
+        /// 由 DTO 成员推导列清单：顺序与 describe_members 一致，有 HTTPLIB_DTO_ALIAS 用别名。
+        template <dto_row T>
+        std::vector<identifier_parts>
+        dto_columns()
+        {
+            static_assert(::httplib::dto_names_unique_v<T>,
+                          "httplib: DTO insert requires unique member names/aliases");
+            std::vector<identifier_parts> cols;
+            boost::mp11::mp_for_each<
+                boost::describe::describe_members<std::remove_cvref_t<T>, ::httplib::detail::dto_member_mods>>(
+                [&cols](auto Md)
+                { cols.emplace_back(::httplib::detail::dto_field_name_of<std::remove_cvref_t<decltype(Md)>>()); });
+            return cols;
+        }
+
+        /// DTO 行集合 → 结构化 VALUES：绑定值按成员声明顺序，与 \ref dto_columns 的列顺序一致；
+        /// optional 空值落 NULL。列清单由调用方（insert_builder::values）用 dto_columns 设置。
+        template <typename Rows>
+            requires dto_row<std::decay_t<decltype(*std::begin(std::declval<Rows const&>()))>>
+        insert_values
+        make_values(Rows const& rows)
+        {
+            using row_type = std::decay_t<decltype(*std::begin(rows))>;
+            insert_values out;
+            out.rows.reserve(rows.size());
+            for (auto const& row : rows)
+            {
+                std::vector<fragment> cells;
+                boost::mp11::mp_for_each<
+                    boost::describe::describe_members<row_type, ::httplib::detail::dto_member_mods>>(
+                    [&](auto Md)
+                    {
+                        auto const token = unique_param();
+                        fragment cell;
+                        cell += token.text;
+                        cell.bind(token.name, row.*(std::remove_cvref_t<decltype(Md)>::pointer));
+                        cells.push_back(std::move(cell));
+                    });
                 out.rows.push_back(std::move(cells));
             }
             return out;
