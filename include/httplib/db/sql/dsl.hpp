@@ -149,7 +149,7 @@ namespace httplib::db
         dto_columns()
         {
             static_assert(::httplib::dto_names_unique_v<T>,
-                          "httplib: DTO insert requires unique member names/aliases");
+                          "httplib: DTO mapping requires unique member names/aliases");
             std::vector<identifier_parts> cols;
             boost::mp11::mp_for_each<
                 boost::describe::describe_members<std::remove_cvref_t<T>, ::httplib::detail::dto_member_mods>>(

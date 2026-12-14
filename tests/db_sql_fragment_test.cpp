@@ -1810,6 +1810,227 @@ TEST_CASE("db(sql): insert_builder.values(rows) 走反射并按别名渲染", "[
         });
 }
 
+TEST_CASE("db(sql): update_builder.set(dto) 走反射并按别名绑定，optional 空值落 NULL", "[db][sql][dto]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            insert_dto u { 7, "alice", std::nullopt };
+            co_await sess.query(db::sql::update("t").set(u).where(db::sql::eq(7, "id")));
+            REQUIRE(fx.rec->prepared[0]
+                    == "UPDATE \"t\" SET \"id\" = ?, \"display_name\" = ?, \"parent\" = ? WHERE \"id\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "'alice'", "NULL", "7" });
+
+            // set_except 跳过主键（按列名匹配）后只 SET 其余列。
+            co_await sess.query(db::sql::update("t").set_except(u, "id").where(db::sql::eq(7, "id")));
+            REQUIRE(fx.rec->prepared[1] == "UPDATE \"t\" SET \"display_name\" = ?, \"parent\" = ? WHERE \"id\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "'alice'", "NULL", "7" });
+
+            // 多个排除列、限定名末段匹配、initializer_list 写法。
+            co_await sess.query(db::sql::update("t").set_except(u, "t.id", "parent"));
+            REQUIRE(fx.rec->prepared[2] == "UPDATE \"t\" SET \"display_name\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[2]) == std::vector<std::string> { "'alice'" });
+
+            co_await sess.query(db::sql::update("t").set_except(u, { "id", "parent" }));
+            REQUIRE(fx.rec->prepared[3] == "UPDATE \"t\" SET \"display_name\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[3]) == std::vector<std::string> { "'alice'" });
+
+            // 动态排除列表走 span 重载。
+            std::vector<db::identifier_parts> skip { "id", "parent" };
+            co_await sess.query(db::sql::update("t").set_except(u, skip));
+            REQUIRE(fx.rec->prepared[4] == "UPDATE \"t\" SET \"display_name\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[4]) == std::vector<std::string> { "'alice'" });
+
+            // 与手写 set 混用，并按调用顺序追加。
+            co_await sess.query(db::sql::update("t").set_except(u, "id", "parent").set("updated", 1));
+            REQUIRE(fx.rec->prepared[5] == "UPDATE \"t\" SET \"display_name\" = ?, \"updated\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[5]) == std::vector<std::string> { "'alice'", "1" });
+
+            // 全排除后没有 SET，build() 仍报 update requires SET。
+            REQUIRE_THROWS_AS(db::sql::update("t").set_except(u, "id", "display_name", "parent").build(),
+                              std::invalid_argument);
+        });
+}
+
+TEST_CASE("db(sql): select columns/returning/where_eq 由 DTO 反射生成", "[db][sql][dto]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            insert_dto u { 7, "alice", std::nullopt };
+            // columns<T>() 推导列清单；where_eq 按 DTO 列名/别名匹配，optional 空值 -> IS NULL。
+            auto sel = db::sql::select()
+                           .columns<insert_dto>()
+                           .from("t")
+                           .where_eq(u, "id", "display_name", "parent")
+                           .build();
+            co_await sess.query(std::move(sel));
+            REQUIRE(fx.rec->prepared[0]
+                    == "SELECT \"id\", \"display_name\", \"parent\" FROM \"t\" WHERE (\"id\" = ? AND "
+                       "\"display_name\" = ? AND \"parent\" IS NULL)");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "'alice'" });
+
+            // columns<T>("u") 生成限定列；where_eq 的条件使用传入的限定列。
+            insert_dto u2 { 7, "alice", int64_t { 9 } };
+            auto sel_q = db::sql::select()
+                             .columns<insert_dto>("u")
+                             .from("t", "u")
+                             .where_eq(u2, "u.id", "u.parent")
+                             .build();
+            co_await sess.query(std::move(sel_q));
+            REQUIRE(fx.rec->prepared[1]
+                    == "SELECT \"u\".\"id\", \"u\".\"display_name\", \"u\".\"parent\" FROM \"t\" AS \"u\" "
+                       "WHERE (\"u\".\"id\" = ? AND \"u\".\"parent\" = ?)");
+            REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "7", "9" });
+
+            // 自由函数 dto_eq 可用于 JOIN ON；where_eq 支持 initializer_list 与 span 写法。
+            std::vector<db::identifier_parts> keys { "u.id", "u.parent" };
+            auto joined = db::sql::select()
+                              .column("id")
+                              .from("t", "u")
+                              .join(db::join_type::inner,
+                                    "o",
+                                    "o",
+                                    db::sql::dto_eq(u2, { "o.id", "o.parent" }))
+                              .where_eq(u2, { "u.display_name" })
+                              .where_eq(u2, std::span<db::identifier_parts const>(keys))
+                              .build();
+            co_await sess.query(std::move(joined));
+            REQUIRE(fx.rec->prepared[2]
+                    == "SELECT \"id\" FROM \"t\" AS \"u\" INNER JOIN \"o\" AS \"o\" ON (\"o\".\"id\" = ? AND "
+                       "\"o\".\"parent\" = ?) WHERE (\"u\".\"display_name\" = ? AND (\"u\".\"id\" = ? AND "
+                       "\"u\".\"parent\" = ?))");
+            REQUIRE(fmt_params(fx.rec->executed[2])
+                    == std::vector<std::string> { "7", "9", "'alice'", "7", "9" });
+
+            // UPDATE / DELETE 复用同一套 where_eq，returning<T>() 推导返回列清单。
+            co_await sess.query(db::sql::update("t")
+                                    .set("n", 1)
+                                    .where_eq(u, "id", "parent")
+                                    .returning<insert_dto>());
+            REQUIRE(fx.rec->prepared[3]
+                    == "UPDATE \"t\" SET \"n\" = ? WHERE (\"id\" = ? AND \"parent\" IS NULL) RETURNING "
+                       "\"id\", \"display_name\", \"parent\"");
+            REQUIRE(fmt_params(fx.rec->executed[3]) == std::vector<std::string> { "1", "7" });
+
+            co_await sess.query(db::sql::delete_from("t").where_eq(u, "id").returning<insert_dto>());
+            REQUIRE(fx.rec->prepared[4]
+                    == "DELETE FROM \"t\" WHERE \"id\" = ? RETURNING \"id\", \"display_name\", \"parent\"");
+            REQUIRE(fmt_params(fx.rec->executed[4]) == std::vector<std::string> { "7" });
+
+            // 未知列（含被别名覆盖的成员原名）、空列清单、空标识符都必须抛错，不能静默放宽。
+            auto base = [] { return db::sql::select().columns<insert_dto>().from("t"); };
+            REQUIRE_THROWS_AS(base().where_eq(u, "nope").build(), std::invalid_argument);
+            REQUIRE_THROWS_AS(base().where_eq(u, "name").build(), std::invalid_argument);
+            std::vector<db::identifier_parts> empty;
+            REQUIRE_THROWS_AS(base().where_eq(u, empty).build(), std::invalid_argument);
+            std::vector<db::identifier_parts> blank { db::identifier_parts {} };
+            REQUIRE_THROWS_AS(base().where_eq(u, blank).build(), std::invalid_argument);
+        });
+}
+
+TEST_CASE("db(sql): insert_builder.values(dto) 与 columns<T>() / returning<T>() 反射", "[db][sql][dto]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            insert_dto u { 7, "alice", std::nullopt };
+            co_await sess.query(db::sql::insert_into("t").values(u));
+            REQUIRE(fx.rec->prepared[0]
+                    == "INSERT INTO \"t\" (\"id\", \"display_name\", \"parent\") VALUES (?, ?, ?)");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "'alice'", "NULL" });
+
+            co_await sess.query(db::sql::insert_into("t").values(u).returning<insert_dto>());
+            REQUIRE(fx.rec->prepared[1]
+                    == "INSERT INTO \"t\" (\"id\", \"display_name\", \"parent\") VALUES (?, ?, ?) RETURNING "
+                       "\"id\", \"display_name\", \"parent\"");
+            REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "7", "'alice'", "NULL" });
+
+            // columns<T>() 也可配合手写 VALUES 片段或 from_select 使用。
+            co_await sess.query(
+                db::sql::insert_into("t").columns<insert_dto>().values(db::fragment { "VALUES (1, 'a', NULL)" }));
+            REQUIRE(fx.rec->raw[0] == "INSERT INTO \"t\" (\"id\", \"display_name\", \"parent\") VALUES (1, 'a', NULL)");
+        });
+}
+
+TEST_CASE("db(sql): insert_builder.on_conflict_update(dto, target) 反射推导冲突键与更新列",
+          "[db][sql][dto]")
+{
+    static marker_dialect const d;
+    auto fx = make_fixture({}, &d);
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            insert_dto_renamed u { 1, 7 };
+            // 冲突键 id 被排除，更新列为 parent_id。
+            co_await sess.query(db::sql::insert_into("t").values(u).on_conflict_update(u, "id"));
+            REQUIRE(fx.rec->prepared[0]
+                    == "INSERT INTO \"t\" (\"id\", \"parent_id\") VALUES (?, ?) /*upsert:1,1*/");
+
+            // 冲突键不在 DTO 中：原样传给方言，更新列为 DTO 全部成员。
+            co_await sess.query(
+                db::sql::insert_into("t").values(u).on_conflict_update(u, "external_key"));
+            REQUIRE(fx.rec->prepared[1]
+                    == "INSERT INTO \"t\" (\"id\", \"parent_id\") VALUES (?, ?) /*upsert:1,2*/");
+
+            // initializer_list、限定名末段匹配与 span 写法。
+            insert_dto full { 1, "a", int64_t { 2 } };
+            co_await sess.query(db::sql::insert_into("t")
+                                    .values(full)
+                                    .on_conflict_update(full, { "t.id", "t.display_name" }));
+            REQUIRE(fx.rec->prepared[2]
+                    == "INSERT INTO \"t\" (\"id\", \"display_name\", \"parent\") VALUES (?, ?, ?) "
+                       "/*upsert:2,1*/");
+
+            std::vector<db::identifier_parts> key { "id" };
+            co_await sess.query(db::sql::insert_into("t")
+                                    .values(full)
+                                    .on_conflict_update(full, std::span<db::identifier_parts const>(key)));
+            REQUIRE(fx.rec->prepared[3]
+                    == "INSERT INTO \"t\" (\"id\", \"display_name\", \"parent\") VALUES (?, ?, ?) "
+                       "/*upsert:1,2*/");
+
+            // 空冲突键或所有列都被排除时必须报错，不能退化成无更新的 upsert。
+            REQUIRE_THROWS_AS(
+                db::sql::insert_into("t").values(u).on_conflict_update(u, std::span<db::identifier_parts const>()),
+                std::invalid_argument);
+            REQUIRE_THROWS_AS(
+                db::sql::insert_into("t").values(u).on_conflict_update(u, "id", "parent_id"),
+                std::invalid_argument);
+        });
+}
+
+#if HTTPLIB_TEST_DATABASE_SQLITE
+TEST_CASE("db(sql): sqlite dialect renders reflected upsert", "[db][sql][dto]")
+{
+    auto fx = make_fixture({}, &db::detail::sqlite_sql_dialect());
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            insert_dto u { 1, "a", std::nullopt };
+            co_await sess.query(db::sql::insert_into("t").values(u).on_conflict_update(u, "id"));
+            REQUIRE(fx.rec->prepared[0]
+                    == "INSERT INTO \"t\" (\"id\", \"display_name\", \"parent\") VALUES (?, ?, ?) ON CONFLICT "
+                       "(\"id\") DO UPDATE SET \"display_name\" = excluded.\"display_name\", \"parent\" = "
+                       "excluded.\"parent\"");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "1", "'a'", "NULL" });
+        });
+}
+#endif
+
 TEST_CASE("db(sql): update builder", "[db][sql]")
 {
     auto fx = make_fixture();

@@ -359,12 +359,84 @@ std::vector<item> rows {
 // Columns come from the members: task_id, image_id, roi, content; no column list needed.
 auto ins = db::sql::insert_into(db::identifier_parts{"annotation_roi"}).values(rows).build();
 co_await sess.query(ins);
+
+// Single DTO insert; the RETURNING column list can be derived from the DTO too.
+item one { 1, 102, std::nullopt, "c" };
+auto one_ins = db::sql::insert_into("annotation_roi").values(one).returning<item>().build();
 ```
 
 - The row type must first be registered with `HTTPLIB_DTO` (or `HTTPLIB_DTO_REGISTER`); otherwise `values(rows)` does not participate in overload resolution and the build fails. This is the same ODR guard as the read side.
 - Member names must be unique; `HTTPLIB_DTO_ALIAS` names participate in the uniqueness check, and collisions fail at compile time.
 - `std::optional<U>` with `nullopt` -> SQL NULL; `boost::json::value` -> serialized text, matching the read side's JSON columns.
-- It composes with `from_select` / `on_conflict_*`; upsert assignments are still written by column name (they are expressions, not row values), e.g. `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`.
+- `values(dto)` inserts a single DTO and is equivalent to a one-row collection; both the column list and the values are derived from the members.
+- `insert_builder::columns<T>()`, `returning<T>()` on all three DML builders, and `select_builder::columns<T>()` reuse the same DTO column order / aliases (`select_builder::columns<T>("u")` also emits qualified `u.col` columns).
+- It composes with `from_select` / `on_conflict_*`; `on_conflict_update(dto, target...)` derives the conflict target and update columns from a DTO (see below), while computed conflict assignments are still written as expressions with `on_conflict_set({...})`, e.g. `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`.
 - When you need explicit column names (join aliases, partial columns, or the same member named differently across queries), keep using the tuple overload `values(rows, cols...)` or explicit `columns(...)` + `values(fragment)`; `columns("a", "b")` is equivalent to `columns({ "a", "b" })`, and the DTO overload does not replace them.
+
+### Writing back: reflected update (`update_builder::set(dto)` / `set_except`)
+
+The same `HTTPLIB_DTO` registration also serves UPDATE: passing a registered struct to `update_builder::set(dto)` turns each described member into a `{col} = :param` assignment, with the column name taken from `HTTPLIB_DTO_ALIAS` (falling back to the member name). This avoids writing a `set("col", v)` call per column by hand.
+
+```cpp
+struct user
+{
+    int64_t id = 0;
+    std::string name;
+    std::optional<int64_t> age;
+};
+HTTPLIB_DTO(user, (), (id, name, age))
+HTTPLIB_DTO_ALIAS(user, name, "nick")
+
+user u { 7, "alice", std::nullopt };
+// Full-row write: SET {nick} = ?, {age} = ? (nullopt -> SQL NULL)
+co_await sess.query(db::sql::update("users").set(u).where(db::sql::eq(7, "id")));
+
+// Skip the primary key / auto-maintained columns: only non-excluded members are SET
+co_await sess.query(db::sql::update("users").set_except(u, "id", "created_at").where(db::sql::eq(7, "id")));
+```
+
+- The type must be registered with `HTTPLIB_DTO` (or `HTTPLIB_DTO_REGISTER`) and have described members; this is the same ODR guard as the read and insert sides. Member names/aliases must be unique, and collisions fail at compile time.
+- `std::optional<U>` with `nullopt` -> SQL NULL (consistent with insert's `values(rows)`), i.e. full-row write semantics; use `set_except` or hand-written `set("col", v)` for partial updates.
+- `set_except` matches by column name, comparing the **last segment** of an identifier (`"id"` and `"t.id"` both exclude column `id`); it accepts variadic `set_except(dto, "id", "created_at")`, `initializer_list` `set_except(dto, { "id", "created_at" })`, and `std::span<identifier_parts const>` (dynamic lists). Excluded names that do not match any member are ignored; if every column is excluded, `build()` throws `update requires SET`.
+- `set(dto)` / `set_except` mix freely with the other `set` overloads, and assignments are appended in call order.
+- DTOs carry no primary-key metadata, so `where` is not derived automatically; for known equality conditions use `where_eq(dto, "id")` below, and write any other condition with `where`.
+
+### Reflected equality conditions (`where_eq` / `sql::dto_eq`)
+
+`select_builder`, `update_builder`, and `delete_builder` all provide `where_eq(dto, cols...)`: it generates equality conditions only for the listed columns (multiple columns are ANDed in the request order) and ignores the other members. Columns are matched by **DTO column name** (`HTTPLIB_DTO_ALIAS` takes precedence), comparing the **last segment** of an identifier (`"id"` and `"t.id"` both match column `id`), while the condition keeps the identifier exactly as passed (including any table qualifier).
+
+```cpp
+user u { 7, "alice", std::nullopt };
+// columns<user>() derives the column list; where_eq uses only the listed columns:
+// WHERE ("id" = ? AND "nick" = ? AND "age" IS NULL)
+auto sel = db::sql::select()
+               .columns<user>()
+               .from("users")
+               .where_eq(u, "id", "nick", "age")
+               .build();
+```
+
+- `std::optional<U>`: a value produces `{col} = ?` with a bound parameter; `nullopt` produces `{col} IS NULL` (never skipped, preserving exact-match semantics).
+- Accepts variadic `where_eq(dto, "id", "tenant_id")`, `initializer_list` `where_eq(dto, { "id", "tenant_id" })`, and `std::span<identifier_parts const>` (dynamic lists).
+- Unknown column names (including the original member name when an alias overrides it), an empty column list, empty identifiers, or a member type that cannot be bound as a SQL value all throw `std::invalid_argument`; nothing is silently ignored, since that would weaken the query by dropping a condition.
+- It mixes with hand-written `where(...)` and appends in call order under the same WHERE AND-combining rules.
+- The free function `db::sql::dto_eq(dto, cols...)` returns a `sql::expr` with the same matching/null/error rules, for places that need an expression such as JOIN ON / HAVING.
+
+### Reflected UPSERT (`insert_builder::on_conflict_update(dto, target...)`)
+
+`insert_into("t").values(dto).on_conflict_update(dto, "id")` derives the upsert from a DTO:
+
+```cpp
+user u { 7, "alice", std::nullopt };
+// Conflict key id; update columns are "nick", "age" (all DTO columns except id)
+co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u, "id"));
+```
+
+- `target` is the conflict key column(s), matched against DTO column names by last identifier segment; accepts variadic arguments, `initializer_list`, and `std::span<identifier_parts const>`.
+- The update columns are all DTO columns **minus the conflict keys** (keeping DTO declaration order and aliases); the backend dialect renders them as `ON CONFLICT (...) DO UPDATE SET col = excluded.col` / `ON DUPLICATE KEY UPDATE col = new.col`.
+- Conflict key columns not present in the DTO are passed through to the dialect; an empty conflict key or excluding every DTO column throws `std::invalid_argument`.
+- When the conflict needs computed assignments instead of overwriting with the inserted value, keep using `on_conflict_set({...})` with explicit expressions.
+
+Column and returning lists can also be derived directly from a DTO: `select_builder::columns<T>()` (`columns<T>("u")` emits qualified `u.col` columns), `insert_builder::columns<T>()`, and `returning<T>()` on `insert_builder` / `update_builder` / `delete_builder`; they share the member-name / alias order of `dto_columns<T>()`.
 
 A full runnable version lives in `examples/db_dto_demo` (build with `-DHTTPLIB_ENABLED_EXAMPLES=ON` and `-DHTTPLIB_ENABLED_DATABASE_SQLITE=ON`).

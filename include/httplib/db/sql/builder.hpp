@@ -4,12 +4,19 @@
 #include "httplib/db/sql/expr.hpp"
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/statement.hpp"
+#include "httplib/dto/alias.hpp"
 #include "httplib/export.hpp"
+#include <algorithm>
+#include <array>
+#include <boost/describe/members.hpp>
+#include <boost/mp11/algorithm.hpp>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
 #include <optional>
 #include <span>
+#include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -37,6 +44,131 @@
 
 namespace httplib::db
 {
+
+    namespace sql
+    {
+        namespace detail
+        {
+            /// DTO WHERE 等值条件里识别 std::optional 成员（nullopt 渲染成 IS NULL）。
+            template <typename T>
+            struct dto_is_optional : std::false_type
+            {
+            };
+
+            template <typename T>
+            struct dto_is_optional<std::optional<T>> : std::true_type
+            {
+                using value_type = T;
+            };
+
+            template <typename T>
+            inline constexpr bool dto_is_optional_v = dto_is_optional<std::remove_cvref_t<T>>::value;
+
+            /// 对每个请求列名，在 DTO 描述成员中查找并生成等值条件；保留请求列顺序。
+            /// 空列清单、空标识符、未知列名或成员类型不可绑定时抛 std::invalid_argument。
+            template <typename T, typename Append>
+            void
+            dto_eq_each(T const& dto, std::span<identifier_parts const> cols, Append&& append)
+            {
+                using dto_type = std::remove_cvref_t<T>;
+                if (cols.empty())
+                {
+                    throw std::invalid_argument("db::sql::dto_eq: at least one column is required");
+                }
+                for (auto const& column : cols)
+                {
+                    if (column.empty())
+                    {
+                        throw std::invalid_argument("db::sql::dto_eq: empty column identifier");
+                    }
+                    auto const& wanted = column[column.size() - 1];
+                    bool matched = false;
+                    boost::mp11::mp_for_each<
+                        boost::describe::describe_members<dto_type, ::httplib::detail::dto_member_mods>>(
+                        [&](auto Md)
+                        {
+                            using member_type = std::remove_cvref_t<decltype(Md)>;
+                            if (matched || ::httplib::detail::dto_field_name_of<member_type>() != wanted)
+                            {
+                                return;
+                            }
+                            auto const& value = dto.*(member_type::pointer);
+                            using value_type = std::remove_cvref_t<decltype(value)>;
+                            if constexpr (dto_is_optional_v<value_type>)
+                            {
+                                using inner_type = typename dto_is_optional<value_type>::value_type;
+                                if constexpr (requires(inner_type const& v) { to_param(v); })
+                                {
+                                    matched = true;
+                                    if (value.has_value())
+                                    {
+                                        append(sql::eq(*value, column));
+                                    }
+                                    else
+                                    {
+                                        append(sql::is_null(column));
+                                    }
+                                }
+                                else
+                                {
+                                    throw std::invalid_argument("db::sql::dto_eq: DTO member '" + wanted
+                                                                + "' type cannot be bound as a SQL value");
+                                }
+                            }
+                            else if constexpr (requires(value_type const& v) { to_param(v); })
+                            {
+                                matched = true;
+                                append(sql::eq(value, column));
+                            }
+                            else
+                            {
+                                throw std::invalid_argument("db::sql::dto_eq: DTO member '" + wanted
+                                                            + "' type cannot be bound as a SQL value");
+                            }
+                        });
+                    if (!matched)
+                    {
+                        throw std::invalid_argument("db::sql::dto_eq: column '" + wanted
+                                                    + "' does not match any member of the DTO");
+                    }
+                }
+            }
+        } // namespace detail
+
+        /// 由已登记 DTO 按指定列名生成等值条件（多个列按请求顺序以 AND 合并）；
+        /// `std::optional` 空值生成 `{col} IS NULL`，有值生成 `{col} = :v`。
+        /// 列名比较标识符最后一段（`"id"` 与 `"t.id"` 都匹配成员/别名 `id`），条件里使用
+        /// 传入的限定列；列名未命中、空列清单或成员类型不可绑定为 SQL 值时抛
+        /// `std::invalid_argument`。
+        template <dto_row T>
+        expr
+        dto_eq(T const& dto, std::span<identifier_parts const> cols)
+        {
+            static_assert(::httplib::dto_names_unique_v<T>, "httplib: DTO where requires unique member names/aliases");
+            std::vector<expr> parts;
+            parts.reserve(cols.size());
+            detail::dto_eq_each(dto, cols, [&parts](expr e) { parts.emplace_back(std::move(e)); });
+            return and_(std::span<expr const>(parts.data(), parts.size()));
+        }
+
+        /// 同上，便于 `dto_eq(dto, { "id", "tenant_id" })` 写法。
+        template <dto_row T>
+        expr
+        dto_eq(T const& dto, std::initializer_list<identifier_parts> cols)
+        {
+            return dto_eq(dto, std::span<identifier_parts const>(cols.begin(), cols.size()));
+        }
+
+        /// 同上，便于 `dto_eq(dto, "id", "tenant_id")` 写法。
+        template <dto_row T, typename... Cols>
+            requires(sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
+        expr
+        dto_eq(T const& dto, Cols&&... cols)
+        {
+            std::array<identifier_parts, sizeof...(Cols)> parts { identifier_parts(std::forward<Cols>(cols))... };
+            return dto_eq(dto, std::span<identifier_parts const>(parts.data(), parts.size()));
+        }
+    } // namespace sql
 
     /// \brief SELECT 组装器。
     class HTTPLIB_API select_builder
@@ -77,6 +209,37 @@ namespace httplib::db
             return *this;
         }
 
+        /// 由已登记的 DTO 按成员推导列清单（顺序与别名同 \ref insert_builder::values(rows)）；
+        /// `qualifier` 非空时给每列加前缀，如 `columns<user>("u")` → `u.id, u.name`。
+        template <typename T>
+            requires sql::dto_row<T>
+        select_builder&
+        columns(std::string_view qualifier = {})
+        {
+            auto cols = sql::dto_columns<T>();
+            for (auto& col : cols)
+            {
+                if (qualifier.empty())
+                {
+                    column(std::move(col));
+                    continue;
+                }
+                identifier_parts prefix(qualifier);
+                identifier_parts qualified;
+                qualified.reserve(prefix.size() + col.size());
+                for (auto const& seg : prefix)
+                {
+                    qualified.push_back(seg);
+                }
+                for (auto const& seg : col)
+                {
+                    qualified.push_back(seg);
+                }
+                column(std::move(qualified));
+            }
+            return *this;
+        }
+
         /// 设置 FROM 表；`alias` 非空时生成 `{table} AS {alias}`。
         select_builder& from(identifier_parts table, std::string_view alias = {});
 
@@ -112,6 +275,34 @@ namespace httplib::db
 
         /// 追加一个结构化 WHERE 条件（如 \ref db::sql::eq 的 expr 重载 / 标量子查询）。
         select_builder& where(sql::expr cond);
+
+        /// 按已登记 DTO 的成员生成 WHERE 等值条件（列名匹配与空值规则见
+        /// \ref db::sql::dto_eq）；至少传一个列名，未命中/空列名抛 `std::invalid_argument`。
+        template <typename T>
+            requires sql::dto_row<T>
+        select_builder&
+        where_eq(T const& dto, std::span<identifier_parts const> cols)
+        {
+            return where(sql::dto_eq(dto, cols));
+        }
+
+        /// 同上，便于 `where_eq(dto, "id", "tenant_id")` 写法。
+        template <typename T, typename... Cols>
+            requires(sql::dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
+        select_builder&
+        where_eq(T const& dto, Cols&&... cols)
+        {
+            return where(sql::dto_eq(dto, std::forward<Cols>(cols)...));
+        }
+
+        /// 同上，便于 `where_eq(dto, { "id", "tenant_id" })` 写法。
+        template <typename T>
+            requires sql::dto_row<T>
+        select_builder&
+        where_eq(T const& dto, std::initializer_list<identifier_parts> cols)
+        {
+            return where(sql::dto_eq(dto, cols));
+        }
 
         /// 仅在 `enabled` 为真时追加 WHERE 条件（空片段始终跳过）。
         /// \warning `cond` 会**先于**判断被求值；需要延迟构造（如解引用 optional）时用下面的工厂重载。
@@ -238,6 +429,16 @@ namespace httplib::db
         insert_builder& columns(std::span<identifier_parts const> columns);
         insert_builder& columns(std::initializer_list<identifier_parts> columns);
 
+        /// 由已登记的 DTO 按成员推导列清单（顺序与别名同 \ref values(rows)）。
+        template <typename T>
+            requires sql::dto_row<T>
+        insert_builder&
+        columns()
+        {
+            auto cols = sql::dto_columns<T>();
+            return columns(std::span<identifier_parts const>(cols.data(), cols.size()));
+        }
+
         /// 追加原始 VALUES 片段（通常传 \ref db::sql::values_clause 的产物）。
         insert_builder& values(fragment values);
 
@@ -267,6 +468,17 @@ namespace httplib::db
             return values(sql::make_values(rows));
         }
 
+        /// 插入单条已登记 DTO：等价于传只含这一行的集合（列清单与值均按成员推导）。
+        template <typename T>
+            requires sql::dto_row<T>
+        insert_builder&
+        values(T const& dto)
+        {
+            std::span<T const> rows(&dto, 1);
+            parts_.columns = sql::dto_columns<T>();
+            return values(sql::make_values(rows));
+        }
+
         /// `INSERT INTO t (cols) <select>`；与 \ref values 二选一（同时设置会在 `build()` 抛错）。
         insert_builder& from_select(statement query);
 
@@ -293,6 +505,62 @@ namespace httplib::db
         insert_builder& on_conflict_update(std::initializer_list<identifier_parts> target,
                                            std::initializer_list<identifier_parts> update);
 
+        /// 由已登记的 DTO 推导 upsert：`target` 是冲突键列（按最后一段匹配 DTO 成员），
+        /// 更新列为 DTO 中除冲突键外的成员（顺序与别名同 values(rows)）。未出现在 DTO
+        /// 里的冲突键原样传给方言；无冲突键或全部 DTO 列都被排除时抛 `std::invalid_argument`。
+        template <typename T>
+            requires sql::dto_row<T>
+        insert_builder&
+        on_conflict_update(T const&, std::span<identifier_parts const> target)
+        {
+            static_assert(::httplib::dto_names_unique_v<T>, "httplib: DTO upsert requires unique member names/aliases");
+            if (target.empty())
+            {
+                throw std::invalid_argument("db: reflected upsert requires at least one conflict target column");
+            }
+            auto cols = sql::dto_columns<T>();
+            std::vector<identifier_parts> updates;
+            updates.reserve(cols.size());
+            for (auto& col : cols)
+            {
+                auto const& name = col[col.size() - 1];
+                auto const conflict_key
+                    = std::any_of(target.begin(),
+                                  target.end(),
+                                  [&name](identifier_parts const& t) { return !t.empty() && t[t.size() - 1] == name; });
+                if (!conflict_key)
+                {
+                    updates.push_back(std::move(col));
+                }
+            }
+            if (updates.empty())
+            {
+                throw std::invalid_argument(
+                    "db: reflected upsert has no update columns left after excluding the conflict target");
+            }
+            return on_conflict_update(std::span<identifier_parts const>(target.begin(), target.size()),
+                                      std::span<identifier_parts const>(updates.data(), updates.size()));
+        }
+
+        /// 同上，便于 `on_conflict_update(dto, "id")` 写法。
+        template <typename T, typename... Cols>
+            requires(sql::dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
+        insert_builder&
+        on_conflict_update(T const& dto, Cols&&... target)
+        {
+            std::array<identifier_parts, sizeof...(Cols)> targets { identifier_parts(std::forward<Cols>(target))... };
+            return on_conflict_update(dto, std::span<identifier_parts const>(targets.data(), targets.size()));
+        }
+
+        /// 同上，便于 `on_conflict_update(dto, { "id", "tenant_id" })` 写法。
+        template <typename T>
+            requires sql::dto_row<T>
+        insert_builder&
+        on_conflict_update(T const& dto, std::initializer_list<identifier_parts> target)
+        {
+            return on_conflict_update(dto, std::span<identifier_parts const>(target.begin(), target.size()));
+        }
+
         /// 冲突时执行赋值表达式（覆盖 \ref upsert_parts::updates），可引用
         /// \ref db::sql::incoming(col) 表示“本次插入提出的值”。
         insert_builder& on_conflict_set(std::initializer_list<sql::expr> updates);
@@ -306,6 +574,16 @@ namespace httplib::db
         /// 追加 `RETURNING` / `OUTPUT` 列（语法与位置由方言决定；MySQL 不支持，执行时抛错）。
         insert_builder& returning(std::span<identifier_parts const> columns);
         insert_builder& returning(std::initializer_list<identifier_parts> columns);
+
+        /// 追加已登记 DTO 的全部列作 `RETURNING` / `OUTPUT`（列名与顺序同 values(rows)）。
+        template <typename T>
+            requires sql::dto_row<T>
+        insert_builder&
+        returning()
+        {
+            auto cols = sql::dto_columns<T>();
+            return returning(std::span<identifier_parts const>(cols.data(), cols.size()));
+        }
 
         /// 追加 CTE；执行时渲染成 `WITH name AS (...) <insert>`。
         insert_builder& with(cte_parts cte);
@@ -351,6 +629,70 @@ namespace httplib::db
             return set(sql::assign(std::move(column), std::forward<T>(value)));
         }
 
+        /// 由已登记的 DTO 推导 SET：每个描述成员生成 `{col} = :param`，列名取
+        /// \ref HTTPLIB_DTO_ALIAS 别名（无别名用成员名），与 `insert_builder::values(rows)`
+        /// 共用同一份登记；`std::optional` 空值写 NULL。可与其它 `set` 重载混用。
+        template <typename T>
+            requires sql::dto_row<T>
+        update_builder&
+        set(T const& dto)
+        {
+            static_assert(::httplib::dto_names_unique_v<T>, "httplib: DTO update requires unique member names/aliases");
+            boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
+                [this, &dto](auto Md)
+                {
+                    using member_type = std::remove_cvref_t<decltype(Md)>;
+                    set(::httplib::detail::dto_field_name_of<member_type>(), dto.*(member_type::pointer));
+                });
+            return *this;
+        }
+
+        /// 同 \ref set(T const&)，但跳过给定列；按列名匹配（`"id"` 与 `"t.id"` 都匹配
+        /// 列 `id`，比较最后一段）。常用于写回整行时排除主键 / 自动维护列。
+        template <typename T>
+            requires sql::dto_row<T>
+        update_builder&
+        set_except(T const& dto, std::span<identifier_parts const> excluded)
+        {
+            static_assert(::httplib::dto_names_unique_v<T>, "httplib: DTO update requires unique member names/aliases");
+            boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
+                [this, &dto, excluded](auto Md)
+                {
+                    using member_type = std::remove_cvref_t<decltype(Md)>;
+                    auto const name = ::httplib::detail::dto_field_name_of<member_type>();
+                    auto const skipped = std::any_of(excluded.begin(),
+                                                     excluded.end(),
+                                                     [name](identifier_parts const& col)
+                                                     { return !col.empty() && col[col.size() - 1] == name; });
+                    if (!skipped)
+                    {
+                        set(name, dto.*(member_type::pointer));
+                    }
+                });
+            return *this;
+        }
+
+        /// 同 \ref set_except(T const&, std::span<identifier_parts const>)，便于
+        /// `set_except(dto, "id", "created_at")` 写法。
+        template <typename T, typename... Cols>
+            requires(sql::dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
+        update_builder&
+        set_except(T const& dto, Cols&&... cols)
+        {
+            std::array<identifier_parts, sizeof...(Cols)> excluded { identifier_parts(std::forward<Cols>(cols))... };
+            return set_except(dto, std::span<identifier_parts const>(excluded.data(), excluded.size()));
+        }
+
+        /// 同 \ref set_except(T const&, std::span<identifier_parts const>)，便于
+        /// `set_except(dto, { "id", "created_at" })` 写法。
+        template <typename T>
+            requires sql::dto_row<T>
+        update_builder&
+        set_except(T const& dto, std::initializer_list<identifier_parts> excluded)
+        {
+            return set_except(dto, std::span<identifier_parts const>(excluded.begin(), excluded.size()));
+        }
+
         /// 追加多表 UPDATE 的来源：渲染成 `UPDATE t SET ... FROM {table} [AS alias] ...`
         /// （MySQL 覆写为逗号列表 `UPDATE t, {table} ...`）。可多次调用追加多个来源。
         update_builder& from(identifier_parts table, std::string_view alias = {});
@@ -363,6 +705,34 @@ namespace httplib::db
 
         /// 追加结构化 WHERE 条件。
         update_builder& where(sql::expr cond);
+
+        /// 按已登记 DTO 的成员生成 WHERE 等值条件（列名匹配与空值规则见
+        /// \ref db::sql::dto_eq）；至少传一个列名，未命中/空列名抛 `std::invalid_argument`。
+        template <typename T>
+            requires sql::dto_row<T>
+        update_builder&
+        where_eq(T const& dto, std::span<identifier_parts const> cols)
+        {
+            return where(sql::dto_eq(dto, cols));
+        }
+
+        /// 同上，便于 `where_eq(dto, "id", "tenant_id")` 写法。
+        template <typename T, typename... Cols>
+            requires(sql::dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
+        update_builder&
+        where_eq(T const& dto, Cols&&... cols)
+        {
+            return where(sql::dto_eq(dto, std::forward<Cols>(cols)...));
+        }
+
+        /// 同上，便于 `where_eq(dto, { "id", "tenant_id" })` 写法。
+        template <typename T>
+            requires sql::dto_row<T>
+        update_builder&
+        where_eq(T const& dto, std::initializer_list<identifier_parts> cols)
+        {
+            return where(sql::dto_eq(dto, cols));
+        }
 
         /// 仅在 `enabled` 为真时追加 WHERE 条件。
         /// \warning 同 \ref select_builder::where_if(bool, fragment)：`cond` 会先被求值。
@@ -405,6 +775,16 @@ namespace httplib::db
         update_builder& returning(std::span<identifier_parts const> columns);
         update_builder& returning(std::initializer_list<identifier_parts> columns);
 
+        /// 追加已登记 DTO 的全部列作 `RETURNING` / `OUTPUT`（列名与顺序同 values(rows)）。
+        template <typename T>
+            requires sql::dto_row<T>
+        update_builder&
+        returning()
+        {
+            auto cols = sql::dto_columns<T>();
+            return returning(std::span<identifier_parts const>(cols.data(), cols.size()));
+        }
+
         /// 追加 CTE；执行时渲染成 `WITH name AS (...) <update>`。
         update_builder& with(cte_parts cte);
         update_builder& with(std::initializer_list<cte_parts> ctes);
@@ -443,6 +823,34 @@ namespace httplib::db
 
         /// 追加结构化 WHERE 条件。
         delete_builder& where(sql::expr cond);
+
+        /// 按已登记 DTO 的成员生成 WHERE 等值条件（列名匹配与空值规则见
+        /// \ref db::sql::dto_eq）；至少传一个列名，未命中/空列名抛 `std::invalid_argument`。
+        template <typename T>
+            requires sql::dto_row<T>
+        delete_builder&
+        where_eq(T const& dto, std::span<identifier_parts const> cols)
+        {
+            return where(sql::dto_eq(dto, cols));
+        }
+
+        /// 同上，便于 `where_eq(dto, "id", "tenant_id")` 写法。
+        template <typename T, typename... Cols>
+            requires(sql::dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
+        delete_builder&
+        where_eq(T const& dto, Cols&&... cols)
+        {
+            return where(sql::dto_eq(dto, std::forward<Cols>(cols)...));
+        }
+
+        /// 同上，便于 `where_eq(dto, { "id", "tenant_id" })` 写法。
+        template <typename T>
+            requires sql::dto_row<T>
+        delete_builder&
+        where_eq(T const& dto, std::initializer_list<identifier_parts> cols)
+        {
+            return where(sql::dto_eq(dto, cols));
+        }
 
         /// 仅在 `enabled` 为真时追加 WHERE 条件。
         /// \warning 同 \ref select_builder::where_if(bool, fragment)：`cond` 会先被求值。
@@ -484,6 +892,16 @@ namespace httplib::db
         /// 追加 `RETURNING` / `OUTPUT` 列（语法与位置由方言决定；MySQL 不支持，执行时抛错）。
         delete_builder& returning(std::span<identifier_parts const> columns);
         delete_builder& returning(std::initializer_list<identifier_parts> columns);
+
+        /// 追加已登记 DTO 的全部列作 `RETURNING` / `OUTPUT`（列名与顺序同 values(rows)）。
+        template <typename T>
+            requires sql::dto_row<T>
+        delete_builder&
+        returning()
+        {
+            auto cols = sql::dto_columns<T>();
+            return returning(std::span<identifier_parts const>(cols.data(), cols.size()));
+        }
 
         /// 追加 CTE；执行时渲染成 `WITH name AS (...) <delete>`。
         delete_builder& with(cte_parts cte);
