@@ -49,7 +49,7 @@
 ### 数据库
 
 - **DTO 反射补齐列清单 / WHERE 等值 / 单行插入 / UPSERT**：`select_builder::columns<T>()`（可带表限定前缀）、`insert_builder::columns<T>()` 及 `insert_builder` / `update_builder` / `delete_builder` 的 `returning<T>()` 由 `dto_columns<T>()` 复用 DTO 列顺序；`where_eq(dto, cols...)` 挂在 select / update / delete builder 上，仅对列出的列生成 AND 等值条件（按 DTO 列名/别名匹配标识符最后一段，`std::optional` 空值生成 `IS NULL`，未知/空列或不支持绑定抛 `std::invalid_argument`），并由自由函数 `sql::dto_eq(dto, cols...)` 返回 `sql::expr` 供 JOIN ON / HAVING 复用；`insert_builder::values(dto)` 直接插入单条 DTO；`insert_builder::on_conflict_update(dto, target...)` 以指定冲突键推导更新列（DTO 列去掉冲突键），空冲突键或无更新列抛 `std::invalid_argument`。
-- **反射更新（`update_builder::set(dto)` / `set_except`）**：已用 `HTTPLIB_DTO` 登记并描述成员的结构体可直接传给 `set(dto)`，按成员生成 `{col} = :param` 赋值（列名取 `HTTPLIB_DTO_ALIAS` 别名，否则成员名；`std::optional` 空值落 NULL），与 insert 的 `values(rows)` 共用同一份登记与 ODR 保护；`set_except(dto, "id")` / `set_except(dto, { "id", "created_at" })` / span 重载跳过指定列（按标识符末段匹配），写回整行时可排除主键与自动维护列。全排除后 `build()` 仍报 `update requires SET`。
+- **反射更新（`update_builder::set(dto)` / `set(dto, cols...)`）**：已用 `HTTPLIB_DTO` 登记并描述成员的结构体可直接传给 `set(dto)`，按成员生成 `{col} = :param` 赋值（列名取 `HTTPLIB_DTO_ALIAS` 别名，否则成员名；`std::optional` 空值落 NULL），与 insert 的 `values(rows)` 共用同一份登记与 ODR 保护；`set(dto, cols...)` 按白名单只写指定列（支持变参 `set(dto, "nick", "age")`、`initializer_list` 与 `std::span` 重载，按标识符末段匹配 DTO 列名/别名，SET 左值使用 DTO 规范列名，赋值顺序按请求列顺序），空列清单、空标识符、未知列或成员类型不可绑定抛 `std::invalid_argument`。
 - **行记录直接映射到结构体（`row::to<T>()` / `db::into`）**：用 `BOOST_DESCRIBE_STRUCT` /
   `BOOST_DESCRIBE_CLASS` 描述公有数据成员后，成员名默认即列名，无需手写 `db::map_columns(...)` 映射。
   `row::to<T>()` 读单行；`db::into(std::vector<T>&)` 读全部行；`db::into(std::optional<T>&)` /

@@ -114,7 +114,7 @@ auto ins = "INSERT INTO t"_sql + values;
 //   select().columns<user>("u")                   // DTO 推导列清单（可带表限定前缀）
 //   select().where_eq(dto, "id", "tenant_id")     // DTO 成员反射成 AND 等值条件（nullopt -> IS NULL）
 //   insert_into("t").values(dto).on_conflict_update(dto, "id") // 更新列 = 除冲突键外的 DTO 列
-//   update("t").set(dto).where(...)               // DTO 成员反射成 SET；set_except 跳过主键/自动列
+//   update("t").set(dto).where(...)               // DTO 成员反射成 SET；set(dto, "id", ...) 只写指定列
 std::optional<std::string> filter_name;
 std::optional<int64_t> filter_min_id;
 auto sel = db::sql::select()
@@ -551,7 +551,7 @@ auto one_ins = db::sql::insert_into("annotation_roi").values(one).returning<item
 - 与 `from_select` / `on_conflict_*` 可以组合；`on_conflict_update(dto, target...)` 可直接按 DTO 推导冲突键与更新列（见下），需要计算赋值时仍用 `on_conflict_set({...})` 手写表达式，例如 `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`。
 - 仍要手写列名的场景（联表别名、部分列、同一成员在不同查询里叫不同名字）继续用 tuple 版 `values(rows, cols...)` 或显式 `columns(...)` + `values(fragment)`；`columns("a", "b")` 与 `columns({ "a", "b" })` 等价，DTO 版不取代它们。
 
-### 写回：反射更新（`update_builder::set(dto)` / `set_except`）
+### 写回：反射更新（`update_builder::set(dto)` / `set(dto, cols...)`）
 
 同一份 `HTTPLIB_DTO` 登记也用于 UPDATE：把登记过的结构体传给 `update_builder::set(dto)`，每个描述成员生成一个 `{col} = :param` 赋值，列名取 `HTTPLIB_DTO_ALIAS` 别名（无别名用成员名），避免手写逐列 `set("col", v)`。
 
@@ -569,14 +569,14 @@ user u { 7, "alice", std::nullopt };
 // 全量写回：SET {nick} = ?, {age} = ?（nullopt 落 SQL NULL）
 co_await sess.query(db::sql::update("users").set(u).where(db::sql::eq(7, "id")));
 
-// 跳过主键 / 自动维护列：只 SET 未排除的成员
-co_await sess.query(db::sql::update("users").set_except(u, "id", "created_at").where(db::sql::eq(7, "id")));
+// 只写指定列：只 SET 显式列出的成员（按传入顺序）
+co_await sess.query(db::sql::update("users").set(u, "nick", "age").where(db::sql::eq(7, "id")));
 ```
 
 - 只接受已用 `HTTPLIB_DTO`（或 `HTTPLIB_DTO_REGISTER`）登记且描述过成员的类型；与读侧、插入侧是同一条 ODR 保护。成员名/别名须唯一，冲突时编译期报错。
-- `std::optional<U>` 的 `nullopt` → SQL NULL（与 insert 的 `values(rows)` 一致），即整行写回语义；只想更新部分列时用 `set_except` 或手写 `set("col", v)`。
-- `set_except` 按列名匹配，比较标识符的**最后一段**（`"id"` 与 `"t.id"` 都会排除列 `id`）；支持变参 `set_except(dto, "id", "created_at")`、`initializer_list` `set_except(dto, { "id", "created_at" })` 和 `std::span<identifier_parts const>`（动态列表）。被排除的列不存在时忽略，所有列都被排除时 `build()` 报 `update requires SET`。
-- `set(dto)` / `set_except` 可与其它 `set` 重载任意混用，赋值顺序按调用顺序追加。
+- `std::optional<U>` 的 `nullopt` → SQL NULL（与 insert 的 `values(rows)` 一致），即整行写回语义；只想更新部分列时用 `set(dto, cols...)` 指定列或手写 `set("col", v)`。
+- `set(dto, cols...)` 是白名单：只 SET 显式列出的成员，按列名匹配 DTO 的**列名/别名**并比较标识符的**最后一段**（`"nick"` 与 `"t.nick"` 都匹配列 `nick`；被 `HTTPLIB_DTO_ALIAS` 覆盖的成员原名不再匹配）。生成的 SET 左值使用 DTO 规范列名（不带限定前缀），赋值顺序按请求列顺序。支持变参 `set(dto, "nick", "age")`、`initializer_list` `set(dto, { "nick", "age" })` 和 `std::span<identifier_parts const>`（动态列表）；空列清单、空标识符、未知列名或成员类型不能作为 SQL 值绑定均抛 `std::invalid_argument`。
+- `set(dto)` / `set(dto, cols...)` 可与其它 `set` 重载任意混用，赋值顺序按调用顺序追加。
 - DTO 没有主键元数据，`where` 不会自动推导 WHERE；已知等值条件可用下文的 `where_eq(dto, "id")`，其余条件仍手写 `where`。
 
 ### 反射等值条件（`where_eq` / `sql::dto_eq`）

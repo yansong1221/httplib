@@ -1810,7 +1810,7 @@ TEST_CASE("db(sql): insert_builder.values(rows) 走反射并按别名渲染", "[
         });
 }
 
-TEST_CASE("db(sql): update_builder.set(dto) 走反射并按别名绑定，optional 空值落 NULL", "[db][sql][dto]")
+TEST_CASE("db(sql): update_builder.set(dto) / set(dto, cols) 走反射并按别名绑定，optional 空值落 NULL", "[db][sql][dto]")
 {
     auto fx = make_fixture();
     run(
@@ -1824,34 +1824,37 @@ TEST_CASE("db(sql): update_builder.set(dto) 走反射并按别名绑定，option
                     == "UPDATE \"t\" SET \"id\" = ?, \"display_name\" = ?, \"parent\" = ? WHERE \"id\" = ?");
             REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "'alice'", "NULL", "7" });
 
-            // set_except 跳过主键（按列名匹配）后只 SET 其余列。
-            co_await sess.query(db::sql::update("t").set_except(u, "id").where(db::sql::eq(7, "id")));
+            // 指定列只 SET 列出的成员，按请求顺序；别名按末段匹配，SET 左值用 DTO 规范列名。
+            co_await sess.query(db::sql::update("t").set(u, "display_name", "parent").where(db::sql::eq(7, "id")));
             REQUIRE(fx.rec->prepared[1] == "UPDATE \"t\" SET \"display_name\" = ?, \"parent\" = ? WHERE \"id\" = ?");
             REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "'alice'", "NULL", "7" });
 
-            // 多个排除列、限定名末段匹配、initializer_list 写法。
-            co_await sess.query(db::sql::update("t").set_except(u, "t.id", "parent"));
-            REQUIRE(fx.rec->prepared[2] == "UPDATE \"t\" SET \"display_name\" = ?");
-            REQUIRE(fmt_params(fx.rec->executed[2]) == std::vector<std::string> { "'alice'" });
+            // 请求顺序决定 SET 顺序；限定名只参与匹配，左值仍用规范列名。
+            co_await sess.query(db::sql::update("t").set(u, "t.parent", "t.display_name"));
+            REQUIRE(fx.rec->prepared[2] == "UPDATE \"t\" SET \"parent\" = ?, \"display_name\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[2]) == std::vector<std::string> { "NULL", "'alice'" });
 
-            co_await sess.query(db::sql::update("t").set_except(u, { "id", "parent" }));
+            // initializer_list 与 span 写法。
+            co_await sess.query(db::sql::update("t").set(u, { "display_name" }));
             REQUIRE(fx.rec->prepared[3] == "UPDATE \"t\" SET \"display_name\" = ?");
             REQUIRE(fmt_params(fx.rec->executed[3]) == std::vector<std::string> { "'alice'" });
 
-            // 动态排除列表走 span 重载。
-            std::vector<db::identifier_parts> skip { "id", "parent" };
-            co_await sess.query(db::sql::update("t").set_except(u, skip));
-            REQUIRE(fx.rec->prepared[4] == "UPDATE \"t\" SET \"display_name\" = ?");
-            REQUIRE(fmt_params(fx.rec->executed[4]) == std::vector<std::string> { "'alice'" });
+            std::vector<db::identifier_parts> selected { "display_name", "parent" };
+            co_await sess.query(db::sql::update("t").set(u, selected));
+            REQUIRE(fx.rec->prepared[4] == "UPDATE \"t\" SET \"display_name\" = ?, \"parent\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[4]) == std::vector<std::string> { "'alice'", "NULL" });
 
             // 与手写 set 混用，并按调用顺序追加。
-            co_await sess.query(db::sql::update("t").set_except(u, "id", "parent").set("updated", 1));
+            co_await sess.query(db::sql::update("t").set(u, "display_name").set("updated", 1));
             REQUIRE(fx.rec->prepared[5] == "UPDATE \"t\" SET \"display_name\" = ?, \"updated\" = ?");
             REQUIRE(fmt_params(fx.rec->executed[5]) == std::vector<std::string> { "'alice'", "1" });
 
-            // 全排除后没有 SET，build() 仍报 update requires SET。
-            REQUIRE_THROWS_AS(db::sql::update("t").set_except(u, "id", "display_name", "parent").build(),
+            // 空列清单、空标识符、未知列（含被别名覆盖的成员原名）均拒绝。
+            REQUIRE_THROWS_AS(db::sql::update("t").set(u, std::span<db::identifier_parts const> {}),
                               std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::update("t").set(u, db::identifier_parts {}), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::update("t").set(u, "missing"), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::update("t").set(u, "name"), std::invalid_argument);
         });
 }
 

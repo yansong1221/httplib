@@ -9,7 +9,6 @@
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/statement.hpp"
 #include "httplib/export.hpp"
-#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -17,6 +16,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -66,50 +66,80 @@ namespace httplib::db
             return *this;
         }
 
-        /// 同 \ref set(T const&)，但跳过给定列；按列名匹配（`"id"` 与 `"t.id"` 都匹配
-        /// 列 `id`，比较最后一段）。常用于写回整行时排除主键 / 自动维护列。
+        /// 同 \ref set(T const&)，但只为给定列生成赋值（按请求顺序）；列名按 DTO 列名 /
+        /// 别名匹配标识符最后一段（`"display_name"` 与 `"t.display_name"` 都匹配列
+        /// `display_name`），生成的 SET 左值使用 DTO 规范列名（不带限定前缀）。
+        /// 空列清单、空标识符、未命中列名或成员类型不可绑定时抛 `std::invalid_argument`。
         template <typename T>
             requires sql::dto_row<T>
         update_builder&
-        set_except(T const& dto, std::span<identifier_parts const> excluded)
+        set(T const& dto, std::span<identifier_parts const> cols)
         {
             static_assert(::httplib::dto_names_unique_v<T>, "httplib: DTO update requires unique member names/aliases");
-            boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
-                [this, &dto, excluded](auto Md)
+            if (cols.empty())
+            {
+                throw std::invalid_argument("db::sql::update_builder::set(dto): at least one column is required");
+            }
+            for (auto const& column : cols)
+            {
+                if (column.empty())
                 {
-                    using member_type = std::remove_cvref_t<decltype(Md)>;
-                    auto const name = ::httplib::detail::dto_field_name_of<member_type>();
-                    auto const skipped = std::any_of(excluded.begin(),
-                                                     excluded.end(),
-                                                     [name](identifier_parts const& col)
-                                                     { return !col.empty() && col[col.size() - 1] == name; });
-                    if (!skipped)
+                    throw std::invalid_argument("db::sql::update_builder::set(dto): empty column identifier");
+                }
+                auto const& wanted = column[column.size() - 1];
+                bool matched = false;
+                boost::mp11::mp_for_each<
+                    boost::describe::describe_members<std::remove_cvref_t<T>, ::httplib::detail::dto_member_mods>>(
+                    [&](auto Md)
                     {
-                        set(name, dto.*(member_type::pointer));
-                    }
-                });
+                        using member_type = std::remove_cvref_t<decltype(Md)>;
+                        auto const name = ::httplib::detail::dto_field_name_of<member_type>();
+                        if (matched || name != wanted)
+                        {
+                            return;
+                        }
+                        auto const& value = dto.*(member_type::pointer);
+                        using value_type = std::remove_cvref_t<decltype(value)>;
+                        if constexpr (requires(value_type const& v) { to_param(v); })
+                        {
+                            matched = true;
+                            set(name, value);
+                        }
+                        else
+                        {
+                            throw std::invalid_argument("db::sql::update_builder::set(dto): DTO member '"
+                                                        + std::string(wanted)
+                                                        + "' type cannot be bound as a SQL value");
+                        }
+                    });
+                if (!matched)
+                {
+                    throw std::invalid_argument("db::sql::update_builder::set(dto): column '" + std::string(wanted)
+                                                + "' does not match any member of the DTO");
+                }
+            }
             return *this;
         }
 
-        /// 同 \ref set_except(T const&, std::span<identifier_parts const>)，便于
-        /// `set_except(dto, "id", "created_at")` 写法。
+        /// 同 \ref set(T const&, std::span<identifier_parts const>)，便于
+        /// `set(dto, "display_name", "parent")` 写法。
         template <typename T, typename... Cols>
             requires(sql::dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
         update_builder&
-        set_except(T const& dto, Cols&&... cols)
+        set(T const& dto, Cols&&... cols)
         {
-            std::array<identifier_parts, sizeof...(Cols)> excluded { identifier_parts(std::forward<Cols>(cols))... };
-            return set_except(dto, std::span<identifier_parts const>(excluded.data(), excluded.size()));
+            std::array<identifier_parts, sizeof...(Cols)> selected { identifier_parts(std::forward<Cols>(cols))... };
+            return set(dto, std::span<identifier_parts const>(selected.data(), selected.size()));
         }
 
-        /// 同 \ref set_except(T const&, std::span<identifier_parts const>)，便于
-        /// `set_except(dto, { "id", "created_at" })` 写法。
+        /// 同 \ref set(T const&, std::span<identifier_parts const>)，便于
+        /// `set(dto, { "display_name", "parent" })` 写法。
         template <typename T>
             requires sql::dto_row<T>
         update_builder&
-        set_except(T const& dto, std::initializer_list<identifier_parts> excluded)
+        set(T const& dto, std::initializer_list<identifier_parts> cols)
         {
-            return set_except(dto, std::span<identifier_parts const>(excluded.begin(), excluded.size()));
+            return set(dto, std::span<identifier_parts const>(cols.begin(), cols.size()));
         }
 
         /// 追加多表 UPDATE 的来源：渲染成 `UPDATE t SET ... FROM {table} [AS alias] ...`

@@ -373,7 +373,7 @@ auto one_ins = db::sql::insert_into("annotation_roi").values(one).returning<item
 - It composes with `from_select` / `on_conflict_*`; `on_conflict_update(dto, target...)` derives the conflict target and update columns from a DTO (see below), while computed conflict assignments are still written as expressions with `on_conflict_set({...})`, e.g. `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`.
 - When you need explicit column names (join aliases, partial columns, or the same member named differently across queries), keep using the tuple overload `values(rows, cols...)` or explicit `columns(...)` + `values(fragment)`; `columns("a", "b")` is equivalent to `columns({ "a", "b" })`, and the DTO overload does not replace them.
 
-### Writing back: reflected update (`update_builder::set(dto)` / `set_except`)
+### Writing back: reflected update (`update_builder::set(dto)` / `set(dto, cols...)`)
 
 The same `HTTPLIB_DTO` registration also serves UPDATE: passing a registered struct to `update_builder::set(dto)` turns each described member into a `{col} = :param` assignment, with the column name taken from `HTTPLIB_DTO_ALIAS` (falling back to the member name). This avoids writing a `set("col", v)` call per column by hand.
 
@@ -391,14 +391,14 @@ user u { 7, "alice", std::nullopt };
 // Full-row write: SET {nick} = ?, {age} = ? (nullopt -> SQL NULL)
 co_await sess.query(db::sql::update("users").set(u).where(db::sql::eq(7, "id")));
 
-// Skip the primary key / auto-maintained columns: only non-excluded members are SET
-co_await sess.query(db::sql::update("users").set_except(u, "id", "created_at").where(db::sql::eq(7, "id")));
+// Only write the listed columns: SET the explicitly listed members (in request order)
+co_await sess.query(db::sql::update("users").set(u, "nick", "age").where(db::sql::eq(7, "id")));
 ```
 
 - The type must be registered with `HTTPLIB_DTO` (or `HTTPLIB_DTO_REGISTER`) and have described members; this is the same ODR guard as the read and insert sides. Member names/aliases must be unique, and collisions fail at compile time.
-- `std::optional<U>` with `nullopt` -> SQL NULL (consistent with insert's `values(rows)`), i.e. full-row write semantics; use `set_except` or hand-written `set("col", v)` for partial updates.
-- `set_except` matches by column name, comparing the **last segment** of an identifier (`"id"` and `"t.id"` both exclude column `id`); it accepts variadic `set_except(dto, "id", "created_at")`, `initializer_list` `set_except(dto, { "id", "created_at" })`, and `std::span<identifier_parts const>` (dynamic lists). Excluded names that do not match any member are ignored; if every column is excluded, `build()` throws `update requires SET`.
-- `set(dto)` / `set_except` mix freely with the other `set` overloads, and assignments are appended in call order.
+- `std::optional<U>` with `nullopt` -> SQL NULL (consistent with insert's `values(rows)`), i.e. full-row write semantics; use `set(dto, cols...)` or hand-written `set("col", v)` for partial updates.
+- `set(dto, cols...)` is a whitelist: it emits SET assignments only for the explicitly listed columns, matching the **last segment** of an identifier against the DTO column name / alias (`"nick"` and `"t.nick"` both match column `nick`, while the original member name hidden by `HTTPLIB_DTO_ALIAS` no longer matches). The generated SET target uses the canonical DTO column name (without a qualifier), and assignments follow the request order. It accepts variadic `set(dto, "nick", "age")`, `initializer_list` `set(dto, { "nick", "age" })`, and `std::span<identifier_parts const>` (dynamic lists). Empty column lists, empty identifiers, unknown column names, or member types that cannot bind as SQL values throw `std::invalid_argument`.
+- `set(dto)` / `set(dto, cols...)` mix freely with the other `set` overloads, and assignments are appended in call order.
 - DTOs carry no primary-key metadata, so `where` is not derived automatically; for known equality conditions use `where_eq(dto, "id")` below, and write any other condition with `where`.
 
 ### Reflected equality conditions (`where_eq` / `sql::dto_eq`)
