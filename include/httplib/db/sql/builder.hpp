@@ -224,6 +224,15 @@ namespace httplib::db
       public:
         explicit insert_builder(identifier_parts table);
 
+        /// 追加多个目标列（等价于一次传入 \ref identifier_parts 列表）；列名可直接传字符串。
+        template <typename... Cols>
+            requires(sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
+        insert_builder&
+        columns(Cols&&... cols)
+        {
+            return columns(std::initializer_list<identifier_parts> { identifier_parts(std::forward<Cols>(cols))... });
+        }
+
         /// 设置目标列清单，生成 `INSERT INTO t ({col}, ...)`。
         /// 结构化 VALUES 与 \ref from_select 共用这份列清单。
         insert_builder& columns(std::span<identifier_parts const> columns);

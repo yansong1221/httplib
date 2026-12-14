@@ -365,6 +365,6 @@ co_await sess.query(ins);
 - Member names must be unique; `HTTPLIB_DTO_ALIAS` names participate in the uniqueness check, and collisions fail at compile time.
 - `std::optional<U>` with `nullopt` -> SQL NULL; `boost::json::value` -> serialized text, matching the read side's JSON columns.
 - It composes with `from_select` / `on_conflict_*`; upsert assignments are still written by column name (they are expressions, not row values), e.g. `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`.
-- When you need explicit column names (join aliases, partial columns, or the same member named differently across queries), keep using the tuple overload `values(rows, cols...)` or explicit `columns(...)` + `values(fragment)`; the DTO overload does not replace them.
+- When you need explicit column names (join aliases, partial columns, or the same member named differently across queries), keep using the tuple overload `values(rows, cols...)` or explicit `columns(...)` + `values(fragment)`; `columns("a", "b")` is equivalent to `columns({ "a", "b" })`, and the DTO overload does not replace them.
 
 A full runnable version lives in `examples/db_dto_demo` (build with `-DHTTPLIB_ENABLED_EXAMPLES=ON` and `-DHTTPLIB_ENABLED_DATABASE_SQLITE=ON`).

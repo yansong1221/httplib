@@ -2239,6 +2239,12 @@ TEST_CASE("db(sql): insert from select reuses the structured column list", "[db]
                            .from(db::identifier_parts{"t"})
                            .build();
 
+            REQUIRE(sess.render(db::sql::insert_into(db::identifier_parts { "archive" }).columns("id").from_select(src))
+                    == R"(INSERT INTO "archive" ("id") SELECT "id", "name" FROM "t")");
+            REQUIRE(sess.render(
+                        db::sql::insert_into(db::identifier_parts { "archive" }).columns("id", "name").from_select(src))
+                    == R"(INSERT INTO "archive" ("id", "name") SELECT "id", "name" FROM "t")");
+
             auto ins = db::sql::insert_into(db::identifier_parts{"archive"})
                            .columns({ db::identifier_parts{"id"}, db::identifier_parts{"name"} })
                            .from_select(src)

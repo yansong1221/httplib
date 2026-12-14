@@ -232,9 +232,9 @@ auto with = db::sql::select()
                 .with(cte)
                 .build();
 
-// INSERT ... SELECT：列清单与 from_select 共用一份 columns
+// INSERT ... SELECT：列清单与 from_select 共用一份 columns；列名可直接传字符串
 auto archive = db::sql::insert_into(db::identifier_parts{"archive"})
-                   .columns({ db::identifier_parts{"id"} })
+                   .columns("id")
                    .from_select(std::move(sub))
                    .build();
 
@@ -538,6 +538,6 @@ co_await sess.query(ins);
 - 成员名须唯一；`HTTPLIB_DTO_ALIAS` 的别名也参与唯一性检查，冲突时编译期报错。
 - `std::optional<U>` 的 `nullopt` → SQL NULL；`boost::json::value` → 序列化为文本，与读侧 JSON 列一致。
 - 与 `from_select` / `on_conflict_*` 可以组合；upsert 的赋值表达式仍按列名手写（那是表达式，不是行值），例如 `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`。
-- 仍要手写列名的场景（联表别名、部分列、同一成员在不同查询里叫不同名字）继续用 tuple 版 `values(rows, cols...)` 或显式 `columns(...)` + `values(fragment)`；DTO 版不取代它们。
+- 仍要手写列名的场景（联表别名、部分列、同一成员在不同查询里叫不同名字）继续用 tuple 版 `values(rows, cols...)` 或显式 `columns(...)` + `values(fragment)`；`columns("a", "b")` 与 `columns({ "a", "b" })` 等价，DTO 版不取代它们。
 
 完整可运行版本见 `examples/db_dto_demo`（需 `-DHTTPLIB_ENABLED_EXAMPLES=ON` 与 `-DHTTPLIB_ENABLED_DATABASE_SQLITE=ON`）。
