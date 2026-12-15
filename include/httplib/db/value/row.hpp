@@ -1,14 +1,12 @@
 #pragma once
 
+#include "httplib/db/conversion.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/fwd.hpp"
 #include "httplib/db/value/field.hpp"
 #include "httplib/db/value/mapping.hpp"
-#include "httplib/dto/alias.hpp"
 #include "httplib/export.hpp"
-#include <boost/describe/members.hpp>
 #include <boost/json/value.hpp>
-#include <boost/mp11/algorithm.hpp>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -189,19 +187,6 @@ namespace httplib::db
         template <typename U>
         inline constexpr bool is_optional_v<std::optional<U>> = true;
 
-        /**
-         * \brief T 是否为可用成员名直接映射整行的 DTO。
-         * \details 要求 T 具备 `BOOST_DESCRIBE` 的公有数据成员（含继承来的公有成员）；
-         *          未描述的类型保持 false，从而不会实例化 \ref boost::describe::describe_members 造成硬错误。
-         */
-        template <typename T, bool = boost::describe::has_describe_members<T>::value>
-        inline constexpr bool is_row_mappable_v = false;
-
-        template <typename T>
-        inline constexpr bool is_row_mappable_v<T, true>
-            = (boost::mp11::mp_size<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>::value
-               > 0);
-
         /// 读一列到 DTO 成员：optional 成员 NULL → nullopt；普通成员 NULL → 不覆盖已有默认值。
         template <typename T, auto Member>
         void
@@ -349,18 +334,10 @@ namespace httplib::db
     T
     row::to() const
     {
-        static_assert(detail::is_row_mappable_v<T>,
-                      "db: row::to<T>() requires BOOST_DESCRIBE_STRUCT/CLASS with public data members");
-        HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
-        static_assert(::httplib::detail::dto_require_unique_names_v<T>,
-                      "db: duplicate column name: an HTTPLIB_DTO_ALIAS alias collides with another member name/alias");
+        static_assert(dto_row<T>, "db: row::to<T>() requires BOOST_DESCRIBE_STRUCT/CLASS with public data members");
         T obj {};
-        boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
-            [this, &obj](auto Md)
-            {
-                detail::read_member<T, decltype(Md)::pointer>(
-                    obj, *this, ::httplib::detail::dto_field_name_of<std::remove_cvref_t<decltype(Md)>>());
-            });
+        detail::for_each_member<T>([this, &obj](auto Md, std::string_view name)
+                                   { detail::read_member<T, decltype(Md)::pointer>(obj, *this, name); });
         return obj;
     }
 

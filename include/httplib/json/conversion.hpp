@@ -2,8 +2,9 @@
 /// \brief JSON 适配器：按 \ref HTTPLIB_DTO_ALIAS 别名在 DTO 与 `boost::json::value` 之间转换。
 ///
 /// `value_from(obj)` 先交给 `boost::json::value_from`，再把带别名成员的键改成别名（递归到
-/// 嵌套类型）；`value_to<T>(jv)` 反向还原后再交给 `boost::json::value_to`。别名的存储与
-/// 重名检查在 `httplib/dto/alias.hpp`，与数据库整行映射共用同一份。
+/// 嵌套类型）；`value_to<T>(jv)` 反向还原后再交给 `boost::json::value_to`。这里只看
+/// `httplib::dto_json` 作用域的别名（该成员没绑就回退通用别名，再没有就用成员名），
+/// 别名的存储与重名检查在 `httplib/dto/alias.hpp`，与数据库整行映射共用同一份。
 ///
 /// 类型树里没有任何别名时，两个适配器直接透传，不做复制也不遍历。
 
@@ -106,7 +107,7 @@ namespace httplib::json
         void rename_object(boost::json::value& jv)
         {
             HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
-            static_assert(::httplib::detail::dto_require_unique_names_v<T>,
+            static_assert(::httplib::detail::dto_require_unique_names_v<T, dto_alias_scope::json>,
                           "httplib: HTTPLIB_DTO_ALIAS alias collides with another member name/alias of the same type");
             if (!jv.is_object())
             {
@@ -118,7 +119,8 @@ namespace httplib::json
                 {
                     using M = decltype(Md);
                     using MT = std::remove_cvref_t<decltype(std::declval<T&>().*M::pointer)>;
-                    constexpr std::string_view alias = ::httplib::detail::dto_alias_of<M::pointer>();
+                    constexpr std::string_view alias
+                        = ::httplib::detail::dto_alias_of<M::pointer, dto_alias_scope::json>();
                     if constexpr (ToAlias)
                     {
                         auto it = o.find(M::name);
@@ -295,7 +297,7 @@ namespace httplib::json
                     {
                         using M = decltype(Md);
                         using MT = std::remove_cvref_t<decltype(std::declval<V&>().*M::pointer)>;
-                        if constexpr (!::httplib::detail::dto_alias_of<M::pointer>().empty())
+                        if constexpr (!::httplib::detail::dto_alias_of<M::pointer, dto_alias_scope::json>().empty())
                         {
                             any = true;
                         }

@@ -162,7 +162,7 @@ One `HTTPLIB_DTO` line both describes the public data members and registers the 
 | Macro | Purpose | Where to write it |
 | --- | --- | --- |
 | `HTTPLIB_DTO(type, bases, members)` | describe + register (shared by the database and JSON) | the type's namespace |
-| `HTTPLIB_DTO_ALIAS(type, member, "name")` | alias (optional; the database column name and the JSON field name share one name) | the namespace that declares the type (same place as `HTTPLIB_DTO`) |
+| `HTTPLIB_DTO_ALIAS(type, member, "name"[, scope])` | alias (optional; with no scope the database column name, JSON field name and query key share one name, a scope overrides only that one) | the namespace that declares the type (same place as `HTTPLIB_DTO`) |
 
 ```cpp
 #include <httplib/db.hpp>
@@ -179,6 +179,8 @@ HTTPLIB_DTO(user, (), (id, name, score))
 ```
 
 Member types must be ones `row::get` supports: scalars / text / temporal / `boost::json::value`. A member cannot itself be another struct (see the JSON section below -- interpreting a JSON column is up to you, via Boost.JSON).
+
+All of these mappings (`row::to`, `db::into`, `dto_columns` / `make_values` and the DTO forms of the builders) expand members and resolve column names in one place, `httplib/db/conversion.hpp`: the "row-mappable type" concept is `db::dto_row`, and the database side consults only the `httplib::dto_db` scope (the only place in the library that does so).
 
 ### Single row: `row::to`
 
@@ -293,7 +295,9 @@ auto d = res[0].to<derived>();   // id / name / score all map automatically
 
 ### Field aliases (`HTTPLIB_DTO_ALIAS`)
 
-When a database column name differs from the member name, you can bind an alias to the member **once** with `HTTPLIB_DTO_ALIAS` instead of repeating `db::map_columns(...)` at every call site. `row::to<T>()` / `db::into(...)` then use it automatically. The same name is also used as the JSON field name (there is no second alias mechanism):
+When a database column name differs from the member name, you can bind an alias to the member **once** with `HTTPLIB_DTO_ALIAS` instead of repeating `db::map_columns(...)` at every call site. `row::to<T>()` / `db::into(...)` then use it automatically.
+
+Aliases can be bound **per scope**: the database column name, the JSON field name and the query key can each use their own name, selected by the optional fourth argument.
 
 ```cpp
 struct user
@@ -305,23 +309,31 @@ struct user
 // Describe + register in one line; a missing registration is a compile error
 HTTPLIB_DTO(user, (), (id, name, score))
 
-// The database column name and the JSON field name share this one; same place as HTTPLIB_DTO (global for a global type)
-HTTPLIB_DTO_ALIAS(user, id, "user_id")
+// No scope = a general alias, shared by the database, JSON and query adapters
 HTTPLIB_DTO_ALIAS(user, name, "nick")
 
-user u = res[0].to<user>();                     // id reads user_id, name reads nick
-std::vector<user> v;
-co_await sess.query("SELECT user_id, nick, score FROM users", db::into(v));
+// Rename only one scope
+HTTPLIB_DTO_ALIAS(user, id, "user_id", httplib::dto_db)    // database column
+HTTPLIB_DTO_ALIAS(user, id, "userId", httplib::dto_json)   // JSON field
+HTTPLIB_DTO_ALIAS(user, id, "uid", httplib::dto_query)     // query / form key
+
+// Lookup order: the scoped alias > the general alias > the member name
+user u = res[0].to<user>();                     // id reads user_id, name reads nick, score reads score
+auto jv = httplib::json::value_from(u);         // id becomes userId, name becomes nick
+auto q = httplib::query::from<user>(params);    // id reads uid, name reads nick
 ```
+
+The database side only consults `httplib::dto_db` (falling back to the general alias, then the member name), so a JSON or query alias never changes a column name.
 
 Rules and edge cases:
 
 - `HTTPLIB_DTO(type, bases, members)` expands to `BOOST_DESCRIBE_STRUCT` plus the registration and **must be written in the namespace that declares the type** (global scope for global types). When the type can only be described with `BOOST_DESCRIBE_CLASS` (inside the class body), register it separately with `HTTPLIB_DTO_REGISTER(type)`. The database and JSON **share this registration**.
-- `HTTPLIB_DTO_ALIAS(type, member, "name")` expands to a `constexpr` `httplib_dto_alias(...)` overload bound by ADL to the member pointer, so it is written **in the namespace that declares the type, like `HTTPLIB_DTO`**. Placed elsewhere (for example at global scope for a namespaced type) the alias is invisible to ADL and the macro's `static_assert` stops the build instead of silently falling back to the member name. The name must be a string literal; members without an alias keep using the member name.
-- The alias is used for both the database column name and the JSON field name; they **can no longer differ**. When a particular query needs a different database column name, override it with an explicit `db::map_columns(...)`.
+- `HTTPLIB_DTO_ALIAS(type, member, "name"[, scope])` expands to a `constexpr` `httplib_dto_alias(...)` overload bound by ADL to the member pointer, so it is written **in the namespace that declares the type, like `HTTPLIB_DTO`**. Placed elsewhere (for example at global scope for a namespaced type) the alias is invisible to ADL and the macro's `static_assert` stops the build instead of silently falling back to the member name. The name must be a string literal; members without an alias keep using the member name.
+- A scope **overrides only that scenario**: one member may carry several aliases (a general one plus one per scope), and writing the same scope twice is a redefinition (compile error). When a particular query needs yet another database column name, override it with an explicit `db::map_columns(...)`.
 - The registration must live in a **header visible to every translation unit that uses `row::to<T>()` / `db::into(...)` / `value_from` / `value_to`** (usually the type's own declaration). A missing registration is a **compile-time `static_assert`**, never a silent fallback to member names - this ODR guard turns "the alias is visible in some TUs only" from silent undefined behavior into a compile error. Explicit column maps (`row::to<T>(db::map_columns(...))` / `db::into(v, db::map_columns(...))`) do not derive names from members and therefore need **no registration**.
-- Column name precedence: explicit `db::map_columns(...)` > `HTTPLIB_DTO_ALIAS` > member name.
-- An alias must not collide with another member name or alias of the same level (two members would resolve to the same column/key) - that is a **compile-time error whose diagnostic names the colliding member**.
+- Column name precedence: explicit `db::map_columns(...)` > the scoped `HTTPLIB_DTO_ALIAS` > the general `HTTPLIB_DTO_ALIAS` > member name.
+- The duplicate-name check runs **per scope**: within one scope an alias must not collide with another member's name or alias (two members would resolve to the same column/key) - that is a **compile-time error whose diagnostic names the colliding member**. An alias that only collides in the JSON scope does not affect the database or query mapping.
+- An alias is keyed by the **class that declares the member plus the member pointer and the scope**: a base-class alias applies to derived types, but a derived type **cannot** give an inherited member a different alias in the same scope (it is the same key, so writing it again is a redefinition); it may add a scope the base did not bind.
 
 ### Semantics and edge cases
 
@@ -366,7 +378,7 @@ auto one_ins = db::sql::insert_into("annotation_roi").values(one).returning<item
 ```
 
 - The row type must first be registered with `HTTPLIB_DTO` (or `HTTPLIB_DTO_REGISTER`); otherwise `values(rows)` does not participate in overload resolution and the build fails. This is the same ODR guard as the read side.
-- Member names must be unique; `HTTPLIB_DTO_ALIAS` names participate in the uniqueness check, and collisions fail at compile time.
+- Member names must be unique; `HTTPLIB_DTO_ALIAS` names (the database side only looks at the `httplib::dto_db` scope) participate in the uniqueness check, and collisions fail at compile time.
 - `std::optional<U>` with `nullopt` -> SQL NULL; `boost::json::value` -> serialized text, matching the read side's JSON columns.
 - `values(dto)` inserts a single DTO and is equivalent to a one-row collection; both the column list and the values are derived from the members.
 - `insert_builder::columns<T>()`, `returning<T>()` on all three DML builders, and `select_builder::columns<T>()` reuse the same DTO column order / aliases (`select_builder::columns<T>("u")` also emits qualified `u.col` columns).
@@ -375,7 +387,7 @@ auto one_ins = db::sql::insert_into("annotation_roi").values(one).returning<item
 
 ### Writing back: reflected update (`update_builder::set(dto)` / `set(dto, cols...)`)
 
-The same `HTTPLIB_DTO` registration also serves UPDATE: passing a registered struct to `update_builder::set(dto)` turns each described member into a `{col} = :param` assignment, with the column name taken from `HTTPLIB_DTO_ALIAS` (falling back to the member name). This avoids writing a `set("col", v)` call per column by hand.
+The same `HTTPLIB_DTO` registration also serves UPDATE: passing a registered struct to `update_builder::set(dto)` turns each described member into a `{col} = :param` assignment, with the column name taken from the `httplib::dto_db` alias (falling back to the member name). This avoids writing a `set("col", v)` call per column by hand.
 
 ```cpp
 struct user
@@ -395,15 +407,15 @@ co_await sess.query(db::sql::update("users").set(u).where(db::sql::eq(7, "id")))
 co_await sess.query(db::sql::update("users").set(u, "nick", "age").where(db::sql::eq(7, "id")));
 ```
 
-- The type must be registered with `HTTPLIB_DTO` (or `HTTPLIB_DTO_REGISTER`) and have described members; this is the same ODR guard as the read and insert sides. Member names/aliases must be unique, and collisions fail at compile time.
+- The type must be registered with `HTTPLIB_DTO` (or `HTTPLIB_DTO_REGISTER`) and have described members; this is the same ODR guard as the read and insert sides. Member names/aliases must be unique (the database side only looks at the `httplib::dto_db` scope), and collisions fail at compile time.
 - `std::optional<U>` with `nullopt` -> SQL NULL (consistent with insert's `values(rows)`), i.e. full-row write semantics; use `set(dto, cols...)` or hand-written `set("col", v)` for partial updates.
-- `set(dto, cols...)` is a whitelist: it emits SET assignments only for the explicitly listed columns, matching the **last segment** of an identifier against the DTO column name / alias (`"nick"` and `"t.nick"` both match column `nick`, while the original member name hidden by `HTTPLIB_DTO_ALIAS` no longer matches). The generated SET target uses the canonical DTO column name (without a qualifier), and assignments follow the request order. It accepts variadic `set(dto, "nick", "age")`, `initializer_list` `set(dto, { "nick", "age" })`, and `std::span<identifier_parts const>` (dynamic lists). Empty column lists, empty identifiers, unknown column names, or member types that cannot bind as SQL values throw `std::invalid_argument`.
+- `set(dto, cols...)` is a whitelist: it emits SET assignments only for the explicitly listed columns, matching the **last segment** of an identifier against the DTO column name / alias (`"nick"` and `"t.nick"` both match column `nick`, while the original member name hidden by a `httplib::dto_db` alias no longer matches). The generated SET target uses the canonical DTO column name (without a qualifier), and assignments follow the request order. It accepts variadic `set(dto, "nick", "age")`, `initializer_list` `set(dto, { "nick", "age" })`, and `std::span<identifier_parts const>` (dynamic lists). Empty column lists, empty identifiers, unknown column names, or member types that cannot bind as SQL values throw `std::invalid_argument`.
 - `set(dto)` / `set(dto, cols...)` mix freely with the other `set` overloads, and assignments are appended in call order.
 - DTOs carry no primary-key metadata, so `where` is not derived automatically; for known equality conditions use `where_eq(dto, "id")` below, and write any other condition with `where`.
 
 ### Reflected equality conditions (`where_eq` / `sql::dto_eq`)
 
-`select_builder`, `update_builder`, and `delete_builder` all provide `where_eq(dto, cols...)`: it generates equality conditions only for the listed columns (multiple columns are ANDed in the request order) and ignores the other members. Columns are matched by **DTO column name** (`HTTPLIB_DTO_ALIAS` takes precedence), comparing the **last segment** of an identifier (`"id"` and `"t.id"` both match column `id`), while the condition keeps the identifier exactly as passed (including any table qualifier).
+`select_builder`, `update_builder`, and `delete_builder` all provide `where_eq(dto, cols...)`: it generates equality conditions only for the listed columns (multiple columns are ANDed in the request order) and ignores the other members. Columns are matched by **DTO column name** (the `httplib::dto_db` alias takes precedence), comparing the **last segment** of an identifier (`"id"` and `"t.id"` both match column `id`), while the condition keeps the identifier exactly as passed (including any table qualifier).
 
 ```cpp
 user u { 7, "alice", std::nullopt };
@@ -418,7 +430,7 @@ auto sel = db::sql::select()
 
 - `std::optional<U>`: a value produces `{col} = ?` with a bound parameter; `nullopt` produces `{col} IS NULL` (never skipped, preserving exact-match semantics).
 - Accepts variadic `where_eq(dto, "id", "tenant_id")`, `initializer_list` `where_eq(dto, { "id", "tenant_id" })`, and `std::span<identifier_parts const>` (dynamic lists).
-- Unknown column names (including the original member name when an alias overrides it), an empty column list, empty identifiers, or a member type that cannot be bound as a SQL value all throw `std::invalid_argument`; nothing is silently ignored, since that would weaken the query by dropping a condition.
+- Unknown column names (including the original member name when a `httplib::dto_db` alias overrides it), an empty column list, empty identifiers, or a member type that cannot be bound as a SQL value all throw `std::invalid_argument`; nothing is silently ignored, since that would weaken the query by dropping a condition.
 - It mixes with hand-written `where(...)` and appends in call order under the same WHERE AND-combining rules.
 - The free function `db::sql::dto_eq(dto, cols...)` returns a `sql::expr` with the same matching/null/error rules, for places that need an expression such as JOIN ON / HAVING.
 

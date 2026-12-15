@@ -2,18 +2,21 @@
 
 /// \file
 /// \brief DTO 反射等值条件 `db::sql::dto_eq`。
+/// \details 与其它 DTO 映射一样通过 `db/conversion.hpp` 的
+///          \ref httplib::db::detail::for_each_member 展开成员、取 `httplib::dto_db` 作用域的列名；
+///          这里只负责把成员值变成 SQL 条件（\ref httplib::db::sql::expr），所以属于 `sql/` 层，
+///          不进 `conversion.hpp`（后者不依赖表达式与标识符类型，`value/` 也要能用）。
 
-#include "httplib/db/sql/dsl.hpp"
+#include "httplib/db/conversion.hpp"
 #include "httplib/db/sql/expr.hpp"
-#include "httplib/dto/alias.hpp"
+#include "httplib/db/sql/identifier.hpp"
 #include <array>
-#include <boost/describe/members.hpp>
-#include <boost/mp11/algorithm.hpp>
 #include <initializer_list>
 #include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -59,12 +62,11 @@ namespace httplib::db
                     }
                     auto const& wanted = column[column.size() - 1];
                     bool matched = false;
-                    boost::mp11::mp_for_each<
-                        boost::describe::describe_members<dto_type, ::httplib::detail::dto_member_mods>>(
-                        [&](auto Md)
+                    ::httplib::db::detail::for_each_member<dto_type>(
+                        [&](auto Md, std::string_view name)
                         {
                             using member_type = std::remove_cvref_t<decltype(Md)>;
-                            if (matched || ::httplib::detail::dto_field_name_of<member_type>() != wanted)
+                            if (matched || name != wanted)
                             {
                                 return;
                             }
@@ -120,7 +122,6 @@ namespace httplib::db
         expr
         dto_eq(T const& dto, std::span<identifier_parts const> cols)
         {
-            static_assert(::httplib::dto_names_unique_v<T>, "httplib: DTO where requires unique member names/aliases");
             std::vector<expr> parts;
             parts.reserve(cols.size());
             detail::dto_eq_each(dto, cols, [&parts](expr e) { parts.emplace_back(std::move(e)); });

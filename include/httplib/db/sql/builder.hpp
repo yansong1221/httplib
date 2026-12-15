@@ -22,14 +22,14 @@
 /// 前者把非空片段按 AND 追加，后者仅在条件成立时追加。
 /// \n
 /// 具体声明按能力拆在 \c httplib/db/sql/builder/ 子目录：
-/// - \c reflect.hpp：DTO 反射等值条件 `db::sql::dto_eq`；
 /// - \c select.hpp / \c insert.hpp / \c update.hpp / \c delete.hpp：四类 DML 组装器；
 /// - \c compound.hpp：集合运算组装器。
+/// DTO 反射等值条件 `db::sql::dto_eq` 是自由函数，声明在 \c sql/reflect.hpp；本头不转出它
+/// （`where_eq` 需要的那份声明由各 builder 头自己包含）。
 /// 本头是聚合入口，一次拿全；只用到某类语句时可直接包含对应子头。
 
 #include "httplib/db/sql/builder/compound.hpp"
 #include "httplib/db/sql/builder/delete.hpp"
 #include "httplib/db/sql/builder/insert.hpp"
-#include "httplib/db/sql/builder/reflect.hpp"
 #include "httplib/db/sql/builder/select.hpp"
 #include "httplib/db/sql/builder/update.hpp"

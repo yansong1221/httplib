@@ -3,8 +3,9 @@
 ///        DTO，以及把 DTO 写成 \ref params。
 ///
 /// 与数据库整行映射、JSON 适配器共用同一份 DTO 描述、登记与字段别名：`HTTPLIB_DTO` 描述并
-/// 登记类型，`HTTPLIB_DTO_ALIAS` 给成员绑定名字（数据库列名、JSON 字段名与 query key 是
-/// **同一个名字**），这里只负责类型转换。
+/// 登记类型，`HTTPLIB_DTO_ALIAS` 给成员绑定名字。这里只看 `httplib::dto_query` 作用域的
+/// 别名（没绑就回退通用别名，再没有就用成员名），所以 DB 列名、JSON 字段名与 query key
+/// 可以各叫各的。这里只负责类型转换。
 ///
 /// 键按**名字**匹配：多出来的 key 一律忽略；缺 key 不是错误——`std::optional` 成员得到
 /// `nullopt`，其它成员保留结构体默认值。值无法转换时返回 / 抛出 `httplib::error::invalid_value`。
@@ -28,7 +29,7 @@
 ///         std::vector<std::string> tags;
 ///     };
 ///     HTTPLIB_DTO(page_query, (), (index, size, tags))
-///     HTTPLIB_DTO_ALIAS(page_query, index, "page")   // 可选：query key / 列名 / JSON 字段名共用
+///     HTTPLIB_DTO_ALIAS(page_query, index, "page", httplib::dto_query)   // 只改 query key
 ///
 ///     auto q = httplib::query::from<page_query>(req.query_params());   // ?page=2&size=20&tags=a&tags=b
 ///     httplib::query::params p = httplib::query::to(q);                // 反向：客户端拼查询串
@@ -239,7 +240,7 @@ namespace httplib::query
         static_assert(detail::is_mappable_v<T>,
                       "httplib: query::from<T>() requires BOOST_DESCRIBE_STRUCT/CLASS with public data members");
         HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
-        static_assert(::httplib::detail::dto_require_unique_names_v<T>,
+        static_assert(::httplib::detail::dto_require_unique_names_v<T, dto_alias_scope::query>,
                       "httplib: an HTTPLIB_DTO_ALIAS alias collides with another member name/alias of the same type");
 
         T obj {};
@@ -252,7 +253,7 @@ namespace httplib::query
                     return;
                 }
                 using M = std::remove_cvref_t<decltype(Md)>;
-                std::string const key(::httplib::detail::dto_field_name_of<M>());
+                std::string const key(::httplib::detail::dto_field_name_of<M, dto_alias_scope::query>());
                 ec = detail::read_member(obj.*M::pointer, in, key);
             });
         if (ec)
@@ -293,7 +294,7 @@ namespace httplib::query
         static_assert(detail::is_mappable_v<T>,
                       "httplib: query::to(obj) requires BOOST_DESCRIBE_STRUCT/CLASS with public data members");
         HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
-        static_assert(::httplib::detail::dto_require_unique_names_v<T>,
+        static_assert(::httplib::detail::dto_require_unique_names_v<T, dto_alias_scope::query>,
                       "httplib: an HTTPLIB_DTO_ALIAS alias collides with another member name/alias of the same type");
 
         params out;
@@ -301,7 +302,7 @@ namespace httplib::query
             [&obj, &out](auto Md)
             {
                 using M = std::remove_cvref_t<decltype(Md)>;
-                std::string const key(::httplib::detail::dto_field_name_of<M>());
+                std::string const key(::httplib::detail::dto_field_name_of<M, dto_alias_scope::query>());
                 detail::write_member(out, key, obj.*M::pointer);
             });
         return out;

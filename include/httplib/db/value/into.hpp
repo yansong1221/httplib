@@ -1,11 +1,9 @@
 #pragma once
 
+#include "httplib/db/conversion.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/value/result.hpp"
-#include "httplib/dto/alias.hpp"
-#include <boost/describe/members.hpp>
 #include <boost/json/value.hpp>
-#include <boost/mp11/algorithm.hpp>
 #include <array>
 #include <chrono>
 #include <concepts>
@@ -78,16 +76,9 @@ namespace httplib::db
         std::vector<std::size_t>
         resolve_member_columns(result const& res)
         {
-            HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
-            static_assert(::httplib::detail::dto_require_unique_names_v<T>,
-                          "httplib: HTTPLIB_DTO_ALIAS alias collides with another member name/alias of the same type");
             std::vector<std::size_t> cols;
-            boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
-                [&res, &cols](auto Md)
-                {
-                    cols.push_back(res.column_index(
-                        ::httplib::detail::dto_field_name_of<std::remove_cvref_t<decltype(Md)>>()));
-                });
+            for_each_member<T>([&res, &cols](auto, std::string_view name)
+                               { cols.push_back(res.column_index(name)); });
             return cols;
         }
 
@@ -98,8 +89,9 @@ namespace httplib::db
         {
             T obj {};
             std::size_t i = 0;
-            boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
-                [&r, &cols, &obj, &i](auto Md) { read_member_at<T, decltype(Md)::pointer>(obj, r, cols[i++]); });
+            for_each_member<T>(
+                [&r, &cols, &obj, &i](auto Md, std::string_view)
+                { read_member_at<T, decltype(Md)::pointer>(obj, r, cols[i++]); });
             return obj;
         }
 
@@ -230,7 +222,7 @@ namespace httplib::db
     /// 把第一行指定列提取到 optional（NULL → nullopt）；列由 \ref detail::column_ref 指定。
     /// DTO（described 结构体）走下面免映射整行版本，不走这里。
     template <typename T>
-        requires (!detail::is_row_mappable_v<T>)
+        requires (!dto_row<T>)
     detail::extractor
     into(std::optional<T>& v, detail::column_ref ref = {})
     {
@@ -250,7 +242,7 @@ namespace httplib::db
     /// 把所有行指定列提取到 vector（先 clear；含 NULL 抛异常）；列由 \ref detail::column_ref 指定。
     /// DTO（described 结构体）走下面免映射整行版本，不走这里。
     template <typename T>
-        requires (!detail::is_row_mappable_v<T>)
+        requires (!dto_row<T>)
     detail::extractor
     into(std::vector<T>& v, detail::column_ref ref = {})
     {
@@ -279,7 +271,7 @@ namespace httplib::db
     /// 把第一行指定列提取到裸标量（NULL 抛异常）；列由 \ref detail::column_ref 指定。
     /// DTO（described 结构体）与固定长度数组走下面整行版本，不走这里。
     template <typename T>
-        requires (!detail::is_row_mappable_v<T>) && (!std::is_array_v<T>) && (!detail::is_std_array_v<T>)
+        requires (!dto_row<T>) && (!std::is_array_v<T>) && (!detail::is_std_array_v<T>)
     detail::extractor
     into(T& v, detail::column_ref ref = {})
     {
@@ -309,7 +301,7 @@ namespace httplib::db
      *          成员名即列名，NULL 语义与 \ref row::to 一致（optional 成员 → nullopt，普通成员 → 保留默认值）。
      */
     template <typename T>
-        requires detail::is_row_mappable_v<T>
+        requires dto_row<T>
     detail::extractor
     into(std::optional<T>& v)
     {
@@ -337,7 +329,7 @@ namespace httplib::db
      *          成员名即列名，NULL 语义与 \ref row::to 一致。
      */
     template <typename T>
-        requires detail::is_row_mappable_v<T>
+        requires dto_row<T>
     detail::extractor
     into(std::vector<T>& v)
     {
@@ -368,7 +360,7 @@ namespace httplib::db
      *          成员名即列名，NULL 语义与 \ref row::to 一致。
      */
     template <typename T>
-        requires detail::is_row_mappable_v<T>
+        requires dto_row<T>
     detail::extractor
     into(T& v)
     {
@@ -396,7 +388,7 @@ namespace httplib::db
      *          要求 T 已用 \ref HTTPLIB_DTO 登记（否则编译期 `static_assert`）。
      */
     template <typename T, std::size_t N>
-        requires detail::is_row_mappable_v<T>
+        requires dto_row<T>
     detail::extractor
     into(std::array<T, N>& v)
     {
@@ -424,7 +416,7 @@ namespace httplib::db
 
     /// 把整行按成员名读成 DTO，填入 C 数组 `T[N]`；语义同 `std::array` 版本。
     template <typename T, std::size_t N>
-        requires detail::is_row_mappable_v<T>
+        requires dto_row<T>
     detail::extractor
     into(T (&v)[N])
     {

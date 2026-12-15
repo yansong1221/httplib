@@ -92,6 +92,7 @@ add_httplib_test(httplib_test_core core
     body_utils_test.cpp
     chunked_test.cpp
     client_ip_test.cpp
+    dto_alias_scope_test.cpp
     fnv_test.cpp
     http_stream_test.cpp
     json_dto_test.cpp

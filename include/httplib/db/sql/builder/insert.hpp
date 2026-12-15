@@ -3,7 +3,6 @@
 /// \file
 /// \brief INSERT 语句组装器 `db::insert_builder`。
 
-#include "httplib/db/sql/builder/reflect.hpp"
 #include "httplib/db/sql/dsl.hpp"
 #include "httplib/db/sql/expr.hpp"
 #include "httplib/db/sql/fragment.hpp"
@@ -45,7 +44,7 @@ namespace httplib::db
 
         /// 由已登记的 DTO 按成员推导列清单（顺序与别名同 \ref values(rows)）。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         insert_builder&
         columns()
         {
@@ -73,7 +72,7 @@ namespace httplib::db
         /// 由已登记的 DTO 行集合构造结构化 VALUES：列名按成员顺序 / 别名推导，
         /// 省去手写 tuple 类型、列清单和 emplace_back 顺序三份重复。
         template <typename Rows>
-            requires(sql::dto_row<std::decay_t<decltype(*std::begin(std::declval<Rows const&>()))>>)
+            requires(dto_row<std::decay_t<decltype(*std::begin(std::declval<Rows const&>()))>>)
         insert_builder&
         values(Rows const& rows)
         {
@@ -84,7 +83,7 @@ namespace httplib::db
 
         /// 插入单条已登记 DTO：等价于传只含这一行的集合（列清单与值均按成员推导）。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         insert_builder&
         values(T const& dto)
         {
@@ -123,11 +122,10 @@ namespace httplib::db
         /// 更新列为 DTO 中除冲突键外的成员（顺序与别名同 values(rows)）。未出现在 DTO
         /// 里的冲突键原样传给方言；无冲突键或全部 DTO 列都被排除时抛 `std::invalid_argument`。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         insert_builder&
         on_conflict_update(T const&, std::span<identifier_parts const> target)
         {
-            static_assert(::httplib::dto_names_unique_v<T>, "httplib: DTO upsert requires unique member names/aliases");
             if (target.empty())
             {
                 throw std::invalid_argument("db: reflected upsert requires at least one conflict target column");
@@ -158,7 +156,7 @@ namespace httplib::db
 
         /// 同上，便于 `on_conflict_update(dto, "id")` 写法。
         template <typename T, typename... Cols>
-            requires(sql::dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
+            requires(dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
         insert_builder&
         on_conflict_update(T const& dto, Cols&&... target)
         {
@@ -168,7 +166,7 @@ namespace httplib::db
 
         /// 同上，便于 `on_conflict_update(dto, { "id", "tenant_id" })` 写法。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         insert_builder&
         on_conflict_update(T const& dto, std::initializer_list<identifier_parts> target)
         {
@@ -191,7 +189,7 @@ namespace httplib::db
 
         /// 追加已登记 DTO 的全部列作 `RETURNING` / `OUTPUT`（列名与顺序同 values(rows)）。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         insert_builder&
         returning()
         {

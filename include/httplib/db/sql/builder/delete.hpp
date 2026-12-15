@@ -3,7 +3,7 @@
 /// \file
 /// \brief DELETE 语句组装器 `db::delete_builder`。
 
-#include "httplib/db/sql/builder/reflect.hpp"
+#include "httplib/db/sql/reflect.hpp"
 #include "httplib/db/sql/dsl.hpp"
 #include "httplib/db/sql/expr.hpp"
 #include "httplib/db/sql/fragment.hpp"
@@ -45,7 +45,7 @@ namespace httplib::db
         /// 按已登记 DTO 的成员生成 WHERE 等值条件（列名匹配与空值规则见
         /// \ref db::sql::dto_eq）；至少传一个列名，未命中/空列名抛 `std::invalid_argument`。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         delete_builder&
         where_eq(T const& dto, std::span<identifier_parts const> cols)
         {
@@ -54,7 +54,7 @@ namespace httplib::db
 
         /// 同上，便于 `where_eq(dto, "id", "tenant_id")` 写法。
         template <typename T, typename... Cols>
-            requires(sql::dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
+            requires(dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
         delete_builder&
         where_eq(T const& dto, Cols&&... cols)
         {
@@ -63,7 +63,7 @@ namespace httplib::db
 
         /// 同上，便于 `where_eq(dto, { "id", "tenant_id" })` 写法。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         delete_builder&
         where_eq(T const& dto, std::initializer_list<identifier_parts> cols)
         {
@@ -113,7 +113,7 @@ namespace httplib::db
 
         /// 追加已登记 DTO 的全部列作 `RETURNING` / `OUTPUT`（列名与顺序同 values(rows)）。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         delete_builder&
         returning()
         {

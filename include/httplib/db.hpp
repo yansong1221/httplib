@@ -3,7 +3,8 @@
 /// \brief 数据库模块公共入口（按层分布于 \c httplib/db/ 子目录）。
 ///
 /// 只作为「一次拿全」的便利头；按需包含分层子头的编译更省。目录即分层：
-/// - 根：\c fwd.hpp、\c error.hpp、\c options.hpp、\c retry.hpp、\c config.hpp；
+/// - 根：\c fwd.hpp、\c error.hpp、\c options.hpp、\c retry.hpp、\c config.hpp，以及
+///   DTO 转换原语 \c conversion.hpp；
 /// - \c value/：读出来的数据 —— \ref db::temporal、\ref db::field、\ref db::row、
 ///   \ref db::result、成员映射 \ref db::map_column / \ref db::map_columns，以及提取器 \ref db::into；
 /// - \c sql/：写出去的语句 —— \ref db::identifier_parts、\ref db::param、
@@ -23,6 +24,7 @@
 /// | \c options.hpp | `db::options` |
 /// | \c retry.hpp | `db::retry_policy` / `db::retry_event` |
 /// | \c config.hpp | `db::mysql_config` / `db::sqlite_config` / `db::odbc_config` |
+/// | \c conversion.hpp | DTO 转换原语：`db::dto_row`、数据库侧列名解析与成员展开（`row::to` / `db::into` / 各 builder 的 DTO 形态共用） |
 /// | \c value/temporal.hpp | `db::date` / `db::datetime` / `db::time` / `db::timestamp` |
 /// | \c value/field.hpp | `db::field` / `db::text` / `db::blob` / `db::column_type` |
 /// | \c value/mapping.hpp | 成员指针映射 `db::column_mapping` / `db::map_column` / `db::map_columns` |
@@ -37,7 +39,7 @@
 /// | \c sql/expr_node.hpp | `db::sql::expr` / 表达式节点（结构化，执行时由方言渲染） |
 /// | \c sql/expr.hpp | 表达式构造入口与全部条件（`col` / `val` / 函数 / `cmp_op` / `like` / `escape_like` / `and_` …） |
 /// | \c sql/builder.hpp | `db::select_builder` / `insert_builder` / `update_builder` / `delete_builder` / `compound_builder`（聚合入口，声明拆在 `sql/builder/` 子头） |
-/// | \c sql/builder/reflect.hpp | DTO 反射等值条件 `db::sql::dto_eq` |
+/// | \c sql/reflect.hpp | DTO 反射等值条件 `db::sql::dto_eq` |
 /// | \c sql/statement.hpp | `db::statement` / 结构化子句（select / insert / update / delete / compound `_parts`，含共享的 `where_parts` / `tail_parts`） |
 /// | \c runtime/statement.hpp | `db::prepared_statement` |
 /// | \c runtime/session.hpp | `db::session` / `db::query_log_entry` |
@@ -55,6 +57,7 @@
 
 // 根层
 #include "httplib/db/config.hpp"
+#include "httplib/db/conversion.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/fwd.hpp"
 #include "httplib/db/options.hpp"
@@ -69,6 +72,7 @@
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/identifier.hpp"
 #include "httplib/db/sql/param.hpp"
+#include "httplib/db/sql/reflect.hpp"
 #include "httplib/db/sql/statement.hpp"
 #include "httplib/db/value/field.hpp"
 #include "httplib/db/value/into.hpp"

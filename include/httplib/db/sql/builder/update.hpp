@@ -3,7 +3,7 @@
 /// \file
 /// \brief UPDATE 语句组装器 `db::update_builder`。
 
-#include "httplib/db/sql/builder/reflect.hpp"
+#include "httplib/db/sql/reflect.hpp"
 #include "httplib/db/sql/dsl.hpp"
 #include "httplib/db/sql/expr.hpp"
 #include "httplib/db/sql/fragment.hpp"
@@ -52,17 +52,12 @@ namespace httplib::db
         /// \ref HTTPLIB_DTO_ALIAS 别名（无别名用成员名），与 `insert_builder::values(rows)`
         /// 共用同一份登记；`std::optional` 空值写 NULL。可与其它 `set` 重载混用。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         update_builder&
         set(T const& dto)
         {
-            static_assert(::httplib::dto_names_unique_v<T>, "httplib: DTO update requires unique member names/aliases");
-            boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::detail::dto_member_mods>>(
-                [this, &dto](auto Md)
-                {
-                    using member_type = std::remove_cvref_t<decltype(Md)>;
-                    set(::httplib::detail::dto_field_name_of<member_type>(), dto.*(member_type::pointer));
-                });
+            ::httplib::db::detail::for_each_member<T>([this, &dto](auto Md, std::string_view name)
+                               { set(name, dto.*(std::remove_cvref_t<decltype(Md)>::pointer)); });
             return *this;
         }
 
@@ -71,11 +66,10 @@ namespace httplib::db
         /// `display_name`），生成的 SET 左值使用 DTO 规范列名（不带限定前缀）。
         /// 空列清单、空标识符、未命中列名或成员类型不可绑定时抛 `std::invalid_argument`。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         update_builder&
         set(T const& dto, std::span<identifier_parts const> cols)
         {
-            static_assert(::httplib::dto_names_unique_v<T>, "httplib: DTO update requires unique member names/aliases");
             if (cols.empty())
             {
                 throw std::invalid_argument("db::sql::update_builder::set(dto): at least one column is required");
@@ -88,12 +82,10 @@ namespace httplib::db
                 }
                 auto const& wanted = column[column.size() - 1];
                 bool matched = false;
-                boost::mp11::mp_for_each<
-                    boost::describe::describe_members<std::remove_cvref_t<T>, ::httplib::detail::dto_member_mods>>(
-                    [&](auto Md)
+                ::httplib::db::detail::for_each_member<T>(
+                    [&](auto Md, std::string_view name)
                     {
                         using member_type = std::remove_cvref_t<decltype(Md)>;
-                        auto const name = ::httplib::detail::dto_field_name_of<member_type>();
                         if (matched || name != wanted)
                         {
                             return;
@@ -124,7 +116,7 @@ namespace httplib::db
         /// 同 \ref set(T const&, std::span<identifier_parts const>)，便于
         /// `set(dto, "display_name", "parent")` 写法。
         template <typename T, typename... Cols>
-            requires(sql::dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
+            requires(dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
         update_builder&
         set(T const& dto, Cols&&... cols)
         {
@@ -135,7 +127,7 @@ namespace httplib::db
         /// 同 \ref set(T const&, std::span<identifier_parts const>)，便于
         /// `set(dto, { "display_name", "parent" })` 写法。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         update_builder&
         set(T const& dto, std::initializer_list<identifier_parts> cols)
         {
@@ -158,7 +150,7 @@ namespace httplib::db
         /// 按已登记 DTO 的成员生成 WHERE 等值条件（列名匹配与空值规则见
         /// \ref db::sql::dto_eq）；至少传一个列名，未命中/空列名抛 `std::invalid_argument`。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         update_builder&
         where_eq(T const& dto, std::span<identifier_parts const> cols)
         {
@@ -167,7 +159,7 @@ namespace httplib::db
 
         /// 同上，便于 `where_eq(dto, "id", "tenant_id")` 写法。
         template <typename T, typename... Cols>
-            requires(sql::dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
+            requires(dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
         update_builder&
         where_eq(T const& dto, Cols&&... cols)
         {
@@ -176,7 +168,7 @@ namespace httplib::db
 
         /// 同上，便于 `where_eq(dto, { "id", "tenant_id" })` 写法。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         update_builder&
         where_eq(T const& dto, std::initializer_list<identifier_parts> cols)
         {
@@ -226,7 +218,7 @@ namespace httplib::db
 
         /// 追加已登记 DTO 的全部列作 `RETURNING` / `OUTPUT`（列名与顺序同 values(rows)）。
         template <typename T>
-            requires sql::dto_row<T>
+            requires dto_row<T>
         update_builder&
         returning()
         {

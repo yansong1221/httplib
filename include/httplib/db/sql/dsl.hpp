@@ -1,13 +1,10 @@
 #pragma once
 
+#include "httplib/db/conversion.hpp"
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/statement.hpp"
-#include "httplib/dto/alias.hpp"
-#include "httplib/dto/registration.hpp"
 #include "httplib/export.hpp"
 #include <array>
-#include <boost/describe/members.hpp>
-#include <boost/mp11/algorithm.hpp>
 #include <cstddef>
 #include <initializer_list>
 #include <iterator>
@@ -138,23 +135,14 @@ namespace httplib::db
             return out;
         }
 
-        /// 可作为反射插入行：必须已用 HTTPLIB_DTO 登记且描述过成员。
-        template <typename T>
-        concept dto_row = ::httplib::dto_registered_v<std::decay_t<T>>
-                       && ::boost::describe::has_describe_members<std::remove_cvref_t<T>>::value;
-
-        /// 由 DTO 成员推导列清单：顺序与 describe_members 一致，有 HTTPLIB_DTO_ALIAS 用别名。
+        /// 由 DTO 成员推导列清单：顺序与 describe_members 一致，列名取 `httplib::dto_db` 作用域别名，
+        /// 没绑就回退通用别名，再回退成员名（解析在 \ref detail::member_name）。
         template <dto_row T>
         std::vector<identifier_parts>
         dto_columns()
         {
-            static_assert(::httplib::dto_names_unique_v<T>,
-                          "httplib: DTO mapping requires unique member names/aliases");
             std::vector<identifier_parts> cols;
-            boost::mp11::mp_for_each<
-                boost::describe::describe_members<std::remove_cvref_t<T>, ::httplib::detail::dto_member_mods>>(
-                [&cols](auto Md)
-                { cols.emplace_back(::httplib::detail::dto_field_name_of<std::remove_cvref_t<decltype(Md)>>()); });
+            ::httplib::db::detail::for_each_member<T>([&cols](auto, std::string_view name) { cols.emplace_back(name); });
             return cols;
         }
 
@@ -171,9 +159,8 @@ namespace httplib::db
             for (auto const& row : rows)
             {
                 std::vector<fragment> cells;
-                boost::mp11::mp_for_each<
-                    boost::describe::describe_members<row_type, ::httplib::detail::dto_member_mods>>(
-                    [&](auto Md)
+                ::httplib::db::detail::for_each_member<row_type>(
+                    [&](auto Md, std::string_view)
                     {
                         auto const token = unique_param();
                         fragment cell;

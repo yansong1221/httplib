@@ -6,13 +6,14 @@
 /// 单独登记。登记必须是 ADL 能找到的重载，所以两个宏都写在 **TYPE 所在的命名空间里**。
 ///
 /// 数据库（`httplib::db`）与 JSON（`httplib::json`）共用同一份登记：写一次，两边都可用；
-/// 字段别名由 `HTTPLIB_DTO_ALIAS` 统一提供（数据库列名与 JSON 字段名共用同一个名字）。
+/// 字段别名由 `HTTPLIB_DTO_ALIAS` 统一提供（不写作用域时三个场景共用，写
+/// `httplib::dto_db` / `dto_json` / `dto_query` 只覆盖该场景）。
 ///
 /// \code
 ///     struct user { int64_t id = 0; std::string name; };
 ///     HTTPLIB_DTO(user, (), (id, name))          // 描述 + 登记
 ///
-///     HTTPLIB_DTO_ALIAS(user, id, "user_id")         // 可选：列名与 JSON 字段名共用
+///     HTTPLIB_DTO_ALIAS(user, id, "user_id")         // 可选：三个场景共用
 /// \endcode
 
 #include <boost/describe/class.hpp>

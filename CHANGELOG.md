@@ -67,14 +67,34 @@
   `db::map_columns`，避免与 `row::column(name)`（取行内列下标）和 SQL 构造器的
   `.columns(...)`（SELECT 列清单）撞名。新头不依赖 `BOOST_DESCRIBE` 与登记，`row.hpp`
   继续传递包含它；映射语义与用法不变。
-- **`HTTPLIB_DTO_ALIAS` 给成员绑定字段名（数据库列名与 JSON 字段名共用）**：`HTTPLIB_DTO_ALIAS(user, id, "user_id")`
+- **`HTTPLIB_DTO_ALIAS` 给成员绑定字段名（数据库列名 / JSON 字段名 / query key 共用）**：`HTTPLIB_DTO_ALIAS(user, id, "user_id")`
   展开为一个 `constexpr` 的 `httplib_dto_alias(...)` 重载（ADL + 成员指针绑定），之后
   `row::to<T>()` / `db::into(...)` 自动按别名取列，免去每个调用点重复写 `db::map_columns(...)`；
-  同一个名字也是 `httplib::json::value_from` / `value_to` 用的 JSON 字段名（只保留这一套别名）。
+  同一个名字也是 `httplib::json::value_from` / `value_to` 用的 JSON 字段名（不写作用域时三个场景
+  共用一个名字，也可按作用域分别绑定，见下）。
   宏与 `HTTPLIB_DTO` 一样写在类型所在命名空间、紧跟类型定义；写错作用域时宏里的 `static_assert`
   直接报错，不会静默回退成员名。名字须为字符串字面量；未绑定的成员仍用成员名，显式
   `db::map_columns(...)` 优先于别名。基类别名自动作用于派生类型（别名以「声明该成员的类 + 成员指针」为键）。
   别名与同层其它成员名/别名重名（两个成员会解析到同一列/同一键）时编译期报错，诊断里带出冲突成员。
+- **一个成员可按作用域分别绑定字段名（`dto_db` / `dto_json` / `dto_query`）**：
+  `HTTPLIB_DTO_ALIAS(TYPE, MEMBER, NAME[, SCOPE])` 新增可选第四个参数，只覆盖该作用域，于是
+  数据库列名、JSON 字段名与 query key 可以各叫各的；不写作用域仍是通用别名
+  （`httplib::dto_alias_scope::all`），旧的三参写法与行为都不变。取名顺序固定为
+  「该作用域的别名 > 通用别名 > 成员名」，三个适配器各自只看自己的作用域（数据库侧看不到
+  JSON / query 的别名）。重名检查也按作用域分开（`httplib::dto_names_unique_v<T, Scope>`），
+  只在某个作用域撞名的别名不影响其它场景。别名键扩展为「声明该成员的类 + 成员指针 + 作用域」，
+  基类别名照旧作用于派生类型，派生类型可补一个基类没绑过的作用域别名。
+- **DTO 转换原语集中到 `include/httplib/db/conversion.hpp`**：`row::to`、`db::into`、
+  `dto_columns` / `make_values` 与各 builder 的 DTO 形态（`values(dto)` / `set(dto)` /
+  `where_eq` / upsert / `columns<T>` / `returning<T>`）不再各写一遍 `describe_members` 展开
+  与列名解析，统一走该头的四个原语：`db::dto_row` 概念、`detail::require_dto`（登记检查 +
+  数据库侧重名检查，诊断文案只此一份）、`detail::member_name`（全项目唯一取
+  `dto_alias_scope::db` 的地方）与 `detail::for_each_member`（`fn(Md, name)`）。行为与公共 API
+  不变；内部概念 `sql::dto_row` 随之更名为 `db::dto_row`，供 `value/` 与 `sql/` 两层共用。
+- **`sql::dto_eq` 从 `sql/builder/reflect.hpp` 移到 `sql/reflect.hpp`**：它是自由函数而不是
+  组装器声明，`builder/` 现在与 `AGENTS.md` 的定位一致——只放五类 builder。包含路径改为
+  `httplib/db/sql/reflect.hpp`；四个用 `where_eq` 的 builder 头与 `db.hpp` 已同步。
+  `builder.hpp` 不再转出 `dto_eq`（只聚合 builder），直接用它时包含 `sql/reflect.hpp`。
 - **整行映射要求类型先登记（`HTTPLIB_DTO`）**：`HTTPLIB_DTO(user, (), (id, name))` 同时展开
   `BOOST_DESCRIBE_STRUCT` 与登记（ADL 找到的 `httplib_dto_register` 重载，数据库与 JSON 共用），
   也可用 `HTTPLIB_DTO_REGISTER(user)` 只为已描述过的类型登记。`row::to<T>()`（无显式列映射）与
@@ -283,13 +303,14 @@
   `HTTPLIB_DTO(user, (), (id, name))` 描述并登记（`BOOST_DESCRIBE_STRUCT` + ADL 找到的
   `httplib_dto_register` 重载，数据库整行映射共用同一份登记），`HTTPLIB_DTO_REGISTER(user)`
   只为已描述过的类型登记；`HTTPLIB_DTO_ALIAS(user, id, "user_id")`
-  展开为一个 `constexpr` 的 `httplib_dto_alias(...)` 重载（ADL + 成员指针绑定；数据库列名与
-  JSON 字段名共用同一个名字），配合
+  展开为一个 `constexpr` 的 `httplib_dto_alias(...)` 重载（ADL + 成员指针绑定；不写作用域时
+  数据库列名、JSON 字段名、query key 共用同一个名字），配合
   `httplib::json::value_from(obj)` / `value_to<T>(value)`（内部仍走 Boost.JSON 的
   `value_from` / `value_to`，函数名词序与之一致）在读写 JSON 时使用别名。
   无别名的成员回退成员名；描述 + 登记宏与别名宏都写在类型所在命名空间，别名写错作用域由
   `static_assert` 拦下。基类别名自动作用于派生类型（别名以「声明该成员的类 + 成员指针」为键）。
-  该模块不依赖数据库，`HTTPLIB_DTO_ALIAS` 同时决定数据库列名与 JSON 字段名（只此一套别名）；直接调用
+  该模块不依赖数据库，`HTTPLIB_DTO_ALIAS` 决定数据库列名与 JSON 字段名（不写作用域时共用一个
+  名字，也可用 `httplib::dto_json` 单独改名）；直接调用
   `boost::json` 的转换仍按成员名。
   `value_from` / `value_to` 要求映射中每个（含嵌套的）described 类型都已登记，否则编译期
   `static_assert`，把「别名只在部分 TU 可见」的 ODR 事故变成编译错误；`HTTPLIB_DTO_ALIAS`
@@ -316,8 +337,8 @@
   `query::from<T>(params)` / `query::try_from<T>(params)` 按成员名（或 `HTTPLIB_DTO_ALIAS` 别名）
   把 `httplib::query::params` 整行读成结构体，`query::to(obj)` 反向写出。URL 查询串与
   `application/x-www-form-urlencoded` 表单体是同一种类型，同一套映射对两者都适用。
-  与数据库整行映射、JSON 适配器共用同一份描述、登记与别名（别名同时决定列名、JSON 字段名与
-  query key）。
+  与数据库整行映射、JSON 适配器共用同一份描述、登记与别名（不写作用域时别名同时决定列名、
+  JSON 字段名与 query key，写 `httplib::dto_query` 则只改 query key）。
   - 缺 key 不是错误：`std::optional` 成员 → `nullopt`，其它成员保留结构体默认值；多出来的 key
     忽略；同名多值由 `std::vector<T>` 成员收下并保持顺序，标量成员取第一个。
   - 值无法转换时 `try_from` 返回、`from` 抛出 `httplib::error::invalid_value`
