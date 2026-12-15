@@ -38,14 +38,14 @@ namespace httplib::server
         }
     } // namespace detail
 
-    class response::impl : public httplib::detail::body_writer<false, session::http_task>
+    class response::impl : public httplib::detail::body_writer<false, session>
     {
       public:
-        using body_writer_t = httplib::detail::body_writer<false, session::http_task>;
+        using body_writer_t = httplib::detail::body_writer<false, session>;
 
-        impl(unsigned int version, bool keep_alive, std::shared_ptr<session::http_task> task) : task_(std::move(task))
+        impl(unsigned int version, bool keep_alive, std::shared_ptr<session> conn) : conn_(std::move(conn))
         {
-            attach(task_.get(), task_ ? task_->executor() : net::any_io_executor {});
+            attach(conn_.get(), conn_ ? conn_->executor() : net::any_io_executor {});
 
             this->base().result(http::status::not_found);
             this->base().version(version);
@@ -233,15 +233,15 @@ namespace httplib::server
         }
 
         static response
-        create(unsigned int version, bool keep_alive, std::shared_ptr<session::http_task> task)
+        create(unsigned int version, bool keep_alive, std::shared_ptr<session> conn)
         {
-            auto _impl = std::make_shared<response::impl>(version, keep_alive, std::move(task));
+            auto _impl = std::make_shared<response::impl>(version, keep_alive, std::move(conn));
             return response(std::move(_impl));
         }
 
         std::shared_ptr<stream_writer> stream_writer_;
-        // 连接所有者（http_task）：提供写流与写超时，作用同 request 的 reader_。
-        std::shared_ptr<session::http_task> task_;
+        // 连接所有者（session）：提供写流与写超时，作用同 request 的 reader_。
+        std::shared_ptr<session> conn_;
     };
 
 } // namespace httplib::server

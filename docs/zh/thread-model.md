@@ -90,13 +90,13 @@ accept 全部结束
 
 ### 2.4 `session::abort()` 不跨线程碰 socket
 
-`session::abort()`（`lib/server/session.cpp:120`）先 `abort_.exchange(true)` 做幂等门闩，
-再 `net::post` 回**本连接的 strand** 才执行真正的 `task->abort()`。不能从调用线程直接
-`cancel`/`close` 别人的连接对象。
+`session::abort()`（`lib/server/session.cpp`）先 `abort_.exchange(true)` 做幂等门闩，
+再 `net::post` 回**本连接的 strand** 才按当前 state 分支关闭对应 socket / 取消任务。
+不能从调用线程直接 `cancel`/`close` 别人的连接对象。
 
 ### 2.5 request / response / writer 的线程与使用窗口
 
-`session::http_task` 的 `read_*` / `write_*` 会 `co_spawn` 到连接 strand，所以 socket I/O
+`session` 的 `read_*` / `write_*` 会 `co_spawn` 到连接 strand，所以 socket I/O
 可以从其它 executor 发起；但它**只串行化 I/O**，不保护对象内存状态：`request` /
 `response` 的 headers、Beast message、serializer，以及 `stream_writer` / `sse_writer` /
 `ndjson_writer` 的 `mode_` 都没有同步。
@@ -106,7 +106,7 @@ accept 全部结束
 - handler 在连接 strand 上执行；`request`、`response` 及其所有 writer 都只在该 strand 上访问。
 - 需要跨线程写入时，调用方必须自行 `post` / `net::dispatch` 回该 strand，且不能与 handler 并发。
 - 使用窗口：`request` / `response` 及其 lazy reader / writer 必须在 handler 协程返回前用完，
-  不得移入 detached / 延迟协程带出 handler。handler 返回后连接进入下一请求，`http_task`
+  不得移入 detached / 延迟协程带出 handler。handler 返回后连接进入下一请求，`session`
   的 `buffer_` / parser 会被复用；跨窗口读写会与下一请求竞争同一缓冲。
   `response` 销毁后 writer 返回 `operation_aborted` 只是兜底，不是跨窗口使用的许可。
 - `response::create_stream_writer()` 的懒初始化缓存（`stream_writer_`）同样受此约束，不为它单独加锁。

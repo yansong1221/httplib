@@ -22,23 +22,23 @@
 namespace httplib::server
 {
 
-    class request::impl : public httplib::detail::body_reader<true, session::http_task>
+    class request::impl : public httplib::detail::body_reader<true, session>
     {
       public:
-        using body_reader_t = httplib::detail::body_reader<true, session::http_task>;
+        using body_reader_t = httplib::detail::body_reader<true, session>;
 
         impl(tcp::endpoint const& local_endpoint,
              tcp::endpoint const& remote_endpoint,
-             std::unique_ptr<http::request_parser<http::empty_body>> header_parser,
-             std::shared_ptr<session::http_task> task,
+             http::request_parser<http::empty_body>&& header_parser,
+             std::shared_ptr<session> conn,
              bool is_ssl,
              std::shared_ptr<trusted_proxies const> trusted_proxies = {})
-            : body_reader_t(task->executor(), task.get(), std::move(*header_parser), task->body_limit())
+            : body_reader_t(conn->executor(), conn.get(), std::move(header_parser), conn->body_limit())
             , local_endpoint_(local_endpoint)
             , remote_endpoint_(remote_endpoint)
             , is_ssl_(is_ssl)
             , trusted_proxies_(std::move(trusted_proxies))
-            , task_(std::move(task))
+            , conn_(std::move(conn))
         {
             auto const target = get().target();
             auto const pos = target.find('?');
@@ -50,7 +50,7 @@ namespace httplib::server
             {
                 query_params_.decode(target.substr(pos + 1));
             }
-            set_form_data_params(task_->form_data_params());
+            set_form_data_params(conn_->form_data_params());
         }
 
         impl& operator=(impl&& other) noexcept = default;
@@ -167,19 +167,19 @@ namespace httplib::server
         }
 
         // 常规请求：header_parser 归入 lazy 读取栈，随时可流式读取或全量物化
-        // （http_task 提供连接读取接口，作用同 client 的 parent_）。
+        // （session 提供连接读取接口，作用同 client 的 parent_）。
         static request
-        make_request(std::shared_ptr<session::http_task> task,
+        make_request(std::shared_ptr<session> conn,
                      tcp::endpoint const& local_endpoint,
                      tcp::endpoint const& remote_endpoint,
-                     std::unique_ptr<http::request_parser<http::empty_body>> header_parser,
+                     http::request_parser<http::empty_body>&& header_parser,
                      bool is_ssl = false,
                      std::shared_ptr<trusted_proxies const> trusted_proxies = {})
         {
             auto _impl = std::make_unique<request::impl>(local_endpoint,
                                                          remote_endpoint,
                                                          std::move(header_parser),
-                                                         std::move(task),
+                                                         std::move(conn),
                                                          is_ssl,
                                                          std::move(trusted_proxies));
             return request(std::move(_impl));
@@ -203,10 +203,10 @@ namespace httplib::server
         util::string_map<std::string> path_params_;
         request_data data_;
 
-        // 连接所有者（http_task），作用同 client 的 parent_（http_client::impl）。
+        // 连接所有者（session），作用同 client 的 parent_（http_client::impl）。
         // 共享所有权：请求对其所依赖的连接读取栈保持强引用，避免裸指针悬空。
         // body_reader 基类的 source_ 指向本对象；其析构不访问 source_，故成员先于基类
-        // 析构（task_ 先释放）是安全的。
-        std::shared_ptr<session::http_task> task_;
+        // 析构（conn_ 先释放）是安全的。
+        std::shared_ptr<session> conn_;
     };
 } // namespace httplib::server
