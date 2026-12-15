@@ -111,13 +111,14 @@ namespace httplib::db
         delete_builder& returning(std::span<identifier_parts const> columns);
         delete_builder& returning(std::initializer_list<identifier_parts> columns);
 
-        /// 追加已登记 DTO 的全部列作 `RETURNING` / `OUTPUT`（列名与顺序同 values(rows)）。
+        /// 追加已登记 DTO 中参与 SELECT 的列作 `RETURNING` / `OUTPUT`（跳过
+        /// `httplib::db::skip_select` 成员；列名与顺序同 select_builder::columns）。
         template <typename T>
             requires dto_row<T>
         delete_builder&
         returning()
         {
-            auto cols = sql::dto_columns<T>();
+            auto cols = sql::dto_columns<T>(column_operation::select);
             return returning(std::span<identifier_parts const>(cols.data(), cols.size()));
         }
 

@@ -61,14 +61,16 @@ namespace httplib::db
             return *this;
         }
 
-        /// 由已登记的 DTO 按成员推导列清单（顺序与别名同 \ref insert_builder::values(rows)）；
+        /// 由已登记的 DTO 按成员推导列清单（顺序与别名同 \ref insert_builder::values(rows)），
+        /// 跳过声明了 `httplib::db::skip_select` 的成员（见 \ref HTTPLIB_DTO_COLUMN）；
         /// `qualifier` 非空时给每列加前缀，如 `columns<user>("u")` → `u.id, u.name`。
+        /// 没有可用成员时抛 `std::invalid_argument`。
         template <typename T>
             requires dto_row<T>
         select_builder&
         columns(std::string_view qualifier = {})
         {
-            auto cols = sql::dto_columns<T>();
+            auto cols = sql::dto_columns<T>(column_operation::select);
             for (auto& col : cols)
             {
                 if (qualifier.empty())

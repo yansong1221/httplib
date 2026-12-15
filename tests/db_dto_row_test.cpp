@@ -8,6 +8,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cstdint>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <variant>
@@ -116,6 +117,29 @@ namespace dto_alias
     };
     HTTPLIB_DTO(derived, (base), (name))
 } // namespace dto_alias
+
+// 列参与标志：skip_select 的成员读入时不读取、保留默认值。
+namespace dto_skip
+{
+    struct user
+    {
+        int64_t id = 0;
+        std::string secret = "keep-me";
+        std::string name;
+    };
+    HTTPLIB_DTO(user, (), (id, secret, name))
+    HTTPLIB_DTO_COLUMN(user, secret, httplib::db::skip_select)
+
+    struct hidden
+    {
+        int64_t id = 0;
+    };
+    HTTPLIB_DTO(hidden, (), (id))
+    HTTPLIB_DTO_COLUMN(hidden,
+                       id,
+                       httplib::db::skip_insert | httplib::db::skip_update
+                           | httplib::db::skip_select)
+} // namespace dto_skip
 
 TEST_CASE("db(dto): row::to<T>() 按成员名读整行", "[db][dto]")
 {
@@ -472,4 +496,64 @@ TEST_CASE("db(dto): 同一类型同时用于数据库读取与 JSON 序列化（
     auto native = boost::json::value_from(obj);
     REQUIRE(native.as_object().count("id") == 1);
     REQUIRE(native.as_object().count("user_id") == 0);
+}
+
+TEST_CASE("db(dto): skip_select 成员不读取并保留默认值，结果集无需该列", "[db][dto]")
+{
+    // 结果集不含 secret 列：row::to 与 db::into 都不要求该列存在。
+    auto make = [](bool with_secret)
+    {
+        db::result::resultset rs;
+        rs.names = with_secret ? std::vector<std::string> { "id", "name", "secret" }
+                               : std::vector<std::string> { "id", "name" };
+        rs.types = {db::column_type::int64, db::column_type::string};
+        if (with_secret)
+        {
+            rs.types.push_back(db::column_type::string);
+            rs.rows.push_back({db::field {int64_t {7}},
+                               db::field {db::text {std::string("alice")}},
+                               db::field {db::text {std::string("leaked")}}});
+        }
+        else
+        {
+            rs.rows.push_back({db::field {int64_t {7}}, db::field {db::text {std::string("alice")}}});
+        }
+        return db::result {std::vector<db::result::resultset> {std::move(rs)}};
+    };
+
+    auto missing = make(false);
+    auto u = missing[0].to<dto_skip::user>();
+    REQUIRE(u.id == 7);
+    REQUIRE(u.name == "alice");
+    REQUIRE(u.secret == "keep-me");
+
+    std::vector<dto_skip::user> all;
+    db::detail::apply_extractors(missing, db::into(all));
+    REQUIRE(all.size() == 1);
+    REQUIRE(all[0].name == "alice");
+    REQUIRE(all[0].secret == "keep-me");
+
+    // 结果集即使带了该列也不会读入，仍保持默认值。
+    auto present = make(true);
+    auto ignored = present[0].to<dto_skip::user>();
+    REQUIRE(ignored.id == 7);
+    REQUIRE(ignored.name == "alice");
+    REQUIRE(ignored.secret == "keep-me");
+}
+
+TEST_CASE("db(dto): skip_select 全部成员时 row::to 与 db::into 抛 invalid_argument", "[db][dto]")
+{
+    db::result::resultset rs;
+    rs.names = {"id"};
+    rs.types = {db::column_type::int64};
+    rs.rows.push_back({db::field {int64_t {1}}});
+    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+
+    REQUIRE_THROWS_AS((res[0].to<dto_skip::hidden>()), std::invalid_argument);
+
+    std::optional<dto_skip::hidden> one;
+    REQUIRE_THROWS_AS(db::detail::apply_extractors(res, db::into(one)), std::invalid_argument);
+
+    std::vector<dto_skip::hidden> all;
+    REQUIRE_THROWS_AS(db::detail::apply_extractors(res, db::into(all)), std::invalid_argument);
 }

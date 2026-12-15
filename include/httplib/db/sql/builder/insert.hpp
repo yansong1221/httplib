@@ -42,13 +42,14 @@ namespace httplib::db
         insert_builder& columns(std::span<identifier_parts const> columns);
         insert_builder& columns(std::initializer_list<identifier_parts> columns);
 
-        /// 由已登记的 DTO 按成员推导列清单（顺序与别名同 \ref values(rows)）。
+        /// 由已登记的 DTO 按成员推导列清单（顺序与别名同 \ref values(rows)）；
+        /// 跳过声明 `httplib::db::skip_insert` 的成员，没有可用成员时抛 `std::invalid_argument`。
         template <typename T>
             requires dto_row<T>
         insert_builder&
         columns()
         {
-            auto cols = sql::dto_columns<T>();
+            auto cols = sql::dto_columns<T>(column_operation::insert);
             return columns(std::span<identifier_parts const>(cols.data(), cols.size()));
         }
 
@@ -70,14 +71,15 @@ namespace httplib::db
         }
 
         /// 由已登记的 DTO 行集合构造结构化 VALUES：列名按成员顺序 / 别名推导，
-        /// 省去手写 tuple 类型、列清单和 emplace_back 顺序三份重复。
+        /// 跳过 `httplib::db::skip_insert` 成员，省去手写 tuple 类型、列清单和
+        /// emplace_back 顺序三份重复。
         template <typename Rows>
             requires(dto_row<std::decay_t<decltype(*std::begin(std::declval<Rows const&>()))>>)
         insert_builder&
         values(Rows const& rows)
         {
             using row_type = std::decay_t<decltype(*std::begin(rows))>;
-            parts_.columns = sql::dto_columns<row_type>();
+            parts_.columns = sql::dto_columns<row_type>(column_operation::insert);
             return values(sql::make_values(rows));
         }
 
@@ -88,7 +90,7 @@ namespace httplib::db
         values(T const& dto)
         {
             std::span<T const> rows(&dto, 1);
-            parts_.columns = sql::dto_columns<T>();
+            parts_.columns = sql::dto_columns<T>(column_operation::insert);
             return values(sql::make_values(rows));
         }
 
@@ -119,8 +121,9 @@ namespace httplib::db
                                            std::initializer_list<identifier_parts> update);
 
         /// 由已登记的 DTO 推导 upsert：`target` 是冲突键列（按最后一段匹配 DTO 成员），
-        /// 更新列为 DTO 中除冲突键外的成员（顺序与别名同 values(rows)）。未出现在 DTO
-        /// 里的冲突键原样传给方言；无冲突键或全部 DTO 列都被排除时抛 `std::invalid_argument`。
+        /// 更新列为 DTO 中参与 INSERT 的列去掉冲突键、且未声明 `httplib::db::skip_update`
+        /// 的成员（顺序与别名同 values(rows)）。未出现在 DTO 里的冲突键原样传给方言；
+        /// 无冲突键或没有剩下的更新列时抛 `std::invalid_argument`。
         template <typename T>
             requires dto_row<T>
         insert_builder&
@@ -130,7 +133,8 @@ namespace httplib::db
             {
                 throw std::invalid_argument("db: reflected upsert requires at least one conflict target column");
             }
-            auto cols = sql::dto_columns<T>();
+            auto const cols = sql::dto_columns<T>(column_operation::insert);
+            auto const updatable = sql::dto_columns<T>(column_operation::update);
             std::vector<identifier_parts> updates;
             updates.reserve(cols.size());
             for (auto& col : cols)
@@ -140,9 +144,17 @@ namespace httplib::db
                     = std::any_of(target.begin(),
                                   target.end(),
                                   [&name](identifier_parts const& t) { return !t.empty() && t[t.size() - 1] == name; });
-                if (!conflict_key)
+                if (conflict_key)
                 {
-                    updates.push_back(std::move(col));
+                    continue;
+                }
+                auto const can_update = std::any_of(updatable.begin(),
+                                                    updatable.end(),
+                                                    [&name](identifier_parts const& u)
+                                                    { return !u.empty() && u[u.size() - 1] == name; });
+                if (can_update)
+                {
+                    updates.push_back(col);
                 }
             }
             if (updates.empty())
@@ -187,13 +199,14 @@ namespace httplib::db
         insert_builder& returning(std::span<identifier_parts const> columns);
         insert_builder& returning(std::initializer_list<identifier_parts> columns);
 
-        /// 追加已登记 DTO 的全部列作 `RETURNING` / `OUTPUT`（列名与顺序同 values(rows)）。
+        /// 追加已登记 DTO 中参与 SELECT 的列作 `RETURNING` / `OUTPUT`（跳过
+        /// `httplib::db::skip_select` 成员；列名与顺序同 select_builder::columns）。
         template <typename T>
             requires dto_row<T>
         insert_builder&
         returning()
         {
-            auto cols = sql::dto_columns<T>();
+            auto cols = sql::dto_columns<T>(column_operation::select);
             return returning(std::span<identifier_parts const>(cols.data(), cols.size()));
         }
 

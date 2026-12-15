@@ -48,8 +48,13 @@
 
 ### 数据库
 
-- **DTO 反射补齐列清单 / WHERE 等值 / 单行插入 / UPSERT**：`select_builder::columns<T>()`（可带表限定前缀）、`insert_builder::columns<T>()` 及 `insert_builder` / `update_builder` / `delete_builder` 的 `returning<T>()` 由 `dto_columns<T>()` 复用 DTO 列顺序；`where_eq(dto, cols...)` 挂在 select / update / delete builder 上，仅对列出的列生成 AND 等值条件（按 DTO 列名/别名匹配标识符最后一段，`std::optional` 空值生成 `IS NULL`，未知/空列或不支持绑定抛 `std::invalid_argument`），并由自由函数 `sql::dto_eq(dto, cols...)` 返回 `sql::expr` 供 JOIN ON / HAVING 复用；`insert_builder::values(dto)` 直接插入单条 DTO；`insert_builder::on_conflict_update(dto, target...)` 以指定冲突键推导更新列（DTO 列去掉冲突键），空冲突键或无更新列抛 `std::invalid_argument`。
-- **反射更新（`update_builder::set(dto)` / `set(dto, cols...)`）**：已用 `HTTPLIB_DTO` 登记并描述成员的结构体可直接传给 `set(dto)`，按成员生成 `{col} = :param` 赋值（列名取 `HTTPLIB_DTO_ALIAS` 别名，否则成员名；`std::optional` 空值落 NULL），与 insert 的 `values(rows)` 共用同一份登记与 ODR 保护；`set(dto, cols...)` 按白名单只写指定列（支持变参 `set(dto, "nick", "age")`、`initializer_list` 与 `std::span` 重载，按标识符末段匹配 DTO 列名/别名，SET 左值使用 DTO 规范列名，赋值顺序按请求列顺序），空列清单、空标识符、未知列或成员类型不可绑定抛 `std::invalid_argument`。
+- **`HTTPLIB_DTO_COLUMN(TYPE, MEMBER, FLAGS)` 声明成员的参与标志（db / json / query）**：通用的 ADL 声明机制在 `httplib/dto/column.hpp`，各适配器的标志枚举、常量、`|` 组合与跳过判定分别在 `httplib/db/column.hpp`、`httplib/json/column.hpp`、`httplib/query/column.hpp`；可在类型所在命名空间为登记的 DTO 成员声明三种适配器的标志（同一成员可分别声明）：
+  - 数据库 `httplib::db::column`：`httplib::db::skip_insert` / `httplib::db::skip_update` / `httplib::db::skip_select`。`skip_insert` 作用于 `insert_builder::values(dto / rows)` 与 `columns<T>()`；`skip_update` 作用于 `update_builder::set(dto)` 与 `on_conflict_update(dto, target...)` 推导的更新列（与 insert 列取交集）；`skip_select` 作用于 `select_builder::columns<T>()`、三类 DML builder 的 `returning<T>()`、`row::to<T>()` 与整行 `db::into(...)`（读侧不读取该成员、保留默认值、结果集无需该列）。内部 `for_each_member` 增加按 `db::column_operation` 过滤的重载；`dto_columns<T>` 改为 `dto_columns<T>(db::column_operation)`。某操作下全部成员都被跳过时抛 `std::invalid_argument`；`where_eq` / `sql::dto_eq` 的显式列不受影响。
+  - JSON `httplib::json::column`：`httplib::json::skip_read` 让 `json::value_to` 忽略输入字段（别名与成员名都忽略、保留默认值，输入缺该字段也不报错），`httplib::json::skip_write` 让 `json::value_from` 省略该成员（含别名键）；嵌套类型、容器与别名递归生效。
+  - query `httplib::query::column`：`httplib::query::skip_read` 让 `query::from` / `try_from` 忽略该 key，`httplib::query::skip_write` 让 `query::to` 不写该 key；全部跳过时返回默认 DTO / 空 `params`（不抛错）。
+  - 方向语义统一为「read = 外部表示读入 DTO，write = DTO 写出到外部表示」。宏靠 ADL + 成员指针绑定，`FLAGS` 枚举类型区分作用域，写错命名空间由宏内 `static_assert` 拦下，基类声明对派生类型生效。
+- **DTO 反射补齐列清单 / WHERE 等值 / 单行插入 / UPSERT**：`select_builder::columns<T>()`（可带表限定前缀）、`insert_builder::columns<T>()` 及 `insert_builder` / `update_builder` / `delete_builder` 的 `returning<T>()` 由 `dto_columns<T>()` 复用 DTO 列顺序；`where_eq(dto, cols...)` 挂在 select / update / delete builder 上，仅对列出的列生成 AND 等值条件（按 DTO 列名/别名匹配标识符最后一段，`std::optional` 空值生成 `IS NULL`，未知/空列或不支持绑定抛 `std::invalid_argument`），并由自由函数 `sql::dto_eq(dto, cols...)` 返回 `sql::expr` 供 JOIN ON / HAVING 复用；`insert_builder::values(dto)` 直接插入单条 DTO；`insert_builder::on_conflict_update(dto, target...)` 以指定冲突键推导更新列（参与 INSERT 且未 `skip_update` 的 DTO 列去掉冲突键），空冲突键或无更新列抛 `std::invalid_argument`。
+- **反射更新（`update_builder::set(dto)`）**：已用 `HTTPLIB_DTO` 登记并描述成员的结构体可直接传给 `set(dto)`，按成员生成 `{col} = :param` 赋值（列名取 `HTTPLIB_DTO_ALIAS` 别名，否则成员名；`std::optional` 空值落 NULL），与 insert 的 `values(rows)` 共用同一份登记与 ODR 保护；**移除 `set(dto, cols...)` 三个列白名单重载**，部分列更新改用类型侧的 `HTTPLIB_DTO_COLUMN(..., httplib::db::skip_update)` 声明或手写 `set("col", v)` / `set(sql::assign(...))`，避免同一份列集合散落在调用点。
 - **行记录直接映射到结构体（`row::to<T>()` / `db::into`）**：用 `BOOST_DESCRIBE_STRUCT` /
   `BOOST_DESCRIBE_CLASS` 描述公有数据成员后，成员名默认即列名，无需手写 `db::map_columns(...)` 映射。
   `row::to<T>()` 读单行；`db::into(std::vector<T>&)` 读全部行；`db::into(std::optional<T>&)` /
@@ -76,12 +81,12 @@
   直接报错，不会静默回退成员名。名字须为字符串字面量；未绑定的成员仍用成员名，显式
   `db::map_columns(...)` 优先于别名。基类别名自动作用于派生类型（别名以「声明该成员的类 + 成员指针」为键）。
   别名与同层其它成员名/别名重名（两个成员会解析到同一列/同一键）时编译期报错，诊断里带出冲突成员。
-- **一个成员可按作用域分别绑定字段名（`dto_db` / `dto_json` / `dto_query`）**：
+- **一个成员可按作用域分别绑定字段名（`httplib::dto::db` / `httplib::dto::json` / `httplib::dto::query`）**：
   `HTTPLIB_DTO_ALIAS(TYPE, MEMBER, NAME[, SCOPE])` 新增可选第四个参数，只覆盖该作用域，于是
   数据库列名、JSON 字段名与 query key 可以各叫各的；不写作用域仍是通用别名
-  （`httplib::dto_alias_scope::all`），旧的三参写法与行为都不变。取名顺序固定为
+  （`httplib::dto::alias_scope::all`），旧的三参写法与行为都不变。取名顺序固定为
   「该作用域的别名 > 通用别名 > 成员名」，三个适配器各自只看自己的作用域（数据库侧看不到
-  JSON / query 的别名）。重名检查也按作用域分开（`httplib::dto_names_unique_v<T, Scope>`），
+  JSON / query 的别名）。重名检查也按作用域分开（`httplib::dto::names_unique_v<T, Scope>`），
   只在某个作用域撞名的别名不影响其它场景。别名键扩展为「声明该成员的类 + 成员指针 + 作用域」，
   基类别名照旧作用于派生类型，派生类型可补一个基类没绑过的作用域别名。
 - **DTO 转换原语集中到 `include/httplib/db/conversion.hpp`**：`row::to`、`db::into`、
@@ -89,7 +94,7 @@
   `where_eq` / upsert / `columns<T>` / `returning<T>`）不再各写一遍 `describe_members` 展开
   与列名解析，统一走该头的四个原语：`db::dto_row` 概念、`detail::require_dto`（登记检查 +
   数据库侧重名检查，诊断文案只此一份）、`detail::member_name`（全项目唯一取
-  `dto_alias_scope::db` 的地方）与 `detail::for_each_member`（`fn(Md, name)`）。行为与公共 API
+  `httplib::dto::alias_scope::db` 的地方）与 `detail::for_each_member`（`fn(Md, name)`）。行为与公共 API
   不变；内部概念 `sql::dto_row` 随之更名为 `db::dto_row`，供 `value/` 与 `sql/` 两层共用。
 - **`sql::dto_eq` 从 `sql/builder/reflect.hpp` 移到 `sql/reflect.hpp`**：它是自由函数而不是
   组装器声明，`builder/` 现在与 `AGENTS.md` 的定位一致——只放五类 builder。包含路径改为
@@ -310,7 +315,7 @@
   无别名的成员回退成员名；描述 + 登记宏与别名宏都写在类型所在命名空间，别名写错作用域由
   `static_assert` 拦下。基类别名自动作用于派生类型（别名以「声明该成员的类 + 成员指针」为键）。
   该模块不依赖数据库，`HTTPLIB_DTO_ALIAS` 决定数据库列名与 JSON 字段名（不写作用域时共用一个
-  名字，也可用 `httplib::dto_json` 单独改名）；直接调用
+  名字，也可用 `httplib::dto::json` 单独改名）；直接调用
   `boost::json` 的转换仍按成员名。
   `value_from` / `value_to` 要求映射中每个（含嵌套的）described 类型都已登记，否则编译期
   `static_assert`，把「别名只在部分 TU 可见」的 ODR 事故变成编译错误；`HTTPLIB_DTO_ALIAS`
@@ -338,7 +343,7 @@
   把 `httplib::query::params` 整行读成结构体，`query::to(obj)` 反向写出。URL 查询串与
   `application/x-www-form-urlencoded` 表单体是同一种类型，同一套映射对两者都适用。
   与数据库整行映射、JSON 适配器共用同一份描述、登记与别名（不写作用域时别名同时决定列名、
-  JSON 字段名与 query key，写 `httplib::dto_query` 则只改 query key）。
+  JSON 字段名与 query key，写 `httplib::dto::query` 则只改 query key）。
   - 缺 key 不是错误：`std::optional` 成员 → `nullopt`，其它成员保留结构体默认值；多出来的 key
     忽略；同名多值由 `std::vector<T>` 成员收下并保持顺序，标量成员取第一个。
   - 值无法转换时 `try_from` 返回、`from` 抛出 `httplib::error::invalid_value`

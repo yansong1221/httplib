@@ -114,7 +114,7 @@ auto ins = "INSERT INTO t"_sql + values;
 //   select().columns<user>("u")                   // DTO 推导列清单（可带表限定前缀）
 //   select().where_eq(dto, "id", "tenant_id")     // DTO 成员反射成 AND 等值条件（nullopt -> IS NULL）
 //   insert_into("t").values(dto).on_conflict_update(dto, "id") // 更新列 = 除冲突键外的 DTO 列
-//   update("t").set(dto).where(...)               // DTO 成员反射成 SET；set(dto, "id", ...) 只写指定列
+//   update("t").set(dto).where(...)               // DTO 成员反射成 SET（跳过声明 skip_update 的成员）
 std::optional<std::string> filter_name;
 std::optional<int64_t> filter_min_id;
 auto sel = db::sql::select()
@@ -334,12 +334,13 @@ co_await handle->query("SELECT 1");
 
 ## 把结果行读成结构体（DTO）
 
-用 `HTTPLIB_DTO` 一行完成「描述公有数据成员 + 登记类型」后，**成员名默认就是列名**，无需手写 `db::map_columns(...)`。整块 DTO 映射只有 2 个宏：
+用 `HTTPLIB_DTO` 一行完成「描述公有数据成员 + 登记类型」后，**成员名默认就是列名**，无需手写 `db::map_columns(...)`。整块 DTO 映射只有 3 个宏：
 
 | 宏 | 作用 | 写在哪 |
 | --- | --- | --- |
 | `HTTPLIB_DTO(类型, 基类列表, 成员列表)` | 描述 + 登记（数据库与 JSON 共用） | 类型所在命名空间 |
 | `HTTPLIB_DTO_ALIAS(类型, 成员, "名字"[, 作用域])` | 别名（可选；不写作用域时数据库列名、JSON 字段名、query key 共用，写了只覆盖该作用域） | 类型所在命名空间（与 `HTTPLIB_DTO` 同一位置） |
+| `HTTPLIB_DTO_COLUMN(类型, 成员, 标志)` | 列参与标志（可选；让成员跳过 insert / update / select 中的部分操作） | 类型所在命名空间（与 `HTTPLIB_DTO` 同一位置） |
 
 ```cpp
 #include <httplib/db.hpp>
@@ -357,7 +358,7 @@ HTTPLIB_DTO(user, (), (id, name, score))
 
 成员类型必须是 `row::get` 支持的标量 / 文本 / 时间 / `boost::json::value`；成员本身不能是另一个结构体（JSON 列怎么解释见下文，由调用方用 Boost.JSON 自行处理）。
 
-这些映射（`row::to`、`db::into`、`dto_columns` / `make_values` 与各 builder 的 DTO 形态）的成员展开和列名解析都收在 `httplib/db/conversion.hpp`：「可按成员映射的类型」概念是 `db::dto_row`，数据库侧只认 `httplib::dto_db` 作用域的别名（整个库唯一取这个作用域的地方）。
+这些映射（`row::to`、`db::into`、`dto_columns` / `make_values` 与各 builder 的 DTO 形态）的成员展开与列名解析收在 `httplib/db/conversion.hpp`，列参与标志的声明机制在共享的 `httplib/dto/column.hpp`、数据库侧标志与判定在 `httplib/db/column.hpp`：「可按成员映射的类型」概念是 `db::dto_row`，数据库侧只认 `httplib::dto::db` 作用域的别名（整个库唯一取这个作用域的地方）。
 
 ### 单行：`row::to`
 
@@ -490,9 +491,9 @@ HTTPLIB_DTO(user, (), (id, name, score))
 HTTPLIB_DTO_ALIAS(user, name, "nick")
 
 // 只在某个作用域另叫一个名字
-HTTPLIB_DTO_ALIAS(user, id, "user_id", httplib::dto_db)    // 数据库列
-HTTPLIB_DTO_ALIAS(user, id, "userId", httplib::dto_json)   // JSON 字段
-HTTPLIB_DTO_ALIAS(user, id, "uid", httplib::dto_query)     // query / 表单 key
+HTTPLIB_DTO_ALIAS(user, id, "user_id", httplib::dto::db)    // 数据库列
+HTTPLIB_DTO_ALIAS(user, id, "userId", httplib::dto::json)   // JSON 字段
+HTTPLIB_DTO_ALIAS(user, id, "uid", httplib::dto::query)     // query / 表单 key
 
 // 取名顺序：该作用域的别名 > 通用别名 > 成员名
 user u = res[0].to<user>();                     // id 读 user_id，name 读 nick，score 读 score
@@ -500,7 +501,7 @@ auto jv = httplib::json::value_from(u);         // id 写 userId，name 写 nick
 auto q = httplib::query::from<user>(params);    // id 读 uid，name 读 nick
 ```
 
-数据库侧只认 `httplib::dto_db` 作用域（该成员没绑就回退通用别名，再回退成员名），所以 JSON 或 query 的别名不会漏进来改列名。
+数据库侧只认 `httplib::dto::db` 作用域（该成员没绑就回退通用别名，再回退成员名），所以 JSON 或 query 的别名不会漏进来改列名。
 
 规则与边界：
 
@@ -512,12 +513,54 @@ auto q = httplib::query::from<user>(params);    // id 读 uid，name 读 nick
 - 重名检查**按作用域分开**：别名不能与同层其它成员在同一作用域下的名字（别名或成员名）重名（两个成员会解析到同一列/同一键），否则**编译期报错，诊断里会带出冲突的成员**。只在 JSON 作用域撞名的别名不会影响数据库与 query。
 - 别名以「声明该成员的类 + 成员指针 + 作用域」为键：基类的别名自动作用于派生类型；派生类型**不能**在同一个作用域里给继承来的成员换别名（同一个键，再写一次是重复定义），但可以补一个基类没绑过的作用域别名。
 
+### 列参与标志（`HTTPLIB_DTO_COLUMN`）
+
+有些列并不属于所有操作：自增主键 / 有数据库默认值的列不该进 INSERT，不可变列不该进 UPDATE，敏感列或大列不该被 SELECT 读回。`HTTPLIB_DTO_COLUMN` 把这些偏好**声明在成员上**（与 `HTTPLIB_DTO_ALIAS` 一样写在类型所在命名空间），之后按 DTO 推导的入口自动遵守，不需要在每个调用点重复列白名单。
+
+```cpp
+struct user
+{
+    int64_t id = 0;               // 三项都参与（未声明）
+    std::string secret;           // 不参与 SELECT / RETURNING / 整行读入
+    std::string created_at;       // 由数据库生成，不参与 INSERT / UPDATE
+    std::optional<int64_t> rev;   // 乐观锁版本号，不参与 UPDATE
+};
+HTTPLIB_DTO(user, (), (id, secret, created_at, rev))
+HTTPLIB_DTO_COLUMN(user, secret, httplib::db::skip_select)
+HTTPLIB_DTO_COLUMN(user, created_at, httplib::db::skip_insert | httplib::db::skip_update)
+HTTPLIB_DTO_COLUMN(user, rev, httplib::db::skip_update)
+
+// INSERT 列：id, secret, rev（created_at 被 skip_insert 跳过）
+co_await sess.query(db::sql::insert_into("users").values(u).returning<user>());
+// RETURNING 列：id, created_at, rev（secret 被 skip_select 跳过）
+
+// UPDATE SET 列：id, secret（created_at / rev 被 skip_update 跳过）
+co_await sess.query(db::sql::update("users").set(u));
+
+// SELECT 列与整行读入只处理 id, created_at, rev；secret 保留默认值
+co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u));
+```
+
+| 标志 | 跳过的入口 |
+| --- | --- |
+| `httplib::db::skip_insert` | `insert_builder::values(dto / rows)`、`insert_builder::columns<T>()`、`sql::dto_columns<T>(db::column_operation::insert)` / `make_values` |
+| `httplib::db::skip_update` | `update_builder::set(dto)`、`insert_builder::on_conflict_update(dto, target...)` 推导出的更新列、`dto_columns<T>(db::column_operation::update)` |
+| `httplib::db::skip_select` | `select_builder::columns<T>()`、三类 DML builder 的 `returning<T>()`、`row::to<T>()`、`db::into(...)` 整行读取、`dto_columns<T>(db::column_operation::select)` |
+
+- 三个标志都是 `httplib::db::column` 位值，可用 `|` 组合；未声明的成员三项都参与。
+- 读侧（`row::to<T>()` / `db::into(...)`）跳过 `skip_select` 成员：结果集**无需**包含该列，对应成员保留 `T{}` 的默认值。
+- 某操作下所有成员都被跳过时抛 `std::invalid_argument`（避免生成空的 INSERT / SET / SELECT 列清单）。
+- 宏靠 ADL 与成员指针绑定，**写错命名空间会由宏内 `static_assert` 直接拦下**；基类的声明对派生类型同样生效。同一成员写两次是重复定义。必须先用 `HTTPLIB_DTO` 登记。
+- 标志按适配器分作用域：数据库标志（`httplib::db::column`）只影响数据库侧，JSON / query 各有自己的 `httplib::json::column`（`skip_read` / `skip_write`）与 `httplib::query::column`（`skip_read` / `skip_write`），同一成员可分别声明；`where_eq(dto, cols...)` / `sql::dto_eq(dto, cols...)` 的列由调用方显式指定，不受数据库标志影响（仍可引用被 `skip_select` 的列）。
+
 ### 语义与边界
 
 | 情况 | 行为 |
 | --- | --- |
 | 成员是 `std::optional<U>`，列为 NULL | → `nullopt` |
 | 成员是普通 `U`，列为 NULL | 保留 `T{}` 的默认值，不覆盖 |
+| 成员声明了 `skip_select` | 不读取、保留 `T{}` 默认值，结果集无需该列 |
+| 某操作下全部成员都被跳过 | `std::invalid_argument` |
 | 成员名在结果集里找不到 | `db_exception`，`error::column_not_found`（空结果也会报，列号在 resolve 阶段解析） |
 | 数组容量不够（行数 > N） | `db_exception`，`error::too_many_rows`（不静默截断），前 N 行已写入 |
 | 数组行数 < N | 剩余元素保持原值 |
@@ -529,7 +572,7 @@ auto q = httplib::query::from<user>(params);    // id 读 uid，name 读 nick
 
 ### 写回：反射插入（`insert_builder::values(rows)`）
 
-同一份 `HTTPLIB_DTO` 登记也用于批量 INSERT：行是登记过的结构体时，`values(rows)`（单参数）**按成员顺序推导列清单**——成员名即列名，`httplib::dto_db` 作用域的别名优先。省去手写 `std::tuple` 行类型、`values(rows, "c1", "c2", ...)` 列清单和 `emplace_back` 顺序三份重复。
+同一份 `HTTPLIB_DTO` 登记也用于批量 INSERT：行是登记过的结构体时，`values(rows)`（单参数）**按成员顺序推导列清单**——成员名即列名，`httplib::dto::db` 作用域的别名优先。省去手写 `std::tuple` 行类型、`values(rows, "c1", "c2", ...)` 列清单和 `emplace_back` 顺序三份重复。
 
 ```cpp
 struct item
@@ -555,16 +598,17 @@ auto one_ins = db::sql::insert_into("annotation_roi").values(one).returning<item
 ```
 
 - 行类型须先用 `HTTPLIB_DTO`（或 `HTTPLIB_DTO_REGISTER`）登记，否则 `values(rows)` 不参与重载、编译期报错。这与读侧是同一条 ODR 保护。
-- 成员名须唯一；`HTTPLIB_DTO_ALIAS` 的别名（数据库侧只看 `httplib::dto_db` 作用域）也参与唯一性检查，冲突时编译期报错。
+- 成员名须唯一；`HTTPLIB_DTO_ALIAS` 的别名（数据库侧只看 `httplib::dto::db` 作用域）也参与唯一性检查，冲突时编译期报错。
+- 声明了 `httplib::db::skip_insert` 的成员（见 `HTTPLIB_DTO_COLUMN`）不进入 INSERT 列清单与 VALUES（`values(dto / rows)` 与 `columns<T>()` 一致）；全部成员都被跳过时抛 `std::invalid_argument`。
 - `std::optional<U>` 的 `nullopt` → SQL NULL；`boost::json::value` → 序列化为文本，与读侧 JSON 列一致。
 - 单条 `values(dto)` 等价于只含这一行的集合，列清单与值均按成员推导。
-- `insert_builder::columns<T>()`、三类 DML builder 的 `returning<T>()` 与 `select_builder::columns<T>()` 也复用同一份 DTO 列顺序 / 别名（`select_builder::columns<T>("u")` 还可生成 `u.col` 限定列）。
+- `insert_builder::columns<T>()` 走 `skip_insert` 子集，三类 DML builder 的 `returning<T>()` 与 `select_builder::columns<T>()` 走 `skip_select` 子集；它们复用同一份 DTO 列顺序 / 别名（`select_builder::columns<T>("u")` 还可生成 `u.col` 限定列）。
 - 与 `from_select` / `on_conflict_*` 可以组合；`on_conflict_update(dto, target...)` 可直接按 DTO 推导冲突键与更新列（见下），需要计算赋值时仍用 `on_conflict_set({...})` 手写表达式，例如 `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`。
 - 仍要手写列名的场景（联表别名、部分列、同一成员在不同查询里叫不同名字）继续用 tuple 版 `values(rows, cols...)` 或显式 `columns(...)` + `values(fragment)`；`columns("a", "b")` 与 `columns({ "a", "b" })` 等价，DTO 版不取代它们。
 
-### 写回：反射更新（`update_builder::set(dto)` / `set(dto, cols...)`）
+### 写回：反射更新（`update_builder::set(dto)`）
 
-同一份 `HTTPLIB_DTO` 登记也用于 UPDATE：把登记过的结构体传给 `update_builder::set(dto)`，每个描述成员生成一个 `{col} = :param` 赋值，列名取 `httplib::dto_db` 作用域的别名（无别名用成员名），避免手写逐列 `set("col", v)`。
+同一份 `HTTPLIB_DTO` 登记也用于 UPDATE：把登记过的结构体传给 `update_builder::set(dto)`，每个参与 UPDATE 的描述成员（跳过声明了 `httplib::db::skip_update` 的成员）生成一个 `{col} = :param` 赋值，列名取 `httplib::dto::db` 作用域的别名（无别名用成员名），避免手写逐列 `set("col", v)`。
 
 ```cpp
 struct user
@@ -572,27 +616,26 @@ struct user
     int64_t id = 0;
     std::string name;
     std::optional<int64_t> age;
+    std::string created_at;       // 不参与 UPDATE
 };
-HTTPLIB_DTO(user, (), (id, name, age))
+HTTPLIB_DTO(user, (), (id, name, age, created_at))
 HTTPLIB_DTO_ALIAS(user, name, "nick")
+HTTPLIB_DTO_COLUMN(user, created_at, httplib::db::skip_update)
 
-user u { 7, "alice", std::nullopt };
-// 全量写回：SET {nick} = ?, {age} = ?（nullopt 落 SQL NULL）
+user u { 7, "alice", std::nullopt, "2026-01-01" };
+// SET {id} = ?, {nick} = ?, {age} = ?（created_at 跳过；nullopt 落 SQL NULL）
 co_await sess.query(db::sql::update("users").set(u).where(db::sql::eq(7, "id")));
-
-// 只写指定列：只 SET 显式列出的成员（按传入顺序）
-co_await sess.query(db::sql::update("users").set(u, "nick", "age").where(db::sql::eq(7, "id")));
 ```
 
-- 只接受已用 `HTTPLIB_DTO`（或 `HTTPLIB_DTO_REGISTER`）登记且描述过成员的类型；与读侧、插入侧是同一条 ODR 保护。成员名/别名须唯一（数据库侧只看 `httplib::dto_db` 作用域），冲突时编译期报错。
-- `std::optional<U>` 的 `nullopt` → SQL NULL（与 insert 的 `values(rows)` 一致），即整行写回语义；只想更新部分列时用 `set(dto, cols...)` 指定列或手写 `set("col", v)`。
-- `set(dto, cols...)` 是白名单：只 SET 显式列出的成员，按列名匹配 DTO 的**列名/别名**并比较标识符的**最后一段**（`"nick"` 与 `"t.nick"` 都匹配列 `nick`；被 `httplib::dto_db` 别名覆盖的成员原名不再匹配）。生成的 SET 左值使用 DTO 规范列名（不带限定前缀），赋值顺序按请求列顺序。支持变参 `set(dto, "nick", "age")`、`initializer_list` `set(dto, { "nick", "age" })` 和 `std::span<identifier_parts const>`（动态列表）；空列清单、空标识符、未知列名或成员类型不能作为 SQL 值绑定均抛 `std::invalid_argument`。
-- `set(dto)` / `set(dto, cols...)` 可与其它 `set` 重载任意混用，赋值顺序按调用顺序追加。
+- 只接受已用 `HTTPLIB_DTO`（或 `HTTPLIB_DTO_REGISTER`）登记且描述过成员的类型；与读侧、插入侧是同一条 ODR 保护。成员名/别名须唯一（数据库侧只看 `httplib::dto::db` 作用域），冲突时编译期报错。
+- `std::optional<U>` 的 `nullopt` → SQL NULL（与 insert 的 `values(rows)` 一致），即整行写回语义。
+- 只想更新部分列时，在类型上用 `HTTPLIB_DTO_COLUMN(..., httplib::db::skip_update)` 声明固定不更新的成员，或手写 `set("col", v)` / `set(sql::assign(...))`；**不提供调用点的列白名单重载**（原先的 `set(dto, cols...)` 已移除），避免把同一份列集合散落在各调用点。全部成员都被 `skip_update` 跳过时抛 `std::invalid_argument`。
+- `set(dto)` 可与其它 `set` 重载任意混用，赋值顺序按调用顺序追加。
 - DTO 没有主键元数据，`where` 不会自动推导 WHERE；已知等值条件可用下文的 `where_eq(dto, "id")`，其余条件仍手写 `where`。
 
 ### 反射等值条件（`where_eq` / `sql::dto_eq`）
 
-`select_builder` / `update_builder` / `delete_builder` 都提供 `where_eq(dto, cols...)`：只为列出的列生成等值条件（多个列按传入顺序用 AND 合并），其余成员不参与。列名按 **DTO 列名**（`httplib::dto_db` 作用域的别名优先）匹配，比较标识符的**最后一段**（`"id"` 与 `"t.id"` 都匹配列 `id`），条件里使用传入的原始标识符（限定名保留限定前缀）。
+`select_builder` / `update_builder` / `delete_builder` 都提供 `where_eq(dto, cols...)`：只为列出的列生成等值条件（多个列按传入顺序用 AND 合并），其余成员不参与。列名按 **DTO 列名**（`httplib::dto::db` 作用域的别名优先）匹配，比较标识符的**最后一段**（`"id"` 与 `"t.id"` 都匹配列 `id`），条件里使用传入的原始标识符（限定名保留限定前缀）。
 
 ```cpp
 user u { 7, "alice", std::nullopt };
@@ -609,6 +652,7 @@ auto sel = db::sql::select()
 - 支持变参 `where_eq(dto, "id", "tenant_id")`、`initializer_list` `where_eq(dto, { "id", "tenant_id" })` 和 `std::span<identifier_parts const>`（动态列列表）。
 - 未知列名（包括被数据库作用域别名覆盖的成员原名）、空列清单、空标识符或成员类型不能作为 SQL 值绑定，均抛 `std::invalid_argument`，不会静默忽略（否则会放宽为缺条件的查询）。
 - 可与手写 `where(...)` 混用，经同一 WHERE 合并规则按调用顺序以 AND 追加。
+- `where_eq` / `dto_eq` 的列由调用方显式指定，不受 `HTTPLIB_DTO_COLUMN` 的 skip 标志影响（例如仍可引用被 `skip_select` 的列作为查询条件）。
 - 自由函数 `db::sql::dto_eq(dto, cols...)` 返回 `sql::expr`（同样的列匹配、空值规则与异常），供 JOIN ON / HAVING 等需要表达式的位置复用。
 
 ### 反射 UPSERT（`insert_builder::on_conflict_update(dto, target...)`）
@@ -622,10 +666,10 @@ co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u
 ```
 
 - `target` 是冲突键列（按标识符最后一段匹配 DTO 列名），支持变参、`initializer_list` 与 `std::span<identifier_parts const>`。
-- 更新列为 DTO 全部列中**去掉冲突键**后的成员（保持 DTO 声明顺序与别名）；由方言渲染成 `ON CONFLICT (...) DO UPDATE SET col = excluded.col` / `ON DUPLICATE KEY UPDATE col = new.col`。
+- 更新列为参与 INSERT 的 DTO 列（即跳过 `skip_insert`）中**去掉冲突键**且未声明 `httplib::db::skip_update` 的成员（保持 DTO 声明顺序与别名）；由方言渲染成 `ON CONFLICT (...) DO UPDATE SET col = excluded.col` / `ON DUPLICATE KEY UPDATE col = new.col`。
 - 不在 DTO 中的冲突键列原样传给方言；空冲突键或所有 DTO 列都被排除时报 `std::invalid_argument`。
 - 需要在冲突时执行计算赋值（而非用本次插入值覆盖）时，仍用 `on_conflict_set({...})` 手写表达式。
 
-列清单与返回列也可以直接由 DTO 推导：`select_builder::columns<T>()`（`columns<T>("u")` 生成 `u.col` 限定名）、`insert_builder::columns<T>()`，以及 `insert_builder` / `update_builder` / `delete_builder` 的 `returning<T>()`；它们与 `dto_columns<T>()` 共用同一套成员名 / 别名顺序。
+列清单与返回列也可以直接由 DTO 推导：`select_builder::columns<T>()`（`columns<T>("u")` 生成 `u.col` 限定名，跳过 `skip_select`）、`insert_builder::columns<T>()`（跳过 `skip_insert`），以及 `insert_builder` / `update_builder` / `delete_builder` 的 `returning<T>()`（跳过 `skip_select`）；它们与 `dto_columns<T>(db::column_operation)` 共用同一套成员名 / 别名顺序与过滤规则。
 
 完整可运行版本见 `examples/db_dto_demo`（需 `-DHTTPLIB_ENABLED_EXAMPLES=ON` 与 `-DHTTPLIB_ENABLED_DATABASE_SQLITE=ON`）。

@@ -9,7 +9,6 @@
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/statement.hpp"
 #include "httplib/export.hpp"
-#include <array>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
@@ -48,90 +47,21 @@ namespace httplib::db
             return set(sql::assign(std::move(column), std::forward<T>(value)));
         }
 
-        /// 由已登记的 DTO 推导 SET：每个描述成员生成 `{col} = :param`，列名取
-        /// \ref HTTPLIB_DTO_ALIAS 别名（无别名用成员名），与 `insert_builder::values(rows)`
-        /// 共用同一份登记；`std::optional` 空值写 NULL。可与其它 `set` 重载混用。
+        /// 由已登记的 DTO 推导 SET：每个参与 UPDATE 的描述成员生成 `{col} = :param`，列名取
+        /// \ref HTTPLIB_DTO_ALIAS 别名（无别名用成员名），跳过声明了
+        /// `httplib::db::skip_update` 的成员（见 \ref HTTPLIB_DTO_COLUMN），与
+        /// `insert_builder::values(rows)` 共用同一份登记；`std::optional` 空值写 NULL。
+        /// 可与其它 `set` 重载混用；没有可用成员时抛 `std::invalid_argument`。
         template <typename T>
             requires dto_row<T>
         update_builder&
         set(T const& dto)
         {
-            ::httplib::db::detail::for_each_member<T>([this, &dto](auto Md, std::string_view name)
-                               { set(name, dto.*(std::remove_cvref_t<decltype(Md)>::pointer)); });
+            ::httplib::db::detail::for_each_member<T>(
+                column_operation::update,
+                [this, &dto](auto Md, std::string_view name)
+                { set(name, dto.*(std::remove_cvref_t<decltype(Md)>::pointer)); });
             return *this;
-        }
-
-        /// 同 \ref set(T const&)，但只为给定列生成赋值（按请求顺序）；列名按 DTO 列名 /
-        /// 别名匹配标识符最后一段（`"display_name"` 与 `"t.display_name"` 都匹配列
-        /// `display_name`），生成的 SET 左值使用 DTO 规范列名（不带限定前缀）。
-        /// 空列清单、空标识符、未命中列名或成员类型不可绑定时抛 `std::invalid_argument`。
-        template <typename T>
-            requires dto_row<T>
-        update_builder&
-        set(T const& dto, std::span<identifier_parts const> cols)
-        {
-            if (cols.empty())
-            {
-                throw std::invalid_argument("db::sql::update_builder::set(dto): at least one column is required");
-            }
-            for (auto const& column : cols)
-            {
-                if (column.empty())
-                {
-                    throw std::invalid_argument("db::sql::update_builder::set(dto): empty column identifier");
-                }
-                auto const& wanted = column[column.size() - 1];
-                bool matched = false;
-                ::httplib::db::detail::for_each_member<T>(
-                    [&](auto Md, std::string_view name)
-                    {
-                        using member_type = std::remove_cvref_t<decltype(Md)>;
-                        if (matched || name != wanted)
-                        {
-                            return;
-                        }
-                        auto const& value = dto.*(member_type::pointer);
-                        using value_type = std::remove_cvref_t<decltype(value)>;
-                        if constexpr (requires(value_type const& v) { to_param(v); })
-                        {
-                            matched = true;
-                            set(name, value);
-                        }
-                        else
-                        {
-                            throw std::invalid_argument("db::sql::update_builder::set(dto): DTO member '"
-                                                        + std::string(wanted)
-                                                        + "' type cannot be bound as a SQL value");
-                        }
-                    });
-                if (!matched)
-                {
-                    throw std::invalid_argument("db::sql::update_builder::set(dto): column '" + std::string(wanted)
-                                                + "' does not match any member of the DTO");
-                }
-            }
-            return *this;
-        }
-
-        /// 同 \ref set(T const&, std::span<identifier_parts const>)，便于
-        /// `set(dto, "display_name", "parent")` 写法。
-        template <typename T, typename... Cols>
-            requires(dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
-        update_builder&
-        set(T const& dto, Cols&&... cols)
-        {
-            std::array<identifier_parts, sizeof...(Cols)> selected { identifier_parts(std::forward<Cols>(cols))... };
-            return set(dto, std::span<identifier_parts const>(selected.data(), selected.size()));
-        }
-
-        /// 同 \ref set(T const&, std::span<identifier_parts const>)，便于
-        /// `set(dto, { "display_name", "parent" })` 写法。
-        template <typename T>
-            requires dto_row<T>
-        update_builder&
-        set(T const& dto, std::initializer_list<identifier_parts> cols)
-        {
-            return set(dto, std::span<identifier_parts const>(cols.begin(), cols.size()));
         }
 
         /// 追加多表 UPDATE 的来源：渲染成 `UPDATE t SET ... FROM {table} [AS alias] ...`
@@ -216,13 +146,14 @@ namespace httplib::db
         update_builder& returning(std::span<identifier_parts const> columns);
         update_builder& returning(std::initializer_list<identifier_parts> columns);
 
-        /// 追加已登记 DTO 的全部列作 `RETURNING` / `OUTPUT`（列名与顺序同 values(rows)）。
+        /// 追加已登记 DTO 中参与 SELECT 的列作 `RETURNING` / `OUTPUT`（跳过
+        /// `httplib::db::skip_select` 成员；列名与顺序同 select_builder::columns）。
         template <typename T>
             requires dto_row<T>
         update_builder&
         returning()
         {
-            auto cols = sql::dto_columns<T>();
+            auto cols = sql::dto_columns<T>(column_operation::select);
             return returning(std::span<identifier_parts const>(cols.data(), cols.size()));
         }
 

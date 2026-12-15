@@ -23,9 +23,9 @@ namespace alias_scope
         std::optional<double> score;
     };
     HTTPLIB_DTO(user, (), (id, name, score))
-    HTTPLIB_DTO_ALIAS(user, id, "user_id", httplib::dto_db)
-    HTTPLIB_DTO_ALIAS(user, id, "userId", httplib::dto_json)
-    HTTPLIB_DTO_ALIAS(user, id, "uid", httplib::dto_query)
+    HTTPLIB_DTO_ALIAS(user, id, "user_id", httplib::dto::db)
+    HTTPLIB_DTO_ALIAS(user, id, "userId", httplib::dto::json)
+    HTTPLIB_DTO_ALIAS(user, id, "uid", httplib::dto::query)
     HTTPLIB_DTO_ALIAS(user, name, "display_name")
 
     /// 只在 JSON 作用域制造重名：`a` 的 JSON 别名撞上 `b` 的成员名。
@@ -35,10 +35,10 @@ namespace alias_scope
         int64_t b = 0;
     };
     HTTPLIB_DTO(clash, (), (a, b))
-    HTTPLIB_DTO_ALIAS(clash, a, "b", httplib::dto_json)
+    HTTPLIB_DTO_ALIAS(clash, a, "b", httplib::dto::json)
 } // namespace alias_scope
 
-TEST_CASE("dto(alias): db 作用域只认 dto_db 别名", "[dto][alias]")
+TEST_CASE("dto(alias): db 作用域只认 dto::db 别名", "[dto][alias]")
 {
     db::result::resultset rs;
     rs.names = {"user_id", "display_name", "score"};
@@ -53,7 +53,7 @@ TEST_CASE("dto(alias): db 作用域只认 dto_db 别名", "[dto][alias]")
     REQUIRE(*u.score == 1.5);
 }
 
-TEST_CASE("dto(alias): json 作用域只认 dto_json 别名", "[dto][alias]")
+TEST_CASE("dto(alias): json 作用域只认 dto::json 别名", "[dto][alias]")
 {
     alias_scope::user u {11, "dave", 2.5};
 
@@ -73,7 +73,7 @@ TEST_CASE("dto(alias): json 作用域只认 dto_json 别名", "[dto][alias]")
     REQUIRE(*back.score == 2.5);
 }
 
-TEST_CASE("dto(alias): query 作用域只认 dto_query 别名", "[dto][alias]")
+TEST_CASE("dto(alias): query 作用域只认 dto::query 别名", "[dto][alias]")
 {
     httplib::query::params params;
     REQUIRE(params.decode("uid=13&display_name=eve&score=3.5"));
@@ -97,16 +97,16 @@ TEST_CASE("dto(alias): 重名检查按作用域分开", "[dto][alias]")
     using namespace httplib;
 
     // 三套别名互不冲突，各自的作用域判定都通过。
-    static_assert(dto_names_unique_v<alias_scope::user, dto_alias_scope::db>);
-    static_assert(dto_names_unique_v<alias_scope::user, dto_alias_scope::json>);
-    static_assert(dto_names_unique_v<alias_scope::user, dto_alias_scope::query>);
-    static_assert(dto_names_unique_v<alias_scope::user, dto_alias_scope::all>);
+    static_assert(dto::names_unique_v<alias_scope::user, dto::alias_scope::db>);
+    static_assert(dto::names_unique_v<alias_scope::user, dto::alias_scope::json>);
+    static_assert(dto::names_unique_v<alias_scope::user, dto::alias_scope::query>);
+    static_assert(dto::names_unique_v<alias_scope::user, dto::alias_scope::all>);
 
     // clash 只在 json 作用域重名：其它作用域看不到那条别名。
-    static_assert(!dto_names_unique_v<alias_scope::clash, dto_alias_scope::json>);
-    static_assert(dto_names_unique_v<alias_scope::clash, dto_alias_scope::db>);
-    static_assert(dto_names_unique_v<alias_scope::clash, dto_alias_scope::query>);
-    static_assert(dto_names_unique_v<alias_scope::clash, dto_alias_scope::all>);
+    static_assert(!dto::names_unique_v<alias_scope::clash, dto::alias_scope::json>);
+    static_assert(dto::names_unique_v<alias_scope::clash, dto::alias_scope::db>);
+    static_assert(dto::names_unique_v<alias_scope::clash, dto::alias_scope::query>);
+    static_assert(dto::names_unique_v<alias_scope::clash, dto::alias_scope::all>);
 
     SUCCEED("编译期检查通过");
 }

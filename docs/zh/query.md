@@ -13,7 +13,7 @@ bool has_page = qp.has("page");
 std::string body = qp.encoded();           // a=1&b=2（form-urlencoded 编码，空格为 +）
 ```
 
-整组参数可以一次读成结构体，复用数据库 / JSON 那套 `HTTPLIB_DTO` + `HTTPLIB_DTO_ALIAS`（query 侧只认 `httplib::dto_query` 作用域的别名，所以 query key 可以与数据库列名、JSON 字段名各不相同）：
+整组参数可以一次读成结构体，复用数据库 / JSON 那套 `HTTPLIB_DTO` + `HTTPLIB_DTO_ALIAS` + `HTTPLIB_DTO_COLUMN`（query 侧只认 `httplib::dto::query` 作用域的别名，所以 query key 可以与数据库列名、JSON 字段名各不相同）：
 
 ```cpp
 #include <httplib/query.hpp>
@@ -26,7 +26,9 @@ struct page_query
 };
 HTTPLIB_DTO(page_query, (), (index, size, tags))
 // 不写作用域 = 三个场景共用；写作用域只改 query key
-HTTPLIB_DTO_ALIAS(page_query, index, "page", httplib::dto_query)  // 读 ?page=2 而不是 ?index=2
+HTTPLIB_DTO_ALIAS(page_query, index, "page", httplib::dto::query)  // 读 ?page=2 而不是 ?index=2
+// 成员参与标志：读写都跳过、只读入不写出、只写出不读入
+HTTPLIB_DTO_COLUMN(page_query, tags, httplib::query::skip_read | httplib::query::skip_write)
 
 auto q = httplib::query::from<page_query>(req.query_params());   // ?page=2&size=20&tags=a&tags=b
 httplib::query::params p = httplib::query::to(q);                // 反向：客户端拼查询串
@@ -46,7 +48,8 @@ httplib::query::params p = httplib::query::to(q);                // 反向：客
 
 - 成员形状只有三种：标量（整数 / 浮点 / `bool` / `std::string`）、`std::optional<标量>`、`std::vector<标量>`。**不支持嵌套 described 结构体**（query 是扁平键值表，没有 `a.b` 这种语法），也**不支持 `std::string_view` 成员**（视图指向 `params` 内部存储，DTO 活得比请求长就是悬垂）。
 - 反向写入 `query::to(obj)`：`optional` 为空与 `vector` 为空时**不写键**，`bool` 写成 `true` / `false`，整数与浮点交给 `std::to_string`；不做百分号编码（由 `encoded()` 负责）。
+- **成员参与标志**（`HTTPLIB_DTO_COLUMN`，枚举 `httplib::query::column`，与 `HTTPLIB_DTO` 同一位置写出）：`httplib::query::skip_read` 让 `from` / `try_from` 忽略该 key（输入里有也忽略，成员保留默认值），`httplib::query::skip_write` 让 `to` 不写该 key；两者可用 `|` 组合。方向语义统一为「read = 读入 DTO，write = 写出 DTO」，与 DB / JSON 各自的标志按枚举类型区分作用域；全部成员都被跳过时，`from` 仍返回默认 DTO、`to` 返回空 `params`（不抛错）。
 - 只读公开数据成员（`BOOST_DESCRIBE` 的范围）；继承来的成员同样适用，基类别名照常作用于派生类型（别名规则见上一节）。重名检查按 query 作用域独立进行：只在数据库或 JSON 作用域撞名的别名不影响这里。
-- 键名大小写敏感、不做 `kebab-case` 归一化：`?Page=1` 与 `?page=1` 是两个键。要换名字就绑别名（只想改 query key 时用 `httplib::dto_query` 作用域，数据库列名与 JSON 字段名不受影响）。
+- 键名大小写敏感、不做 `kebab-case` 归一化：`?Page=1` 与 `?page=1` 是两个键。要换名字就绑别名（只想改 query key 时用 `httplib::dto::query` 作用域，数据库列名与 JSON 字段名不受影响）。
 - 表单体是同一个类型，所以同一套映射直接可用：`auto form = co_await req.read_form_urlencoded(); auto q = httplib::query::from<page_query>(form);`
 - `#include <httplib/query.hpp>` 一次拿全 `params` 与 `httplib::query`；只做 DTO 映射可以只包含 `httplib/query/conversion.hpp`（会拉进 Boost.Describe），只用 `params` 则包含 `httplib/query/params.hpp`。

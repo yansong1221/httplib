@@ -7,7 +7,7 @@
 ///
 /// 数据库（`httplib::db`）与 JSON（`httplib::json`）共用同一份登记：写一次，两边都可用；
 /// 字段别名由 `HTTPLIB_DTO_ALIAS` 统一提供（不写作用域时三个场景共用，写
-/// `httplib::dto_db` / `dto_json` / `dto_query` 只覆盖该场景）。
+/// `httplib::dto::db` / `httplib::dto::json` / `httplib::dto::query` 只覆盖该场景）。
 ///
 /// \code
 ///     struct user { int64_t id = 0; std::string name; };
@@ -20,14 +20,14 @@
 #include <boost/describe/members.hpp>
 #include <type_traits>
 
-namespace httplib
+namespace httplib::dto
 {
     namespace detail
     {
         /// 登记函数的形参标签：以被登记类型为模板参数，确保只匹配「恰好是该类型」的重载
         /// （避免 `derived*` 经 `base*` 转换命中基类的登记）。
         template <typename T>
-        struct dto_tag
+        struct register_tag
         {
         };
 
@@ -37,9 +37,9 @@ namespace httplib
 
         /// 是否已在 \c T 所在命名空间里声明登记重载（只能由 \ref HTTPLIB_DTO 产生）。
         template <typename T>
-        constexpr bool has_dto_registration() noexcept
+        constexpr bool has_registration() noexcept
         {
-            return requires { httplib_dto_register(static_cast<dto_tag<T>*>(nullptr)); };
+            return requires { httplib_dto_register(static_cast<register_tag<T>*>(nullptr)); };
         }
     } // namespace detail
 
@@ -56,15 +56,15 @@ namespace httplib
      *          编译错误。显式 `db::map_columns(...)` 不按成员名推导，因此不检查登记。
      */
     template <typename T>
-    struct dto_registered : std::bool_constant<detail::has_dto_registration<std::remove_cvref_t<T>>()>
+    struct registered : std::bool_constant<detail::has_registration<std::remove_cvref_t<T>>()>
     {
     };
 
-    /// \ref dto_registered 的变量模板形式。
+    /// \ref registered 的变量模板形式。
     template <typename T>
-    inline constexpr bool dto_registered_v = dto_registered<T>::value;
+    inline constexpr bool registered_v = registered<T>::value;
 
-} // namespace httplib
+} // namespace httplib::dto
 
 /**
  * \brief 描述并登记一个 DTO 类型（数据库整行映射与 JSON 别名共用）。
@@ -89,20 +89,20 @@ namespace httplib
  *             描述过。类里只能用 `BOOST_DESCRIBE_CLASS`（它在类内展开），这时就用本宏单独登记。
  * \note 其余要求与 \ref HTTPLIB_DTO 相同：写在类型所在命名空间，且在字段别名宏之前。
  *       漏写时相关映射编译期报错，而不是静默回退成员名
- *       （详见 \ref httplib::dto_registered）。
+ *       （详见 \ref httplib::dto::registered）。
  */
 #define HTTPLIB_DTO_REGISTER(TYPE) HTTPLIB_DTO_DETAIL_REGISTER(TYPE)
 
 /**
  * \brief \ref HTTPLIB_DTO 的实现：在类型所在命名空间声明登记重载。
- * \details 形参是 `detail::dto_tag<TYPE>*`，因此只有精确匹配该类型的重载才算数（基类不会顶替）。
+ * \details 形参是 `detail::register_tag<TYPE>*`，因此只有精确匹配该类型的重载才算数（基类不会顶替）。
  *          `inline` 保证跨翻译单元同一个重载，`[[maybe_unused]]` 让匿名命名空间里的登记不告警。
  */
 #define HTTPLIB_DTO_DETAIL_REGISTER(TYPE)                                                           \
     static_assert(::boost::describe::has_describe_members<TYPE>::value,                             \
                   "httplib: HTTPLIB_DTO(" #TYPE ") requires BOOST_DESCRIBE_STRUCT/CLASS for " #TYPE \
                   " (describe the type before registering it)");                                    \
-    [[maybe_unused]] inline void httplib_dto_register(::httplib::detail::dto_tag<TYPE>*)            \
+    [[maybe_unused]] inline void httplib_dto_register(::httplib::dto::detail::register_tag<TYPE>*)  \
     {                                                                                               \
     }
 
@@ -112,7 +112,7 @@ namespace httplib
  *          `httplib::json` 的适配器共用。
  */
 #define HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(TYPE)                                                 \
-    static_assert(::httplib::dto_registered<TYPE>::value,                                           \
+    static_assert(::httplib::dto::registered<TYPE>::value,                                          \
                   "httplib: DTO type is not registered with HTTPLIB_DTO: write HTTPLIB_DTO(<type>) " \
                   "in the namespace that declares the type, or HTTPLIB_DTO_REGISTER(<type>) after "    \
                   "BOOST_DESCRIBE_CLASS, and keep that header visible to every translation unit that " \

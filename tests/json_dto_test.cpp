@@ -1,4 +1,5 @@
 #include "httplib/json.hpp"
+#include "httplib/query/column.hpp"
 #include <boost/describe/class.hpp>
 #include <boost/json/parse.hpp>
 #include <boost/json/value_from.hpp>
@@ -103,6 +104,38 @@ namespace json_dto
         std::pair<std::string, inner> paired;
     };
     HTTPLIB_DTO(assorted, (), (unique_items, paired))
+
+    /// 成员参与标志：secret 读写都被跳过（且带别名），local_only 不写出，remote_only 不读入。
+    struct skipped
+    {
+        int64_t id = 0;
+        std::string secret = "default-secret";
+        std::string local_only = "keep-lo";
+        std::string remote_only = "default-ro";
+    };
+    HTTPLIB_DTO(skipped, (), (id, secret, local_only, remote_only))
+
+    /// 嵌套位置也遵守参与标志。
+    struct skip_inner
+    {
+        int64_t keep = 0;
+        std::string hidden = "hidden-default";
+    };
+    HTTPLIB_DTO(skip_inner, (), (keep, hidden))
+
+    struct skip_outer
+    {
+        skip_inner one;
+        std::vector<skip_inner> many;
+    };
+    HTTPLIB_DTO(skip_outer, (), (one, many))
+
+    /// 全部成员都跳过：value_from 输出空对象，value_to 返回默认值。
+    struct skip_all
+    {
+        std::string name = "fallback";
+    };
+    HTTPLIB_DTO(skip_all, (), (name))
 } // namespace json_dto
 
 // HTTPLIB_DTO 展开为类型所在命名空间里的「描述 + 登记」。
@@ -121,6 +154,19 @@ namespace json_dto
     HTTPLIB_DTO_ALIAS(outer, one, "single")
     // 递归类型成员别名。
     HTTPLIB_DTO_ALIAS(node, name, "nodeName")
+
+    HTTPLIB_DTO_ALIAS(skipped, secret, "token")
+    HTTPLIB_DTO_COLUMN(skipped, secret, httplib::json::skip_read | httplib::json::skip_write)
+    HTTPLIB_DTO_COLUMN(skipped, local_only, httplib::json::skip_write)
+    HTTPLIB_DTO_COLUMN(skipped, remote_only, httplib::json::skip_read)
+    // 同一成员可以分别声明不同适配器的标志（标志枚举类型区分作用域）。
+    HTTPLIB_DTO_COLUMN(skipped, secret, httplib::query::skip_read)
+
+    HTTPLIB_DTO_ALIAS(skip_inner, hidden, "hiddenField")
+    HTTPLIB_DTO_COLUMN(skip_inner, hidden,
+                       httplib::json::skip_read | httplib::json::skip_write)
+
+    HTTPLIB_DTO_COLUMN(skip_all, name, httplib::json::skip_read | httplib::json::skip_write)
 } // namespace json_dto
 
 namespace
@@ -448,4 +494,76 @@ TEST_CASE("json(dto): 外层无别名时内层别名仍生效", "[json][dto]")
     auto back = hjson::value_to<json_dto::holder>(jv);
     REQUIRE(back.one.code == 1);
     REQUIRE(back.many.at(0).label == "b");
+}
+
+TEST_CASE("json(dto): HTTPLIB_DTO_COLUMN skip_read / skip_write", "[json][dto]")
+{
+    json_dto::skipped s;
+    s.id = 7;
+    s.secret = "top-secret";
+    s.local_only = "lo";
+    s.remote_only = "ro";
+
+    auto jv = hjson::value_from(s);
+    REQUIRE(jv.as_object().at("id") == 7);
+    REQUIRE_FALSE(has_key(jv, "secret"));           // skip_write 不输出
+    REQUIRE_FALSE(has_key(jv, "token"));            // 别名同样不输出
+    REQUIRE_FALSE(has_key(jv, "local_only"));       // 只 skip_write，不输出
+    REQUIRE(has_key(jv, "remote_only"));            // 只 skip_read，写出保留
+    REQUIRE(jv.as_object().at("remote_only") == "ro");
+
+    // 读侧跳过成员：输入里存在也忽略，不存在也不报缺字段。
+    auto from_full = boost::json::parse(
+        R"({"id":5,"token":"leak","secret":"leak2","local_only":"custom","remote_only":"ignored"})");
+    auto r = hjson::value_to<json_dto::skipped>(from_full);
+    REQUIRE(r.id == 5);
+    REQUIRE(r.secret == "default-secret");
+    REQUIRE(r.local_only == "custom");
+    REQUIRE(r.remote_only == "default-ro");
+
+    auto from_sparse = boost::json::parse(R"({"id":6,"local_only":"custom2"})");
+    auto r2 = hjson::value_to<json_dto::skipped>(from_sparse);
+    REQUIRE(r2.id == 6);
+    REQUIRE(r2.secret == "default-secret");
+    REQUIRE(r2.local_only == "custom2");
+    REQUIRE(r2.remote_only == "default-ro");
+
+    // 右值重载同样走 skip_read 处理。
+    auto r3 = hjson::value_to<json_dto::skipped>(
+        boost::json::parse(R"({"id":8,"local_only":"custom3","token":"x"})"));
+    REQUIRE(r3.secret == "default-secret");
+    REQUIRE(r3.local_only == "custom3");
+    REQUIRE(r3.remote_only == "default-ro");
+}
+
+TEST_CASE("json(dto): HTTPLIB_DTO_COLUMN 嵌套与全部跳过", "[json][dto]")
+{
+    json_dto::skip_outer o;
+    o.one.keep = 1;
+    o.one.hidden = "h1";
+    o.many.push_back(json_dto::skip_inner {2, "h2"});
+
+    auto jv = hjson::value_from(o);
+    REQUIRE(has_key(jv, "one"));
+    REQUIRE_FALSE(has_key(jv.as_object().at("one"), "hidden"));
+    REQUIRE_FALSE(has_key(jv.as_object().at("one"), "hiddenField"));
+    REQUIRE_FALSE(has_key(jv.as_object().at("many").as_array().at(0), "hidden"));
+    REQUIRE(jv.as_object().at("one").as_object().at("keep") == 1);
+
+    // 嵌套对象缺少 skip_read 字段也能反序列化，成员保留默认值。
+    auto input = boost::json::parse(R"({"one":{"keep":10},"many":[{"keep":20}]})");
+    auto back = hjson::value_to<json_dto::skip_outer>(input);
+    REQUIRE(back.one.keep == 10);
+    REQUIRE(back.one.hidden == "hidden-default");
+    REQUIRE(back.many.size() == 1);
+    REQUIRE(back.many[0].keep == 20);
+    REQUIRE(back.many[0].hidden == "hidden-default");
+
+    json_dto::skip_all all;
+    all.name = "set";
+    auto empty = hjson::value_from(all);
+    REQUIRE(empty.is_object());
+    REQUIRE(empty.as_object().empty());
+    auto back_all = hjson::value_to<json_dto::skip_all>(empty);
+    REQUIRE(back_all.name == "fallback");
 }

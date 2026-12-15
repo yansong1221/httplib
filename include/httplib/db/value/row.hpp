@@ -110,6 +110,8 @@ namespace httplib::db
          *          翻译单元可见的 ODR 问题）；
          *          继承来的公有成员也会纳入映射（隐藏成员不外露）。
          *          每个成员默认以其名字作为列名；需要别的列名时用 \ref HTTPLIB_DTO_ALIAS 给成员指定别名。
+         *          声明了 `httplib::db::skip_select` 的成员（见 \ref HTTPLIB_DTO_COLUMN）不会读取，
+         *          结果集无需包含该列，成员保留 `T{}` 的默认值；全部成员都被跳过时抛 `std::invalid_argument`。
          *          NULL 语义与 \ref to(std::tuple) 相同：
          *          - 成员为 `std::optional<U>`：NULL → `nullopt`；
          *          - 成员为普通 `U`：NULL → 保留 `T{}` 的默认值，不覆盖。
@@ -336,7 +338,8 @@ namespace httplib::db
     {
         static_assert(dto_row<T>, "db: row::to<T>() requires BOOST_DESCRIBE_STRUCT/CLASS with public data members");
         T obj {};
-        detail::for_each_member<T>([this, &obj](auto Md, std::string_view name)
+        detail::for_each_member<T>(column_operation::select,
+                                   [this, &obj](auto Md, std::string_view name)
                                    { detail::read_member<T, decltype(Md)::pointer>(obj, *this, name); });
         return obj;
     }

@@ -44,6 +44,26 @@ namespace query_dto
         std::string s;
     };
     HTTPLIB_DTO(numbers, (), (i, d, b, s))
+
+    /// 成员参与标志：secret 读写都跳过，internal 只跳过写出，page 正常参与。
+    struct skip_filter
+    {
+        int64_t page = 1;
+        std::string secret = "keep";
+        int64_t internal = 9;
+    };
+    HTTPLIB_DTO(skip_filter, (), (page, secret, internal))
+    HTTPLIB_DTO_ALIAS(skip_filter, secret, "token")
+    HTTPLIB_DTO_COLUMN(skip_filter, secret, httplib::query::skip_read | httplib::query::skip_write)
+    HTTPLIB_DTO_COLUMN(skip_filter, internal, httplib::query::skip_write)
+
+    /// 全部成员都跳过：from 返回默认值，to 返回空 params，不抛错。
+    struct skip_all
+    {
+        int64_t page = 7;
+    };
+    HTTPLIB_DTO(skip_all, (), (page))
+    HTTPLIB_DTO_COLUMN(skip_all, page, httplib::query::skip_read | httplib::query::skip_write)
 } // namespace query_dto
 
 using query_dto::filter;
@@ -209,4 +229,27 @@ TEST_CASE("query(dto): 表单体与查询串共用同一套映射", "[query][dto
     auto q = httplib::query::from<query_dto::derived_query>(form);
     REQUIRE(q.tenant == 9);
     REQUIRE(q.page == 4);
+}
+
+TEST_CASE("query(dto): HTTPLIB_DTO_COLUMN skip_read / skip_write", "[query][dto]")
+{
+    httplib::query::params params;
+    REQUIRE(params.decode("page=5&token=leak&internal=100"));
+
+    auto f = httplib::query::from<query_dto::skip_filter>(params);
+    REQUIRE(f.page == 5);
+    REQUIRE(f.secret == "keep"); // skip_read 忽略输入（包括别名），保留默认值
+    REQUIRE(f.internal == 100);
+
+    auto out = httplib::query::to(f);
+    REQUIRE(out.at<int64_t>("page") == 5);
+    REQUIRE_FALSE(out.has("internal")); // skip_write 不写出
+    REQUIRE_FALSE(out.has("token"));    // skip_write 不写出（别名为 token）
+    REQUIRE_FALSE(out.has("secret"));
+
+    httplib::query::params all_in;
+    REQUIRE(all_in.decode("page=99"));
+    auto ignored = httplib::query::from<query_dto::skip_all>(all_in);
+    REQUIRE(ignored.page == 7);
+    REQUIRE(httplib::query::to(ignored).entries().empty());
 }

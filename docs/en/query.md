@@ -14,7 +14,7 @@ bool has_page = qp.has("page");
 std::string body = qp.encoded();           // a=1&b=2 (form-urlencoded, space becomes +)
 ```
 
-A whole group of parameters can be read into a struct at once, reusing the same `HTTPLIB_DTO` + `HTTPLIB_DTO_ALIAS` as the database and JSON adapters (the query side only looks at `httplib::dto_query` aliases, so the query key may differ from the database column name and the JSON field name):
+A whole group of parameters can be read into a struct at once, reusing the same `HTTPLIB_DTO` + `HTTPLIB_DTO_ALIAS` + `HTTPLIB_DTO_COLUMN` as the database and JSON adapters (the query side only looks at `httplib::dto::query` aliases, so the query key may differ from the database column name and the JSON field name):
 
 ```cpp
 #include <httplib/query.hpp>
@@ -27,7 +27,9 @@ struct page_query
 };
 HTTPLIB_DTO(page_query, (), (index, size, tags))
 // No scope = shared by all three; a scope only changes the query key
-HTTPLIB_DTO_ALIAS(page_query, index, "page", httplib::dto_query)  // read ?page=2 instead of ?index=2
+HTTPLIB_DTO_ALIAS(page_query, index, "page", httplib::dto::query)  // read ?page=2 instead of ?index=2
+// Member participation flags: skip both directions, read only, or write only
+HTTPLIB_DTO_COLUMN(page_query, tags, httplib::query::skip_read | httplib::query::skip_write)
 
 auto q = httplib::query::from<page_query>(req.query_params());   // ?page=2&size=20&tags=a&tags=b
 httplib::query::params p = httplib::query::to(q);                // the other direction: build a client query
@@ -47,7 +49,8 @@ Semantics and edge cases:
 
 - Only three member shapes are supported: a scalar (integer / floating-point / `bool` / `std::string`), `std::optional<scalar>` and `std::vector<scalar>`. **Nested described structs are not supported** (a query string is a flat key/value table, there is no `a.b` syntax), and neither are **`std::string_view` members** (the view points into `params`' storage, so a DTO that outlives the request would dangle).
 - `query::to(obj)` writes back: a null `optional` and an empty `vector` **produce no key at all**, a `bool` becomes `true` / `false`, integers and floating-point numbers go through `std::to_string`; percent-encoding is left to `encoded()`.
+- **Member participation flags** (`HTTPLIB_DTO_COLUMN`, enum `httplib::query::column`, written in the same place as `HTTPLIB_DTO`): `httplib::query::skip_read` makes `from` / `try_from` ignore the key (even if present; the member keeps its default), and `httplib::query::skip_write` makes `to` omit the key; combine with `|`. The direction convention is "read = into DTO, write = out of DTO", and the flag enum type scopes declarations separately from db / JSON flags. If every member is skipped, `from` still returns a default DTO and `to` returns empty `params` (no error).
 - Only public data members participate (whatever `BOOST_DESCRIBE` exposes). Inherited members work too, and a base-class alias applies to derived types (see the alias rules above). The duplicate-name check runs per scope, so an alias that only collides in the database or JSON scope does not affect this mapping.
-- Keys are case-sensitive with no `kebab-case` normalization: `?Page=1` and `?page=1` are two different keys. To rename one, bind an alias (use the `httplib::dto_query` scope to change only the query key; the database column name and the JSON field name stay untouched).
+- Keys are case-sensitive with no `kebab-case` normalization: `?Page=1` and `?page=1` are two different keys. To rename one, bind an alias (use the `httplib::dto::query` scope to change only the query key; the database column name and the JSON field name stay untouched).
 - A form body is the same type, so the same mapping applies directly: `auto form = co_await req.read_form_urlencoded(); auto q = httplib::query::from<page_query>(form);`
 - `#include <httplib/query.hpp>` pulls in both `params` and `httplib::query`; include `httplib/query/conversion.hpp` alone for DTO mapping only (it drags in Boost.Describe), or `httplib/query/params.hpp` for `params` alone.

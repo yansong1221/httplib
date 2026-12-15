@@ -3,7 +3,7 @@
 /// \file
 /// \brief DTO 反射等值条件 `db::sql::dto_eq`。
 /// \details 与其它 DTO 映射一样通过 `db/conversion.hpp` 的
-///          \ref httplib::db::detail::for_each_member 展开成员、取 `httplib::dto_db` 作用域的列名；
+///          \ref httplib::db::detail::for_each_member 展开成员、取 `httplib::dto::db` 作用域的列名；
 ///          这里只负责把成员值变成 SQL 条件（\ref httplib::db::sql::expr），所以属于 `sql/` 层，
 ///          不进 `conversion.hpp`（后者不依赖表达式与标识符类型，`value/` 也要能用）。
 

@@ -71,27 +71,30 @@ namespace httplib::db
         template <typename T, std::size_t N>
         inline constexpr bool is_std_array_v<std::array<T, N>> = true;
 
-        /// 预解析 DTO 成员的列号（顺序与 describe_members 一致）；成员列缺失即抛 column_not_found。
+        /// 预解析参与 SELECT 的 DTO 成员列号（顺序与 describe_members 一致，跳过
+        /// `httplib::db::skip_select` 成员）；成员列缺失即抛 column_not_found。
         template <typename T>
         std::vector<std::size_t>
         resolve_member_columns(result const& res)
         {
             std::vector<std::size_t> cols;
-            for_each_member<T>([&res, &cols](auto, std::string_view name)
+            for_each_member<T>(column_operation::select,
+                               [&res, &cols](auto, std::string_view name)
                                { cols.push_back(res.column_index(name)); });
             return cols;
         }
 
-        /// 按预解析好的列号把一行读成 DTO（批量读取省去逐行按列名查找）。
+        /// 按预解析好的列号把一行读成 DTO（批量读取省去逐行按列名查找）；
+        /// 跳过声明了 `httplib::db::skip_select` 的成员（保留默认值）。
         template <typename T>
         T
         read_object_cols(row const& r, std::vector<std::size_t> const& cols)
         {
             T obj {};
             std::size_t i = 0;
-            for_each_member<T>(
-                [&r, &cols, &obj, &i](auto Md, std::string_view)
-                { read_member_at<T, decltype(Md)::pointer>(obj, r, cols[i++]); });
+            for_each_member<T>(column_operation::select,
+                               [&r, &cols, &obj, &i](auto Md, std::string_view)
+                               { read_member_at<T, decltype(Md)::pointer>(obj, r, cols[i++]); });
             return obj;
         }
 

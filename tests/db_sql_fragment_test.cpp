@@ -1751,20 +1751,73 @@ namespace
     };
     HTTPLIB_DTO(insert_dto_renamed, (), (id, fk))
     HTTPLIB_DTO_ALIAS(insert_dto_renamed, fk, "parent_id")
+
+    // 列参与标志：secret 只跳过 SELECT（但可显式用于 where_eq），
+    // created_at 跳过 INSERT/UPDATE，rev 跳过 UPDATE。
+    struct skip_dto
+    {
+        int64_t id = 0;
+        std::string secret;
+        std::string created_at;
+        std::optional<int64_t> rev;
+    };
+    HTTPLIB_DTO(skip_dto, (), (id, secret, created_at, rev))
+    HTTPLIB_DTO_ALIAS(skip_dto, secret, "api_secret")
+    HTTPLIB_DTO_COLUMN(skip_dto, secret, httplib::db::skip_select)
+    HTTPLIB_DTO_COLUMN(skip_dto, created_at, httplib::db::skip_insert | httplib::db::skip_update)
+    HTTPLIB_DTO_COLUMN(skip_dto, rev, httplib::db::skip_update)
+
+    // 基类成员的列参与声明对派生类型同样生效。
+    struct skip_base_dto
+    {
+        int64_t id = 0;
+        std::string created_at;
+    };
+    HTTPLIB_DTO(skip_base_dto, (), (id, created_at))
+    HTTPLIB_DTO_COLUMN(skip_base_dto, created_at, httplib::db::skip_insert | httplib::db::skip_update)
+
+    struct skip_derived_dto : skip_base_dto
+    {
+        std::string name;
+    };
+    HTTPLIB_DTO(skip_derived_dto, (skip_base_dto), (name))
+
+    // 三项操作全部跳过：任何按 DTO 推导该操作的入口都必须抛 invalid_argument。
+    struct all_skipped_dto
+    {
+        int64_t id = 0;
+    };
+    HTTPLIB_DTO(all_skipped_dto, (), (id))
+    HTTPLIB_DTO_COLUMN(all_skipped_dto,
+                       id,
+                       httplib::db::skip_insert | httplib::db::skip_update
+                           | httplib::db::skip_select)
 } // namespace
 
-TEST_CASE("db(sql): dto_columns 由成员名/别名推导列清单", "[db][sql][dto]")
+TEST_CASE("db(sql): dto_columns 由成员名/别名推导列清单并按操作跳过", "[db][sql][dto]")
 {
-    auto const cols = db::sql::dto_columns<insert_dto>();
+    auto const cols = db::sql::dto_columns<insert_dto>(httplib::db::column_operation::insert);
     REQUIRE(cols.size() == 3);
     REQUIRE(cols[0] == db::identifier_parts { "id" });
     REQUIRE(cols[1] == db::identifier_parts { "display_name" }); // 别名覆盖成员名
     REQUIRE(cols[2] == db::identifier_parts { "parent" });
 
-    auto const renamed = db::sql::dto_columns<insert_dto_renamed>();
+    auto const renamed = db::sql::dto_columns<insert_dto_renamed>(httplib::db::column_operation::select);
     REQUIRE(renamed.size() == 2);
     REQUIRE(renamed[0] == db::identifier_parts { "id" });
     REQUIRE(renamed[1] == db::identifier_parts { "parent_id" });
+
+    auto const ins = db::sql::dto_columns<skip_dto>(httplib::db::column_operation::insert);
+    REQUIRE(ins == std::vector<db::identifier_parts> { "id", "api_secret", "rev" });
+    auto const upd = db::sql::dto_columns<skip_dto>(httplib::db::column_operation::update);
+    REQUIRE(upd == std::vector<db::identifier_parts> { "id", "api_secret" });
+    auto const sel = db::sql::dto_columns<skip_dto>(httplib::db::column_operation::select);
+    REQUIRE(sel == std::vector<db::identifier_parts> { "id", "created_at", "rev" });
+
+    auto const derived_ins = db::sql::dto_columns<skip_derived_dto>(httplib::db::column_operation::insert);
+    REQUIRE(derived_ins == std::vector<db::identifier_parts> { "id", "name" });
+    auto const derived_sel = db::sql::dto_columns<skip_derived_dto>(httplib::db::column_operation::select);
+    REQUIRE(derived_sel == std::vector<db::identifier_parts> { "id", "created_at", "name" });
 }
 
 TEST_CASE("db(sql): make_values 反射绑定 DTO 行，optional 空值落 NULL", "[db][sql][dto]")
@@ -1810,7 +1863,7 @@ TEST_CASE("db(sql): insert_builder.values(rows) 走反射并按别名渲染", "[
         });
 }
 
-TEST_CASE("db(sql): update_builder.set(dto) / set(dto, cols) 走反射并按别名绑定，optional 空值落 NULL", "[db][sql][dto]")
+TEST_CASE("db(sql): update_builder.set(dto) 走反射并按别名绑定，跳过 skip_update 成员", "[db][sql][dto]")
 {
     auto fx = make_fixture();
     run(
@@ -1824,37 +1877,109 @@ TEST_CASE("db(sql): update_builder.set(dto) / set(dto, cols) 走反射并按别�
                     == "UPDATE \"t\" SET \"id\" = ?, \"display_name\" = ?, \"parent\" = ? WHERE \"id\" = ?");
             REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "'alice'", "NULL", "7" });
 
-            // 指定列只 SET 列出的成员，按请求顺序；别名按末段匹配，SET 左值用 DTO 规范列名。
-            co_await sess.query(db::sql::update("t").set(u, "display_name", "parent").where(db::sql::eq(7, "id")));
-            REQUIRE(fx.rec->prepared[1] == "UPDATE \"t\" SET \"display_name\" = ?, \"parent\" = ? WHERE \"id\" = ?");
-            REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "'alice'", "NULL", "7" });
+            // skip_update 成员不进 SET；与手写 set 混用时按调用顺序追加。
+            skip_dto s { 7, "s3cret", "2026-01-01", int64_t { 3 } };
+            co_await sess.query(db::sql::update("t").set(s).set("updated", 1));
+            REQUIRE(fx.rec->prepared[1] == "UPDATE \"t\" SET \"id\" = ?, \"api_secret\" = ?, \"updated\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "7", "'s3cret'", "1" });
 
-            // 请求顺序决定 SET 顺序；限定名只参与匹配，左值仍用规范列名。
-            co_await sess.query(db::sql::update("t").set(u, "t.parent", "t.display_name"));
-            REQUIRE(fx.rec->prepared[2] == "UPDATE \"t\" SET \"parent\" = ?, \"display_name\" = ?");
-            REQUIRE(fmt_params(fx.rec->executed[2]) == std::vector<std::string> { "NULL", "'alice'" });
+            // 继承来的成员同样遵守其 skip_update 声明。
+            skip_derived_dto d;
+            d.id = 9;
+            d.created_at = "ignored";
+            d.name = "bob";
+            co_await sess.query(db::sql::update("t").set(d));
+            REQUIRE(fx.rec->prepared[2] == "UPDATE \"t\" SET \"id\" = ?, \"name\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[2]) == std::vector<std::string> { "9", "'bob'" });
+        });
+}
 
-            // initializer_list 与 span 写法。
-            co_await sess.query(db::sql::update("t").set(u, { "display_name" }));
-            REQUIRE(fx.rec->prepared[3] == "UPDATE \"t\" SET \"display_name\" = ?");
-            REQUIRE(fmt_params(fx.rec->executed[3]) == std::vector<std::string> { "'alice'" });
+TEST_CASE("db(sql): HTTPLIB_DTO_COLUMN skip 标志作用于 insert/upsert/select/returning，where_eq 不受影响",
+          "[db][sql][dto]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
 
-            std::vector<db::identifier_parts> selected { "display_name", "parent" };
-            co_await sess.query(db::sql::update("t").set(u, selected));
-            REQUIRE(fx.rec->prepared[4] == "UPDATE \"t\" SET \"display_name\" = ?, \"parent\" = ?");
-            REQUIRE(fmt_params(fx.rec->executed[4]) == std::vector<std::string> { "'alice'", "NULL" });
+            skip_dto s { 7, "s3cret", "2026-01-01", int64_t { 3 } };
 
-            // 与手写 set 混用，并按调用顺序追加。
-            co_await sess.query(db::sql::update("t").set(u, "display_name").set("updated", 1));
-            REQUIRE(fx.rec->prepared[5] == "UPDATE \"t\" SET \"display_name\" = ?, \"updated\" = ?");
-            REQUIRE(fmt_params(fx.rec->executed[5]) == std::vector<std::string> { "'alice'", "1" });
+            // INSERT 跳过 skip_insert（created_at）；RETURNING 走 SELECT 子集（跳过 secret）。
+            std::vector<skip_dto> rows { s };
+            co_await sess.query(db::sql::insert_into("t").values(rows).returning<skip_dto>());
+            REQUIRE(fx.rec->prepared[0]
+                    == "INSERT INTO \"t\" (\"id\", \"api_secret\", \"rev\") VALUES (?, ?, ?) RETURNING "
+                       "\"id\", \"created_at\", \"rev\"");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "'s3cret'", "3" });
 
-            // 空列清单、空标识符、未知列（含被别名覆盖的成员原名）均拒绝。
-            REQUIRE_THROWS_AS(db::sql::update("t").set(u, std::span<db::identifier_parts const> {}),
+            // columns<T>() 走 INSERT 子集。
+            co_await sess.query(
+                db::sql::insert_into("t").columns<skip_dto>().values(db::fragment { "VALUES (1, 'a', 2)" }));
+            REQUIRE(fx.rec->raw[0] == "INSERT INTO \"t\" (\"id\", \"api_secret\", \"rev\") VALUES (1, 'a', 2)");
+
+            // SELECT 跳过 skip_select（secret），结果集无需该列（无绑定参数，走 raw 路径）。
+            co_await sess.query(db::sql::select().columns<skip_dto>().from("t"));
+            REQUIRE(fx.rec->raw[1] == "SELECT \"id\", \"created_at\", \"rev\" FROM \"t\"");
+
+            // UPDATE / DELETE 的 returning<T>() 同样走 SELECT 子集。
+            co_await sess.query(db::sql::update("t").set("n", 1).returning<skip_dto>());
+            REQUIRE(fx.rec->prepared[1]
+                    == "UPDATE \"t\" SET \"n\" = ? RETURNING \"id\", \"created_at\", \"rev\"");
+            co_await sess.query(db::sql::delete_from("t").returning<skip_dto>());
+            REQUIRE(fx.rec->raw[2] == "DELETE FROM \"t\" RETURNING \"id\", \"created_at\", \"rev\"");
+
+            // where_eq 的列由调用方显式指定，不受 skip 声明影响（仍可按别名引用被 skip_select 的列）。
+            auto sel = db::sql::select()
+                           .columns<skip_dto>()
+                           .from("t")
+                           .where_eq(s, "api_secret", "created_at", "rev")
+                           .build();
+            co_await sess.query(std::move(sel));
+            REQUIRE(fx.rec->prepared[2]
+                    == "SELECT \"id\", \"created_at\", \"rev\" FROM \"t\" WHERE (\"api_secret\" = ? AND "
+                       "\"created_at\" = ? AND \"rev\" = ?)");
+            REQUIRE(fmt_params(fx.rec->executed[2])
+                    == std::vector<std::string> { "'s3cret'", "'2026-01-01'", "3" });
+
+            // 继承来的 skip 声明同样生效。
+            skip_derived_dto d;
+            d.id = 1;
+            d.created_at = "ignored";
+            d.name = "a";
+            co_await sess.query(db::sql::insert_into("t").values(d).returning<skip_derived_dto>());
+            REQUIRE(fx.rec->prepared[3]
+                    == "INSERT INTO \"t\" (\"id\", \"name\") VALUES (?, ?) RETURNING \"id\", \"created_at\", "
+                       "\"name\"");
+        });
+}
+
+TEST_CASE("db(sql): 某操作全部成员被 skip 时抛 invalid_argument", "[db][sql][dto]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            (void)co_await db::session::connect(ex, fx.name, "");
+
+            all_skipped_dto u { 1 };
+            std::vector<all_skipped_dto> rows { u };
+
+            REQUIRE_THROWS_AS(db::sql::dto_columns<all_skipped_dto>(httplib::db::column_operation::insert),
                               std::invalid_argument);
-            REQUIRE_THROWS_AS(db::sql::update("t").set(u, db::identifier_parts {}), std::invalid_argument);
-            REQUIRE_THROWS_AS(db::sql::update("t").set(u, "missing"), std::invalid_argument);
-            REQUIRE_THROWS_AS(db::sql::update("t").set(u, "name"), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::dto_columns<all_skipped_dto>(httplib::db::column_operation::update),
+                              std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::dto_columns<all_skipped_dto>(httplib::db::column_operation::select),
+                              std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::make_values(rows), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::insert_into("t").columns<all_skipped_dto>(), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::insert_into("t").values(u), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::insert_into("t").values(rows), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::select().columns<all_skipped_dto>(), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::update("t").set(u), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::insert_into("t").returning<all_skipped_dto>(), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::update("t").returning<all_skipped_dto>(), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::delete_from("t").returning<all_skipped_dto>(), std::invalid_argument);
         });
 }
 
@@ -2003,6 +2128,13 @@ TEST_CASE("db(sql): insert_builder.on_conflict_update(dto, target) 反射推导�
             REQUIRE(fx.rec->prepared[3]
                     == "INSERT INTO \"t\" (\"id\", \"display_name\", \"parent\") VALUES (?, ?, ?) "
                        "/*upsert:1,2*/");
+
+            // skip_update 成员（rev）不进入 upsert 更新列（与 insert 列取交集后只剩 api_secret）。
+            skip_dto s { 7, "s3cret", "2026-01-01", int64_t { 3 } };
+            co_await sess.query(db::sql::insert_into("t").values(s).on_conflict_update(s, "id"));
+            REQUIRE(fx.rec->prepared[4]
+                    == "INSERT INTO \"t\" (\"id\", \"api_secret\", \"rev\") VALUES (?, ?, ?) "
+                       "/*upsert:1,1*/");
 
             // 空冲突键或所有列都被排除时必须报错，不能退化成无更新的 upsert。
             REQUIRE_THROWS_AS(
