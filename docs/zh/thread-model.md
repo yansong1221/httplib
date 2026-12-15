@@ -51,7 +51,7 @@ io_context
     └── async_stop()           acceptor cancel/close + 遍历 abort
         │
         └── strand（每连接一个）  ← session
-            └── conn->run()     读写循环、task 切换
+            └── conn->run()     读写循环、state 切换
 ```
 
 `co_accept()`（`lib/server/server_impl.cpp:207`）为**每条连接**新建一个 strand

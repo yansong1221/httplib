@@ -183,7 +183,7 @@ net::co_spawn(ex, [&]() -> net::awaitable<void> {
 | [查询参数](docs/zh/query.md) | `query::params` 容器与查询串 ↔ DTO |
 | [URL 工具](docs/zh/url.md) | 解析、编解码、编码器 |
 | [头文件布局](docs/zh/include-layout.md) | `include/httplib/` 顶层放什么、该包含哪个底座头（贡献者） |
-| [线程模型](docs/zh/thread-model.md) | strand / mutex 拓扑与并发契约（完整版） |
+| [线程模型](docs/zh/thread-model.md)（[English](docs/en/thread-model.md)） | strand / mutex 拓扑与并发契约（完整版） |
 | [设计评审](docs/zh/design-review.md) | 早期设计评审与修复记录（存档） |
 
 ## 线程模型

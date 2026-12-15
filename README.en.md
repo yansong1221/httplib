@@ -183,8 +183,9 @@ Per-topic docs live under `docs/en/`; this file keeps only what is needed to get
 | [Query Parameters](docs/en/query.md) | the `query::params` container and query string ↔ DTO |
 | [URL Utilities](docs/en/url.md) | parsing, decoding, encoders |
 | [Include Layout](docs/en/include-layout.md) | what belongs at the top of `include/httplib/`, which base header to include (contributors) |
+| [Threading Model](docs/en/thread-model.md) | strand / mutex topology and concurrency contracts (full version) |
 
-The full thread-model contract (`docs/zh/thread-model.md`) and the archived design review (`docs/zh/design-review.md`) are currently Chinese-only; the summary below is the English entry point.
+The archived design review (`docs/zh/design-review.md`) is currently Chinese-only; the summary below is the English entry point.
 
 ## Threading Model
 
@@ -207,7 +208,8 @@ This library is built on Boost.Asio coroutines. The constraints most easily trip
 
 For the full picture (per-component strand topology, `sessions_` ownership, the shutdown
 sequence that makes `router_.reset()` lock-free, and the list of APIs that require an idle
-connection) see [docs/zh/thread-model.md](docs/zh/thread-model.md) (Chinese only).
+connection) see [docs/en/thread-model.md](docs/en/thread-model.md) (also available in Chinese at
+[docs/zh/thread-model.md](docs/zh/thread-model.md)).
 
 
 ## Examples
