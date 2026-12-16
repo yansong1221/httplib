@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <memory_resource>
 
 namespace httplib::util
 {
@@ -84,7 +85,12 @@ namespace httplib::util
       public:
         using duration = std::chrono::steady_clock::duration;
 
-        explicit async_mutex(net::any_io_executor ex);
+        /**
+         * @param arena 非空时内部状态从该 memory_resource 分配；调用方必须保证
+         *              arena 比 mutex 及其派生出的 guard / waiter 活得更久。
+         *              为空时回退普通堆分配（默认行为）。
+         */
+        explicit async_mutex(net::any_io_executor ex, std::pmr::memory_resource* arena = nullptr);
 
         ~async_mutex();
 

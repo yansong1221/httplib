@@ -1,11 +1,16 @@
 #include "httplib/util/async_mutex.hpp"
 #include "async_mutex_impl.hpp"
+#include <memory_resource>
 #include <utility>
 
 namespace httplib::util
 {
 
-    async_mutex::async_mutex(net::any_io_executor ex) : impl_(std::make_shared<impl>(std::move(ex))) {}
+    async_mutex::async_mutex(net::any_io_executor ex, std::pmr::memory_resource* arena)
+        : impl_(arena ? std::allocate_shared<impl>(std::pmr::polymorphic_allocator<impl> {arena}, std::move(ex))
+                      : std::make_shared<impl>(std::move(ex)))
+    {
+    }
 
     async_mutex::~async_mutex()
     {

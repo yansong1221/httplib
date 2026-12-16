@@ -63,9 +63,9 @@ namespace httplib::detail
                     std::function<void()> on_stored = {},
                     std::pmr::memory_resource* arena = nullptr,
                     std::shared_ptr<void> arena_owner = {})
-            : source_(source)
-            , read_mutex_(std::move(executor))
-            , arena_owner_(std::move(arena_owner))
+            : arena_owner_(std::move(arena_owner))
+            , source_(source)
+            , read_mutex_(std::move(executor), arena)
             , raw_parser_(std::move(header_parser))
             , body_limit_(body_limit)
             , on_stored_(std::move(on_stored))
@@ -485,12 +485,13 @@ namespace httplib::detail
             return make_error_code(body_error::type_mismatch);
         }
 
+        // 声明在所有 arena-backed 成员之前：parser 的字段集合与读锁内部状态都可能
+        // 分配自请求 arena，必须先析构它们，再释放对 arena 所有者的引用。
+        std::shared_ptr<void> arena_owner_;
         Source* source_ = nullptr;
         // is_body_done() 是 const 同步接口，内部要 try_lock，故此处为 mutable。
+        // 服务端路径的内部状态从请求 arena 分配，guard / waiter 必须在 arena reset 前销毁。
         mutable util::async_mutex read_mutex_;
-        // 声明在 raw_parser_ 之前：parser 的字段集合可能分配自请求 arena，
-        // 必须先把 parser 析构掉，再释放对 arena 所有者的引用。
-        std::shared_ptr<void> arena_owner_;
         raw_parser_t raw_parser_;
         bool stream_started_ = false;
 

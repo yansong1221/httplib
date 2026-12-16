@@ -62,10 +62,11 @@ namespace httplib::detail
         using header_type = typename message_t::header_type;
 
         body_writer() = default;
-        /// 以给定 arena 构造消息的字段集合；\c arena_owner 用于保证 arena
+        /// 以给定 arena 构造消息的字段集合与内部可选分配；\c arena_owner 用于保证 arena
         /// 比字段集合活得更久（字段集合析构时要把内存还给 arena）。
         explicit body_writer(std::pmr::memory_resource* arena, std::shared_ptr<void> arena_owner = {})
             : arena_owner_(std::move(arena_owner))
+            , arena_(arena)
             , msg_(std::piecewise_construct, std::tuple {}, std::tuple {fields_allocator<char> {arena}})
         {
         }
@@ -91,7 +92,7 @@ namespace httplib::detail
         attach(Task* task, net::any_io_executor ex)
         {
             task_ = task;
-            write_mutex_.emplace(std::move(ex));
+            write_mutex_.emplace(std::move(ex), arena_);
         }
 
         // ---- header / message 元数据访问（body 保持私有） ----
@@ -141,7 +142,7 @@ namespace httplib::detail
         {
             reset();
             msg_.set(http::field::content_type, content_type);
-            source_ = std::make_shared<httplib::detail::string_source>(std::move(data));
+            source_ = make_source<httplib::detail::string_source>(std::move(data));
         }
 
         void
@@ -151,7 +152,7 @@ namespace httplib::detail
             msg_.set(http::field::content_type, "application/json; charset=utf-8");
             msg_.set(http::field::cache_control, "no-store");
 
-            source_ = std::make_shared<httplib::detail::json_source>(std::move(data));
+            source_ = make_source<httplib::detail::json_source>(std::move(data));
         }
 
         void
@@ -159,7 +160,7 @@ namespace httplib::detail
         {
             reset();
             msg_.set(http::field::content_type, "application/x-www-form-urlencoded");
-            source_ = std::make_shared<httplib::detail::query_params_source>(std::move(data));
+            source_ = make_source<httplib::detail::query_params_source>(std::move(data));
         }
 
         void
@@ -167,7 +168,7 @@ namespace httplib::detail
         {
             reset();
             msg_.set(http::field::content_type, "multipart/form-data; boundary=" + data.boundary);
-            source_ = std::make_shared<httplib::detail::form_data_source>(std::move(data));
+            source_ = make_source<httplib::detail::form_data_source>(std::move(data));
         }
 
         void
@@ -177,19 +178,19 @@ namespace httplib::detail
             if (ranges.empty() || ranges.size() == 1)
             {
                 msg_.set(http::field::content_type, content_type);
-                source_ = std::make_shared<httplib::detail::file_source>(std::move(file),
-                                                                         std::move(ranges),
-                                                                         std::move(content_type),
-                                                                         "");
+                source_ = make_source<httplib::detail::file_source>(std::move(file),
+                                                                    std::move(ranges),
+                                                                    std::move(content_type),
+                                                                    "");
             }
             else
             {
                 std::string boundary = httplib::detail::generate_boundary();
                 msg_.set(http::field::content_type, std::format("multipart/byteranges; boundary={}", boundary));
-                source_ = std::make_shared<httplib::detail::file_source>(std::move(file),
-                                                                         std::move(ranges),
-                                                                         std::move(content_type),
-                                                                         std::move(boundary));
+                source_ = make_source<httplib::detail::file_source>(std::move(file),
+                                                                    std::move(ranges),
+                                                                    std::move(content_type),
+                                                                    std::move(boundary));
             }
         }
         void
@@ -288,7 +289,7 @@ namespace httplib::detail
         {
             if (!sr_)
             {
-                sr_ = std::make_unique<serializer_t>(msg_);
+                sr_.emplace(msg_);
             }
             return *sr_;
         }
@@ -404,6 +405,20 @@ namespace httplib::detail
         }
 
       private:
+        /// 内容 source 在请求 arena 存在时从 arena 分配（响应路径），否则退回堆分配
+        /// （客户端等没有请求级 arena 的路径）。
+        template <typename T, typename... Args>
+        httplib::detail::source_ptr
+        make_source(Args&&... args)
+        {
+            if (arena_)
+            {
+                return std::allocate_shared<T>(std::pmr::polymorphic_allocator<T> {arena_},
+                                               std::forward<Args>(args)...);
+            }
+            return std::make_shared<T>(std::forward<Args>(args)...);
+        }
+
         net::awaitable<util::async_mutex::guard>
         lock_write()
         {
@@ -623,8 +638,10 @@ namespace httplib::detail
         // 声明在 msg_ 之前：msg_ 的字段集合可能分配自请求 arena，必须先把
         // msg_ 析构掉，再释放对 arena 所有者的引用。
         std::shared_ptr<void> arena_owner_;
+        std::pmr::memory_resource* arena_ = nullptr;
         message_t msg_;
         Task* task_ = nullptr;
+        // 服务端路径的内部状态从请求 arena 分配，guard / waiter 必须在 arena reset 前销毁。
         std::optional<util::async_mutex> write_mutex_;
 
         httplib::detail::source_ptr source_;
@@ -632,7 +649,10 @@ namespace httplib::detail
         /// header 写出成功事实闩锁，见 @ref header_sent。
         bool header_sent_ = false;
 
-        std::unique_ptr<serializer_t> sr_;
+        // Beast serializer 的 is_header_done() / is_done() 不是 const 成员，但
+        // header_done() / body_done() 要作为只读查询使用；与原先 unique_ptr 在
+        // const 成员函数里返回非 const 指针的语义保持一致。
+        mutable std::optional<serializer_t> sr_;
         /// Content-Encoding 编码器，按需懒初始化（仅在需要压缩时存在）。
         std::unique_ptr<httplib::detail::stream_encoder> encoder_;
     };
