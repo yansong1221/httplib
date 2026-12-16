@@ -26,10 +26,13 @@ not run simultaneously (such as socket reads and writes) only needs the strand.
 
 ### 1.2 Socket operations are serialized by the strand, not by a mutex
 
-Every `async_read` / `async_write` / `async_read_some` / `async_write_some` entry point first
-`co_spawn`s onto the target strand and holds **no mutex** during the underlying socket operation.
-The benefit is no lock contention on the I/O path, and a `close()` posted from any thread is
-queued behind the in-flight I/O by the strand rather than tearing it apart.
+Every `async_read` / `async_write` / `async_read_some` / `async_write_some` operation runs on
+the target strand and holds **no mutex** during the underlying socket operation. The client's
+read/write templates `co_spawn` onto the connection strand internally; the server's `session`
+read/write helpers require the caller to already be on the connection strand and directly
+`co_await` the Beast I/O without an extra `co_spawn` layer. The benefit is no lock contention on
+the I/O path, and a `close()` posted from any thread is queued behind the in-flight I/O by the
+strand rather than tearing it apart.
 
 The matching hard rule: **re-snapshot `stream_->load()` before every socket operation**. A
 concurrent `async_close()` that nulls `stream_` only makes in-flight operations return an error
@@ -109,10 +112,10 @@ connection's object directly from the calling thread.
 
 ### 2.5 Request / response / writer threads and usage window
 
-`session`'s `read_*` / `write_*` `co_spawn` onto the connection strand, so socket I/O can be
-initiated from other executors. However, that **only serializes I/O** and does not protect
-in-memory object state: the headers, Beast messages, and serializers of `request` / `response`,
-as well as the `mode_` of `stream_writer` / `sse_writer` / `ndjson_writer`, have no
+`session`'s `read_*` / `write_*` helpers run directly on the caller's current coroutine and
+require the caller to already be on the connection strand. This **only serializes I/O** and does
+not protect in-memory object state: the headers, Beast messages, and serializers of `request` /
+`response`, as well as the `mode_` of `stream_writer` / `sse_writer` / `ndjson_writer`, have no
 synchronization.
 
 Contract:

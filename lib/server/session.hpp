@@ -134,8 +134,9 @@ namespace httplib::server
 
         // 连接级读取接口（对照 client 的 http_client::impl::async_read_some）
         // session 拥有当前协议阶段与本连接的读取超时；request::impl 的 lazy body
-        // 读取与 header/body 解析都经由这里完成。每个操作整体 co_spawn 到连接
-        // strand，因此实际读写始终在连接 executor 上串行执行。
+        // 读取与 header/body 解析都经由这里完成。调用方必须已经在连接 strand 上
+        // （handler / session::step 的协程），这里直接执行 Beast I/O，不再额外
+        // co_spawn，避免每次读写都分配一层协程帧。
         //
         // 参数类型固定（header 用 empty_body、body 用 buffer_body），实现放在
         // session.cpp：Beast 的 async_read/write 操作链按 Stream×Parser 类型实例化，

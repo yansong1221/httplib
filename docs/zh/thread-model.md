@@ -22,9 +22,11 @@ strand。反过来，凡是「可以交错、但不能同时」的（如 socket 
 
 ### 1.2 socket 操作的串行化靠 strand，不靠 mutex
 
-所有 `async_read` / `async_write` / `async_read_some` / `async_write_some` 入口都先
-`co_spawn` 到目标 strand，底层 socket 操作期间**不持有任何 mutex**。这样做的收益是：读写路径
-上没有锁竞争，且 `close()` 从任意线程投递进来时会被 strand 排队到当前 I/O 之后，不会撕裂。
+所有 `async_read` / `async_write` / `async_read_some` / `async_write_some` 都在目标 strand
+上执行，底层 socket 操作期间**不持有任何 mutex**。客户端的读写模板内部 `co_spawn` 到连接
+strand；服务端 `session` 的读写入口要求调用方已经在连接 strand 上，直接 `co_await` 底层 I/O，
+不再额外 `co_spawn` 一层。这样做的收益是：读写路径上没有锁竞争，且 `close()` 从任意线程投递
+进来时会被 strand 排队到当前 I/O 之后，不会撕裂。
 
 配套的硬性约定：**每个 socket 操作前都要重新 `stream_->load()` 取快照**。并发
 `async_close()` 把 `stream_` 置空只会让在途操作以错误码返回，不会空指针解引用。
@@ -96,10 +98,10 @@ accept 全部结束
 
 ### 2.5 request / response / writer 的线程与使用窗口
 
-`session` 的 `read_*` / `write_*` 会 `co_spawn` 到连接 strand，所以 socket I/O
-可以从其它 executor 发起；但它**只串行化 I/O**，不保护对象内存状态：`request` /
-`response` 的 headers、Beast message、serializer，以及 `stream_writer` / `sse_writer` /
-`ndjson_writer` 的 `mode_` 都没有同步。
+`session` 的 `read_*` / `write_*` 直接在调用方当前协程上执行，要求调用方本身就在连接
+strand 上；这**只串行化 I/O**，不保护对象内存状态：`request` / `response` 的 headers、
+Beast message、serializer，以及 `stream_writer` / `sse_writer` / `ndjson_writer` 的
+`mode_` 都没有同步。
 
 契约：
 

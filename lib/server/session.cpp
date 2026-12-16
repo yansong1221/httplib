@@ -506,106 +506,76 @@ namespace httplib::server
     net::awaitable<void>
     session::read_header(http::request_parser<http::empty_body>& parser, boost::system::error_code& ec)
     {
-        co_return co_await net::co_spawn(
-            executor_,
-            [this, &parser, &ec]() -> net::awaitable<void>
-            {
-                auto* st = std::get_if<http_state>(&state_);
-                if (!st)
-                {
-                    ec = net::error::operation_aborted;
-                    co_return;
-                }
-                auto& stream = st->stream;
-                stream.expires_after(read_timeout());
-                co_await http::async_read_header(stream, buffer_, parser, util::net_awaitable[ec]);
-                stream.expires_never();
-            },
-            net::use_awaitable);
+        auto* st = std::get_if<http_state>(&state_);
+        if (!st)
+        {
+            ec = net::error::operation_aborted;
+            co_return;
+        }
+        auto& stream = st->stream;
+        stream.expires_after(read_timeout());
+        co_await http::async_read_header(stream, buffer_, parser, util::net_awaitable[ec]);
+        stream.expires_never();
     }
 
     net::awaitable<void>
     session::read_some(http::request_parser<http::buffer_body>& parser, boost::system::error_code& ec)
     {
-        co_return co_await net::co_spawn(
-            executor_,
-            [this, &parser, &ec]() -> net::awaitable<void>
-            {
-                auto* st = std::get_if<http_state>(&state_);
-                if (!st)
-                {
-                    ec = net::error::operation_aborted;
-                    co_return;
-                }
-                auto& stream = st->stream;
-                stream.expires_after(read_timeout());
-                co_await http::async_read_some(stream, buffer_, parser, util::net_awaitable[ec]);
-                stream.expires_never();
-            },
-            net::use_awaitable);
+        auto* st = std::get_if<http_state>(&state_);
+        if (!st)
+        {
+            ec = net::error::operation_aborted;
+            co_return;
+        }
+        auto& stream = st->stream;
+        stream.expires_after(read_timeout());
+        co_await http::async_read_some(stream, buffer_, parser, util::net_awaitable[ec]);
+        stream.expires_never();
     }
 
     net::awaitable<void>
     session::write_header(http::response_serializer<http::buffer_body>& sr, boost::system::error_code& ec)
     {
-        co_return co_await net::co_spawn(
-            executor_,
-            [this, &sr, &ec]() -> net::awaitable<void>
-            {
-                auto* st = std::get_if<http_state>(&state_);
-                if (!st)
-                {
-                    ec = net::error::operation_aborted;
-                    co_return;
-                }
-                auto& stream = st->stream;
-                stream.expires_after(write_timeout());
-                co_await http::async_write_header(stream, sr, util::net_awaitable[ec]);
-                stream.expires_never();
-            },
-            net::use_awaitable);
+        auto* st = std::get_if<http_state>(&state_);
+        if (!st)
+        {
+            ec = net::error::operation_aborted;
+            co_return;
+        }
+        auto& stream = st->stream;
+        stream.expires_after(write_timeout());
+        co_await http::async_write_header(stream, sr, util::net_awaitable[ec]);
+        stream.expires_never();
     }
 
     net::awaitable<void>
     session::write_some(http::response_serializer<http::buffer_body>& sr, boost::system::error_code& ec)
     {
-        co_return co_await net::co_spawn(
-            executor_,
-            [this, &sr, &ec]() -> net::awaitable<void>
-            {
-                auto* st = std::get_if<http_state>(&state_);
-                if (!st)
-                {
-                    ec = net::error::operation_aborted;
-                    co_return;
-                }
-                auto& stream = st->stream;
-                stream.expires_after(write_timeout());
-                co_await http::async_write_some(stream, sr, util::net_awaitable[ec]);
-                stream.expires_never();
-            },
-            net::use_awaitable);
+        auto* st = std::get_if<http_state>(&state_);
+        if (!st)
+        {
+            ec = net::error::operation_aborted;
+            co_return;
+        }
+        auto& stream = st->stream;
+        stream.expires_after(write_timeout());
+        co_await http::async_write_some(stream, sr, util::net_awaitable[ec]);
+        stream.expires_never();
     }
 
     net::awaitable<void>
     session::write(http::response_serializer<http::buffer_body>& sr, boost::system::error_code& ec)
     {
-        co_return co_await net::co_spawn(
-            executor_,
-            [this, &sr, &ec]() -> net::awaitable<void>
-            {
-                auto* st = std::get_if<http_state>(&state_);
-                if (!st)
-                {
-                    ec = net::error::operation_aborted;
-                    co_return;
-                }
-                auto& stream = st->stream;
-                stream.expires_after(write_timeout());
-                co_await http::async_write(stream, sr, util::net_awaitable[ec]);
-                stream.expires_never();
-            },
-            net::use_awaitable);
+        auto* st = std::get_if<http_state>(&state_);
+        if (!st)
+        {
+            ec = net::error::operation_aborted;
+            co_return;
+        }
+        auto& stream = st->stream;
+        stream.expires_after(write_timeout());
+        co_await http::async_write(stream, sr, util::net_awaitable[ec]);
+        stream.expires_never();
     }
 
     net::awaitable<bool>
