@@ -4,11 +4,9 @@
 #include "path_segments.hpp"
 #include "request_impl.hpp"
 #include "response_impl.hpp"
-#include <boost/algorithm/string/join.hpp>
 #include <cstddef>
 #include <exception>
 #include <iostream>
-#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -115,15 +113,43 @@ namespace httplib::server
 
         /// 单遍匹配在叶子处顺带收集 Allow；与原先第二遍收集完全同构。
         void
-        collect_allows(router_impl::Node const* node, std::set<std::string>& allows)
+        collect_allows(router_impl::Node const* node, router_impl::allow_set& allows)
         {
+            auto* resource = allows.get_allocator().resource();
+            auto add = [&](std::string_view name)
+            { allows.insert(httplib::detail::make_pmr_string(name, resource)); };
+
             for (auto const& entry : node->handlers)
             {
-                allows.insert(to_string(httplib::detail::to_verb(entry.first)));
+                auto name = to_string(httplib::detail::to_verb(entry.first));
+                add(std::string_view(name.data(), name.size()));
             }
             if (node->ws_handler)
             {
-                allows.insert(to_string(http::verb::get));
+                auto name = to_string(http::verb::get);
+                add(std::string_view(name.data(), name.size()));
+            }
+        }
+
+        void
+        set_param(router_impl::param_map& params, std::string_view key, std::string_view value)
+        {
+            auto* resource = params.get_allocator().resource();
+            if (auto it = params.find(key); it != params.end())
+            {
+                it->second.assign(value.data(), value.size());
+                return;
+            }
+            params.emplace(httplib::detail::make_pmr_string(key, resource),
+                           httplib::detail::make_pmr_string(value, resource));
+        }
+
+        void
+        erase_param(router_impl::param_map& params, std::string_view key)
+        {
+            if (auto it = params.find(key); it != params.end())
+            {
+                params.erase(it);
             }
         }
 
@@ -228,7 +254,7 @@ namespace httplib::server
 
     // ---------------- 请求级派发 ----------------
     net::awaitable<bool>
-    router_impl::dispatch(route_match const& match, request& req, response& resp) const
+    router_impl::dispatch(route_match&& match, request& req, response& resp) const
     {
         bool executed = true;
         for (auto& before : global_before_)
@@ -247,7 +273,7 @@ namespace httplib::server
             {
                 if (match.node)
                 {
-                    get_impl(req).set_path_param(util::string_map<std::string>(match.params));
+                    get_impl(req).set_path_param(std::move(match.params));
                     auto iter = match.node->handlers.find(req.method());
                     if (iter != match.node->handlers.end())
                     {
@@ -258,7 +284,16 @@ namespace httplib::server
                 {
                     if (!match.allows.empty())
                     {
-                        resp.set(field::allow, boost::join(match.allows, ","));
+                        std::string allow;
+                        for (auto const& name : match.allows)
+                        {
+                            if (!allow.empty())
+                            {
+                                allow.push_back(',');
+                            }
+                            allow.append(name.data(), name.size());
+                        }
+                        resp.set(field::allow, allow);
                         resp.set_error_content(httplib::status::method_not_allowed);
                     }
                     else
@@ -375,7 +410,7 @@ namespace httplib::server
     {
         auto const segments = get_impl(req).decoded_segments();
 
-        util::string_map<std::string> params;
+        auto params = httplib::detail::make_pmr_string_map<std::pmr::string>(get_impl(req).arena_resource());
         match_context ctx;
         auto node = match_nodes(root_.get(),
                                 segments,
@@ -394,7 +429,7 @@ namespace httplib::server
     net::awaitable<router_impl::route_match>
     router_impl::pre_routing(request& req) const
     {
-        route_match result;
+        route_match result(get_impl(req).arena_resource());
 
         auto const segments = get_impl(req).decoded_segments();
 
@@ -419,14 +454,16 @@ namespace httplib::server
                                   },
                                   ctx);
 
-        co_return result;
+        // 显式 move：避免协程按拷贝构造返回值，导致 pmr 容器按
+        // polymorphic_allocator 的 SOCCC 退回默认堆资源。
+        co_return std::move(result);
     }
 
     router_impl::Node const*
     router_impl::match_nodes(Node const* parent,
                              std::span<std::string const> segments,
                              size_t index,
-                             util::string_map<std::string>& params,
+                             param_map& params,
                              MatchHandlerType const& handler,
                              match_context& ctx)
     {
@@ -466,17 +503,17 @@ namespace httplib::server
             {
                 if (std::regex_match(seg.data(), seg.data() + seg.length(), child->regex))
                 {
-                    params[child->param_name] = std::string(seg);
+                    detail::set_param(params, child->param_name, seg);
                     matched = match_nodes(child.get(), segments, index + 1, params, handler, ctx);
                     if (matched || ctx.exhausted)
                     {
                         if (!matched)
                         {
-                            params.erase(child->param_name);
+                            detail::erase_param(params, child->param_name);
                         }
                         break;
                     }
-                    params.erase(child->param_name);
+                    detail::erase_param(params, child->param_name);
                 }
             }
         }
@@ -486,37 +523,38 @@ namespace httplib::server
         {
             for (auto& child : parent->param_children)
             {
-                params[child->param_name] = std::string(seg);
+                detail::set_param(params, child->param_name, seg);
                 matched = match_nodes(child.get(), segments, index + 1, params, handler, ctx);
                 if (matched || ctx.exhausted)
                 {
                     if (!matched)
                     {
-                        params.erase(child->param_name);
+                        detail::erase_param(params, child->param_name);
                     }
                     break;
                 }
-                params.erase(child->param_name);
+                detail::erase_param(params, child->param_name);
             }
         }
 
         // 4) wildcard
         if (!matched && !ctx.exhausted && parent->wildcard_children)
         {
-            std::string rest;
+            auto* resource = params.get_allocator().resource();
+            auto rest = httplib::detail::make_pmr_string({}, resource);
             for (size_t i = index; i < segments.size(); ++i)
             {
                 if (i != index)
                 {
-                    rest += "/";
+                    rest.push_back('/');
                 }
-                rest += segments[i];
+                rest.append(segments[i].data(), segments[i].size());
             }
-            params["*"] = std::move(rest);
+            params.insert_or_assign(httplib::detail::make_pmr_string("*", resource), std::move(rest));
             matched = match_nodes(parent->wildcard_children.get(), segments, segments.size(), params, handler, ctx);
             if (!matched || ctx.exhausted)
             {
-                params.erase("*");
+                detail::erase_param(params, "*");
             }
         }
 

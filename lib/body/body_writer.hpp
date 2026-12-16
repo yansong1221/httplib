@@ -96,7 +96,7 @@ namespace httplib::detail
         attach(Task* task, net::any_io_executor ex)
         {
             task_ = task;
-            write_mutex_ = std::make_unique<util::async_mutex>(std::move(ex));
+            write_mutex_.emplace(std::move(ex));
         }
 
         // ---- header / message 元数据访问（body 保持私有） ----
@@ -627,7 +627,7 @@ namespace httplib::detail
 
         message_t msg_;
         Task* task_ = nullptr;
-        std::unique_ptr<util::async_mutex> write_mutex_;
+        std::optional<util::async_mutex> write_mutex_;
 
         httplib::detail::source_ptr source_;
 

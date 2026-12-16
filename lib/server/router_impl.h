@@ -2,10 +2,12 @@
 #include "beast_alias.hpp"
 #include "httplib/server/router.hpp"
 #include "httplib/util/string_hash.hpp"
+#include "util/pmr_string_map.hpp"
 #include <boost/beast/http/verb.hpp>
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <memory_resource>
 #include <regex>
 #include <set>
 #include <span>
@@ -30,12 +32,23 @@ namespace httplib::server
 
         struct Node;
 
+        using param_map = httplib::detail::pmr_string_map<std::pmr::string>;
+        using allow_set = httplib::detail::pmr_string_set;
+
         struct route_match
         {
-            std::set<std::string> allows;
+            allow_set allows;
             bool lazy = false;
             Node const* node = nullptr;
-            util::string_map<std::string> params;
+            param_map params;
+
+            route_match() = default;
+
+            explicit route_match(std::pmr::memory_resource* arena)
+                : allows(httplib::detail::make_pmr_string_set(arena))
+                , params(httplib::detail::make_pmr_string_map<std::pmr::string>(arena))
+            {
+            }
         };
 
         struct ws_handler_entry
@@ -72,7 +85,7 @@ namespace httplib::server
             std::size_t max_steps = detail::match_step_limit;
             bool exhausted = false;
             /// 非 null 时，叶子被调用即顺带收集该节点的 method / WS GET。
-            std::set<std::string>* allows = nullptr;
+            allow_set* allows = nullptr;
         };
 
         using MatchHandlerType = std::function<bool(Node const* node)>;
@@ -81,7 +94,7 @@ namespace httplib::server
         static Node const* match_nodes(Node const* node,
                                        std::span<std::string const> segments,
                                        size_t index,
-                                       util::string_map<std::string>& params,
+                                       param_map& params,
                                        MatchHandlerType const& handler,
                                        match_context& ctx);
 
@@ -89,7 +102,7 @@ namespace httplib::server
 
         net::awaitable<route_match> pre_routing(request& req) const;
         /// \return 后续 handler 是否被执行（false 表示被全局 before 短路，供 session 侧诊断）。
-        net::awaitable<bool> dispatch(route_match const& match, request& req, response& resp) const;
+        net::awaitable<bool> dispatch(route_match&& match, request& req, response& resp) const;
 
         void reset();
 

@@ -8,6 +8,7 @@
 #include "router_impl.h"
 #include "stream/http_stream.hpp"
 #include "stream/websocket_stream.hpp"
+#include "util/request_arena.hpp"
 #include <atomic>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -179,6 +180,10 @@ namespace httplib::server
 
         beast::flat_buffer buffer_;
         std::optional<http::request_parser<http::empty_body>> header_parser_;
+
+        /// 请求级 arena，在 HTTP 请求循环每轮开始前 reset；必须在 state_ 之前析构，
+        /// 因为 proxy_state 可能持有在 arena 上分配了内部数据的 request。
+        httplib::detail::request_arena request_arena_;
 
         /// 仅在 executor_（strand）上访问；abort_ 可能来自任意线程。
         state_t state_;

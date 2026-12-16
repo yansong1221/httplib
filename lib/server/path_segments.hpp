@@ -1,6 +1,7 @@
 #pragma once
 #include "httplib/url/url.hpp"
 #include <cstddef>
+#include <memory_resource>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -11,10 +12,11 @@ namespace httplib::server::detail
     /// 按原始路径中的字面 '/' 严格分段：不 trim、不合并重复分隔符。
     /// 段边界在解码前确定，因此 "%2F" 不会参与分段；尾随 '/' 会产生一个空段，
     /// 与路由注册 key 的切分规则保持一致。根路径 "/" 表示为一个空段。
-    inline std::vector<std::string_view>
-    split_path_segments(std::string_view path)
+    template <class Allocator = std::allocator<std::string_view>>
+    inline std::vector<std::string_view, Allocator>
+    split_path_segments(std::string_view path, Allocator const& alloc = Allocator {})
     {
-        std::vector<std::string_view> out;
+        std::vector<std::string_view, Allocator> out(alloc);
 
         if (path.empty())
         {
@@ -57,13 +59,14 @@ namespace httplib::server::detail
     }
 
     /// 按字面 '/' 分段后逐段解码。返回的段值可以包含 '/'（来自 "%2F"），
-    /// 但原始段边界不会因此丢失。
-    inline std::vector<std::string>
-    decode_path_segments(std::string_view path)
+    /// 但原始段边界不会因此丢失。外层容器从请求 arena 分配；段字符串本身
+    /// 仍是 std::string，以维持公共 decoded_segments() 的 span<std::string const> 契约。
+    inline std::pmr::vector<std::string>
+    decode_path_segments(std::string_view path, std::pmr::memory_resource* resource)
     {
-        auto raw = split_path_segments(path);
+        auto raw = split_path_segments(path, std::pmr::polymorphic_allocator<std::string_view> { resource });
 
-        std::vector<std::string> out;
+        std::pmr::vector<std::string> out(std::pmr::polymorphic_allocator<std::string> { resource });
         out.reserve(raw.size());
 
         for (auto seg : raw)

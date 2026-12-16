@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <fstream>
 #include <memory>
+#include <memory_resource>
+#include <new>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -48,7 +50,56 @@ namespace httplib::detail
         virtual void commit(body_state& out) = 0;
     };
 
-    using sink_ptr = std::unique_ptr<sink>;
+    /// sink 的删除器：既支持 make_unique 的普通堆分配，也支持 arena 分配。
+    class sink_deleter
+    {
+      public:
+        sink_deleter() = default;
+
+        template <typename T>
+        sink_deleter(std::default_delete<T>) noexcept
+        {
+            destroy_ = [](sink* ptr) { delete static_cast<T*>(ptr); };
+        }
+
+        template <typename T>
+        static sink_deleter
+        from_arena(std::pmr::memory_resource* resource) noexcept
+        {
+            sink_deleter result;
+            result.destroy_and_deallocate_ = [](sink* ptr, std::pmr::memory_resource* res)
+            {
+                static_cast<T*>(ptr)->~T();
+                res->deallocate(ptr, sizeof(T), alignof(T));
+            };
+            result.resource_ = resource;
+            return result;
+        }
+
+        void
+        operator()(sink* ptr) const noexcept
+        {
+            if (!ptr)
+            {
+                return;
+            }
+            if (destroy_and_deallocate_)
+            {
+                destroy_and_deallocate_(ptr, resource_);
+            }
+            else if (destroy_)
+            {
+                destroy_(ptr);
+            }
+        }
+
+      private:
+        void (*destroy_)(sink*) = nullptr;
+        void (*destroy_and_deallocate_)(sink*, std::pmr::memory_resource*) = nullptr;
+        std::pmr::memory_resource* resource_ = nullptr;
+    };
+
+    using sink_ptr = std::unique_ptr<sink, sink_deleter>;
 
     /// 原样累积为字符串。
     class string_sink : public sink
@@ -274,23 +325,50 @@ namespace httplib::detail
         std::ofstream file_;
     };
 
+    /// 从请求 arena 构造 sink；resource 为空时退回普通堆分配。
+    template <typename T, typename... Args>
+    sink_ptr
+    make_sink(std::pmr::memory_resource* resource, Args&&... args)
+    {
+        if (!resource)
+        {
+            return std::make_unique<T>(std::forward<Args>(args)...);
+        }
+
+        void* storage = resource->allocate(sizeof(T), alignof(T));
+        T* object = nullptr;
+        try
+        {
+            object = new (storage) T(std::forward<Args>(args)...);
+        }
+        catch (...)
+        {
+            resource->deallocate(storage, sizeof(T), alignof(T));
+            throw;
+        }
+
+        return sink_ptr(object, sink_deleter::from_arena<T>(resource));
+    }
+
     /// 按 Content-Type 选择默认 sink（读方向的类型分发）。
     inline sink_ptr
-    make_sink_for(std::string_view content_type, httplib::form_data::param params = {})
+    make_sink_for(std::string_view content_type,
+                  httplib::form_data::param params = {},
+                  std::pmr::memory_resource* resource = nullptr)
     {
         if (content_type.starts_with("multipart/form-data"))
         {
-            return std::make_unique<form_data_sink>(std::string(content_type), std::move(params));
+            return make_sink<form_data_sink>(resource, std::string(content_type), std::move(params));
         }
         if (content_type.starts_with("application/json"))
         {
-            return std::make_unique<json_sink>();
+            return make_sink<json_sink>(resource);
         }
         if (content_type.starts_with("application/x-www-form-urlencoded"))
         {
-            return std::make_unique<form_urlencoded_sink>();
+            return make_sink<form_urlencoded_sink>(resource);
         }
-        return std::make_unique<string_sink>();
+        return make_sink<string_sink>(resource);
     }
 
 } // namespace httplib::detail

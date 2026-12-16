@@ -9,6 +9,7 @@
 #include "path_segments.hpp"
 #include "session.hpp"
 #include "trusted_proxies.hpp"
+#include "util/pmr_string_map.hpp"
 #include <algorithm>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/beast/http/empty_body.hpp>
@@ -18,6 +19,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <memory_resource>
 
 namespace httplib::server
 {
@@ -26,25 +28,30 @@ namespace httplib::server
     {
       public:
         using body_reader_t = httplib::detail::body_reader<true, session>;
+        using param_map = httplib::detail::pmr_string_map<std::pmr::string>;
 
         impl(tcp::endpoint const& local_endpoint,
              tcp::endpoint const& remote_endpoint,
              http::request_parser<http::empty_body>&& header_parser,
              std::shared_ptr<session> conn,
              bool is_ssl,
+             std::pmr::memory_resource* arena,
              std::shared_ptr<trusted_proxies const> trusted_proxies = {})
-            : body_reader_t(conn->executor(), conn.get(), std::move(header_parser), conn->body_limit())
+            : body_reader_t(conn->executor(), conn.get(), std::move(header_parser), conn->body_limit(), {}, arena)
+            , conn_(std::move(conn))
+            , decoded_segments_(std::pmr::polymorphic_allocator<std::string> { arena })
             , local_endpoint_(local_endpoint)
             , remote_endpoint_(remote_endpoint)
             , is_ssl_(is_ssl)
             , trusted_proxies_(std::move(trusted_proxies))
-            , conn_(std::move(conn))
+            , arena_(arena)
+            , path_params_(httplib::detail::make_pmr_string_map<std::pmr::string>(arena))
         {
             auto const target = get().target();
             auto const pos = target.find('?');
 
             raw_path_ = target.substr(0, pos);
-            decoded_segments_ = detail::decode_path_segments(raw_path_);
+            decoded_segments_ = detail::decode_path_segments(raw_path_, arena_);
 
             if (pos != std::string_view::npos)
             {
@@ -72,6 +79,11 @@ namespace httplib::server
         decoded_segments() const
         {
             return decoded_segments_;
+        }
+        std::pmr::memory_resource*
+        arena_resource() const noexcept
+        {
+            return arena_;
         }
         httplib::query::params const&
         query_params() const
@@ -151,17 +163,26 @@ namespace httplib::server
             auto it = path_params_.find(key);
             if (it != path_params_.end())
             {
-                return it->second;
+                return std::string_view(it->second);
             }
             return {};
         }
         void
         set_path_param(std::string const& key, std::string const& val)
         {
-            path_params_[key] = val;
+            auto it = path_params_.find(key);
+            if (it == path_params_.end())
+            {
+                path_params_.emplace(httplib::detail::make_pmr_string(key, arena_),
+                                     httplib::detail::make_pmr_string(val, arena_));
+            }
+            else
+            {
+                it->second.assign(val.data(), val.size());
+            }
         }
         void
-        set_path_param(util::string_map<std::string>&& params)
+        set_path_param(param_map&& params)
         {
             path_params_ = std::move(params);
         }
@@ -173,7 +194,8 @@ namespace httplib::server
                      tcp::endpoint const& local_endpoint,
                      tcp::endpoint const& remote_endpoint,
                      http::request_parser<http::empty_body>&& header_parser,
-                     bool is_ssl = false,
+                     bool is_ssl,
+                     std::pmr::memory_resource* arena,
                      std::shared_ptr<trusted_proxies const> trusted_proxies = {})
         {
             auto _impl = std::make_unique<request::impl>(local_endpoint,
@@ -181,15 +203,24 @@ namespace httplib::server
                                                          std::move(header_parser),
                                                          std::move(conn),
                                                          is_ssl,
+                                                         arena,
                                                          std::move(trusted_proxies));
             return request(std::move(_impl));
         }
 
       private:
+        // 连接所有者（session），作用同 client 的 parent_（http_client::impl）。
+        // 共享所有权：请求对其所依赖的连接读取栈保持强引用，避免裸指针悬空。
+        // 必须声明在最前面：成员按声明逆序析构，这样在 request 可能是 session
+        // 最后一个持有者时，decoded_segments_ / path_params_ 等依赖 session arena
+        // 的成员会先析构，再释放 conn_ 触发 session 析构（arena 随之销毁）。
+        // body_reader 基类在其后析构，但不访问 source_。
+        std::shared_ptr<session> conn_;
+
         /// 按字面 '/' 分段后逐段解码的结果；段边界不会因 %2F 丢失。
         /// decoded_path() 不缓存：它只用于展示，按需解码即可。
         std::string_view raw_path_;
-        std::vector<std::string> decoded_segments_;
+        std::pmr::vector<std::string> decoded_segments_;
         httplib::query::params query_params_;
 
         tcp::endpoint local_endpoint_;
@@ -200,13 +231,10 @@ namespace httplib::server
         /// 只读，无需加锁。
         std::shared_ptr<trusted_proxies const> trusted_proxies_;
 
-        util::string_map<std::string> path_params_;
-        request_data data_;
+        /// 请求级 arena：仅本请求生命周期内有效，由 session 持有。
+        std::pmr::memory_resource* arena_ = nullptr;
 
-        // 连接所有者（session），作用同 client 的 parent_（http_client::impl）。
-        // 共享所有权：请求对其所依赖的连接读取栈保持强引用，避免裸指针悬空。
-        // body_reader 基类的 source_ 指向本对象；其析构不访问 source_，故成员先于基类
-        // 析构（conn_ 先释放）是安全的。
-        std::shared_ptr<session> conn_;
+        param_map path_params_;
+        request_data data_;
     };
 } // namespace httplib::server

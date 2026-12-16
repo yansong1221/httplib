@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <memory_resource>
 #include <optional>
 #include <string>
 #include <utility>
@@ -60,12 +61,14 @@ namespace httplib::detail
                     Source* source,
                     header_parser_t&& header_parser,
                     std::uint64_t body_limit,
-                    std::function<void()> on_stored = {})
+                    std::function<void()> on_stored = {},
+                    std::pmr::memory_resource* arena = nullptr)
             : source_(source)
             , read_mutex_(std::move(executor))
             , raw_parser_(std::move(header_parser))
             , body_limit_(body_limit)
             , on_stored_(std::move(on_stored))
+            , arena_(arena)
         {
         }
         body_reader(body_reader&&) noexcept = default;
@@ -167,7 +170,7 @@ namespace httplib::detail
         net::awaitable<boost::system::result<std::string>>
         read_string()
         {
-            auto ec = co_await read_body(std::make_unique<httplib::detail::string_sink>());
+            auto ec = co_await read_body(httplib::detail::make_sink<httplib::detail::string_sink>(arena_));
             if (ec)
             {
                 co_return ec;
@@ -178,7 +181,7 @@ namespace httplib::detail
         net::awaitable<boost::system::result<boost::json::value>>
         read_json()
         {
-            auto ec = co_await read_body(std::make_unique<httplib::detail::json_sink>());
+            auto ec = co_await read_body(httplib::detail::make_sink<httplib::detail::json_sink>(arena_));
             if (ec)
             {
                 co_return ec;
@@ -189,7 +192,7 @@ namespace httplib::detail
         net::awaitable<boost::system::result<httplib::query::params>>
         read_form_urlencoded()
         {
-            auto ec = co_await read_body(std::make_unique<httplib::detail::form_urlencoded_sink>());
+            auto ec = co_await read_body(httplib::detail::make_sink<httplib::detail::form_urlencoded_sink>(arena_));
             if (ec)
             {
                 co_return ec;
@@ -201,8 +204,8 @@ namespace httplib::detail
         read_form_data(httplib::form_data::param params = {})
         {
             std::string content_type = raw_parser_.get()[http::field::content_type];
-            auto ec = co_await read_body(
-                std::make_unique<httplib::detail::form_data_sink>(std::move(content_type), std::move(params)));
+            auto ec = co_await read_body(httplib::detail::make_sink<httplib::detail::form_data_sink>(
+                arena_, std::move(content_type), std::move(params)));
             if (ec)
             {
                 co_return ec;
@@ -213,7 +216,7 @@ namespace httplib::detail
         net::awaitable<boost::system::error_code>
         read_to_file(fs::path path)
         {
-            co_return co_await read_body(std::make_unique<httplib::detail::file_sink>(std::move(path)));
+            co_return co_await read_body(httplib::detail::make_sink<httplib::detail::file_sink>(arena_, std::move(path)));
         }
 
       private:
@@ -301,7 +304,7 @@ namespace httplib::detail
             if (!sink)
             {
                 auto content_type = raw_parser_.get()[http::field::content_type];
-                sink = httplib::detail::make_sink_for(content_type, std::move(form_params_));
+                sink = httplib::detail::make_sink_for(content_type, std::move(form_params_), arena_);
             }
 
             boost::system::error_code ec;
@@ -490,6 +493,7 @@ namespace httplib::detail
         std::unique_ptr<httplib::detail::stream_decoder> stream_decoder_;
         std::uint64_t body_limit_ = 0;
         std::function<void()> on_stored_;
+        std::pmr::memory_resource* arena_ = nullptr;
         httplib::form_data::param form_params_;
         state_t state_;
     };

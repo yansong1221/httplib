@@ -1207,7 +1207,7 @@ TEST_CASE("Router: match_nodes respects the step budget", "[router]")
 
     std::vector<std::string> segments { "a", "b", "c" };
 
-    httplib::util::string_map<std::string> params;
+    router::param_map params;
     router::match_context capped;
     capped.max_steps = 2;
     auto const missed = router::match_nodes(
@@ -1216,7 +1216,7 @@ TEST_CASE("Router: match_nodes respects the step budget", "[router]")
     REQUIRE(capped.exhausted);
     REQUIRE(capped.steps == 3);
 
-    httplib::util::string_map<std::string> ok_params;
+    router::param_map ok_params;
     router::match_context ok_ctx;
     auto const hit = router::match_nodes(
         &root,

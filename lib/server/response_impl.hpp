@@ -22,7 +22,7 @@ namespace httplib::server
 {
     namespace detail
     {
-        static std::string
+        static std::string const&
         get_current_gmt_date()
         {
             static thread_local std::time_t last_time = 0;

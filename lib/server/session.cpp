@@ -233,6 +233,7 @@ namespace httplib::server
 
         for (;;)
         {
+            self.request_arena_.reset();
             self.header_parser_.emplace();
             self.header_parser_->header_limit(server_impl->header_limit());
             self.header_parser_->body_limit(server_impl->body_limit());
@@ -251,6 +252,7 @@ namespace httplib::server
                                                    remote_endp,
                                                    std::move(*self.header_parser_),
                                                    stream.is_ssl(),
+                                                   self.request_arena_.resource(),
                                                    server_impl->get_trusted_proxies());
             self.header_parser_.reset();
 
@@ -324,7 +326,7 @@ namespace httplib::server
                 // 全局切面、路由处理器（或 404/405）、not-found / post-routing handler
                 // 统一由 dispatch 收口，未命中路由也走同一条管线。
                 h_start = std::chrono::steady_clock::now();
-                bool const executed = co_await _router.dispatch(match, req, resp);
+                bool const executed = co_await _router.dispatch(std::move(match), req, resp);
                 handler_ms
                     = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - h_start);
 
