@@ -13,6 +13,7 @@
 #include <boost/beast/version.hpp>
 #include <fmt/format.h>
 #include <memory>
+#include <memory_resource>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -43,7 +44,12 @@ namespace httplib::server
       public:
         using body_writer_t = httplib::detail::body_writer<false, session>;
 
-        impl(unsigned int version, bool keep_alive, std::shared_ptr<session> conn) : conn_(std::move(conn))
+        impl(unsigned int version,
+             bool keep_alive,
+             std::shared_ptr<session> conn,
+             std::pmr::memory_resource* arena = nullptr)
+            : body_writer_t(arena, conn)
+            , conn_(std::move(conn))
         {
             attach(conn_.get(), conn_ ? conn_->executor() : net::any_io_executor {});
 
@@ -127,7 +133,7 @@ namespace httplib::server
         }
 
         void
-        set_file_content(fs::path const& path, http::fields const& req_header = {})
+        set_file_content(fs::path const& path, httplib::headers const& req_header = {})
         {
             if (header_sent())
             {
@@ -148,7 +154,7 @@ namespace httplib::server
             }
 
             httplib::detail::http_ranges ranges;
-            if (!ranges.parse(req_header[http::field::range], file_size))
+            if (!ranges.parse(req_header[httplib::field::range], file_size))
             {
                 this->base().set(http::field::content_range, fmt::format("bytes */{}", file_size));
                 set_empty_content(http::status::range_not_satisfiable);
@@ -156,14 +162,14 @@ namespace httplib::server
             }
             // etag
             auto file_etag_str = fmt::format("W/{}-{}", file_size, file_write_time);
-            if (req_header[http::field::if_none_match] == file_etag_str)
+            if (req_header[httplib::field::if_none_match] == file_etag_str)
             {
                 set_empty_content(http::status::not_modified);
                 return;
             }
             // last modified
             auto file_gmt_date_str = httplib::detail::format_http_gmt_date(file_write_time);
-            if (req_header[http::field::if_modified_since] == file_gmt_date_str)
+            if (req_header[httplib::field::if_modified_since] == file_gmt_date_str)
             {
                 set_empty_content(http::status::not_modified);
                 return;
@@ -233,9 +239,12 @@ namespace httplib::server
         }
 
         static response
-        create(unsigned int version, bool keep_alive, std::shared_ptr<session> conn)
+        create(unsigned int version,
+               bool keep_alive,
+               std::shared_ptr<session> conn,
+               std::pmr::memory_resource* arena = nullptr)
         {
-            auto _impl = std::make_shared<response::impl>(version, keep_alive, std::move(conn));
+            auto _impl = std::make_shared<response::impl>(version, keep_alive, std::move(conn), arena);
             return response(std::move(_impl));
         }
 

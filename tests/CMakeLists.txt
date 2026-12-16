@@ -34,7 +34,7 @@ endif()
 # 这类文件继续在静态配置里跑；shared 只保留走公共 API 的黑盒测试。
 function(httplib_is_whitebox out src)
     file(READ ${src} _txt)
-    if(_txt MATCHES "#include[ \t]+\"(beast_alias\\.hpp|body/|compress/|db/|client/|server/|stream/|util/|html/|jwt/|enum_conv\\.hpp)")
+    if(_txt MATCHES "#include[ \t]+\"(beast_alias\\.hpp|body/|compress/|db/|client/|http/|server/|stream/|util/|html/|jwt/|enum_conv\\.hpp)")
         set(${out} TRUE PARENT_SCOPE)
     else()
         set(${out} FALSE PARENT_SCOPE)
@@ -93,6 +93,7 @@ add_httplib_test(httplib_test_core core
     chunked_test.cpp
     client_ip_test.cpp
     dto_alias_scope_test.cpp
+    fields_allocator_test.cpp
     fnv_test.cpp
     http_stream_test.cpp
     json_dto_test.cpp

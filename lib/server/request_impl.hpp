@@ -32,12 +32,13 @@ namespace httplib::server
 
         impl(tcp::endpoint const& local_endpoint,
              tcp::endpoint const& remote_endpoint,
-             http::request_parser<http::empty_body>&& header_parser,
+             httplib::detail::request_parser<http::empty_body>&& header_parser,
              std::shared_ptr<session> conn,
              bool is_ssl,
              std::pmr::memory_resource* arena,
              std::shared_ptr<trusted_proxies const> trusted_proxies = {})
-            : body_reader_t(conn->executor(), conn.get(), std::move(header_parser), conn->body_limit(), {}, arena)
+            : body_reader_t(
+                  conn->executor(), conn.get(), std::move(header_parser), conn->body_limit(), {}, arena, conn)
             , conn_(std::move(conn))
             , decoded_segments_(std::pmr::polymorphic_allocator<std::string> { arena })
             , local_endpoint_(local_endpoint)
@@ -193,7 +194,7 @@ namespace httplib::server
         make_request(std::shared_ptr<session> conn,
                      tcp::endpoint const& local_endpoint,
                      tcp::endpoint const& remote_endpoint,
-                     http::request_parser<http::empty_body>&& header_parser,
+                     httplib::detail::request_parser<http::empty_body>&& header_parser,
                      bool is_ssl,
                      std::pmr::memory_resource* arena,
                      std::shared_ptr<trusted_proxies const> trusted_proxies = {})

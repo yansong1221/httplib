@@ -3,6 +3,7 @@
 #include "body/body_state.hpp"
 #include "body/codec.hpp"
 #include "body/sink.hpp"
+#include "http/fields.hpp"
 #include "httplib/fs.hpp"
 #include "httplib/http/body.hpp"
 #include "httplib/util/async_mutex.hpp"
@@ -12,8 +13,6 @@
 #include <boost/beast/http/empty_body.hpp>
 #include <boost/beast/http/error.hpp>
 #include <boost/beast/http/field.hpp>
-#include <boost/beast/http/message.hpp>
-#include <boost/beast/http/parser.hpp>
 #include <boost/json/value.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/result.hpp>
@@ -51,8 +50,8 @@ namespace httplib::detail
     class body_reader
     {
       public:
-        using header_parser_t = http::parser<IsRequest, http::empty_body>;
-        using raw_parser_t = http::parser<IsRequest, http::buffer_body>;
+        using header_parser_t = httplib::detail::message_parser<IsRequest, http::empty_body>;
+        using raw_parser_t = httplib::detail::message_parser<IsRequest, http::buffer_body>;
         using state_t = httplib::detail::body_state;
 
         static constexpr std::size_t staging_size = 64 * 1024;
@@ -62,9 +61,11 @@ namespace httplib::detail
                     header_parser_t&& header_parser,
                     std::uint64_t body_limit,
                     std::function<void()> on_stored = {},
-                    std::pmr::memory_resource* arena = nullptr)
+                    std::pmr::memory_resource* arena = nullptr,
+                    std::shared_ptr<void> arena_owner = {})
             : source_(source)
             , read_mutex_(std::move(executor))
+            , arena_owner_(std::move(arena_owner))
             , raw_parser_(std::move(header_parser))
             , body_limit_(body_limit)
             , on_stored_(std::move(on_stored))
@@ -487,6 +488,9 @@ namespace httplib::detail
         Source* source_ = nullptr;
         // is_body_done() 是 const 同步接口，内部要 try_lock，故此处为 mutable。
         mutable util::async_mutex read_mutex_;
+        // 声明在 raw_parser_ 之前：parser 的字段集合可能分配自请求 arena，
+        // 必须先把 parser 析构掉，再释放对 arena 所有者的引用。
+        std::shared_ptr<void> arena_owner_;
         raw_parser_t raw_parser_;
         bool stream_started_ = false;
 

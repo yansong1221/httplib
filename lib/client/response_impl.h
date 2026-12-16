@@ -26,7 +26,7 @@ namespace httplib::client
         // http_client::impl；body_reader 只要求 Source 提供 read_some(parser, ec)。
         using body_reader_t = httplib::detail::body_reader<false, response::impl>;
         impl(std::shared_ptr<http_client::impl> parent,
-             std::unique_ptr<http::response_parser<http::empty_body>> header_parser)
+             std::unique_ptr<httplib::detail::response_parser<http::empty_body>> header_parser)
             : body_reader_t(parent->get_executor(),
                             this,
                             std::move(*header_parser),
@@ -47,7 +47,7 @@ namespace httplib::client
             }
         }
         static response
-        create(std::unique_ptr<http::response_parser<http::empty_body>> header_parser,
+        create(std::unique_ptr<httplib::detail::response_parser<http::empty_body>> header_parser,
                std::shared_ptr<http_client::impl> parent)
         {
             auto impl = std::make_shared<response::impl>(std::move(parent), std::move(header_parser));

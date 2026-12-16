@@ -33,7 +33,7 @@ namespace httplib
         // beast 的大小写不敏感查找，故按 Key 分派。
         template <typename Key>
         std::vector<std::string_view>
-        collect(http::fields const& f, Key name)
+        collect(detail::fields const& f, Key name)
         {
             std::vector<std::string_view> out;
             auto const r = f.equal_range(name);
@@ -50,7 +50,7 @@ namespace httplib
     // header 只借用一个字段节点指针；拷贝/移动都是指针级操作，没有堆分配。
     namespace
     {
-        using field_element = std::remove_reference_t<decltype(*std::declval<http::fields::const_iterator>())>;
+        using field_element = std::remove_reference_t<decltype(*std::declval<detail::fields::const_iterator>())>;
 
         field_element const*
         element_of(void const* p) noexcept
@@ -95,27 +95,30 @@ namespace httplib
 
     // ---- headers ----
 
-    headers::impl&
-    get_impl(headers& self) noexcept
+    detail::fields&
+    get_fields(headers& self) noexcept
     {
-        return *self.p_;
+        return headers::impl::fields_of(self);
     }
 
-    headers::impl const&
-    get_impl(headers const& self) noexcept
+    detail::fields const&
+    get_fields(headers const& self) noexcept
     {
-        return *self.p_;
+        return headers::impl::fields_of(self);
     }
 
-    headers::headers(borrowed_tag, impl& borrowed) noexcept : p_(&borrowed), owned_(nullptr) {}
+    headers::headers(borrowed_tag, void* borrowed) noexcept : p_(borrowed), owned_(nullptr) {}
 
     headers
-    headers::borrow(impl& borrowed) noexcept
+    headers::borrow(void* borrowed) noexcept
     {
         return headers(borrowed_tag {}, borrowed);
     }
 
-    headers::headers() : owned_(std::make_unique<impl>()) { p_ = owned_.get(); }
+    headers::headers() : owned_(std::make_unique<impl>())
+    {
+        p_ = static_cast<detail::fields*>(owned_.get());
+    }
 
     headers::headers(headers const& other)
     {
@@ -123,7 +126,7 @@ namespace httplib
         {
             // 自有 -> 自有：深拷贝。
             owned_ = std::make_unique<impl>(*other.owned_);
-            p_ = owned_.get();
+            p_ = static_cast<detail::fields*>(owned_.get());
         }
         else
         {
@@ -162,7 +165,7 @@ namespace httplib
     void
     headers::clear()
     {
-        get_impl(*this).clear();
+        get_fields(*this).clear();
     }
 
     // 两个 operator[] 直接转发给 beast：其 const 重载恰是「find → 无则空 view →
@@ -170,99 +173,99 @@ namespace httplib
     std::string_view
     headers::operator[](field name) const
     {
-        return to_sv(get_impl(*this)[httplib::detail::field_name(name)]);
+        return to_sv(get_fields(*this)[httplib::detail::field_name(name)]);
     }
 
     std::string_view
     headers::operator[](std::string_view name) const
     {
-        return to_sv(get_impl(*this)[name]);
+        return to_sv(get_fields(*this)[name]);
     }
 
     std::string_view
     headers::at(field name) const
     {
-        return to_sv(get_impl(*this).at(httplib::detail::field_name(name)));
+        return to_sv(get_fields(*this).at(httplib::detail::field_name(name)));
     }
 
     std::string_view
     headers::at(std::string_view name) const
     {
-        return to_sv(get_impl(*this).at(name));
+        return to_sv(get_fields(*this).at(name));
     }
 
     void
     headers::set(field name, std::string_view value)
     {
-        get_impl(*this).set(httplib::detail::field_name(name), to_bsv(value));
+        get_fields(*this).set(httplib::detail::field_name(name), to_bsv(value));
     }
 
     void
     headers::set(std::string_view name, std::string_view value)
     {
-        get_impl(*this).set(name, to_bsv(value));
+        get_fields(*this).set(name, to_bsv(value));
     }
 
     void
     headers::insert(field name, std::string_view value)
     {
-        get_impl(*this).insert(httplib::detail::field_name(name), to_bsv(value));
+        get_fields(*this).insert(httplib::detail::field_name(name), to_bsv(value));
     }
 
     void
     headers::insert(std::string_view name, std::string_view value)
     {
-        get_impl(*this).insert(name, to_bsv(value));
+        get_fields(*this).insert(name, to_bsv(value));
     }
 
     void
     headers::erase(field name)
     {
-        get_impl(*this).erase(httplib::detail::field_name(name));
+        get_fields(*this).erase(httplib::detail::field_name(name));
     }
 
     void
     headers::erase(std::string_view name)
     {
-        get_impl(*this).erase(name);
+        get_fields(*this).erase(name);
     }
 
     bool
     headers::has(field name) const
     {
-        auto const& f = get_impl(*this);
+        auto const& f = get_fields(*this);
         return f.find(httplib::detail::field_name(name)) != f.end();
     }
 
     bool
     headers::has(std::string_view name) const
     {
-        auto const& f = get_impl(*this);
+        auto const& f = get_fields(*this);
         return f.find(name) != f.end();
     }
 
     std::size_t
     headers::count(field name) const
     {
-        return get_impl(*this).count(httplib::detail::field_name(name));
+        return get_fields(*this).count(httplib::detail::field_name(name));
     }
 
     std::size_t
     headers::count(std::string_view name) const
     {
-        return get_impl(*this).count(name);
+        return get_fields(*this).count(name);
     }
 
     std::vector<std::string_view>
     headers::values(field name) const
     {
-        return collect(get_impl(*this), httplib::detail::field_name(name));
+        return collect(get_fields(*this), httplib::detail::field_name(name));
     }
 
     std::vector<std::string_view>
     headers::values(std::string_view name) const
     {
-        return collect(get_impl(*this), name);
+        return collect(get_fields(*this), name);
     }
 
     // 定义在 .cpp 的协程：帧在此实例化，公共头里就看不到任何 Boost 类型。帧只存引用
@@ -270,7 +273,7 @@ namespace httplib
     std::generator<header const&>
     headers::fields() const
     {
-        auto const& f = get_impl(*this);
+        auto const& f = get_fields(*this);
 
         header h;
         for (auto it = f.begin(), last = f.end(); it != last; ++it)
@@ -283,7 +286,8 @@ namespace httplib
     std::size_t
     headers::size() const
     {
-        return get_impl(*this).field_count();
+        auto const& f = get_fields(*this);
+        return static_cast<std::size_t>(std::distance(f.begin(), f.end()));
     }
 
     bool
@@ -295,15 +299,15 @@ namespace httplib
     void
     headers::merge(headers const& other)
     {
-        auto& dst = get_impl(*this);
-        auto const& src = get_impl(other);
+        auto& dst = get_fields(*this);
+        auto const& src = get_fields(other);
 
         // 自合并必须先快照：beast 的 insert 追加在 end 之前，遍历时 ++it 会再次走到
         // 刚插入的节点，边遍历边追加会无限循环。
         if (&dst == &src)
         {
             std::vector<std::pair<std::string, std::string>> snapshot;
-            snapshot.reserve(src.field_count());
+            snapshot.reserve(static_cast<std::size_t>(std::distance(src.begin(), src.end())));
             for (auto it = src.begin(), last = src.end(); it != last; ++it)
             {
                 snapshot.emplace_back(to_sv(it->name_string()), to_sv(it->value()));

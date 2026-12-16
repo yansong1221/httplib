@@ -188,7 +188,7 @@ namespace httplib::server
     void
     response::set_file_content(fs::path const& path, httplib::headers const& req_header)
     {
-        impl_->set_file_content(path, get_impl(req_header));
+        impl_->set_file_content(path, req_header);
     }
 
     void

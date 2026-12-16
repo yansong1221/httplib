@@ -4,6 +4,7 @@
 #include "body/codec.hpp"
 #include "body/source.hpp"
 #include "compress/compressor.hpp"
+#include "http/fields.hpp"
 #include "httplib/forward.hpp"
 #include "httplib/http/form_data.hpp"
 #include "httplib/http/headers.hpp"
@@ -13,16 +14,16 @@
 #include <boost/beast/http/buffer_body.hpp>
 #include <boost/beast/http/error.hpp>
 #include <boost/beast/http/field.hpp>
-#include <boost/beast/http/message.hpp>
-#include <boost/beast/http/serializer.hpp>
 #include <boost/json/value.hpp>
 #include <boost/system/error_code.hpp>
 #include <cstdint>
 #include <format>
 #include <memory>
+#include <memory_resource>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 namespace httplib::detail
@@ -56,26 +57,20 @@ namespace httplib::detail
     class body_writer
     {
       public:
-        using message_t = http::message<IsRequest, http::buffer_body, http::fields>;
-        using serializer_t = http::serializer<IsRequest, http::buffer_body, http::fields>;
+        using message_t = httplib::detail::message<IsRequest, http::buffer_body>;
+        using serializer_t = httplib::detail::message_serializer<IsRequest, http::buffer_body>;
         using header_type = typename message_t::header_type;
 
         body_writer() = default;
+        /// 以给定 arena 构造消息的字段集合；\c arena_owner 用于保证 arena
+        /// 比字段集合活得更久（字段集合析构时要把内存还给 arena）。
+        explicit body_writer(std::pmr::memory_resource* arena, std::shared_ptr<void> arena_owner = {})
+            : arena_owner_(std::move(arena_owner))
+            , msg_(std::piecewise_construct, std::tuple {}, std::tuple {fields_allocator<char> {arena}})
+        {
+        }
         body_writer(body_writer const&) = delete;
         body_writer& operator=(body_writer const&) = delete;
-
-        void
-        replace_fields(http::fields const& fields)
-        {
-            for (auto const& h : fields)
-            {
-                msg_.erase(h.name_string());
-            }
-            for (auto const& h : fields)
-            {
-                msg_.insert(h.name_string(), h.value());
-            }
-        }
 
         void
         replace_fields(httplib::headers const& headers)
@@ -625,6 +620,9 @@ namespace httplib::detail
             return boost::system::errc::make_error_code(boost::system::errc::invalid_argument);
         }
 
+        // 声明在 msg_ 之前：msg_ 的字段集合可能分配自请求 arena，必须先把
+        // msg_ 析构掉，再释放对 arena 所有者的引用。
+        std::shared_ptr<void> arena_owner_;
         message_t msg_;
         Task* task_ = nullptr;
         std::optional<util::async_mutex> write_mutex_;

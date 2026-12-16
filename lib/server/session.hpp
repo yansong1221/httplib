@@ -1,5 +1,6 @@
 #pragma once
 #include "beast_alias.hpp"
+#include "http/fields.hpp"
 #include "httplib/forward.hpp"
 #include "httplib/server/fwd.hpp"
 #include "httplib/server/request.hpp"
@@ -141,17 +142,20 @@ namespace httplib::server
         // 参数类型固定（header 用 empty_body、body 用 buffer_body），实现放在
         // session.cpp：Beast 的 async_read/write 操作链按 Stream×Parser 类型实例化，
         // 没有理由让每个包含本头的 TU 各展开一遍。
-        net::awaitable<void> read_header(http::request_parser<http::empty_body>& parser, boost::system::error_code& ec);
-        net::awaitable<void> read_some(http::request_parser<http::buffer_body>& parser, boost::system::error_code& ec);
+        net::awaitable<void> read_header(httplib::detail::request_parser<http::empty_body>& parser,
+                                         boost::system::error_code& ec);
+        net::awaitable<void> read_some(httplib::detail::request_parser<http::buffer_body>& parser,
+                                       boost::system::error_code& ec);
 
         // ---- 连接级写入接口（与读取接口对称，内部统一带写超时）----
         // response 的 stream_writer 与 connection 的全量回写都经由这里调用。
         // 实现同样在 session.cpp（serializer 恒为 serializer<false, buffer_body>）。
-        net::awaitable<void> write_header(http::response_serializer<http::buffer_body>& sr,
+        net::awaitable<void> write_header(httplib::detail::response_serializer<http::buffer_body>& sr,
                                           boost::system::error_code& ec);
-        net::awaitable<void> write_some(http::response_serializer<http::buffer_body>& sr,
+        net::awaitable<void> write_some(httplib::detail::response_serializer<http::buffer_body>& sr,
                                         boost::system::error_code& ec);
-        net::awaitable<void> write(http::response_serializer<http::buffer_body>& sr, boost::system::error_code& ec);
+        net::awaitable<void> write(httplib::detail::response_serializer<http::buffer_body>& sr,
+                                   boost::system::error_code& ec);
 
         // 读取/写入配置由本连接统一提供（request 的 reader_ / response 的 session_ 均经此取值）。
         std::uint64_t body_limit() const;
@@ -179,12 +183,13 @@ namespace httplib::server
         std::shared_ptr<http_server::impl> server_impl_;
         std::atomic_bool abort_ = false;
 
-        beast::flat_buffer buffer_;
-        std::optional<http::request_parser<http::empty_body>> header_parser_;
-
-        /// 请求级 arena，在 HTTP 请求循环每轮开始前 reset；必须在 state_ 之前析构，
-        /// 因为 proxy_state 可能持有在 arena 上分配了内部数据的 request。
+        /// 请求级 arena，在 HTTP 请求循环每轮开始前 reset；必须声明在 header_parser_
+        /// 与 state_ 之前（先析构后两者），因为它们持有的字段集合/请求对象可能分配
+        /// 自该 arena。
         httplib::detail::request_arena request_arena_;
+
+        beast::flat_buffer buffer_;
+        std::optional<httplib::detail::request_parser<http::empty_body>> header_parser_;
 
         /// 仅在 executor_（strand）上访问；abort_ 可能来自任意线程。
         state_t state_;

@@ -1,6 +1,7 @@
 #include "proxy_client_impl.h"
 #include "beast_alias.hpp"
 #include "enum_conv.hpp"
+#include "http/fields.hpp"
 #include "httplib/client/error.hpp"
 #include "httplib/util/misc.hpp"
 #include "httplib/util/use_awaitable.hpp"
@@ -87,14 +88,14 @@ namespace httplib::client
                 }
 
                 // req 是 beast request,要用 beast 枚举
-                http::request<http::empty_body> req { http::verb::connect, target, 11 };
+                httplib::detail::request<http::empty_body> req { http::verb::connect, target, 11 };
                 req.set(http::field::host, target);
                 for (auto const& h : headers.fields())
                 {
                     req.set(h.name_string(), h.value());
                 }
 
-                http::request_serializer<http::empty_body> ser(req);
+                httplib::detail::request_serializer<http::empty_body> ser(req);
                 co_await http::async_write(*stream, ser, util::net_awaitable[ec]);
                 if (ec)
                 {
@@ -103,7 +104,7 @@ namespace httplib::client
                 }
 
                 beast::flat_buffer resp_buf;
-                http::response_parser<http::empty_body> parser;
+                httplib::detail::response_parser<http::empty_body> parser;
                 co_await http::async_read_header(*stream, resp_buf, parser, util::net_awaitable[ec]);
                 if (ec)
                 {

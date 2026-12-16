@@ -178,7 +178,7 @@ namespace httplib::client
                 // 新响应从干净的缓冲区开始（上一连接/上一响应可能残留字节）。
                 buffer_.clear();
 
-                auto header_parser = std::make_unique<http::response_parser<http::empty_body>>();
+                auto header_parser = std::make_unique<httplib::detail::response_parser<http::empty_body>>();
                 header_parser->skip(method == http::verb::head);
                 header_parser->header_limit(header_limit_.load());
                 header_parser->body_limit(body_limit_.load());

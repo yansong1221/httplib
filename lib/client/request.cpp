@@ -173,7 +173,7 @@ namespace httplib::client
         {
             return;
         }
-        impl_->replace_fields(get_impl(fields));
+        impl_->replace_fields(fields);
     }
 
     httplib::headers

@@ -145,18 +145,17 @@ namespace httplib
 
         /// 必须定义在 lib/ 里：类内只要定义任何构造函数，MSVC 就会在本头实例化
         /// owned_ 的析构（EH 清理路径），而 impl 在此处不完整。
-        explicit headers(borrowed_tag, impl& borrowed) noexcept;
+        explicit headers(borrowed_tag, void* borrowed) noexcept;
 
-        /// 库内部用：参数是不完整的 impl，调用方拿不到它，故只有库内能调用。
-        static headers borrow(impl& borrowed) noexcept;
-
-        friend impl& get_impl(headers& self) noexcept;
-        friend impl const& get_impl(headers const& self) noexcept;
+        /// 库内部用：参数是底层 Beast 字段集合，调用方拿不到它，故只有库内能调用。
+        static headers borrow(void* borrowed) noexcept;
 
         // 不变式（二者必居其一，移动后源两者皆空）：
-        //   自有：owned_ != nullptr 且 p_ == owned_.get()
-        //   借用：owned_ == nullptr 且 p_ != nullptr
-        impl* p_ = nullptr;
+        //   自有：owned_ != nullptr 且 p_ == static_cast<void*>(static_cast<impl*>(owned_.get()))
+        //   借用：owned_ == nullptr 且 p_ != nullptr（直接指向底层的 Beast 字段集合）
+        // p_ 用 void* 是为了让自有（派生的 impl）与借用（任意 Beast 字段集合）都只保存
+        // 字段集合基类子对象地址，读取时统一转回底层字段集合类型，不做非法向下转型。
+        void* p_ = nullptr;
         std::unique_ptr<impl> owned_;
     };
 

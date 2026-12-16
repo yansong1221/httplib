@@ -136,7 +136,7 @@ namespace
 
     response_reader
     make_reader(std::unique_ptr<memory_source> const& source,
-                std::unique_ptr<http::response_parser<http::empty_body>> header_parser,
+                std::unique_ptr<httplib::detail::response_parser<http::empty_body>> header_parser,
                 std::uint64_t body_limit,
                 net::any_io_executor ex)
     {
@@ -150,7 +150,7 @@ TEST_CASE("body_reader: materialize string body via fake source", "[body-reader]
     auto ex = ioc.get_executor();
 
     auto source = std::make_unique<memory_source>(ex, make_response("hello world"));
-    auto hp = std::make_unique<http::response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser<http::empty_body>>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -179,7 +179,7 @@ TEST_CASE("body_reader: stream raw body via fake source", "[body-reader]")
 
     std::string body(10000, 'x');
     auto source = std::make_unique<memory_source>(ex, make_response(body));
-    auto hp = std::make_unique<http::response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser<http::empty_body>>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -226,7 +226,7 @@ TEST_CASE("body_reader: zero-length buffer returns 0 without touching the source
 
     std::string body(10000, 'x');
     auto source = std::make_unique<memory_source>(ex, make_response(body));
-    auto hp = std::make_unique<http::response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser<http::empty_body>>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -284,7 +284,7 @@ TEST_CASE("body_reader: stream decompressed body via fake source", "[body-reader
 
     std::string body(4096, 'y');
     auto source = std::make_unique<memory_source>(ex, make_response(body));
-    auto hp = std::make_unique<http::response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser<http::empty_body>>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -325,7 +325,7 @@ TEST_CASE("body_reader: read_body is idempotent and keeps materialized reference
     auto ex = ioc.get_executor();
 
     auto source = std::make_unique<memory_source>(ex, make_response("{\"n\":42}"));
-    auto hp = std::make_unique<http::response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser<http::empty_body>>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -367,7 +367,7 @@ TEST_CASE("body_reader: typed read after streaming returns error instead of thro
     auto ex = ioc.get_executor();
 
     auto source = std::make_unique<memory_source>(ex, make_response("{\"a\":1}"));
-    auto hp = std::make_unique<http::response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser<http::empty_body>>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -420,7 +420,7 @@ TEST_CASE("body_reader: typed read after mismatched materialize returns error", 
     auto ex = ioc.get_executor();
 
     auto source = std::make_unique<memory_source>(ex, make_response(""));
-    auto hp = std::make_unique<http::response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser<http::empty_body>>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -471,7 +471,7 @@ TEST_CASE("body_reader: is_body_done() is race-free while a read is in flight", 
     httplib::util::async_event release(ex);
 
     auto source = std::make_unique<hold_at_end_source>(ex, make_response(body), reached, release);
-    auto hp = std::make_unique<http::response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser<http::empty_body>>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -535,7 +535,7 @@ TEST_CASE("body_reader: is_body_done() does not preempt decoder flush", "[body-r
     REQUIRE(wire.has_value());
 
     auto source = std::make_unique<memory_source>(ex, make_response(*wire, "Content-Encoding: gzip\r\n"));
-    auto hp = std::make_unique<http::response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser<http::empty_body>>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);

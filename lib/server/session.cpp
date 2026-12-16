@@ -21,6 +21,7 @@
 #include <boost/beast/http/read.hpp>
 #include <boost/beast/http/serializer.hpp>
 #include <boost/beast/websocket/rfc6455.hpp>
+#include <tuple>
 
 namespace httplib::server
 {
@@ -234,7 +235,12 @@ namespace httplib::server
         for (;;)
         {
             self.request_arena_.reset();
-            self.header_parser_.emplace();
+            // 解析器字段集合分配自请求 arena：用 piecewise 构造把字段分配器
+            // 透传给 Beast message（其余 start-line/body 保持默认构造）。
+            self.header_parser_.emplace(
+                std::piecewise_construct,
+                std::tuple {},
+                std::tuple {httplib::detail::fields_allocator<char> {self.request_arena_.resource()}});
             self.header_parser_->header_limit(server_impl->header_limit());
             self.header_parser_->body_limit(server_impl->body_limit());
 
@@ -274,7 +280,10 @@ namespace httplib::server
                 }
                 server_impl->get_logger()->debug("ws upgrade miss ws routes, downgrade to http {}", req.target());
             }
-            auto resp = response::impl::create(get_impl(req).get().version(), get_impl(req).get().keep_alive(), self_ptr);
+            auto resp = response::impl::create(get_impl(req).get().version(),
+                                               get_impl(req).get().keep_alive(),
+                                               self_ptr,
+                                               self.request_arena_.resource());
 
             auto h_start = std::chrono::steady_clock::time_point {};
             auto handler_ms = std::chrono::milliseconds::zero();
@@ -300,7 +309,10 @@ namespace httplib::server
                 {
                     if (beast::iequals(req[field::expect], "100-continue"))
                     {
-                        auto cont_resp = response::impl::create(get_impl(req).get().version(), true, self_ptr);
+                        auto cont_resp = response::impl::create(get_impl(req).get().version(),
+                                                                true,
+                                                                self_ptr,
+                                                                self.request_arena_.resource());
                         cont_resp.set_empty_content(status::continue_);
                         if (!co_await self.async_write(req, cont_resp))
                         {
@@ -449,11 +461,15 @@ namespace httplib::server
             co_return state_t { std::in_place_type<closed_state> };
         }
 
-        auto resp = response::impl::create(get_impl(req).get().version(), get_impl(req).get().keep_alive(), nullptr);
+        auto resp = response::impl::create(get_impl(req).get().version(),
+                                           get_impl(req).get().keep_alive(),
+                                           nullptr,
+                                           self.request_arena_.resource());
         get_impl(resp).base().reason("Connection Established");
         get_impl(resp).base().result(http::status::ok);
         get_impl(resp).content_length(0);
-        httplib::detail::body_writer<false, proxy_state> writer;
+        httplib::detail::body_writer<false, proxy_state> writer(self.request_arena_.resource(),
+                                                               self.shared_from_this());
         writer.attach(&st, st.stream.get_executor());
         writer.base() = get_impl(resp).base();
         writer.set_empty();
@@ -504,7 +520,7 @@ namespace httplib::server
     }
 
     net::awaitable<void>
-    session::read_header(http::request_parser<http::empty_body>& parser, boost::system::error_code& ec)
+    session::read_header(httplib::detail::request_parser<http::empty_body>& parser, boost::system::error_code& ec)
     {
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
@@ -519,7 +535,7 @@ namespace httplib::server
     }
 
     net::awaitable<void>
-    session::read_some(http::request_parser<http::buffer_body>& parser, boost::system::error_code& ec)
+    session::read_some(httplib::detail::request_parser<http::buffer_body>& parser, boost::system::error_code& ec)
     {
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
@@ -534,7 +550,8 @@ namespace httplib::server
     }
 
     net::awaitable<void>
-    session::write_header(http::response_serializer<http::buffer_body>& sr, boost::system::error_code& ec)
+    session::write_header(httplib::detail::response_serializer<http::buffer_body>& sr,
+                          boost::system::error_code& ec)
     {
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
@@ -549,7 +566,8 @@ namespace httplib::server
     }
 
     net::awaitable<void>
-    session::write_some(http::response_serializer<http::buffer_body>& sr, boost::system::error_code& ec)
+    session::write_some(httplib::detail::response_serializer<http::buffer_body>& sr,
+                        boost::system::error_code& ec)
     {
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
@@ -564,7 +582,8 @@ namespace httplib::server
     }
 
     net::awaitable<void>
-    session::write(http::response_serializer<http::buffer_body>& sr, boost::system::error_code& ec)
+    session::write(httplib::detail::response_serializer<http::buffer_body>& sr,
+                   boost::system::error_code& ec)
     {
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
