@@ -1,8 +1,10 @@
 #include "httplib/query/params.hpp"
 #include "httplib/url/url.hpp"
-#include "httplib/util/misc.hpp"
+#include "httplib/util/string_util.hpp"
 #include <boost/algorithm/string/join.hpp>
 #include <stdexcept>
+#include <string_view>
+#include <utility>
 
 namespace httplib::query
 {
@@ -44,22 +46,43 @@ namespace httplib::query
             return true;
         }
 
-        for (auto const& item : util::split(content, "&"))
-        {
-            auto key_val = util::split(item, "=");
+        util::split_visit(content,
+                          "&",
+                          [&](std::string_view item)
+                          {
+                              std::string_view key_part;
+                              std::string_view val_part;
+                              int parts = 0;
+                              util::split_visit(item,
+                                                "=",
+                                                [&](std::string_view part)
+                                                {
+                                                    if (parts == 0)
+                                                    {
+                                                        key_part = part;
+                                                    }
+                                                    else if (parts == 1)
+                                                    {
+                                                        val_part = part;
+                                                    }
+                                                    ++parts;
+                                                    // 第三段出现即可判定为多余 '='，无需继续切分。
+                                                    return parts <= 2;
+                                                });
 
-            if (key_val.size() == 1)
-            {
-                auto key = url::form_urldecode(key_val[0]);
-                params_.emplace(key, std::string {});
-            }
-            else if (key_val.size() == 2)
-            {
-                auto key = url::form_urldecode(key_val[0]);
-                auto val = url::form_urldecode(key_val[1]);
-                params_.emplace(key, val);
-            }
-        }
+                              if (parts == 1)
+                              {
+                                  auto key = url::form_urldecode(key_part);
+                                  params_.emplace(std::move(key), std::string {});
+                              }
+                              else if (parts == 2)
+                              {
+                                  auto key = url::form_urldecode(key_part);
+                                  auto val = url::form_urldecode(val_part);
+                                  params_.emplace(std::move(key), std::move(val));
+                              }
+                              return true;
+                          });
         return true;
     }
 

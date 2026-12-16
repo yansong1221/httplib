@@ -20,6 +20,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory_resource>
+#include <optional>
 
 namespace httplib::server
 {
@@ -56,7 +57,7 @@ namespace httplib::server
 
             if (pos != std::string_view::npos)
             {
-                query_params_.decode(target.substr(pos + 1));
+                query_view_ = target.substr(pos + 1);
             }
             set_form_data_params(conn_->form_data_params());
         }
@@ -89,7 +90,13 @@ namespace httplib::server
         httplib::query::params const&
         query_params() const
         {
-            return query_params_;
+            // 按需解码：未使用 query_params() 的请求不构造 multimap 和参数字符串。
+            if (!query_params_)
+            {
+                query_params_.emplace();
+                query_params_->decode(query_view_);
+            }
+            return *query_params_;
         }
 
         net::ip::address
@@ -221,8 +228,9 @@ namespace httplib::server
         /// 按字面 '/' 分段后逐段解码的结果；段边界不会因 %2F 丢失。
         /// decoded_path() 不缓存：它只用于展示，按需解码即可。
         std::string_view raw_path_;
+        std::string_view query_view_;
         std::pmr::vector<std::string> decoded_segments_;
-        httplib::query::params query_params_;
+        mutable std::optional<httplib::query::params> query_params_;
 
         tcp::endpoint local_endpoint_;
         tcp::endpoint remote_endpoint_;

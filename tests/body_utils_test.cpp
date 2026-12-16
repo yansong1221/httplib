@@ -19,6 +19,29 @@ TEST_CASE("query::params: decode form-urlencoded string", "[body-utils]")
     REQUIRE(qp.at("active") == "true");
 }
 
+TEST_CASE("query::params: decode moves long values and keeps edge semantics", "[body-utils]")
+{
+    std::string long_key(40, 'k');
+    std::string long_val(60, 'v');
+    std::string content = long_key + "=" + long_val + "&a=1&&flag&x=%ZZ&plus=a+b&empty=";
+
+    httplib::query::params qp;
+    REQUIRE(qp.decode(content));
+    REQUIRE(qp.at(long_key) == long_val);
+    REQUIRE(qp.at("a") == "1");
+    REQUIRE(qp.at("flag") == "");
+    REQUIRE(qp.at("x") == "%ZZ");
+    REQUIRE(qp.at("plus") == "a b");
+    REQUIRE(qp.at("empty") == "");
+
+    // 再次 decode 覆盖旧内容，空串清空。
+    REQUIRE(qp.decode("only=kept"));
+    REQUIRE_FALSE(qp.has("a"));
+    REQUIRE(qp.at("only") == "kept");
+    REQUIRE(qp.decode(""));
+    REQUIRE(qp.empty());
+}
+
 TEST_CASE("query::params: form round-trip keeps plus and space distinct", "[body-utils]")
 {
     httplib::query::params qp;

@@ -436,6 +436,54 @@ TEST_CASE("Multiple query parameters", "[http-methods]")
         });
 }
 
+TEST_CASE("Server query params decode lazily on first access", "[http-methods]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/lazy-query",
+                [](httplib::server::request& req, httplib::server::response& resp)
+                {
+                    auto const& first = req.query_params();
+                    REQUIRE(first.at("a") == "1");
+                    REQUIRE(first.at("b") == "2");
+                    auto const& second = req.query_params();
+                    REQUIRE(&first == &second);
+                    set_text(resp, "ok"sv);
+                });
+            server.router().template set_http_handler<httplib::method::get>(
+                "/ignored-query",
+                [](httplib::server::request& req, httplib::server::response& resp)
+                {
+                    // 不调用 query_params() 时仍应保留原始 target / path。
+                    REQUIRE(req.path() == "/ignored-query");
+                    REQUIRE(req.target().find('?') != std::string_view::npos);
+                    set_text(resp, "ok"sv);
+                });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto resp = UNWRAP(co_await client.async_get(
+                "/lazy-query",
+                params({
+                    { "a", "1" },
+                    { "b", "2" }
+                }),
+                base_headers()));
+            REQUIRE(resp.result() == httplib::status::ok);
+
+            auto resp2 = UNWRAP(co_await client.async_get(
+                "/ignored-query",
+                params({
+                    { "unused", "value" }
+                }),
+                base_headers()));
+            REQUIRE(resp2.result() == httplib::status::ok);
+            co_return;
+        });
+}
+
 TEST_CASE("HTTP Expect: 100-continue header is sent", "[http-methods]")
 {
     run(

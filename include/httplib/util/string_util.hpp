@@ -8,6 +8,7 @@
 ///          `misc.hpp` 仍包含本头，原有包含关系保持兼容。
 
 #include "httplib/export.hpp"
+#include <boost/algorithm/string/trim.hpp>
 #include <charconv>
 #include <concepts>
 #include <stdexcept>
@@ -17,6 +18,54 @@
 
 namespace httplib::util
 {
+    /// \brief util::split 的回调版本：逐段交给 \c fn，回调返回 false 时提前结束。
+    /// \details 分段、trim、空段处理与 util::split 完全一致，避免调用方为一次遍历
+    ///          额外构造临时 vector；util::split 自身也复用这套实现以保持语义同步。
+    template <class Fn>
+    bool
+    split_visit(std::string_view str, std::string_view delimiter, Fn&& fn, bool compress = true)
+    {
+        if (str.empty())
+        {
+            return true;
+        }
+        if (delimiter.empty())
+        {
+            return fn(str);
+        }
+
+        std::string_view::size_type pos = 0;
+        while (pos != std::string_view::npos)
+        {
+            auto const pos_found = str.find(delimiter, pos);
+            if (pos_found == 0)
+            {
+                pos += delimiter.size();
+                continue;
+            }
+
+            auto s = str.substr(pos, pos_found - pos);
+            if (compress)
+            {
+                s = boost::trim_copy(s);
+            }
+            if (!fn(s))
+            {
+                return false;
+            }
+
+            if (pos_found + delimiter.size() >= str.size())
+            {
+                break;
+            }
+            if (pos_found == std::string_view::npos)
+            {
+                break;
+            }
+            pos = pos_found + delimiter.size();
+        }
+        return true;
+    }
 
     template <typename T>
         requires std::integral<T> || std::floating_point<T>
