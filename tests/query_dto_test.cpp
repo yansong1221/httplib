@@ -64,6 +64,14 @@ namespace query_dto
     };
     HTTPLIB_DTO(skip_all, (), (page))
     HTTPLIB_DTO_COLUMN(skip_all, page, httplib::query::skip_read | httplib::query::skip_write)
+
+    /// optional<vector>：区分缺 key 与传了（含空值）。
+    struct optional_lists
+    {
+        std::optional<std::vector<int64_t>> ids;
+        std::optional<std::vector<std::string>> labels;
+    };
+    HTTPLIB_DTO(optional_lists, (), (ids, labels))
 } // namespace query_dto
 
 using query_dto::filter;
@@ -71,46 +79,77 @@ using query_dto::filter;
 TEST_CASE("query(dto): 成员名与 HTTPLIB_DTO_ALIAS 别名都可作为 key", "[query][dto]")
 {
     httplib::query::params params;
-    REQUIRE(params.decode("page=3&page-size=50&min_score=9.5&active=true&sort=name"));
+    REQUIRE(params.decode("page=3&page-size=50&min_score=9.5&tags=cpp&tags=rust&active=true&sort=name"));
 
     auto f = httplib::query::from<filter>(params);
     REQUIRE(f.page == 3);
     REQUIRE(f.size == 50);
     REQUIRE(f.min_score == 9.5);
+    REQUIRE(f.tags.size() == 2);
+    REQUIRE(f.tags[0] == "cpp");
+    REQUIRE(f.tags[1] == "rust");
     REQUIRE(f.active);
     REQUIRE(f.sort == "name");
-    REQUIRE(f.tags.empty());
 }
 
-TEST_CASE("query(dto): 缺 key 不是错误", "[query][dto]")
+TEST_CASE("query(dto): 缺 optional key 得到 nullopt", "[query][dto]")
 {
     httplib::query::params params;
-    REQUIRE(params.decode("page=3"));
+    REQUIRE(params.decode("page=3&page-size=50&tags=a&active=true&sort=name"));
 
     auto f = httplib::query::from<filter>(params);
     REQUIRE(f.page == 3);
-    REQUIRE(f.size == 20); // 普通成员保留默认值
+    REQUIRE(f.size == 50);
     REQUIRE_FALSE(f.min_score.has_value());
-    REQUIRE(f.tags.empty());
-    REQUIRE_FALSE(f.active);
-    REQUIRE(f.sort == "id");
+    REQUIRE(f.tags.size() == 1);
+    REQUIRE(f.tags[0] == "a");
+    REQUIRE(f.active);
+    REQUIRE(f.sort == "name");
+}
+
+TEST_CASE("query(dto): 缺非 optional key 报 not_found", "[query][dto]")
+{
+    httplib::query::params missing_scalar;
+    REQUIRE(missing_scalar.decode("page-size=50&tags=a&active=true&sort=name"));
+    auto bad_scalar = httplib::query::try_from<filter>(missing_scalar);
+    REQUIRE_FALSE(bad_scalar.has_value());
+    REQUIRE(bad_scalar.error() == httplib::make_error_code(httplib::error::not_found));
+
+    try
+    {
+        (void)httplib::query::from<filter>(missing_scalar);
+        FAIL("query::from<T>() should throw on a missing required key");
+    }
+    catch (boost::system::system_error const& e)
+    {
+        REQUIRE(e.code() == httplib::make_error_code(httplib::error::not_found));
+    }
+
+    httplib::query::params missing_list;
+    REQUIRE(missing_list.decode("page=3&page-size=50&active=true&sort=name"));
+    auto bad_list = httplib::query::try_from<filter>(missing_list);
+    REQUIRE_FALSE(bad_list.has_value());
+    REQUIRE(bad_list.error() == httplib::make_error_code(httplib::error::not_found));
 }
 
 TEST_CASE("query(dto): 多余的 key 被忽略", "[query][dto]")
 {
     httplib::query::params params;
-    REQUIRE(params.decode("page=2&junk=1&junk=2&whatever=x"));
+    REQUIRE(params.decode("page=2&page-size=20&tags=t&active=false&sort=id&junk=1&junk=2&whatever=x"));
 
     auto f = httplib::query::from<filter>(params);
     REQUIRE(f.page == 2);
     REQUIRE(f.size == 20);
-    REQUIRE(f.tags.empty());
+    REQUIRE(f.tags.size() == 1);
+    REQUIRE(f.tags[0] == "t");
+    REQUIRE_FALSE(f.active);
+    REQUIRE(f.sort == "id");
 }
 
 TEST_CASE("query(dto): vector 收同名多值，标量取第一个", "[query][dto]")
 {
     httplib::query::params params;
-    REQUIRE(params.decode("tags=cpp&tags=rust&page=1&page=2"));
+    REQUIRE(params.decode("tags=cpp&tags=rust&page=1&page=2&page-size=20&active=false&sort=id"));
 
     auto f = httplib::query::from<filter>(params);
     REQUIRE(f.tags.size() == 2);
@@ -122,7 +161,7 @@ TEST_CASE("query(dto): vector 收同名多值，标量取第一个", "[query][dt
 TEST_CASE("query(dto): 值无法转换时报 invalid_value", "[query][dto]")
 {
     httplib::query::params params;
-    REQUIRE(params.decode("page=abc"));
+    REQUIRE(params.decode("page=abc&page-size=20&tags=t&active=false&sort=id"));
 
     auto bad = httplib::query::try_from<filter>(params);
     REQUIRE_FALSE(bad.has_value());
@@ -252,4 +291,58 @@ TEST_CASE("query(dto): HTTPLIB_DTO_COLUMN skip_read / skip_write", "[query][dto]
     auto ignored = httplib::query::from<query_dto::skip_all>(all_in);
     REQUIRE(ignored.page == 7);
     REQUIRE(httplib::query::to(ignored).entries().empty());
+}
+
+TEST_CASE("query(dto): optional<vector> 区分缺 key 与传值", "[query][dto]")
+{
+    httplib::query::params params;
+    REQUIRE(params.decode("ids=1&ids=2&labels="));
+
+    auto q = httplib::query::from<query_dto::optional_lists>(params);
+    REQUIRE(q.ids.has_value());
+    REQUIRE(q.ids->size() == 2);
+    REQUIRE((*q.ids)[0] == 1);
+    REQUIRE((*q.ids)[1] == 2);
+    REQUIRE(q.labels.has_value());
+    REQUIRE(q.labels->size() == 1);
+    REQUIRE((*q.labels)[0].empty());
+
+    httplib::query::params none;
+    REQUIRE(none.decode("other=1"));
+    auto absent = httplib::query::from<query_dto::optional_lists>(none);
+    REQUIRE_FALSE(absent.ids.has_value());
+    REQUIRE_FALSE(absent.labels.has_value());
+
+    httplib::query::params bad;
+    REQUIRE(bad.decode("ids=1&ids=x"));
+    auto invalid = httplib::query::try_from<query_dto::optional_lists>(bad);
+    REQUIRE_FALSE(invalid.has_value());
+    REQUIRE(invalid.error() == httplib::make_error_code(httplib::error::invalid_value));
+}
+
+TEST_CASE("query(dto): optional<vector> 写出空 optional 与空 vector 都不写键", "[query][dto]")
+{
+    query_dto::optional_lists q;
+    REQUIRE(httplib::query::to(q).entries().empty());
+
+    q.ids = std::vector<int64_t> {};
+    auto empty_list = httplib::query::to(q);
+    REQUIRE_FALSE(empty_list.has("ids"));
+    REQUIRE_FALSE(empty_list.has("labels"));
+
+    q.ids = std::vector<int64_t> { 3, 4 };
+    q.labels = std::vector<std::string> { "a", "" };
+    auto out = httplib::query::to(q);
+    auto ids = out.all<int64_t>("ids");
+    REQUIRE(ids.size() == 2);
+    REQUIRE(ids[0] == 3);
+    REQUIRE(ids[1] == 4);
+    auto labels = out.all("labels");
+    REQUIRE(labels.size() == 2);
+    REQUIRE(labels[0] == "a");
+    REQUIRE(labels[1].empty());
+
+    auto back = httplib::query::from<query_dto::optional_lists>(out);
+    REQUIRE(back.ids == q.ids);
+    REQUIRE(back.labels == q.labels);
 }

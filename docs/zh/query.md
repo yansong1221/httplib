@@ -38,17 +38,18 @@ httplib::query::params p = httplib::query::to(q);                // 反向：客
 
 | 情况 | 行为 |
 | --- | --- |
-| 缺 key | 不是错误：`std::optional` 成员 → `nullopt`，其它成员保留结构体默认值 |
+| 缺 key | `std::optional` / `std::optional<std::vector<T>>` → `nullopt`；非 optional 成员是必填的，`try_from` 返回 `error::not_found`，`from` 抛 `boost::system::system_error` |
 | 多出来的 key | 忽略（不做「未知参数」检查） |
-| 同名多值 + 成员是 `std::vector<T>` | 收全部值，保持出现顺序；缺 key → 空列表 |
+| 同名多值 + 成员是 `std::vector<T>` | 必填；收全部值，保持出现顺序；缺 key → `error::not_found` |
+| 同名多值 + 成员是 `std::optional<std::vector<T>>` | 缺 key → `nullopt`；有 key 收全部值（`?k=` 得到单元素空字符串，不是空列表），用于区分「没传」与「传了」 |
 | 同名多值 + 成员是标量 | 取第一个（与 `at` 一致） |
 | 值无法转换 | `try_from` 返回 `error::invalid_value`；`from` 抛 `boost::system::system_error`（与 `at` 一致） |
 | 成员形状不受支持 | 编译期 `static_assert`，不是运行期错误 |
 | 未用 `HTTPLIB_DTO` 登记 | 编译期 `static_assert`（同一条 ODR 保护，防止别名只在部分 TU 可见） |
 
-- 成员形状只有三种：标量（整数 / 浮点 / `bool` / `std::string`）、`std::optional<标量>`、`std::vector<标量>`。**不支持嵌套 described 结构体**（query 是扁平键值表，没有 `a.b` 这种语法），也**不支持 `std::string_view` 成员**（视图指向 `params` 内部存储，DTO 活得比请求长就是悬垂）。
-- 反向写入 `query::to(obj)`：`optional` 为空与 `vector` 为空时**不写键**，`bool` 写成 `true` / `false`，整数与浮点交给 `std::to_string`；不做百分号编码（由 `encoded()` 负责）。
-- **成员参与标志**（`HTTPLIB_DTO_COLUMN`，枚举 `httplib::query::column`，与 `HTTPLIB_DTO` 同一位置写出）：`httplib::query::skip_read` 让 `from` / `try_from` 忽略该 key（输入里有也忽略，成员保留默认值），`httplib::query::skip_write` 让 `to` 不写该 key；两者可用 `|` 组合。方向语义统一为「read = 读入 DTO，write = 写出 DTO」，与 DB / JSON 各自的标志按枚举类型区分作用域；全部成员都被跳过时，`from` 仍返回默认 DTO、`to` 返回空 `params`（不抛错）。
+- 成员形状只有四种：标量（整数 / 浮点 / `bool` / `std::string`）、`std::optional<标量>`、`std::vector<标量>`、`std::optional<std::vector<标量>>`（区分「没传」与「传了」）。**没写 `std::optional` 的成员是必填的**，缺 key 不会保留成员默认初始化器，而是报 `error::not_found`；想允许省略就改用 `std::optional` 并在业务代码里取默认值。**不支持嵌套 described 结构体**（query 是扁平键值表，没有 `a.b` 这种语法），也**不支持 `std::string_view` 成员**（视图指向 `params` 内部存储，DTO 活得比请求长就是悬垂）。
+- 反向写入 `query::to(obj)`：`optional` 为空与 `vector` 为空时**不写键**（`optional<vector>` 内的空列表也不写键，因此 `to` → `from` 会把 engaged 空列表变成 `nullopt`），`bool` 写成 `true` / `false`，整数与浮点交给 `std::to_string`；不做百分号编码（由 `encoded()` 负责）。
+- **成员参与标志**（`HTTPLIB_DTO_COLUMN`，枚举 `httplib::query::column`，与 `HTTPLIB_DTO` 同一位置写出）：`httplib::query::skip_read` 让 `from` / `try_from` 忽略该 key（输入里有也忽略，不参与必填检查，成员保留默认值），`httplib::query::skip_write` 让 `to` 不写该 key；两者可用 `|` 组合。方向语义统一为「read = 读入 DTO，write = 写出 DTO」，与 DB / JSON 各自的标志按枚举类型区分作用域；全部成员都被跳过时，`from` 仍返回默认 DTO、`to` 返回空 `params`（不抛错）。
 - 只读公开数据成员（`BOOST_DESCRIBE` 的范围）；继承来的成员同样适用，基类别名照常作用于派生类型（别名规则见上一节）。重名检查按 query 作用域独立进行：只在数据库或 JSON 作用域撞名的别名不影响这里。
 - 键名大小写敏感、不做 `kebab-case` 归一化：`?Page=1` 与 `?page=1` 是两个键。要换名字就绑别名（只想改 query key 时用 `httplib::dto::query` 作用域，数据库列名与 JSON 字段名不受影响）。
 - 表单体是同一个类型，所以同一套映射直接可用：`auto form = co_await req.read_form_urlencoded(); auto q = httplib::query::from<page_query>(form);`

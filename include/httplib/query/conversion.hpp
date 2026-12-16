@@ -9,13 +9,17 @@
 /// `httplib::dto::query` 作用域的别名（没绑就回退通用别名，再没有就用成员名），所以 DB 列名、
 /// JSON 字段名与 query key 可以各叫各的。这里只负责类型转换。
 ///
-/// 键按**名字**匹配：多出来的 key 一律忽略；缺 key 不是错误——`std::optional` 成员得到
-/// `nullopt`，其它成员保留结构体默认值。值无法转换时返回 / 抛出 `httplib::error::invalid_value`。
+/// 键按**名字**匹配：多出来的 key 一律忽略。没写 `std::optional` 的成员是**必填**的，
+/// 缺 key 返回 / 抛出 `httplib::error::not_found`；`std::optional` 成员缺 key 得到 `nullopt`；
+/// 值无法转换时返回 / 抛出 `httplib::error::invalid_value`。`skip_read` 成员不参与读取，
+/// 保留默认值。
 ///
-/// 成员形状只支持三种，其余在编译期 `static_assert` 拒绝：
-/// - 标量：整数、浮点、`bool`、`std::string`——同名多值时取第一个；
+/// 成员形状只支持四种，其余在编译期 `static_assert` 拒绝：
+/// - 标量：整数、浮点、`bool`、`std::string`——必填，同名多值时取第一个；
 /// - `std::optional<标量>`——缺 key 得到 `nullopt`；
-/// - `std::vector<标量>`——收同名多值，缺 key 得到空列表。
+/// - `std::vector<标量>`——必填，收同名多值（空列表只在写出方向出现）；
+/// - `std::optional<std::vector<标量>>`——缺 key 得到 `nullopt`，有 key 收同名多值
+///   （`?k=` 是一个空字符串值，不是空列表），用于区分「没传」与「传了」。
 ///
 /// 不支持的形状：嵌套 described 结构体（query 是扁平键值表，没有 `a.b` 这种语法）、
 /// `std::string_view`（指向 `params` 的内部存储，DTO 活得比请求长就是悬垂）。
@@ -69,8 +73,9 @@ namespace httplib::query
         template <typename U>
         inline constexpr bool is_list_v<std::vector<U>> = true;
 
-        /// 成员形状是否为受支持的三种之一（标量 / optional<标量> / vector<标量>）。
-        /// 「标量」就是 \ref httplib::query::scalar，`std::string_view` 因此被排除在外。
+        /// 成员形状是否为受支持的四种之一（标量 / optional<标量> / vector<标量> /
+        /// optional<vector<标量>>）。「标量」就是 \ref httplib::query::scalar，
+        /// `std::string_view` 因此被排除在外。
         template <typename T>
         struct member_value : std::false_type
         {
@@ -94,6 +99,12 @@ namespace httplib::query
         {
         };
 
+        template <typename U>
+            requires scalar<U>
+        struct member_value<std::optional<std::vector<U>>> : std::true_type
+        {
+        };
+
         template <typename T>
         inline constexpr bool member_value_v = member_value<std::remove_cvref_t<T>>::value;
 
@@ -104,14 +115,29 @@ namespace httplib::query
         {
             static_assert(member_value_v<U>,
                           "httplib: query::from<T>() / query::to(obj) support integral, floating-point, bool and "
-                          "std::string members, optionally wrapped in std::optional or std::vector; nested "
-                          "described types and std::string_view members are not supported");
+                          "std::string members, wrapped in std::optional or std::vector (including "
+                          "std::optional<std::vector<...>>); nested described types and std::string_view members "
+                          "are not supported");
         }
 
-        /// 取一个原子值；缺 key 时 `out` 保持空且不算错误。
+        /// 取一个必填原子值；缺 key 返回 `not_found`。
         template <typename U>
         boost::system::error_code
-        fetch_scalar(std::optional<U>& out, params const& in, std::string const& key)
+        fetch_scalar(U& out, params const& in, std::string const& key)
+        {
+            auto value = in.try_at<U>(key);
+            if (!value)
+            {
+                return value.error();
+            }
+            out = *std::move(value);
+            return {};
+        }
+
+        /// 取一个可选原子值；缺 key 时 `out` 保持空（`nullopt`）且不算错误。
+        template <typename U>
+        boost::system::error_code
+        fetch_optional_scalar(std::optional<U>& out, params const& in, std::string const& key)
         {
             out.reset();
             auto value = in.try_at<U>(key);
@@ -120,15 +146,38 @@ namespace httplib::query
                 return value.error() == make_error_code(error::not_found) ? boost::system::error_code {}
                                                                           : value.error();
             }
-            out = std::move(*value);
+            out = *std::move(value);
             return {};
         }
 
-        /// 取同名多值；缺 key 得到空列表。
+        /// 取必填的同名多值；缺 key 返回 `not_found`。
         template <typename U>
         boost::system::error_code
         fetch_list(std::vector<U>& out, params const& in, std::string const& key)
         {
+            if (!in.has(key))
+            {
+                return make_error_code(error::not_found);
+            }
+            auto values = in.try_all<U>(key);
+            if (!values)
+            {
+                return values.error();
+            }
+            out = *std::move(values);
+            return {};
+        }
+
+        /// 取同名多值；缺 key 时 `out` 保持空（`nullopt`）且不算错误。
+        template <typename U>
+        boost::system::error_code
+        fetch_optional_list(std::optional<std::vector<U>>& out, params const& in, std::string const& key)
+        {
+            if (!in.has(key))
+            {
+                out.reset();
+                return {};
+            }
             auto values = in.try_all<U>(key);
             if (!values)
             {
@@ -140,7 +189,7 @@ namespace httplib::query
 
         /**
          * \brief 把一个成员从参数读出来。
-         * \return 成功（含「缺 key」）为空 `error_code`，否则原样带出值转换错误。
+         * \return 成功为空 `error_code`；缺必填 key 为 `not_found`，值无法转换为 `invalid_value`。
          */
         template <typename MT>
         boost::system::error_code
@@ -151,34 +200,48 @@ namespace httplib::query
 
             if constexpr (is_list_v<U>)
             {
-                return fetch_list(out, in, key); // 缺 key → 空列表
+                return fetch_list(out, in, key); // 缺 key → not_found
             }
             else if constexpr (is_optional_v<U>)
             {
                 using V = typename U::value_type;
                 if constexpr (scalar<V>)
                 {
-                    return fetch_scalar(out, in, key); // 缺 key → nullopt
+                    return fetch_optional_scalar(out, in, key); // 缺 key → nullopt
+                }
+                else if constexpr (is_list_v<V>)
+                {
+                    using E = typename V::value_type;
+                    if constexpr (scalar<E>)
+                    {
+                        return fetch_optional_list(out, in, key); // 缺 key → nullopt
+                    }
+                    else
+                    {
+                        require_member_value<V>();
+                    }
                 }
                 else
                 {
-                    require_member_value<V>(); // optional 里只允许标量
+                    require_member_value<V>(); // optional 里只允许标量或 vector<标量>
                 }
             }
             else if constexpr (scalar<U>)
             {
-                std::optional<U> value;
-                if (auto ec = fetch_scalar(value, in, key))
-                {
-                    return ec;
-                }
-                if (value)
-                {
-                    out = std::move(*value); // 缺 key → 保留默认值
-                }
-                return {};
+                return fetch_scalar(out, in, key); // 缺 key → not_found，成功才写入
             }
             // 其余形状：上面的 static_assert 已经报错，这里不再实例化任何转换。
+        }
+
+        /// 把一个同名多值列表写进参数：每个元素一条；空列表不写 key。
+        template <typename U>
+        void
+        write_list(params& out, std::string const& key, std::vector<U> const& values)
+        {
+            for (auto const& item : values)
+            {
+                out.add(key, item);
+            }
         }
 
         /// 把一个成员写进参数：`optional` 为空、`vector` 为空时不写键。
@@ -191,10 +254,7 @@ namespace httplib::query
 
             if constexpr (is_list_v<U>)
             {
-                for (auto const& item : value)
-                {
-                    out.add(key, item);
-                }
+                write_list(out, key, value);
             }
             else if constexpr (is_optional_v<U>)
             {
@@ -206,9 +266,24 @@ namespace httplib::query
                         out.add(key, *value);
                     }
                 }
+                else if constexpr (is_list_v<V>)
+                {
+                    using E = typename V::value_type;
+                    if constexpr (scalar<E>)
+                    {
+                        if (value)
+                        {
+                            write_list(out, key, *value);
+                        }
+                    }
+                    else
+                    {
+                        require_member_value<V>();
+                    }
+                }
                 else
                 {
-                    require_member_value<V>(); // optional 里只允许标量
+                    require_member_value<V>(); // optional 里只允许标量或 vector<标量>
                 }
             }
             else if constexpr (scalar<U>)
@@ -229,11 +304,13 @@ namespace httplib::query
 
     /**
      * \brief 把查询参数读成 DTO；值无法转换时返回错误码，不抛异常。
-     * \details 键名取 \ref HTTPLIB_DTO_ALIAS 别名，没有别名时用成员名；多出来的 key 忽略，
-     *          缺 key 不算错误（`optional` → `nullopt`，其它成员保留默认值）。
+     * \details 键名取 \ref HTTPLIB_DTO_ALIAS 别名，没有别名时用成员名；多出来的 key 忽略。
+     *          `optional` 与 `optional<vector>` 缺 key 得到 `nullopt`；其余成员是必填的，
+     *          缺 key 返回 `error::not_found`。
      *          T 必须先用 \ref HTTPLIB_DTO 描述并登记（漏写是编译期 `static_assert`，
      *          这条 ODR 保护防止别名只在部分翻译单元可见）。
-     * \return 成功时返回填好的 T；失败时为值转换错误（`error::invalid_value`）。
+     * \return 成功时返回填好的 T；失败时为 `error::not_found`（缺必填 key）或
+     *         `error::invalid_value`（值无法转换）。
      */
     template <typename T>
     boost::system::result<T>
@@ -272,7 +349,8 @@ namespace httplib::query
     /**
      * \brief 把查询参数读成 DTO；值无法转换时抛 `boost::system::system_error`。
      * \details 语义与 \ref try_from 相同，只是把错误码换成异常（与 \ref params::at 一致）。
-     * \throws boost::system::system_error 值存在但无法转换为成员类型（`error::invalid_value`）。
+     * \throws boost::system::system_error 缺必填 key（`error::not_found`）或值无法转换为成员类型
+     *         （`error::invalid_value`）。
      */
     template <typename T>
     T
@@ -288,8 +366,9 @@ namespace httplib::query
 
     /**
      * \brief 把 DTO 写成查询参数（反向）。
-     * \details 键名同样取别名 / 成员名；`optional` 为空与 `vector` 为空时**不写键**，
-     *          `bool` 写成 `true` / `false`，整数与浮点交给 `std::to_string`。
+     * \details 键名同样取别名 / 成员名；`optional` 为空、`vector` 为空（含
+     *          `optional<vector>` 内的空列表）时**不写键**，`bool` 写成 `true` / `false`，
+     *          整数与浮点交给 `std::to_string`。
      *          不做百分号编码——编码发生在 \ref params::encoded。
      * \note T 的成员形状限制与 \ref try_from 相同；同样要求已用 \ref HTTPLIB_DTO 登记。
      */
