@@ -11,15 +11,17 @@ namespace httplib::detail
     {
         elements_.clear();
 
-        auto tokens = util::split(header_value, ",");
-        for (std::string_view token : tokens)
-        {
-            token = boost::trim_copy(token);
-            if (!token.empty())
-            {
-                elements_.push_back(parse_element(token));
-            }
-        }
+        util::split_visit(header_value,
+                          ",",
+                          [&](std::string_view token)
+                          {
+                              token = boost::trim_copy(token);
+                              if (!token.empty())
+                              {
+                                  elements_.push_back(parse_element(token));
+                              }
+                              return true;
+                          });
         return true;
     }
 
@@ -27,31 +29,35 @@ namespace httplib::detail
     basic_accept_content ::parse_element(std::string_view element_str)
     {
         header_element elem;
-        auto parts = util::split(element_str, ";");
-        if (!parts.empty())
-        {
-            elem.value = boost::trim_copy(parts[0]);
-            for (size_t i = 1; i < parts.size(); ++i)
-            {
-                std::string_view param = parts[i];
+        bool first = true;
+        util::split_visit(element_str,
+                          ";",
+                          [&](std::string_view param)
+                          {
+                              if (first)
+                              {
+                                  elem.value = boost::trim_copy(param);
+                                  first = false;
+                                  return true;
+                              }
 
-                param = boost::trim_copy(param);
-                if (!param.empty())
-                {
-                    auto eqPos = param.find('=');
-                    if (eqPos != std::string::npos)
-                    {
-                        std::string_view key = boost::trim_copy(param.substr(0, eqPos));
-                        std::string_view value = boost::trim_copy(param.substr(eqPos + 1));
-                        if (!value.empty() && value.front() == '"' && value.back() == '"')
-                        {
-                            value = value.substr(1, value.size() - 2);
-                        }
-                        elem.params[std::string(key)] = value;
-                    }
-                }
-            }
-        }
+                              param = boost::trim_copy(param);
+                              if (!param.empty())
+                              {
+                                  auto eqPos = param.find('=');
+                                  if (eqPos != std::string::npos)
+                                  {
+                                      std::string_view key = boost::trim_copy(param.substr(0, eqPos));
+                                      std::string_view value = boost::trim_copy(param.substr(eqPos + 1));
+                                      if (!value.empty() && value.front() == '"' && value.back() == '"')
+                                      {
+                                          value = value.substr(1, value.size() - 2);
+                                      }
+                                      elem.params[std::string(key)] = value;
+                                  }
+                              }
+                              return true;
+                          });
         return elem;
     }
 

@@ -121,22 +121,29 @@ namespace httplib::server
             // 最右侧是离本机最近的一跳。从右往左跳过可信代理本身，取第一个非可信
             // 地址——它才是真正的客户端。取最左端（最常见的错误写法）会被客户端
             // 预置伪造值直接骗过。
-            auto tokens = util::split(iter->value(), ",");
-            for (auto it = tokens.rbegin(); it != tokens.rend(); ++it)
-            {
-                boost::system::error_code ec;
-                auto const addr = net::ip::make_address(*it, ec);
-                if (ec)
-                {
-                    // 无法解析的项直接跳过，继续往左找；全都不合法则退回对端地址。
-                    continue;
-                }
-                if (!trusted_proxies_->contains(addr))
-                {
-                    return addr;
-                }
-            }
-            return peer;
+            // 从右往左跳过可信代理等价于取「最右侧的合法非可信地址」：
+            // 左到右扫描时不断覆盖候选，最后留下的就是最右侧命中项。
+            net::ip::address candidate = peer;
+            bool found = false;
+            util::split_visit(iter->value(),
+                              ",",
+                              [&](std::string_view token)
+                              {
+                                  boost::system::error_code ec;
+                                  auto const addr = net::ip::make_address(token, ec);
+                                  if (ec)
+                                  {
+                                      // 无法解析的项直接跳过；全都不合法则退回对端地址。
+                                      return true;
+                                  }
+                                  if (!trusted_proxies_->contains(addr))
+                                  {
+                                      candidate = addr;
+                                      found = true;
+                                  }
+                                  return true;
+                              });
+            return found ? candidate : peer;
         }
         tcp::endpoint const&
         local_endpoint() const

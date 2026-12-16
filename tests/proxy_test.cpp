@@ -372,6 +372,34 @@ TEST_CASE("proxy: X-Forwarded-For is appended", "[proxy]")
         });
 }
 
+TEST_CASE("proxy: strips hop-by-hop headers nominated by Connection", "[proxy]")
+{
+    run_proxy(
+        [](auto& upstream)
+        {
+            upstream.router().template set_http_handler<httplib::method::get>(
+                "/hop",
+                [](server::request& req, server::response& resp)
+                {
+                    std::string body = req.has("X-Drop") ? "drop" : "kept";
+                    body += req.has("X-Also-Drop") ? ";drop" : ";kept";
+                    body += req.has("X-Keep") ? ";keep" : ";missing";
+                    resp.set_string_content(std::move(body), "text/plain");
+                });
+        },
+        [](auto&, auto& proxy_client) -> net::awaitable<void>
+        {
+            httplib::headers hdrs;
+            hdrs.set("Connection", " X-Drop , , X-Also-Drop ");
+            hdrs.set("X-Drop", "1");
+            hdrs.set("X-Also-Drop", "2");
+            hdrs.set("X-Keep", "3");
+            auto resp = UNWRAP(co_await proxy_client.async_get("/api/hop", {}, hdrs));
+            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(as_string(resp) == "kept;kept;keep");
+        });
+}
+
 TEST_CASE("proxy: Host header set to upstream host", "[proxy]")
 {
     run_proxy(

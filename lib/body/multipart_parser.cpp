@@ -135,27 +135,31 @@ namespace httplib::detail
         split_header_field_value(std::string_view header, boost::system::error_code& ec)
         {
             std::vector<std::pair<std::string_view, std::string_view>> results;
-            auto lines = util::split(header, "\r\n"sv);
+            bool const ok = util::split_visit(header,
+                                              "\r\n"sv,
+                                              [&](std::string_view line)
+                                              {
+                                                  if (line.empty())
+                                                  {
+                                                      return true;
+                                                  }
 
-            for (auto const& line : lines)
+                                                  auto pos = line.find(":");
+                                                  if (pos == std::string_view::npos)
+                                                  {
+                                                      ec = http::error::unexpected_body;
+                                                      return false;
+                                                  }
+
+                                                  auto key = boost::trim_copy(line.substr(0, pos));
+                                                  auto value = boost::trim_copy(line.substr(pos + 1));
+                                                  results.emplace_back(key, value);
+                                                  return true;
+                                              });
+            if (!ok)
             {
-                if (line.empty())
-                {
-                    continue;
-                }
-
-                auto pos = line.find(":");
-                if (pos == std::string_view::npos)
-                {
-                    ec = http::error::unexpected_body;
-                    return decltype(results) {};
-                }
-
-                auto key = boost::trim_copy(line.substr(0, pos));
-                auto value = boost::trim_copy(line.substr(pos + 1));
-                results.emplace_back(key, value);
+                return decltype(results) {};
             }
-
             return results;
         }
     } // namespace
@@ -171,24 +175,43 @@ namespace httplib::detail
     {
         ec = {};
 
-        auto content_type_parts = util::split(content_type_, ";"sv);
+        util::split_visit(content_type_,
+                          ";"sv,
+                          [&](std::string_view part)
+                          {
+                              auto trimmed_part = boost::trim_copy(part);
+                              if (!trimmed_part.starts_with("boundary"))
+                              {
+                                  return true;
+                              }
 
-        for (auto const& part : content_type_parts)
-        {
-            auto trimmed_part = boost::trim_copy(part);
-            if (!trimmed_part.starts_with("boundary"))
-            {
-                continue;
-            }
+                              std::string_view boundary_value;
+                              int part_count = 0;
+                              bool too_many = false;
+                              util::split_visit(trimmed_part,
+                                                "="sv,
+                                                [&](std::string_view boundary_part)
+                                                {
+                                                    if (part_count == 1)
+                                                    {
+                                                        boundary_value = boundary_part;
+                                                    }
+                                                    ++part_count;
+                                                    if (part_count > 2)
+                                                    {
+                                                        too_many = true;
+                                                        return false;
+                                                    }
+                                                    return true;
+                                                });
+                              if (part_count != 2 || too_many)
+                              {
+                                  return true;
+                              }
 
-            auto const& boundary_pair = util::split(trimmed_part, "="sv);
-            if (boundary_pair.size() != 2)
-            {
-                continue;
-            }
-
-            boundary_ = boost::trim_copy(boundary_pair[1]);
-        }
+                              boundary_ = boost::trim_copy(boundary_value);
+                              return true;
+                          });
         if (boundary_.empty())
         {
             ec = http::error::bad_field;

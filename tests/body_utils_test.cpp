@@ -370,3 +370,46 @@ TEST_CASE("util::split with empty string", "[body-utils]")
     auto parts = httplib::util::split("", ",");
     REQUIRE(parts.empty());
 }
+
+TEST_CASE("util::split_visit matches util::split on edge inputs", "[body-utils]")
+{
+    auto same_as_split = [](std::string_view input, std::string_view delimiter, bool compress)
+    {
+        auto expected = httplib::util::split(input, delimiter, compress);
+        std::vector<std::string_view> visited;
+        bool const completed = httplib::util::split_visit(
+            input,
+            delimiter,
+            [&](std::string_view part)
+            {
+                visited.push_back(part);
+                return true;
+            },
+            compress);
+        REQUIRE(completed);
+        REQUIRE(visited == expected);
+    };
+
+    for (bool compress : { true, false })
+    {
+        same_as_split("a,b,c", ",", compress);
+        same_as_split(" a , b ,, c ,", ",", compress);
+        same_as_split(",,a,,b,,", ",", compress);
+        same_as_split("a", ",", compress);
+        same_as_split("", ",", compress);
+        same_as_split(",", ",", compress);
+        same_as_split("a::b::", "::", compress);
+    }
+
+    // 回调返回 false 时提前结束，不再访问后续分段。
+    int visited = 0;
+    bool const completed = httplib::util::split_visit("a,b,c",
+                                                      ",",
+                                                      [&](std::string_view)
+                                                      {
+                                                          ++visited;
+                                                          return false;
+                                                      });
+    REQUIRE_FALSE(completed);
+    REQUIRE(visited == 1);
+}

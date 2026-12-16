@@ -44,14 +44,17 @@ namespace httplib::server::detail
             std::vector<std::string> connection_tokens;
             if (auto conn = headers[field::connection]; !conn.empty())
             {
-                for (auto item : util::split(conn, ","))
-                {
-                    auto token = std::string(boost::algorithm::trim_copy(item));
-                    if (!token.empty())
-                    {
-                        connection_tokens.push_back(std::move(token));
-                    }
-                }
+                util::split_visit(conn,
+                                  ",",
+                                  [&](std::string_view item)
+                                  {
+                                      auto token = std::string(boost::algorithm::trim_copy(item));
+                                      if (!token.empty())
+                                      {
+                                          connection_tokens.push_back(std::move(token));
+                                      }
+                                      return true;
+                                  });
             }
 
             headers.erase(field::connection);
@@ -102,22 +105,27 @@ namespace httplib::server::detail
                     continue;
                 }
                 std::vector<std::string> attrs;
-                for (auto item : util::split(f.value(), ";"))
-                {
-                    auto pos = item.find('=');
-                    auto key = pos == std::string_view::npos ? std::string(item) : std::string(item.substr(0, pos));
-                    boost::algorithm::trim(key);
-                    if (boost::iequals(key, "Domain"))
-                    {
-                        // Replace with the public domain, or drop to make host-only.
-                        if (usable)
-                        {
-                            attrs.emplace_back(std::format("Domain={}", public_domain));
-                        }
-                        continue;
-                    }
-                    attrs.emplace_back(item);
-                }
+                util::split_visit(f.value(),
+                                  ";",
+                                  [&](std::string_view item)
+                                  {
+                                      auto pos = item.find('=');
+                                      auto key = pos == std::string_view::npos
+                                                     ? std::string(item)
+                                                     : std::string(item.substr(0, pos));
+                                      boost::algorithm::trim(key);
+                                      if (boost::iequals(key, "Domain"))
+                                      {
+                                          // Replace with the public domain, or drop to make host-only.
+                                          if (usable)
+                                          {
+                                              attrs.emplace_back(std::format("Domain={}", public_domain));
+                                          }
+                                          return true;
+                                      }
+                                      attrs.emplace_back(item);
+                                      return true;
+                                  });
                 rewritten.push_back(boost::algorithm::join(attrs, ";"));
             }
 

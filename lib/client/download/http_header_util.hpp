@@ -19,46 +19,55 @@ namespace httplib::client::detail
     inline bool
     header_has_token(std::string_view value, std::string_view token)
     {
-        for (auto part : httplib::util::split(value, ","))
-        {
-            if (auto eq = part.find('='); eq != std::string_view::npos)
-            {
-                part = boost::algorithm::trim_copy(part.substr(0, eq));
-            }
-            if (boost::algorithm::iequals(part, token))
-            {
-                return true;
-            }
-        }
-        return false;
+        bool found = false;
+        httplib::util::split_visit(value,
+                                   ",",
+                                   [&](std::string_view part)
+                                   {
+                                       if (auto eq = part.find('='); eq != std::string_view::npos)
+                                       {
+                                           part = boost::algorithm::trim_copy(part.substr(0, eq));
+                                       }
+                                       if (boost::algorithm::iequals(part, token))
+                                       {
+                                           found = true;
+                                           return false;
+                                       }
+                                       return true;
+                                   });
+        return found;
     }
 
     inline std::optional<std::int64_t>
     header_directive_int(std::string_view value, std::string_view name)
     {
-        for (auto part : httplib::util::split(value, ","))
-        {
-            auto eq = part.find('=');
-            if (eq == std::string_view::npos)
-            {
-                continue;
-            }
-            auto key = boost::algorithm::trim_copy(part.substr(0, eq));
-            if (!boost::algorithm::iequals(key, name))
-            {
-                continue;
-            }
-            auto val = boost::algorithm::trim_copy(part.substr(eq + 1));
-            try
-            {
-                return std::stoll(std::string(val));
-            }
-            catch (...)
-            {
-                return std::nullopt;
-            }
-        }
-        return std::nullopt;
+        std::optional<std::int64_t> result;
+        httplib::util::split_visit(value,
+                                   ",",
+                                   [&](std::string_view part)
+                                   {
+                                       auto eq = part.find('=');
+                                       if (eq == std::string_view::npos)
+                                       {
+                                           return true;
+                                       }
+                                       auto key = boost::algorithm::trim_copy(part.substr(0, eq));
+                                       if (!boost::algorithm::iequals(key, name))
+                                       {
+                                           return true;
+                                       }
+                                       auto val = boost::algorithm::trim_copy(part.substr(eq + 1));
+                                       try
+                                       {
+                                           result = std::stoll(std::string(val));
+                                       }
+                                       catch (...)
+                                       {
+                                           result = std::nullopt;
+                                       }
+                                       return false;
+                                   });
+        return result;
     }
 
     inline bool

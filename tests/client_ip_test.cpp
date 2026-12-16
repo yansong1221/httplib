@@ -160,6 +160,21 @@ TEST_CASE("Client IP: falls back to the peer address when the XFF list is unusab
         });
 }
 
+TEST_CASE("Client IP: invalid XFF entries are skipped while scanning from the right", "[server]")
+{
+    run(
+        [](auto& server)
+        {
+            server.set_trusted_proxies({ "127.0.0.1", "10.0.0.0/8" });
+            echo_client_ip(server);
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            co_await expect_client_ip(client, "198.51.100.9, not-an-ip, 10.0.0.5", "198.51.100.9");
+            co_await expect_client_ip(client, "not-an-ip, 10.0.0.5, ", "127.0.0.1");
+        });
+}
+
 TEST_CASE("Client IP: missing X-Forwarded-For yields the peer address", "[server]")
 {
     run(

@@ -5,6 +5,8 @@
 #include "body/sink.hpp"
 #include "body/source.hpp"
 #include "feature_flags.hpp"
+#include "http/accept_content.hpp"
+#include "http/http_ranges.hpp"
 #include <algorithm>
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -380,6 +382,91 @@ TEST_CASE("form_data_source builds, form_data_sink parses", "[body_pipeline]")
     REQUIRE(fd.fields[0].content == "1");
     REQUIRE(fd.fields[1].name == "b");
     REQUIRE(fd.fields[1].content == "2");
+}
+
+TEST_CASE("form_data_sink: boundary parsing handles parameters and rejects malformed values", "[body_pipeline]")
+{
+    body::form_data_sink sink("multipart/form-data; charset=utf-8; boundary = ----ws ; extra=1");
+    boost::system::error_code ec;
+    sink.init(std::nullopt, ec);
+    REQUIRE_FALSE(ec);
+
+    std::string const wire = "------ws\r\n"
+                             "Content-Disposition: form-data; name=\"a\"\r\n"
+                             "\r\n"
+                             "1\r\n"
+                             "------ws--\r\n";
+    sink.put(net::buffer(wire), ec);
+    REQUIRE_FALSE(ec);
+    sink.finish(ec);
+    REQUIRE_FALSE(ec);
+    body::body_state out;
+    sink.commit(out);
+    auto const& fd = out.as<httplib::form_data>();
+    REQUIRE(fd.fields.size() == 1);
+    REQUIRE(fd.fields[0].name == "a");
+    REQUIRE(fd.fields[0].content == "1");
+
+    body::form_data_sink bad_boundary("multipart/form-data; boundary=abc=def");
+    boost::system::error_code bad_ec;
+    bad_boundary.init(std::nullopt, bad_ec);
+    REQUIRE(bad_ec == http::error::bad_field);
+
+    body::form_data_sink bad_header("multipart/form-data; boundary=b");
+    bad_header.init(std::nullopt, bad_ec);
+    REQUIRE_FALSE(bad_ec);
+    std::string const malformed = "--b\r\nBrokenHeader\r\n\r\nx\r\n--b--\r\n";
+    bad_header.put(net::buffer(malformed), bad_ec);
+    REQUIRE(bad_ec == http::error::unexpected_body);
+}
+
+TEST_CASE("http_ranges: parses lists and rejects malformed ranges", "[body_pipeline]")
+{
+    httplib::detail::http_ranges ranges;
+
+    REQUIRE(ranges.parse("bytes=0-2, 5-7", 10));
+    REQUIRE(ranges.size() == 2);
+    REQUIRE(ranges.at(0) == std::pair<int64_t, int64_t> { 0, 2 });
+    REQUIRE(ranges.at(1) == std::pair<int64_t, int64_t> { 5, 7 });
+
+    REQUIRE(ranges.parse("bytes=-4", 10));
+    REQUIRE(ranges.size() == 1);
+    REQUIRE(ranges.front() == std::pair<int64_t, int64_t> { 6, 9 });
+
+    REQUIRE(ranges.parse("bytes=5-", 10));
+    REQUIRE(ranges.front() == std::pair<int64_t, int64_t> { 5, 9 });
+
+    REQUIRE_FALSE(ranges.parse("bytes=1,,", 10));
+    REQUIRE(ranges.empty());
+    REQUIRE_FALSE(ranges.parse("bytes=5-10-20", 10));
+    REQUIRE(ranges.empty());
+    REQUIRE_FALSE(ranges.parse("bytes=abc", 10));
+    REQUIRE(ranges.empty());
+
+    ranges.set_max_ranges(1);
+    REQUIRE_FALSE(ranges.parse("bytes=0-1,2-3", 10));
+    REQUIRE(ranges.empty());
+}
+
+TEST_CASE("accept_content: parses comma lists and attributes", "[body_pipeline]")
+{
+    struct probe : httplib::detail::basic_accept_content
+    {
+        using basic_accept_content::elements_;
+    };
+
+    probe parsed;
+    REQUIRE(parsed.parse(" , gzip ; q=\"0.8\" ; level=2 , deflate , br ; q=0.5 , "));
+    REQUIRE(parsed.elements_.size() == 3);
+    REQUIRE(parsed.elements_[0].value == "gzip");
+    REQUIRE(parsed.elements_[0].params.at("q") == "0.8");
+    REQUIRE(parsed.elements_[0].params.at("level") == "2");
+    REQUIRE(parsed.elements_[1].value == "deflate");
+    REQUIRE(parsed.elements_[2].value == "br");
+    REQUIRE(parsed.elements_[2].params.at("q") == "0.5");
+
+    REQUIRE(parsed.parse(",,"));
+    REQUIRE(parsed.elements_.empty());
 }
 
 TEST_CASE("file_source streams file content", "[body_pipeline]")
