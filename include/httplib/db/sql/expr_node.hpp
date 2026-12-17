@@ -112,6 +112,24 @@ namespace httplib::db::sql
         expr operand;
     };
 
+    /// 二元位运算：`&` / `|` / `^` / `<<` / `>>`。渲染交给方言，
+    /// 以便 SQLite 展开没有原生运算符的 XOR、SQL Server 改用移位函数。
+    struct expr_bitwise
+    {
+        enum class op
+        {
+            bit_and,
+            bit_or,
+            bit_xor,
+            shift_left,
+            shift_right,
+        };
+
+        op kind = op::bit_and;
+        expr lhs;
+        expr rhs;
+    };
+
     /// `CAST(value AS type)`。
     struct expr_cast
     {
@@ -215,6 +233,7 @@ namespace httplib::db::sql
                                       expr_function,
                                       expr_binary,
                                       expr_unary,
+                                      expr_bitwise,
                                       expr_cast,
                                       expr_interval_add,
                                       expr_assign,

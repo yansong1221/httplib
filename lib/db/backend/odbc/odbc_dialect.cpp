@@ -65,6 +65,23 @@ namespace httplib::db::detail
             }
 
             fragment
+            render_bitwise(sql::expr_bitwise::op op, fragment const& lhs, fragment const& rhs) const override
+            {
+                // SQL Server 没有 `<<` / `>>` 运算符，SQL Server 2022+ 提供 LEFT_SHIFT / RIGHT_SHIFT。
+                if (op == sql::expr_bitwise::op::shift_left || op == sql::expr_bitwise::op::shift_right)
+                {
+                    fragment q;
+                    q += op == sql::expr_bitwise::op::shift_left ? "LEFT_SHIFT(" : "RIGHT_SHIFT(";
+                    q += lhs;
+                    q += ", ";
+                    q += rhs;
+                    q += ")";
+                    return q;
+                }
+                return dialect::render_bitwise(op, lhs, rhs);
+            }
+
+            fragment
             render_date_add(fragment const& base,
                             fragment const& amount,
                             sql::expr_interval_add::unit unit) const override

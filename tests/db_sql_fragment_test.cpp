@@ -18,6 +18,9 @@
 #if HTTPLIB_TEST_DATABASE_SQLITE
 #include "db/backend/sqlite/sqlite_backend.hpp"
 #endif
+#if HTTPLIB_TEST_DATABASE_ODBC
+#include "db/backend/odbc/odbc_backend.hpp"
+#endif
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -1423,6 +1426,142 @@ TEST_CASE("db(sql): arithmetic, CASE and scalar subqueries stay structured", "[d
             REQUIRE(fmt_params(fx.rec->executed[0])
                     == std::vector<std::string> { "2", "10", "'big'", "'small'" });
         });
+}
+
+TEST_CASE("db(sql): bitwise expressions render, bind and compose", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto a = db::sql::col(db::identifier_parts{"a"});
+            auto all = db::sql::select()
+                           .column(db::sql::bit_and(a, 6), "band")
+                           .column(db::sql::bit_or(a, 6), "bor")
+                           .column(db::sql::bit_xor(a, 6), "bxor")
+                           .column(db::sql::bit_not(a), "bnot")
+                           .column(db::sql::shift_left(a, 2), "shl")
+                           .column(db::sql::shift_right(a, 2), "shr")
+                           .from(db::identifier_parts{"t"})
+                           .build();
+            co_await sess.query(all);
+            REQUIRE(fx.rec->prepared[0]
+                    == "SELECT (\"a\" & ?) AS \"band\", (\"a\" | ?) AS \"bor\", (\"a\" ^ ?) AS \"bxor\", "
+                       "(~ \"a\") AS \"bnot\", (\"a\" << ?) AS \"shl\", (\"a\" >> ?) AS \"shr\" FROM \"t\"");
+            REQUIRE(fmt_params(fx.rec->executed[0])
+                    == std::vector<std::string> { "6", "6", "6", "2", "2" });
+
+            // 运算符 / 操作数便捷重载（expr 与值混写），以及按位测试条件。
+            auto perms = db::sql::col(db::identifier_parts{"m", "perms"});
+            bool with_annotate = true;
+            bool with_review = false;
+            auto mask = with_annotate && with_review ? 3 : (with_annotate ? 1 : 2);
+            auto combined = (perms & mask) | (db::sql::col(db::identifier_parts{"m", "flags"}) << 1);
+            auto cond = db::sql::bit_test(perms, mask);
+            co_await sess.query(db::sql::select()
+                                    .column(combined, "bits")
+                                    .from(db::identifier_parts{"m"})
+                                    .where(db::sql::and_(cond, db::sql::eq(1, db::identifier_parts{"m", "id"})))
+                                    .build());
+            REQUIRE(fx.rec->prepared[1]
+                    == "SELECT ((\"m\".\"perms\" & ?) | (\"m\".\"flags\" << ?)) AS \"bits\" FROM \"m\" "
+                       "WHERE ((\"m\".\"perms\" & ?) <> ? AND \"m\".\"id\" = ?)");
+            REQUIRE(fmt_params(fx.rec->executed[1])
+                    == std::vector<std::string> { "1", "1", "1", "0", "1" });
+
+            // 反向操作数：值与列（expr）都可放在运算符两侧。
+            auto reversed = db::sql::select()
+                                .column(5 ^ a, "r")
+                                .from(db::identifier_parts{"t"})
+                                .build();
+            REQUIRE(sess.render(reversed) == "SELECT (? ^ \"a\") AS \"r\" FROM \"t\"");
+
+            // 运算符写法的其余形态：~ / >> / 值在左侧的 |。
+            auto ops = db::sql::select()
+                           .column((~a) >> 1, "r")
+                           .column(1 | a, "l")
+                           .from(db::identifier_parts{"t"})
+                           .build();
+            REQUIRE(sess.render(ops) == "SELECT ((~ \"a\") >> ?) AS \"r\", (? | \"a\") AS \"l\" FROM \"t\"");
+        });
+}
+
+TEST_CASE("db(sql): bitwise expressions follow dialect syntax", "[db][sql]")
+{
+#if HTTPLIB_TEST_DATABASE_SQLITE
+    {
+        auto fx = make_fixture({}, &db::detail::sqlite_sql_dialect());
+        run(
+            [&](net::any_io_executor ex) -> net::awaitable<void>
+            {
+                auto sess = co_await db::session::connect(ex, fx.name, "");
+                auto a = db::sql::col(db::identifier_parts{"a"});
+                auto st = db::sql::select()
+                              .column(db::sql::bit_xor(a, 6), "x")
+                              .from(db::identifier_parts{"t"})
+                              .build();
+                co_await sess.query(st);
+                // SQLite 没有 `^`：展开成 (a | b) - (a & b)，两个占位各出现两次。
+                REQUIRE(fx.rec->prepared[0] == "SELECT ((\"a\" | ?) - (\"a\" & ?)) AS \"x\" FROM \"t\"");
+                REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "6", "6" });
+
+                // 嵌套 XOR 仍保持正确括号与参数顺序。
+                auto nested = db::sql::select()
+                                  .column(db::sql::bit_xor(db::sql::bit_xor(a, 1), 2), "y")
+                                  .from(db::identifier_parts{"t"})
+                                  .build();
+                co_await sess.query(nested);
+                REQUIRE(fx.rec->prepared[1]
+                        == "SELECT ((((\"a\" | ?) - (\"a\" & ?)) | ?) - (((\"a\" | ?) - (\"a\" & ?)) & ?)) AS \"y\" "
+                           "FROM \"t\"");
+                REQUIRE(fmt_params(fx.rec->executed[1])
+                        == std::vector<std::string> { "1", "1", "2", "1", "1", "2" });
+
+                // wrap() 进来的位置绑定片段也会随 XOR 展开按出现次数补齐参数。
+                db::fragment left_pos { ":p" };
+                left_pos.bind(6);
+                db::fragment right_pos { ":q" };
+                right_pos.bind(3);
+                auto wrapped = db::sql::select()
+                                   .column(db::sql::bit_xor(db::sql::wrap(left_pos), db::sql::wrap(right_pos)), "w")
+                                   .from(db::identifier_parts{"t"})
+                                   .build();
+                co_await sess.query(wrapped);
+                REQUIRE(fx.rec->prepared[2] == "SELECT ((? | ?) - (? & ?)) AS \"w\" FROM \"t\"");
+                REQUIRE(fmt_params(fx.rec->executed[2]) == std::vector<std::string> { "6", "3", "6", "3" });
+            });
+    }
+#else
+    SKIP("requires HTTPLIB_ENABLED_DATABASE_SQLITE");
+#endif
+
+#if HTTPLIB_TEST_DATABASE_ODBC
+    {
+        auto fx = make_fixture({}, &db::detail::odbc_sql_dialect());
+        run(
+            [&](net::any_io_executor ex) -> net::awaitable<void>
+            {
+                auto sess = co_await db::session::connect(ex, fx.name, "");
+                auto a = db::sql::col(db::identifier_parts{"a"});
+                auto st = db::sql::select()
+                              .column(db::sql::shift_left(a, 2), "shl")
+                              .column(db::sql::shift_right(a, 2), "shr")
+                              .column(db::sql::bit_and(a, 3), "band")
+                              .from(db::identifier_parts{"t"})
+                              .build();
+                co_await sess.query(st);
+                // SQL Server 没有 `<<` / `>>`：使用 SQL Server 2022+ 的 LEFT_SHIFT / RIGHT_SHIFT。
+                REQUIRE(fx.rec->prepared[0]
+                        == "SELECT (LEFT_SHIFT(\"a\", ?)) AS \"shl\", (RIGHT_SHIFT(\"a\", ?)) AS \"shr\", "
+                           "(\"a\" & ?) AS \"band\" FROM \"t\"");
+                REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "2", "2", "3" });
+            });
+    }
+#else
+    SKIP("requires HTTPLIB_ENABLED_DATABASE_ODBC");
+#endif
 }
 
 TEST_CASE("db(sql): expressions work in where, having and update set", "[db][sql]")

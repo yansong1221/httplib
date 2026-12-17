@@ -13,7 +13,7 @@
 #include <utility>
 #include <vector>
 
-/// \brief SQL 表达式与条件构造：列引用、字面量、函数、算术、CASE、子查询，
+/// \brief SQL 表达式与条件构造：列引用、字面量、函数、算术、位运算、CASE、子查询，
 ///        以及比较 / IN / BETWEEN / NULL / LIKE 与 AND / OR 组合。
 /// \details
 /// 表达式是**结构化**的（见 \ref expr_node.hpp）：只在执行时由方言渲染，因此标量子查询也能
@@ -35,6 +35,11 @@ namespace httplib::db::sql
         /// 列表形入口的可变参数约束：至少一个参数，且都能隐式转成 \ref expr。
         template <typename... Args>
         concept expr_args = sizeof...(Args) > 0 && (std::convertible_to<Args, expr> && ...);
+
+        /// 可直接包成 \ref val 的位运算操作数（排除 expr 本身，避免与 expr 重载歧义）。
+        template <typename T>
+        concept bitwise_value = !std::same_as<std::decay_t<T>, expr>
+                                && requires(T&& value) { to_param(std::forward<T>(value)); };
     } // namespace detail
 
     /// 列引用：`{col}`（渲染时按方言引用）。
@@ -159,6 +164,169 @@ namespace httplib::db::sql
     HTTPLIB_API expr neg(expr e);
     /// 逻辑非：`(NOT e)`。
     HTTPLIB_API expr not_(expr e);
+
+    // ---- 位运算 ----
+    /// 按位与：`(lhs & rhs)`；值仍走绑定参数。
+    HTTPLIB_API expr bit_and(expr lhs, expr rhs);
+    /// 按位或：`(lhs | rhs)`。
+    HTTPLIB_API expr bit_or(expr lhs, expr rhs);
+    /// 按位异或：`(lhs ^ rhs)`（SQLite 方言展开为等价的 `|` / `&` 表达式）。
+    HTTPLIB_API expr bit_xor(expr lhs, expr rhs);
+    /// 按位取反：`(~e)`。
+    HTTPLIB_API expr bit_not(expr e);
+    /// 左移：`(value << count)`（SQL Server 方言渲染为 `LEFT_SHIFT`）。
+    HTTPLIB_API expr shift_left(expr value, expr count);
+    /// 右移：`(value >> count)`（SQL Server 方言渲染为 `RIGHT_SHIFT`）。
+    HTTPLIB_API expr shift_right(expr value, expr count);
+
+    /// 位测试：`(value & mask) <> 0`（掩码中任一位置位即为真）。
+    HTTPLIB_API expr bit_test(expr value, expr mask);
+
+    /// 位运算便捷写法：第二操作数直接传值，内部自动包成 \ref val。
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    bit_and(expr lhs, T&& rhs)
+    {
+        return bit_and(std::move(lhs), val(std::forward<T>(rhs)));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    bit_and(T&& lhs, expr rhs)
+    {
+        return bit_and(val(std::forward<T>(lhs)), std::move(rhs));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    bit_or(expr lhs, T&& rhs)
+    {
+        return bit_or(std::move(lhs), val(std::forward<T>(rhs)));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    bit_or(T&& lhs, expr rhs)
+    {
+        return bit_or(val(std::forward<T>(lhs)), std::move(rhs));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    bit_xor(expr lhs, T&& rhs)
+    {
+        return bit_xor(std::move(lhs), val(std::forward<T>(rhs)));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    bit_xor(T&& lhs, expr rhs)
+    {
+        return bit_xor(val(std::forward<T>(lhs)), std::move(rhs));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    shift_left(expr value, T&& count)
+    {
+        return shift_left(std::move(value), val(std::forward<T>(count)));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    shift_right(expr value, T&& count)
+    {
+        return shift_right(std::move(value), val(std::forward<T>(count)));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    bit_test(expr value, T&& mask)
+    {
+        return bit_test(std::move(value), val(std::forward<T>(mask)));
+    }
+
+    /// 运算符写法：`a & b` / `a | b` / `a ^ b` / `~a` / `a << n` / `a >> n`，
+    /// 等价于对应的 `bit_and` / `bit_or` / `bit_xor` / `bit_not` / `shift_left` / `shift_right`。
+    HTTPLIB_API expr operator&(expr lhs, expr const& rhs);
+    HTTPLIB_API expr operator|(expr lhs, expr const& rhs);
+    HTTPLIB_API expr operator^(expr lhs, expr const& rhs);
+    HTTPLIB_API expr operator~(expr e);
+    HTTPLIB_API expr operator<<(expr lhs, expr const& rhs);
+    HTTPLIB_API expr operator>>(expr lhs, expr const& rhs);
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    operator&(expr lhs, T&& rhs)
+    {
+        return bit_and(std::move(lhs), std::forward<T>(rhs));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    operator&(T&& lhs, expr rhs)
+    {
+        return bit_and(std::forward<T>(lhs), std::move(rhs));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    operator|(expr lhs, T&& rhs)
+    {
+        return bit_or(std::move(lhs), std::forward<T>(rhs));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    operator|(T&& lhs, expr rhs)
+    {
+        return bit_or(std::forward<T>(lhs), std::move(rhs));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    operator^(expr lhs, T&& rhs)
+    {
+        return bit_xor(std::move(lhs), std::forward<T>(rhs));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    operator^(T&& lhs, expr rhs)
+    {
+        return bit_xor(std::forward<T>(lhs), std::move(rhs));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    operator<<(expr lhs, T&& rhs)
+    {
+        return shift_left(std::move(lhs), std::forward<T>(rhs));
+    }
+
+    template <typename T>
+        requires detail::bitwise_value<T>
+    expr
+    operator>>(expr lhs, T&& rhs)
+    {
+        return shift_right(std::move(lhs), std::forward<T>(rhs));
+    }
 
     // ---- CASE ----
     /// `CASE WHEN cond THEN value ... [ELSE else_] END`；`whens` 不能为空。

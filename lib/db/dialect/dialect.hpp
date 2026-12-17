@@ -47,6 +47,11 @@ namespace httplib::db
         virtual fragment
         render_date_add(fragment const& base, fragment const& amount, sql::expr_interval_add::unit unit) const;
 
+        /// 渲染二元位运算（\ref db::sql::bit_and 等）。默认直接拼 `lhs & rhs` / `lhs << rhs`；
+        /// SQLite 没有 `^` 运算符、SQL Server 没有移位运算符，由各自方言覆写。库内部使用。
+        virtual fragment
+        render_bitwise(sql::expr_bitwise::op op, fragment const& lhs, fragment const& rhs) const;
+
         /// 渲染 upsert 更新表达式里的“本次插入值”引用（\ref db::sql::incoming）。
         /// 默认 `excluded.{col}`（SQLite / PostgreSQL）；MySQL 覆写为 `new.{col}`。库内部使用。
         virtual fragment

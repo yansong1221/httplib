@@ -2,7 +2,9 @@
 #include "httplib/db/runtime/pool.hpp"
 #include "httplib/db/runtime/session.hpp"
 #include "httplib/db/sql/bind.hpp"
+#include "httplib/db/sql/builder.hpp"
 #include "httplib/db/sql/dsl.hpp"
+#include "httplib/db/sql/expr.hpp"
 #include "httplib/db/value/into.hpp"
 #include "httplib/fs.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_SQLITE
@@ -113,6 +115,52 @@ TEST_CASE("db(sqlite): basic round-trip", "[db][sqlite]")
             std::vector<std::string> names;
             co_await sess.query("SELECT name FROM t ORDER BY id", db::into(names));
             REQUIRE(names == std::vector<std::string> { "alice", "bob" });
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+}
+
+TEST_CASE("db(sqlite): bitwise expressions evaluate", "[db][sqlite]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=:memory:");
+            co_await sess.query("CREATE TABLE t (id INTEGER PRIMARY KEY, v INTEGER)");
+            co_await sess.query("INSERT INTO t VALUES (1, 6), (2, 5)");
+
+            auto id = db::sql::col(db::identifier_parts{"id"});
+            auto v = db::sql::col(db::identifier_parts{"v"});
+            auto st = db::sql::select()
+                          .column(id, "id")
+                          .column(db::sql::bit_and(v, 6), "band")
+                          .column(db::sql::bit_or(v, 6), "bor")
+                          .column(db::sql::bit_xor(v, 6), "bxor")
+                          .column(db::sql::bit_xor(db::sql::bit_xor(v, 6), 2), "bxor2")
+                          .column(db::sql::bit_not(v), "bnot")
+                          .column(db::sql::shift_left(v, 2), "shl")
+                          .column(db::sql::shift_right(v, 2), "shr")
+                          .from(db::identifier_parts{"t"})
+                          .where(db::sql::bit_test(v, 1))
+                          .build();
+            auto r = co_await sess.query(st);
+            // 只有 id=2 的行（v=5，最低位为 1）通过 bit_test。
+            REQUIRE(r.row_count() == 1);
+            REQUIRE(*r[0].as_int64("id") == 2);
+            REQUIRE(*r[0].as_int64("band") == 4);
+            REQUIRE(*r[0].as_int64("bor") == 7);
+            REQUIRE(*r[0].as_int64("bxor") == 3);
+            REQUIRE(*r[0].as_int64("bxor2") == 1);
+            REQUIRE(*r[0].as_int64("bnot") == -6);
+            REQUIRE(*r[0].as_int64("shl") == 20);
+            REQUIRE(*r[0].as_int64("shr") == 1);
         },
         [&](std::exception_ptr e) { err = e; });
     ioc.run();

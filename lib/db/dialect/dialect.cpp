@@ -171,6 +171,26 @@ namespace httplib::db
             return combine_and(all);
         }
 
+        /// 二元位运算的运算符文本；未知枚举抛 std::invalid_argument。
+        std::string_view
+        bitwise_op_text(sql::expr_bitwise::op op)
+        {
+            switch (op)
+            {
+                case sql::expr_bitwise::op::bit_and:
+                    return "&";
+                case sql::expr_bitwise::op::bit_or:
+                    return "|";
+                case sql::expr_bitwise::op::bit_xor:
+                    return "^";
+                case sql::expr_bitwise::op::shift_left:
+                    return "<<";
+                case sql::expr_bitwise::op::shift_right:
+                    return ">>";
+            }
+            throw std::invalid_argument("db: unknown bitwise operator");
+        }
+
         /// 渲染一个 SELECT 列：表达式 + 可选 `AS {alias}`。
         fragment
         render_select_item(select_item const& item, dialect const& d)
@@ -624,6 +644,18 @@ namespace httplib::db
         auto const id = sql::unique_ident();
         q.bind_ident(id.name, column);
         q += id.text;
+        return q;
+    }
+
+    fragment
+    dialect::render_bitwise(sql::expr_bitwise::op op, fragment const& lhs, fragment const& rhs) const
+    {
+        fragment q;
+        q += lhs;
+        q += " ";
+        q += bitwise_op_text(op);
+        q += " ";
+        q += rhs;
         return q;
     }
 

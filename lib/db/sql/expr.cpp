@@ -273,6 +273,84 @@ namespace httplib::db::sql
     }
 
     expr
+    bit_and(expr lhs, expr rhs)
+    {
+        return make(expr_bitwise { expr_bitwise::op::bit_and, std::move(lhs), std::move(rhs) });
+    }
+
+    expr
+    bit_or(expr lhs, expr rhs)
+    {
+        return make(expr_bitwise { expr_bitwise::op::bit_or, std::move(lhs), std::move(rhs) });
+    }
+
+    expr
+    bit_xor(expr lhs, expr rhs)
+    {
+        return make(expr_bitwise { expr_bitwise::op::bit_xor, std::move(lhs), std::move(rhs) });
+    }
+
+    expr
+    bit_not(expr e)
+    {
+        return make(expr_unary { "~", std::move(e) });
+    }
+
+    expr
+    shift_left(expr value, expr count)
+    {
+        return make(expr_bitwise { expr_bitwise::op::shift_left, std::move(value), std::move(count) });
+    }
+
+    expr
+    shift_right(expr value, expr count)
+    {
+        return make(expr_bitwise { expr_bitwise::op::shift_right, std::move(value), std::move(count) });
+    }
+
+    expr
+    bit_test(expr value, expr mask)
+    {
+        return ne(bit_and(std::move(value), std::move(mask)), val(std::int64_t { 0 }));
+    }
+
+    expr
+    operator&(expr lhs, expr const& rhs)
+    {
+        return bit_and(std::move(lhs), rhs);
+    }
+
+    expr
+    operator|(expr lhs, expr const& rhs)
+    {
+        return bit_or(std::move(lhs), rhs);
+    }
+
+    expr
+    operator^(expr lhs, expr const& rhs)
+    {
+        return bit_xor(std::move(lhs), rhs);
+    }
+
+    expr
+    operator~(expr e)
+    {
+        return bit_not(std::move(e));
+    }
+
+    expr
+    operator<<(expr lhs, expr const& rhs)
+    {
+        return shift_left(std::move(lhs), rhs);
+    }
+
+    expr
+    operator>>(expr lhs, expr const& rhs)
+    {
+        return shift_right(std::move(lhs), rhs);
+    }
+
+    expr
     case_when(std::initializer_list<std::pair<expr, expr>> whens, expr else_)
     {
         if (whens.size() == 0)
@@ -582,6 +660,20 @@ namespace httplib::db::detail
                     {
                         q += ")";
                     }
+                    return q;
+                }
+                else if constexpr (std::is_same_v<T, sql::expr_bitwise>)
+                {
+                    auto left = render_expr(n.lhs, d);
+                    auto right = render_expr(n.rhs, d);
+                    auto body = d.render_bitwise(n.kind, left, right);
+                    if (top_level)
+                    {
+                        return body;
+                    }
+                    fragment q { "(" };
+                    q += body;
+                    q += ")";
                     return q;
                 }
                 else if constexpr (std::is_same_v<T, sql::expr_cast>)

@@ -125,6 +125,48 @@ namespace httplib::db::detail
             }
 
             fragment
+            render_bitwise(sql::expr_bitwise::op op, fragment const& lhs, fragment const& rhs) const override
+            {
+                if (op != sql::expr_bitwise::op::bit_xor)
+                {
+                    return dialect::render_bitwise(op, lhs, rhs);
+                }
+
+                // SQLite 没有 `^`：a ^ b = (a | b) - (a & b)。两侧表达式各出现两次，
+                // 文本可重复，但位置绑定 / 标识符必须按出现次数补齐（命名占位按名字复用）。
+                auto append_duplicate = [](fragment& out, fragment const& part)
+                {
+                    out += part.text();
+                    for (auto const& b : part.binds())
+                    {
+                        if (b.name.empty())
+                        {
+                            out.bind(b.value);
+                        }
+                    }
+                    for (auto const& id : part.identifiers())
+                    {
+                        if (id.name.empty())
+                        {
+                            out.bind_ident(id.parts);
+                        }
+                    }
+                };
+
+                fragment q;
+                q += "(";
+                q += lhs;
+                q += " | ";
+                q += rhs;
+                q += ") - (";
+                append_duplicate(q, lhs);
+                q += " & ";
+                append_duplicate(q, rhs);
+                q += ")";
+                return q;
+            }
+
+            fragment
             render_date_add(fragment const& base,
                             fragment const& amount,
                             sql::expr_interval_add::unit unit) const override

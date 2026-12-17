@@ -92,6 +92,15 @@ auto same = c1 && c2;                   // 等价写法；也支持 c1 || c2、c
 auto in = db::sql::in_(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
 auto in2 = db::sql::in_(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
 
+// 位运算：bit_and / bit_or / bit_xor / bit_not / shift_left / shift_right，
+// 也可直接用运算符 a & b / a | b / a ^ b / ~a / a << n / a >> n
+// bit_test(col, mask) 等价于 (col & mask) <> 0，常用于权限位判断
+auto perms = db::sql::col(db::identifier_parts{"m", "perms"});
+auto has_annotate = db::sql::bit_test(perms, 1);                  // ("m"."perms" & :v) <> :v
+auto bits = (perms & 1) | (db::sql::val(2) << 1);                 // (("m"."perms" & :v) | (:v << :v))
+// 方言差异由方言适配：SQLite 没有 ^，bit_xor 展开成 (a | b) - (a & b)；
+// SQL Server 没有移位运算符，shift_left / shift_right 渲染为 LEFT_SHIFT / RIGHT_SHIFT（2022+）
+
 // values_clause：批量 INSERT 的 VALUES 片段，行是 std::tuple，空集合返回空片段
 // 每列用一个 identifier_parts 表示标识符段列表，列数必须与 tuple 大小一致
 std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
@@ -142,7 +151,7 @@ auto agg = db::sql::select()
                .having(db::sql::cmp(db::sql::cmp_op::gt, db::sql::count(), db::sql::val(1)))
                .build();
 
-// 结构化表达式：算术 / CASE / 标量子查询；执行时由同一方言递归渲染
+// 结构化表达式：算术 / 位运算 / CASE / 标量子查询；执行时由同一方言递归渲染
 auto total = db::sql::add(db::sql::col(db::identifier_parts{"qty"}),
                           db::sql::mul(db::sql::col(db::identifier_parts{"price"}),
                                        db::sql::val(2)));

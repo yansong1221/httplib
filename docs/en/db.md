@@ -96,6 +96,16 @@ auto same = c1 && c2;                   // equivalent; c1 || c2 and c1 && (c2 ||
 auto in = db::sql::in_(std::vector<int64_t> { 1, 2, 3 }, db::identifier_parts{"id"});
 auto in2 = db::sql::in_(std::vector<int64_t> { 4 }, db::identifier_parts{"t", "id"});
 
+// Bitwise expressions: bit_and / bit_or / bit_xor / bit_not / shift_left / shift_right,
+// or use the operators directly: a & b / a | b / a ^ b / ~a / a << n / a >> n.
+// bit_test(col, mask) is shorthand for (col & mask) <> 0, handy for permission bits.
+auto perms = db::sql::col(db::identifier_parts{"m", "perms"});
+auto has_annotate = db::sql::bit_test(perms, 1);                  // ("m"."perms" & :v) <> :v
+auto bits = (perms & 1) | (db::sql::val(2) << 1);                 // (("m"."perms" & :v) | (:v << :v))
+// Dialect differences are handled by the dialect: SQLite has no ^, so bit_xor expands to
+// (a | b) - (a & b); SQL Server has no shift operators, so shifts render as
+// LEFT_SHIFT / RIGHT_SHIFT (SQL Server 2022+).
+
 // values_clause: bulk INSERT VALUES from std::tuple rows; empty range returns an empty fragment
 // one identifier_parts per column, and the count must match the tuple size
 std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
