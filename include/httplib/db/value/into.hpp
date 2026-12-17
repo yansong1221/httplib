@@ -3,6 +3,7 @@
 #include "httplib/db/conversion.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/value/result.hpp"
+#include "httplib/dto/enum.hpp"
 #include <boost/json/value.hpp>
 #include <array>
 #include <chrono>
@@ -54,7 +55,8 @@ namespace httplib::db
               || std::is_same_v<T, double> || std::is_same_v<T, float> || std::is_same_v<T, bool>
               || std::is_same_v<T, std::string> || std::is_same_v<T, text> || std::is_same_v<T, blob>
               || std::is_same_v<T, date> || std::is_same_v<T, datetime> || std::is_same_v<T, time>
-              || std::is_same_v<T, timestamp> || std::is_same_v<T, boost::json::value>;
+              || std::is_same_v<T, timestamp> || std::is_same_v<T, boost::json::value>
+              || ::httplib::dto::detail::described_enum_v<T>;
 
         template <typename T>
         inline constexpr bool is_optional_into_type_v

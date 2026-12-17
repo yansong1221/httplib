@@ -11,9 +11,14 @@
 /// 紧跟类型定义。数据库整行映射（`row::to` / `db::into`）、JSON 适配器
 /// （`httplib::json::value_from` / `value_to`）与 query 适配器共用这份登记、别名与参与标志。
 ///
+/// 枚举类型用 `HTTPLIB_ENUM(TYPE, ENUMERATORS)` 描述（等价于 `BOOST_DESCRIBE_ENUM`），
+/// 三个适配器都按枚举名文本读写；用 `HTTPLIB_ENUM_ALIAS(TYPE, ENUMERATOR, NAME[, SCOPE])`
+/// 可以给枚举值绑定文本别名（可带 `db` / `json` / `query` 作用域，省略时三个场景共用）。
+///
 /// \code
-///     struct user { int64_t id = 0; std::string name; };
+///     struct user { int64_t id = 0; std::string name; enum class role { guest, admin }; };
 ///     HTTPLIB_DTO(user, (), (id, name))
+///     HTTPLIB_ENUM(user::role, guest, admin)
 ///     HTTPLIB_DTO_ALIAS(user, id, "user_id")                     // 三个场景共用
 ///     HTTPLIB_DTO_ALIAS(user, id, "userId", httplib::dto::json)   // JSON 另叫 userId
 ///     HTTPLIB_DTO_COLUMN(user, name, httplib::db::skip_update) // 数据库不更新 name
@@ -21,4 +26,5 @@
 
 #include "httplib/dto/alias.hpp"
 #include "httplib/dto/column.hpp"
+#include "httplib/dto/enum.hpp"
 #include "httplib/dto/registration.hpp"

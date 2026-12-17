@@ -72,6 +72,24 @@ namespace query_dto
         std::optional<std::vector<std::string>> labels;
     };
     HTTPLIB_DTO(optional_lists, (), (ids, labels))
+
+    enum class sort_order : int16_t
+    {
+        asc = 0,
+        desc = 1
+    };
+    HTTPLIB_ENUM(sort_order, asc, desc)
+    HTTPLIB_ENUM_ALIAS(sort_order, asc, "UP", httplib::dto::query)
+    HTTPLIB_ENUM_ALIAS(sort_order, desc, "down")
+
+    /// 枚举成员按文本名读写（支持别名与作用域）。
+    struct enum_query
+    {
+        sort_order order = sort_order::asc;
+        std::optional<sort_order> fallback;
+        std::vector<sort_order> history;
+    };
+    HTTPLIB_DTO(enum_query, (), (order, fallback, history))
 } // namespace query_dto
 
 using query_dto::filter;
@@ -218,6 +236,53 @@ TEST_CASE("query(dto): to 与 from 往返", "[query][dto]")
     REQUIRE(back.tags == f.tags);
     REQUIRE(back.active == f.active);
     REQUIRE(back.sort == f.sort);
+}
+
+TEST_CASE("query(dto): 枚举成员按文本名读写（支持别名与作用域）", "[query][dto]")
+{
+    httplib::query::params params;
+    // 别名与原枚举名都接受：UP 是 query 作用域别名，down 是通用别名，asc 是原枚举名。
+    REQUIRE(params.decode("order=down&history=UP&history=desc&history=asc"));
+    auto q = httplib::query::from<query_dto::enum_query>(params);
+    REQUIRE(q.order == query_dto::sort_order::desc);
+    REQUIRE_FALSE(q.fallback.has_value());
+    REQUIRE(q.history
+            == std::vector<query_dto::sort_order> { query_dto::sort_order::asc, query_dto::sort_order::desc,
+                                                    query_dto::sort_order::asc });
+
+    query_dto::enum_query e;
+    e.order = query_dto::sort_order::asc;
+    e.fallback = query_dto::sort_order::desc;
+    e.history = { query_dto::sort_order::desc };
+    auto encoded = httplib::query::to(e);
+    REQUIRE(encoded.at("order") == "UP");
+    REQUIRE(encoded.at("fallback") == "down");
+    REQUIRE(encoded.all("history").size() == 1);
+    REQUIRE(encoded.all("history")[0] == "down");
+    auto back = httplib::query::from<query_dto::enum_query>(encoded);
+    REQUIRE(back.order == e.order);
+    REQUIRE(back.fallback == e.fallback);
+    REQUIRE(back.history == e.history);
+
+    httplib::query::params bad;
+    REQUIRE(bad.decode("order=sideways&history=asc"));
+    auto invalid = httplib::query::try_from<query_dto::enum_query>(bad);
+    REQUIRE_FALSE(invalid.has_value());
+    REQUIRE(invalid.error() == httplib::make_error_code(httplib::error::invalid_value));
+
+    // 枚举只认枚举名，不接受底层整数文本。
+    httplib::query::params numeric;
+    REQUIRE(numeric.decode("order=1&history=asc"));
+    auto no_numeric = httplib::query::try_from<query_dto::enum_query>(numeric);
+    REQUIRE_FALSE(no_numeric.has_value());
+    REQUIRE(no_numeric.error() == httplib::make_error_code(httplib::error::invalid_value));
+
+    // 未匹配的枚举值写出底层整数文本。
+    query_dto::enum_query unmatched;
+    unmatched.order = static_cast<query_dto::sort_order>(9);
+    unmatched.history.clear();
+    auto unmatched_encoded = httplib::query::to(unmatched);
+    REQUIRE(unmatched_encoded.at("order") == "9");
 }
 
 TEST_CASE("query(dto): 继承成员沿用基类别名", "[query][dto]")

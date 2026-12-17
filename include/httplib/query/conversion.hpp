@@ -15,7 +15,8 @@
 /// 保留默认值。
 ///
 /// 成员形状只支持四种，其余在编译期 `static_assert` 拒绝：
-/// - 标量：整数、浮点、`bool`、`std::string`——必填，同名多值时取第一个；
+/// - 标量：整数、浮点、`bool`、`std::string`，或用 `HTTPLIB_ENUM` / `BOOST_DESCRIBE_ENUM`
+///   描述的枚举（按枚举名文本读写）——必填，同名多值时取第一个；
 /// - `std::optional<标量>`——缺 key 得到 `nullopt`；
 /// - `std::vector<标量>`——必填，收同名多值（空列表只在写出方向出现）；
 /// - `std::optional<std::vector<标量>>`——缺 key 得到 `nullopt`，有 key 收同名多值
@@ -41,6 +42,7 @@
 ///     httplib::query::params p = httplib::query::to(q);                // 反向：客户端拼查询串
 /// \endcode
 
+#include "httplib/dto/enum.hpp"
 #include "httplib/query/column.hpp"
 #include "httplib/query/params.hpp"
 
@@ -73,34 +75,39 @@ namespace httplib::query
         template <typename U>
         inline constexpr bool is_list_v<std::vector<U>> = true;
 
+        /// 标量成员可用的类型：\ref httplib::query::scalar，或已用 `HTTPLIB_ENUM` /
+        /// `BOOST_DESCRIBE_ENUM` 描述的枚举。
+        template <typename T>
+        concept dto_scalar = scalar<T> || ::httplib::dto::detail::described_enum_v<T>;
+
         /// 成员形状是否为受支持的四种之一（标量 / optional<标量> / vector<标量> /
-        /// optional<vector<标量>>）。「标量」就是 \ref httplib::query::scalar，
-        /// `std::string_view` 因此被排除在外。
+        /// optional<vector<标量>>）。「标量」就是 \ref dto_scalar（`std::string_view`
+        /// 因此被排除在外）。
         template <typename T>
         struct member_value : std::false_type
         {
         };
 
         template <typename T>
-            requires scalar<T>
+            requires dto_scalar<T>
         struct member_value<T> : std::true_type
         {
         };
 
         template <typename U>
-            requires scalar<U>
+            requires dto_scalar<U>
         struct member_value<std::optional<U>> : std::true_type
         {
         };
 
         template <typename U>
-            requires scalar<U>
+            requires dto_scalar<U>
         struct member_value<std::vector<U>> : std::true_type
         {
         };
 
         template <typename U>
-            requires scalar<U>
+            requires dto_scalar<U>
         struct member_value<std::optional<std::vector<U>>> : std::true_type
         {
         };
@@ -114,10 +121,66 @@ namespace httplib::query
         require_member_value()
         {
             static_assert(member_value_v<U>,
-                          "httplib: query::from<T>() / query::to(obj) support integral, floating-point, bool and "
-                          "std::string members, wrapped in std::optional or std::vector (including "
-                          "std::optional<std::vector<...>>); nested described types and std::string_view members "
-                          "are not supported");
+                          "httplib: query::from<T>() / query::to(obj) support integral, floating-point, bool, "
+                          "std::string and described enum (HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM) members, wrapped in "
+                          "std::optional or std::vector (including std::optional<std::vector<...>>); nested described "
+                          "types and std::string_view members are not supported");
+        }
+
+        /// 读取一个标量 key；枚举按枚举名解析。
+        template <typename U>
+        boost::system::result<U>
+        parse_scalar(params const& in, std::string const& key)
+        {
+            if constexpr (::httplib::dto::detail::described_enum_v<U>)
+            {
+                auto sv = in.try_at<std::string_view>(key);
+                if (!sv)
+                {
+                    return sv.error();
+                }
+                U val {};
+                if (!::httplib::dto::detail::enum_from_text<U, ::httplib::dto::alias_scope::query>(*sv, val))
+                {
+                    return make_error_code(error::invalid_value);
+                }
+                return val;
+            }
+            else
+            {
+                return in.try_at<U>(key);
+            }
+        }
+
+        /// 读取某个 key 的全部同名值；枚举按枚举名 / 别名逐个解析。
+        template <typename U>
+        boost::system::result<std::vector<U>>
+        parse_list(params const& in, std::string const& key)
+        {
+            if constexpr (::httplib::dto::detail::described_enum_v<U>)
+            {
+                auto raws = in.try_all<std::string_view>(key);
+                if (!raws)
+                {
+                    return raws.error();
+                }
+                std::vector<U> out;
+                out.reserve(raws->size());
+                for (auto sv : *raws)
+                {
+                    U val {};
+                    if (!::httplib::dto::detail::enum_from_text<U, ::httplib::dto::alias_scope::query>(sv, val))
+                    {
+                        return make_error_code(error::invalid_value);
+                    }
+                    out.push_back(val);
+                }
+                return out;
+            }
+            else
+            {
+                return in.try_all<U>(key);
+            }
         }
 
         /// 取一个必填原子值；缺 key 返回 `not_found`。
@@ -125,7 +188,7 @@ namespace httplib::query
         boost::system::error_code
         fetch_scalar(U& out, params const& in, std::string const& key)
         {
-            auto value = in.try_at<U>(key);
+            auto value = parse_scalar<U>(in, key);
             if (!value)
             {
                 return value.error();
@@ -140,7 +203,7 @@ namespace httplib::query
         fetch_optional_scalar(std::optional<U>& out, params const& in, std::string const& key)
         {
             out.reset();
-            auto value = in.try_at<U>(key);
+            auto value = parse_scalar<U>(in, key);
             if (!value)
             {
                 return value.error() == make_error_code(error::not_found) ? boost::system::error_code {}
@@ -159,7 +222,7 @@ namespace httplib::query
             {
                 return make_error_code(error::not_found);
             }
-            auto values = in.try_all<U>(key);
+            auto values = parse_list<U>(in, key);
             if (!values)
             {
                 return values.error();
@@ -178,7 +241,7 @@ namespace httplib::query
                 out.reset();
                 return {};
             }
-            auto values = in.try_all<U>(key);
+            auto values = parse_list<U>(in, key);
             if (!values)
             {
                 return values.error();
@@ -205,14 +268,14 @@ namespace httplib::query
             else if constexpr (is_optional_v<U>)
             {
                 using V = typename U::value_type;
-                if constexpr (scalar<V>)
+                if constexpr (dto_scalar<V>)
                 {
                     return fetch_optional_scalar(out, in, key); // 缺 key → nullopt
                 }
                 else if constexpr (is_list_v<V>)
                 {
                     using E = typename V::value_type;
-                    if constexpr (scalar<E>)
+                    if constexpr (dto_scalar<E>)
                     {
                         return fetch_optional_list(out, in, key); // 缺 key → nullopt
                     }
@@ -226,11 +289,35 @@ namespace httplib::query
                     require_member_value<V>(); // optional 里只允许标量或 vector<标量>
                 }
             }
-            else if constexpr (scalar<U>)
+            else if constexpr (dto_scalar<U>)
             {
                 return fetch_scalar(out, in, key); // 缺 key → not_found，成功才写入
             }
             // 其余形状：上面的 static_assert 已经报错，这里不再实例化任何转换。
+        }
+
+        /// 写一个标量值：枚举写文本名（别名优先），未匹配的枚举值退回底层整数文本。
+        template <typename U>
+        void
+        write_value(params& out, std::string const& key, U const& value)
+        {
+            if constexpr (::httplib::dto::detail::described_enum_v<U>)
+            {
+                if (auto name = ::httplib::dto::detail::enum_name_of<U, ::httplib::dto::alias_scope::query>(value);
+                    !name.empty())
+                {
+                    out.add(key, name);
+                }
+                else
+                {
+                    using underlying = std::underlying_type_t<U>;
+                    out.add(key, std::to_string(static_cast<underlying>(value)));
+                }
+            }
+            else
+            {
+                out.add(key, value);
+            }
         }
 
         /// 把一个同名多值列表写进参数：每个元素一条；空列表不写 key。
@@ -240,7 +327,7 @@ namespace httplib::query
         {
             for (auto const& item : values)
             {
-                out.add(key, item);
+                write_value(out, key, item);
             }
         }
 
@@ -259,17 +346,17 @@ namespace httplib::query
             else if constexpr (is_optional_v<U>)
             {
                 using V = typename U::value_type;
-                if constexpr (scalar<V>)
+                if constexpr (dto_scalar<V>)
                 {
                     if (value)
                     {
-                        out.add(key, *value);
+                        write_value(out, key, *value);
                     }
                 }
                 else if constexpr (is_list_v<V>)
                 {
                     using E = typename V::value_type;
-                    if constexpr (scalar<E>)
+                    if constexpr (dto_scalar<E>)
                     {
                         if (value)
                         {
@@ -286,9 +373,9 @@ namespace httplib::query
                     require_member_value<V>(); // optional 里只允许标量或 vector<标量>
                 }
             }
-            else if constexpr (scalar<U>)
+            else if constexpr (dto_scalar<U>)
             {
-                out.add(key, value);
+                write_value(out, key, value);
             }
         }
 
@@ -368,7 +455,7 @@ namespace httplib::query
      * \brief 把 DTO 写成查询参数（反向）。
      * \details 键名同样取别名 / 成员名；`optional` 为空、`vector` 为空（含
      *          `optional<vector>` 内的空列表）时**不写键**，`bool` 写成 `true` / `false`，
-     *          整数与浮点交给 `std::to_string`。
+     *          整数与浮点交给 `std::to_string`，枚举写枚举名（未匹配的值退回底层整数文本）。
      *          不做百分号编码——编码发生在 \ref params::encoded。
      * \note T 的成员形状限制与 \ref try_from 相同；同样要求已用 \ref HTTPLIB_DTO 登记。
      */

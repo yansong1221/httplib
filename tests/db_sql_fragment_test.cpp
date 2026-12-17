@@ -1752,6 +1752,33 @@ namespace
     HTTPLIB_DTO(insert_dto_renamed, (), (id, fk))
     HTTPLIB_DTO_ALIAS(insert_dto_renamed, fk, "parent_id")
 
+    enum class bind_state : uint8_t
+    {
+        off = 0,
+        on = 1
+    };
+    HTTPLIB_ENUM(bind_state, off, on)
+    HTTPLIB_ENUM_ALIAS(bind_state, off, "OFF")
+    HTTPLIB_ENUM_ALIAS(bind_state, on, "ON")
+    HTTPLIB_ENUM_ALIAS(bind_state, on, "DB_ON", httplib::dto::db)
+
+    enum class bind_score : int16_t
+    {
+        neg = -3,
+        pos = 2
+    };
+    HTTPLIB_ENUM(bind_score, neg, pos)
+    HTTPLIB_ENUM_ALIAS(bind_score, neg, "NEG")
+
+    // 枚举成员写回：按枚举名文本绑定。
+    struct enum_io_dto
+    {
+        int64_t id = 0;
+        bind_state state = bind_state::off;
+        std::optional<bind_score> score;
+    };
+    HTTPLIB_DTO(enum_io_dto, (), (id, state, score))
+
     // 列参与标志：secret 只跳过 SELECT（但可显式用于 where_eq），
     // created_at 跳过 INSERT/UPDATE，rev 跳过 UPDATE。
     struct skip_dto
@@ -1843,6 +1870,50 @@ TEST_CASE("db(sql): make_values 反射绑定 DTO 行，optional 空值落 NULL",
     };
     REQUIRE(fmt_params(row_params(vals.rows[0])) == std::vector<std::string> { "1", "'a'", "NULL" });
     REQUIRE(fmt_params(row_params(vals.rows[1])) == std::vector<std::string> { "2", "'b'", "9" });
+}
+
+TEST_CASE("db(sql): 枚举成员按文本名绑定（插入/条件，支持别名与作用域）", "[db][sql][dto]")
+{
+    std::vector<enum_io_dto> rows {
+        { 1, bind_state::on, bind_score::neg },
+        { 2, bind_state::off, std::nullopt },
+    };
+    auto vals = db::sql::make_values(rows);
+    REQUIRE(vals.rows.size() == 2);
+    auto row_params = [](std::vector<db::fragment> const& cells)
+    {
+        std::vector<db::param> out;
+        for (auto const& cell : cells)
+        {
+            for (auto const& b : cell.binds())
+            {
+                out.push_back(b.value);
+            }
+        }
+        return out;
+    };
+    REQUIRE(fmt_params(row_params(vals.rows[0])) == std::vector<std::string> { "1", "'DB_ON'", "'NEG'" });
+    REQUIRE(fmt_params(row_params(vals.rows[1])) == std::vector<std::string> { "2", "'OFF'", "NULL" });
+
+    // 未匹配的枚举值退回底层整数文本。
+    auto unmatched = db::sql::make_values(std::vector<enum_io_dto> { { 3, static_cast<bind_state>(9), std::nullopt } });
+    REQUIRE(fmt_params(row_params(unmatched.rows[0])) == std::vector<std::string> { "3", "'9'", "NULL" });
+
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+            enum_io_dto u { 7, bind_state::on, bind_score::pos };
+            auto sel = db::sql::select()
+                           .columns<enum_io_dto>()
+                           .from("t")
+                           .where_eq(u, "id", "state", "score")
+                           .build();
+            co_await sess.query(std::move(sel));
+            REQUIRE(fmt_params(fx.rec->executed[0])
+                    == std::vector<std::string> { "7", "'DB_ON'", "'pos'" });
+        });
 }
 
 TEST_CASE("db(sql): insert_builder.values(rows) 走反射并按别名渲染", "[db][sql][dto]")

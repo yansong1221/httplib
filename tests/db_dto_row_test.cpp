@@ -76,6 +76,31 @@ namespace
     };
     HTTPLIB_DTO(dto_types, (), (i, u, d, b, s, os))
 
+    enum class dto_role : uint8_t
+    {
+        guest = 0,
+        admin = 1
+    };
+    HTTPLIB_ENUM(dto_role, guest, admin)
+    HTTPLIB_ENUM_ALIAS(dto_role, guest, "G")
+    HTTPLIB_ENUM_ALIAS(dto_role, admin, "A")
+
+    enum class dto_level : int16_t
+    {
+        low = -2,
+        high = 3
+    };
+    HTTPLIB_ENUM(dto_level, low, high)
+
+    /// 枚举成员按枚举名文本读取，包含 optional 形式。
+    struct dto_enum_row
+    {
+        dto_role role = dto_role::guest;
+        dto_level level = dto_level::low;
+        std::optional<dto_role> backup;
+    };
+    HTTPLIB_DTO(dto_enum_row, (), (role, level, backup))
+
     /// 继承：dto_derived 复用 dto_base 的 id / name。
     struct dto_base
     {
@@ -236,6 +261,50 @@ TEST_CASE("db(dto): 多种成员类型按名读取", "[db][dto]")
     REQUIRE(t.b);
     REQUIRE(t.s == "hi");
     REQUIRE_FALSE(t.os.has_value());
+}
+
+TEST_CASE("db(dto): 枚举成员按枚举名文本读取", "[db][dto]")
+{
+    auto text_field = [](std::string s) { return db::field {db::text {std::move(s)}}; };
+    db::result::resultset rs;
+    rs.names = {"role", "level", "backup"};
+    rs.types = {db::column_type::string, db::column_type::string, db::column_type::string};
+    rs.rows.push_back({text_field("A"), text_field("low"), db::field {std::monostate {}}});
+    // 别名与原枚举名都接受（别名优先写出）。
+    rs.rows.push_back({text_field("guest"), text_field("high"), text_field("A")});
+    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+
+    auto a = res[0].to<dto_enum_row>();
+    REQUIRE(a.role == dto_role::admin);
+    REQUIRE(a.level == dto_level::low);
+    REQUIRE_FALSE(a.backup.has_value());
+
+    auto b = res[1].to<dto_enum_row>();
+    REQUIRE(b.role == dto_role::guest);
+    REQUIRE(b.level == dto_level::high);
+    REQUIRE(b.backup.has_value());
+    REQUIRE(*b.backup == dto_role::admin);
+
+    // 单列提取同样支持枚举（按枚举名解析）。
+    std::vector<dto_role> roles;
+    db::detail::apply_extractors(res, db::into(roles, 0));
+    REQUIRE(roles == std::vector<dto_role> { dto_role::admin, dto_role::guest });
+    REQUIRE(res[0].get<dto_role>("role") == dto_role::admin);
+
+    db::result::resultset bad;
+    bad.names = {"role", "level", "backup"};
+    bad.types = {db::column_type::string, db::column_type::string, db::column_type::string};
+    bad.rows.push_back({text_field("root"), text_field("low"), db::field {std::monostate {}}});
+    db::result bad_res {std::vector<db::result::resultset> {std::move(bad)}};
+    try
+    {
+        (void)bad_res[0].to<dto_enum_row>();
+        FAIL("未知枚举名应抛异常");
+    }
+    catch (db::db_exception const& e)
+    {
+        REQUIRE(e.code() == db::make_error_code(db::error::type_mismatch));
+    }
 }
 
 TEST_CASE("db(dto): 空结果清空 vector 已有数据", "[db][dto]")

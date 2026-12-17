@@ -356,7 +356,7 @@ struct user
 HTTPLIB_DTO(user, (), (id, name, score))
 ```
 
-成员类型必须是 `row::get` 支持的标量 / 文本 / 时间 / `boost::json::value`；成员本身不能是另一个结构体（JSON 列怎么解释见下文，由调用方用 Boost.JSON 自行处理）。
+成员类型必须是 `row::get` 支持的标量 / 枚举 / 文本 / 时间 / `boost::json::value`；成员本身不能是另一个结构体（JSON 列怎么解释见下文，由调用方用 Boost.JSON 自行处理）。枚举成员需先用 `HTTPLIB_ENUM(枚举类型, 枚举值列表)`（等价于 `BOOST_DESCRIBE_ENUM`，写在枚举所在命名空间）描述，且描述在所有使用该 DTO 的翻译单元可见；可选地用 `HTTPLIB_ENUM_ALIAS(枚举类型, 枚举值, "别名"[, 作用域])` 给枚举值绑定文本别名（例如数据库存 `active` 而 C++ 枚举名是 `Active`；不写作用域时三个适配器共用，写 `httplib::dto::db` 只覆盖数据库）。数据库侧按**文本名**（TEXT / VARCHAR）读写：写出用别名（无别名用枚举名），没匹配到描述的枚举值退回底层整数文本；读取同时接受别名与原枚举名（别名优先，未知名字抛 `type_mismatch`）。`row::get<T>` / `db::into` 对描述过的枚举同样适用。
 
 这些映射（`row::to`、`db::into`、`dto_columns` / `make_values` 与各 builder 的 DTO 形态）的成员展开与列名解析收在 `httplib/db/conversion.hpp`，列参与标志的声明机制在共享的 `httplib/dto/column.hpp`、数据库侧标志与判定在 `httplib/db/column.hpp`：「可按成员映射的类型」概念是 `db::dto_row`，数据库侧只认 `httplib::dto::db` 作用域的别名（整个库唯一取这个作用域的地方）。
 

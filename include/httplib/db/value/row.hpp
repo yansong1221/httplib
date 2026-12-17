@@ -5,6 +5,7 @@
 #include "httplib/db/fwd.hpp"
 #include "httplib/db/value/field.hpp"
 #include "httplib/db/value/mapping.hpp"
+#include "httplib/dto/enum.hpp"
 #include "httplib/export.hpp"
 #include <boost/json/value.hpp>
 #include <chrono>
@@ -92,8 +93,9 @@ namespace httplib::db
          * \brief 按模板参数类型读取列值。
          * \details
          * 支持 int64_t / uint64_t / int / unsigned / short / unsigned short / double / float / bool /
-         * std::string / std::string_view / std::span<const std::byte> / text / blob / date / datetime /
-         * time / timestamp / boost::json::value。
+         * 枚举（需用 `HTTPLIB_ENUM` / `BOOST_DESCRIBE_ENUM` 描述，按枚举名文本读取）/
+         * std::string / std::string_view / std::span<const std::byte> / text / blob / date /
+         * datetime / time / timestamp / boost::json::value。
          * \param col 列下标。
          * \returns 列值；NULL 返回 nullopt。
          */
@@ -116,7 +118,8 @@ namespace httplib::db
          *          - 成员为 `std::optional<U>`：NULL → `nullopt`；
          *          - 成员为普通 `U`：NULL → 保留 `T{}` 的默认值，不覆盖。
          *          \n
-         *          成员类型必须是 \ref get 支持的标量 / 文本 / 时间 / `boost::json::value`。
+         *          成员类型必须是 \ref get 支持的标量 / 枚举（需 `HTTPLIB_ENUM` 描述）/ 文本 / 时间 /
+         *          `boost::json::value`。
          *          JSON 列的内容如何解释（例如转成另一个结构体）由调用方用 Boost.JSON 自行处理，
          *          数据库层不做特殊解析。
          * \throws db_exception 列名不存在（\ref error::column_not_found）或类型不匹配。
@@ -277,6 +280,30 @@ namespace httplib::db
         else if constexpr (std::is_same_v<T, bool>)
         {
             return as_bool(col);
+        }
+        else if constexpr (std::is_enum_v<T>)
+        {
+            static_assert(::httplib::dto::detail::described_enum_v<T>,
+                          "db: enum type in row::get<T>() must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
+            if constexpr (::httplib::dto::detail::described_enum_v<T>)
+            {
+                auto sv = as_string(col);
+                if (!sv)
+                {
+                    return std::nullopt;
+                }
+                T out {};
+                if (!::httplib::dto::detail::enum_from_text<T, ::httplib::dto::alias_scope::db>(*sv, out))
+                {
+                    throw db_exception(make_error_code(error::type_mismatch),
+                                       "db: unknown enum value: " + std::string(*sv));
+                }
+                return out;
+            }
+            else
+            {
+                return std::nullopt;
+            }
         }
         else if constexpr (std::is_same_v<T, std::string_view>)
         {

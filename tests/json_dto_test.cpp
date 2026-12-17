@@ -136,6 +136,24 @@ namespace json_dto
         std::string name = "fallback";
     };
     HTTPLIB_DTO(skip_all, (), (name))
+
+    /// 通过 HTTPLIB_ENUM（等价于 BOOST_DESCRIBE_ENUM）描述的枚举：成员按枚举名读写。
+    enum class color
+    {
+        red,
+        green,
+        blue
+    };
+    HTTPLIB_ENUM(color, red, green, blue)
+    HTTPLIB_ENUM_ALIAS(color, red, "R")
+    HTTPLIB_ENUM_ALIAS(color, green, "G", httplib::dto::json)
+
+    struct with_enum
+    {
+        color favorite = color::red;
+        std::optional<color> accent;
+    };
+    HTTPLIB_DTO(with_enum, (), (favorite, accent))
 } // namespace json_dto
 
 // HTTPLIB_DTO 展开为类型所在命名空间里的「描述 + 登记」。
@@ -167,6 +185,8 @@ namespace json_dto
                        httplib::json::skip_read | httplib::json::skip_write)
 
     HTTPLIB_DTO_COLUMN(skip_all, name, httplib::json::skip_read | httplib::json::skip_write)
+
+    HTTPLIB_DTO_ALIAS(with_enum, favorite, "favColor")
 } // namespace json_dto
 
 namespace
@@ -465,6 +485,43 @@ TEST_CASE("json(dto): Boost.JSON 支持的非白名单容器（set / pair）也�
     REQUIRE(back.unique_items.begin()->label == "a");
     REQUIRE(back.paired.first == "key");
     REQUIRE(back.paired.second.code == 3);
+}
+
+TEST_CASE("json(dto): HTTPLIB_ENUM 枚举成员按文本名读写（支持别名与作用域）", "[json][dto]")
+{
+    json_dto::with_enum e;
+    e.favorite = json_dto::color::green;
+    e.accent = json_dto::color::blue;
+
+    auto jv = hjson::value_from(e);
+    // green 用 json 作用域别名，blue 无别名保持枚举名。
+    REQUIRE(jv.as_object().at("favColor") == "G");
+    REQUIRE(jv.as_object().at("accent") == "blue");
+
+    auto back = hjson::value_to<json_dto::with_enum>(jv);
+    REQUIRE(back.favorite == json_dto::color::green);
+    REQUIRE(back.accent == json_dto::color::blue);
+
+    // 读入同样接受原枚举名；输出时通用别名 red -> R 生效。
+    auto canonical = hjson::value_to<json_dto::with_enum>(
+        boost::json::parse(R"({"favColor":"green","accent":"red"})"));
+    REQUIRE(canonical.favorite == json_dto::color::green);
+    REQUIRE(canonical.accent.has_value());
+    REQUIRE(*canonical.accent == json_dto::color::red);
+    auto alias_jv = hjson::value_from(canonical);
+    REQUIRE(alias_jv.as_object().at("favColor") == "G");
+    REQUIRE(alias_jv.as_object().at("accent") == "R");
+
+    e.accent = std::nullopt;
+    auto null_jv = hjson::value_from(e);
+    REQUIRE(null_jv.as_object().at("accent").is_null());
+    auto null_back = hjson::value_to<json_dto::with_enum>(null_jv);
+    REQUIRE(null_back.favorite == json_dto::color::green);
+    REQUIRE_FALSE(null_back.accent.has_value());
+
+    // 未匹配的枚举值写出退回底层整数（Boost.JSON 的既有行为）。
+    e.favorite = static_cast<json_dto::color>(99);
+    REQUIRE(hjson::value_from(e).as_object().at("favColor") == 99);
 }
 
 TEST_CASE("json(dto): value_to 支持右值（就地改写，免深拷贝）", "[json][dto]")

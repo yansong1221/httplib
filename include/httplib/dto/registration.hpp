@@ -16,6 +16,7 @@
 ///     HTTPLIB_DTO_ALIAS(user, id, "user_id")         // 可选：三个场景共用
 /// \endcode
 
+#include "httplib/dto/enum.hpp"
 #include <boost/describe/class.hpp>
 #include <boost/describe/members.hpp>
 #include <type_traits>

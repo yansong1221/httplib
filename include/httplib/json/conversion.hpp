@@ -11,6 +11,7 @@
 ///
 /// 类型树里在某个方向上没有别名也没有参与标志时，该方向的适配器直接透传，不做复制也不遍历。
 
+#include "httplib/dto/enum.hpp"
 #include "httplib/json/column.hpp"
 
 #include <boost/describe/class.hpp>
@@ -54,10 +55,11 @@ namespace httplib::json
         {
             scalar,   ///< 原子值、std::variant、自定义 tag_invoke：别名不再下探
             optional, ///< std::optional
-            map,      ///< 字符串键 map
-            sequence, ///< 序列容器
-            tuple,    ///< pair / tuple
-            described ///< BOOST_DESCRIBE 过的类型（别名的载体）
+            map,         ///< 字符串键 map
+            sequence,    ///< 序列容器
+            tuple,       ///< pair / tuple
+            enumeration, ///< HTTPLIB_ENUM 描述过的枚举（枚举值文本别名的载体）
+            described    ///< BOOST_DESCRIBE 过的类型（别名的载体）
         };
 
         template <typename U>
@@ -84,6 +86,10 @@ namespace httplib::json
             else if constexpr (is_tuple_v<V>)
             {
                 return shape::tuple;
+            }
+            else if constexpr (::httplib::dto::detail::described_enum_v<V>)
+            {
+                return shape::enumeration;
             }
             else if constexpr (boost::describe::has_describe_members<V>::value)
             {
@@ -247,6 +253,35 @@ namespace httplib::json
             {
                 rename_tuple<ToAlias, U>(jv, std::make_index_sequence<std::tuple_size<U>::value> {});
             }
+            else if constexpr (shape_of_v<U> == shape::enumeration)
+            {
+                // Boost.JSON 写出原枚举名、读入只认原枚举名：这里在别名与原枚举名之间改写。
+                if (jv.is_string())
+                {
+                    auto const& str = jv.as_string();
+                    std::string_view text(str.data(), str.size());
+                    if constexpr (ToAlias)
+                    {
+                        if (auto alias
+                            = ::httplib::dto::detail::enum_alias_from_canonical<U, ::httplib::dto::alias_scope::json>(
+                                text);
+                            !alias.empty())
+                        {
+                            jv.as_string().assign(alias.data(), alias.size());
+                        }
+                    }
+                    else
+                    {
+                        if (auto canonical
+                            = ::httplib::dto::detail::enum_canonical_from_alias<U, ::httplib::dto::alias_scope::json>(
+                                text);
+                            !canonical.empty())
+                        {
+                            jv.as_string().assign(canonical.data(), canonical.size());
+                        }
+                    }
+                }
+            }
             else if constexpr (shape_of_v<U> == shape::described)
             {
                 rename_object<ToAlias, U>(jv);
@@ -370,6 +405,10 @@ namespace httplib::json
             {
                 return needs_rewrite_tuple<ForWrite, V, Seen>(
                     std::make_index_sequence<std::tuple_size<V>::value> {});
+            }
+            else if constexpr (shape_of_v<V> == shape::enumeration)
+            {
+                return ::httplib::dto::detail::enum_has_alias_v<V, ::httplib::dto::alias_scope::json>;
             }
             else
             {
