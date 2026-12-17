@@ -49,9 +49,9 @@ namespace httplib::json
 
         /**
          * \brief 成员值在 Boost.JSON 转换模型里的形状。
-         * \details 顺序与 Boost.JSON 的转换分派一致（string → optional → map → sequence →
-         *          tuple → described class / enum）。别名的递归改写、可映射性判断、别名存在性
-         *          判断三处共用这一份分类，新增一种容器类型只需要改这里。
+         * \details 顺序与 Boost.JSON 的转换分派一致（string → variant → optional → map →
+         *          sequence → tuple → 已描述枚举 / 已描述类）。别名的递归改写、可映射性判断、
+         *          别名存在性判断三处共用这一份分类，新增一种容器类型只需要改这里。
          */
         enum class shape
         {
@@ -231,8 +231,8 @@ namespace httplib::json
 
         /**
          * \brief 按成员类型把别名递归应用到成员值上（或反向还原）。
-         * \details 形状判定见 \ref shape；`std::variant` 与自定义 `tag_invoke` 归入 scalar，
-         *          因此别名不会深入其中（见模块文档）。
+         * \details 形状判定见 \ref shape；variant-like 单独归入 variant，自定义 `tag_invoke`
+         *          归入 scalar，两者都不会被别名下探（见模块文档）。
          */
         template <bool ToAlias, typename MT>
         void rename_member(boost::json::value& jv)

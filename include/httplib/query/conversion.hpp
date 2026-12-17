@@ -93,6 +93,29 @@ namespace httplib::query
         template <typename U>
         inline constexpr bool has_unregistered_enum_v<std::vector<U>> = has_unregistered_enum_v<U>;
 
+        /// 把 optional / vector 逐层解包到最内层类型：诊断里指向真正未登记的枚举，
+        /// 而不是 `std::optional<枚举>` / `std::vector<枚举>` 这类包装类型。
+        template <typename T>
+        struct unwrap_member_type
+        {
+            using type = T;
+        };
+
+        template <typename U>
+        struct unwrap_member_type<std::optional<U>>
+        {
+            using type = typename unwrap_member_type<U>::type;
+        };
+
+        template <typename U>
+        struct unwrap_member_type<std::vector<U>>
+        {
+            using type = typename unwrap_member_type<U>::type;
+        };
+
+        template <typename T>
+        using unwrap_member_type_t = typename unwrap_member_type<std::remove_cvref_t<T>>::type;
+
         /// 成员形状是否为受支持的四种之一（标量 / optional<标量> / vector<标量> /
         /// optional<vector<标量>>）。「标量」就是 \ref dto_scalar（`std::string_view`
         /// 因此被排除在外）。
@@ -135,7 +158,7 @@ namespace httplib::query
         {
             if constexpr (has_unregistered_enum_v<U>)
             {
-                HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(U);
+                HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(unwrap_member_type_t<U>);
             }
             else
             {

@@ -68,8 +68,8 @@ namespace httplib::db
     {
         identifier_parts name;
         std::shared_ptr<statement const> query;
-        fragment raw;
         std::string alias;
+        fragment raw;
     };
 
     /// JOIN 的结构化描述：类型 + 表来源 + `ON` / `USING` 二选一。

@@ -72,6 +72,7 @@ namespace httplib::db
         update_builder& from(statement query, std::string_view alias);
 
         /// 同上，来源是原始 SQL 表来源（表函数 / 索引提示等）。
+        /// 若 `source` 含 MySQL 索引提示，别名须写在 `source` 内且位于提示之前，不要依赖 `alias`。
         update_builder& from_raw(fragment source, std::string_view alias = {});
 
         /// 追加 WHERE 条件。
