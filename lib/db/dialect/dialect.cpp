@@ -237,12 +237,17 @@ namespace httplib::db
             return q;
         }
 
-        /// 编译一个表来源：普通表 → `{table}[ AS {alias}]`；派生表 → `({subquery}) AS {alias}`。
+        /// 编译一个表来源：普通表 → `{table}[ AS {alias}]`；派生表 → `({subquery}) AS {alias}`；
+        /// 原始来源 → `<raw>[ AS {alias}]`。
         fragment
         render_source(table_source const& src, dialect const& d)
         {
             fragment q;
-            if (src.query)
+            if (!src.raw.empty())
+            {
+                q += src.raw;
+            }
+            else if (src.query)
             {
                 if (src.alias.empty())
                 {
@@ -256,7 +261,7 @@ namespace httplib::db
             {
                 if (src.name.empty())
                 {
-                    throw std::invalid_argument("db: table source has neither a table nor a subquery");
+                    throw std::invalid_argument("db: table source has neither a table, subquery nor raw SQL");
                 }
                 auto const id = sql::unique_ident();
                 q.bind_ident(id.name, src.name);

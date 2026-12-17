@@ -44,6 +44,20 @@ namespace httplib::db
             return src;
         }
 
+        /// 原始 SQL 表来源（表函数 / 带索引提示的表等）；片段不能为空。
+        inline table_source
+        make_raw_source(fragment raw, std::string_view alias)
+        {
+            if (raw.empty())
+            {
+                throw std::invalid_argument("db: a raw table source requires SQL");
+            }
+            table_source src;
+            src.raw = std::move(raw);
+            src.alias.assign(alias.begin(), alias.end());
+            return src;
+        }
+
         /// 一个引用标识符片段（`{col}`）。
         inline fragment
         make_column(identifier_parts column)

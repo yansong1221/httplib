@@ -100,6 +100,10 @@ namespace httplib::db
         /// 设置 FROM 为派生表（子查询），生成 `(subquery) AS {alias}`；`alias` 必填。
         select_builder& from(statement query, std::string_view alias);
 
+        /// 设置 FROM 为原始 SQL 表来源（表函数 / 索引提示等），生成 `<source>[ AS {alias}]`。
+        /// 片段使用 `{name}` 标识符占位时需自行 `bind_ident`，并建议用 `sql::unique_ident` 生成占位名。
+        select_builder& from_raw(fragment source, std::string_view alias = {});
+
         /// 追加 JOIN；`on` 为空时不输出 ON（如 CROSS JOIN）。
         select_builder& join(join_type type, identifier_parts table, std::string_view alias, fragment on);
 
@@ -111,6 +115,12 @@ namespace httplib::db
 
         /// 同上，`ON` 用结构化表达式。
         select_builder& join(join_type type, statement query, std::string_view alias, sql::expr on);
+
+        /// 追加 JOIN 原始 SQL 表来源；`alias` 非空时生成 `AS {alias}`，`on` 为空时不输出 ON。
+        select_builder& join_raw(join_type type, fragment source, std::string_view alias, fragment on);
+
+        /// 同上，`ON` 用结构化表达式。
+        select_builder& join_raw(join_type type, fragment source, std::string_view alias, sql::expr on);
 
         /// 追加 `JOIN ... USING (col, ...)`。
         select_builder& join_using(join_type type,

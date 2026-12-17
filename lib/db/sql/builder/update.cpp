@@ -46,6 +46,13 @@ namespace httplib::db
     }
 
     update_builder&
+    update_builder::from_raw(fragment source, std::string_view alias)
+    {
+        parts_.from_sources.push_back(detail::make_raw_source(std::move(source), alias));
+        return *this;
+    }
+
+    update_builder&
     update_builder::where(fragment cond)
     {
         detail::push_where(parts_.where, std::move(cond));

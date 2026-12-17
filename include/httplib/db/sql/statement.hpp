@@ -58,15 +58,17 @@ namespace httplib::db
         cross,
     };
 
-    /// 一个表引用：普通表（可带别名），或派生表（子查询）。
+    /// 一个表引用：普通表（可带别名）、派生表（子查询）或原始 SQL 表来源（表函数 / 索引提示等）。
     /// \details
     /// SELECT 的 FROM / JOIN、UPDATE / DELETE / INSERT 的目标表以及多表 DML 的来源都用它，
-    /// 因此“表怎么引用”只有一种表示。`query` 非空即为派生表，此时 `name` 忽略且 `alias` 必填；
-    /// 两者都空视为非法，由方言在编译时报错。派生表在执行时才由同一方言递归编译。
+    /// 因此“表怎么引用”只有一种表示。`raw` 非空即为原始表来源（原样渲染后按需追加别名）；
+    /// 否则 `query` 非空即为派生表，此时 `name` 忽略且 `alias` 必填；
+    /// 三者都空视为非法，由方言在编译时报错。派生表在执行时才由同一方言递归编译。
     struct table_source
     {
         identifier_parts name;
         std::shared_ptr<statement const> query;
+        fragment raw;
         std::string alias;
     };
 

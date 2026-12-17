@@ -2809,6 +2809,55 @@ TEST_CASE("db(sql): derived tables compile as nested statements", "[db][sql]")
         });
 }
 
+TEST_CASE("db(sql): raw table sources render from and join", "[db][sql]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto const table = db::sql::unique_ident("table");
+            auto const alias = db::sql::unique_ident("alias");
+            auto const index = db::sql::unique_ident("index");
+            db::fragment source;
+            source += table.text;
+            source += " AS ";
+            source += alias.text;
+            source += " FORCE INDEX(";
+            source += index.text;
+            source += ")";
+            source.bind_ident(table.name, "detect_component");
+            source.bind_ident(alias.name, "dw");
+            source.bind_ident(index.name, "_idx_program_time");
+
+            auto const defect = db::sql::unique_ident("defect");
+            db::fragment json_table;
+            json_table += "JSON_TABLE(";
+            json_table += defect.text;
+            json_table += ", '$[*]' COLUMNS(defect_name TEXT PATH '$'))";
+            json_table.bind_ident(defect.name, "dw.defect_name");
+
+            auto const q = db::sql::select()
+                               .column(db::sql::col("jt.defect_name"), "name")
+                               .column(db::sql::count(), "count")
+                               .from_raw(source)
+                               .join_raw(db::join_type::inner, json_table, "jt", db::sql::expr {})
+                               .where(db::sql::eq(db::sql::col("dw.program_id"), db::sql::val(1)))
+                               .group_by(db::sql::col("jt.defect_name"))
+                               .order_by(db::sql::col("count"), true)
+                               .build();
+            REQUIRE(sess.render(q)
+                    == "SELECT \"jt\".\"defect_name\" AS \"name\", COUNT(*) AS \"count\" FROM "
+                       "\"detect_component\" AS \"dw\" FORCE INDEX(\"_idx_program_time\") INNER JOIN "
+                       "JSON_TABLE(\"dw\".\"defect_name\", '$[*]' COLUMNS(defect_name TEXT PATH '$')) AS "
+                       "\"jt\" WHERE \"dw\".\"program_id\" = ? GROUP BY \"jt\".\"defect_name\" ORDER BY "
+                       "\"count\" DESC");
+
+            REQUIRE_THROWS_AS(db::sql::select().from_raw(db::fragment {}).build(), std::invalid_argument);
+        });
+}
+
 TEST_CASE("db(sql): with clause renders ctes and recursion", "[db][sql]")
 {
     auto fx = make_fixture();

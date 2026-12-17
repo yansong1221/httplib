@@ -36,6 +36,9 @@ namespace httplib::db
         /// 同上，来源是派生表（子查询），`alias` 必填。
         delete_builder& using_(statement query, std::string_view alias);
 
+        /// 同上，来源是原始 SQL 表来源（表函数 / 索引提示等）。
+        delete_builder& using_raw(fragment source, std::string_view alias = {});
+
         /// 追加 WHERE 条件。
         delete_builder& where(fragment cond);
 

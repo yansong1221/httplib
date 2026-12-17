@@ -43,6 +43,13 @@ namespace httplib::db
     }
 
     select_builder&
+    select_builder::from_raw(fragment source, std::string_view alias)
+    {
+        parts_.from = detail::make_raw_source(std::move(source), alias);
+        return *this;
+    }
+
+    select_builder&
     select_builder::join(join_type type, identifier_parts table, std::string_view alias, fragment on)
     {
         return join(type, std::move(table), alias, sql::wrap(std::move(on)));
@@ -71,6 +78,23 @@ namespace httplib::db
         join_parts j;
         j.type = type;
         j.source = detail::make_derived_source(std::move(query), alias);
+        j.on = std::move(on);
+        parts_.joins.push_back(std::move(j));
+        return *this;
+    }
+
+    select_builder&
+    select_builder::join_raw(join_type type, fragment source, std::string_view alias, fragment on)
+    {
+        return join_raw(type, std::move(source), alias, sql::wrap(std::move(on)));
+    }
+
+    select_builder&
+    select_builder::join_raw(join_type type, fragment source, std::string_view alias, sql::expr on)
+    {
+        join_parts j;
+        j.type = type;
+        j.source = detail::make_raw_source(std::move(source), alias);
         j.on = std::move(on);
         parts_.joins.push_back(std::move(j));
         return *this;

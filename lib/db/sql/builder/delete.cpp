@@ -26,6 +26,13 @@ namespace httplib::db
     }
 
     delete_builder&
+    delete_builder::using_raw(fragment source, std::string_view alias)
+    {
+        parts_.using_sources.push_back(detail::make_raw_source(std::move(source), alias));
+        return *this;
+    }
+
+    delete_builder&
     delete_builder::where(fragment cond)
     {
         detail::push_where(parts_.where, std::move(cond));
