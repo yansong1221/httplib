@@ -12,6 +12,7 @@
 #include <boost/algorithm/string/join.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/this_coro.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/core/detect_ssl.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
@@ -21,6 +22,7 @@
 #include <boost/beast/http/read.hpp>
 #include <boost/beast/http/serializer.hpp>
 #include <boost/beast/websocket/rfc6455.hpp>
+#include <cassert>
 #include <tuple>
 
 namespace httplib::server
@@ -234,6 +236,10 @@ namespace httplib::server
 
         for (;;)
         {
+            // 上一轮的 request / response（含 header 字段、body source、async_mutex
+            // impl 等）已在本循环体末尾析构；此处 reset 回收其 arena 分配供本次请求复用。
+            // 若仍有对象越过请求生命周期持有 arena 分配，debug 下由 request_arena::reset()
+            // 的活跃分配断言拦截。
             self.request_arena_.reset();
             // 解析器字段集合分配自请求 arena：用 piecewise 构造把字段分配器
             // 透传给 Beast message（其余 start-line/body 保持默认构造）。
@@ -522,6 +528,11 @@ namespace httplib::server
     net::awaitable<void>
     session::read_header(httplib::detail::request_parser<http::empty_body>& parser, boost::system::error_code& ec)
     {
+#ifndef NDEBUG
+        // socket I/O 直接在调用方协程上执行，必须在连接 strand 上。
+        auto const current_executor = co_await net::this_coro::executor;
+        assert(current_executor == executor_ && "session::read_header must run on the connection strand");
+#endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
         {
@@ -537,6 +548,10 @@ namespace httplib::server
     net::awaitable<void>
     session::read_some(httplib::detail::request_parser<http::buffer_body>& parser, boost::system::error_code& ec)
     {
+#ifndef NDEBUG
+        auto const current_executor = co_await net::this_coro::executor;
+        assert(current_executor == executor_ && "session::read_some must run on the connection strand");
+#endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
         {
@@ -553,6 +568,10 @@ namespace httplib::server
     session::write_header(httplib::detail::response_serializer<http::buffer_body>& sr,
                           boost::system::error_code& ec)
     {
+#ifndef NDEBUG
+        auto const current_executor = co_await net::this_coro::executor;
+        assert(current_executor == executor_ && "session::write_header must run on the connection strand");
+#endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
         {
@@ -569,6 +588,10 @@ namespace httplib::server
     session::write_some(httplib::detail::response_serializer<http::buffer_body>& sr,
                         boost::system::error_code& ec)
     {
+#ifndef NDEBUG
+        auto const current_executor = co_await net::this_coro::executor;
+        assert(current_executor == executor_ && "session::write_some must run on the connection strand");
+#endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
         {
@@ -585,6 +608,10 @@ namespace httplib::server
     session::write(httplib::detail::response_serializer<http::buffer_body>& sr,
                    boost::system::error_code& ec)
     {
+#ifndef NDEBUG
+        auto const current_executor = co_await net::this_coro::executor;
+        assert(current_executor == executor_ && "session::write must run on the connection strand");
+#endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
         {

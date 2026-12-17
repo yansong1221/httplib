@@ -87,8 +87,10 @@ namespace httplib::util
 
         /**
          * @param arena 非空时内部状态从该 memory_resource 分配；调用方必须保证
-         *              arena 比 mutex 及其派生出的 guard / waiter 活得更久。
-         *              为空时回退普通堆分配（默认行为）。
+         *              arena 的内存有效期覆盖 mutex 以及其派生出的全部 guard / waiter
+         *              的完整生命周期——不仅要求 arena 对象本身活着，还要求期间不调用
+         *              会回收其分配的 reset() / release()（例如服务端请求级 arena 会在
+         *              每个请求开始时 reset）。为空时回退普通堆分配（默认行为）。
          */
         explicit async_mutex(net::any_io_executor ex, std::pmr::memory_resource* arena = nullptr);
 

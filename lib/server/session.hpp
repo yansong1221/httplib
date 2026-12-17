@@ -137,7 +137,8 @@ namespace httplib::server
         // session 拥有当前协议阶段与本连接的读取超时；request::impl 的 lazy body
         // 读取与 header/body 解析都经由这里完成。调用方必须已经在连接 strand 上
         // （handler / session::step 的协程），这里直接执行 Beast I/O，不再额外
-        // co_spawn，避免每次读写都分配一层协程帧。
+        // co_spawn，避免每次读写都分配一层协程帧；debug 构建下入口会断言当前
+        // 协程 executor 与 executor_ 一致，跨 strand 调用会直接触发断言。
         //
         // 参数类型固定（header 用 empty_body、body 用 buffer_body），实现放在
         // session.cpp：Beast 的 async_read/write 操作链按 Stream×Parser 类型实例化，
@@ -149,7 +150,8 @@ namespace httplib::server
 
         // ---- 连接级写入接口（与读取接口对称，内部统一带写超时）----
         // response 的 stream_writer 与 connection 的全量回写都经由这里调用。
-        // 实现同样在 session.cpp（serializer 恒为 serializer<false, buffer_body>）。
+        // 实现同样在 session.cpp（serializer 恒为 serializer<false, buffer_body>）；
+        // 与读取接口一样要求调用方位于连接 strand 上，debug 构建下入口有断言。
         net::awaitable<void> write_header(httplib::detail::response_serializer<http::buffer_body>& sr,
                                           boost::system::error_code& ec);
         net::awaitable<void> write_some(httplib::detail::response_serializer<http::buffer_body>& sr,
