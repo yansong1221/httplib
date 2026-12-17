@@ -22,6 +22,8 @@
 #include <boost/json/value_to.hpp>
 #include <boost/mp11/algorithm.hpp>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <tuple>
@@ -106,6 +108,15 @@ namespace httplib::json
 
         template <bool ToAlias, typename MT>
         void rename_member(boost::json::value& jv);
+
+        /// 数字模式枚举的非法读入值：换成不可能成为枚举名的字符串，让 Boost.JSON 报 unknown_name。
+        /// 不能置 null，否则 `std::optional<enum>` 会把它当成空值吞掉。
+        inline void
+        mark_invalid_enum_input(boost::json::value& jv)
+        {
+            static constexpr char bad[] = "\001httplib-invalid-enum\001";
+            jv.emplace_string().assign(bad, sizeof(bad) - 1);
+        }
 
         /**
          * \brief 把 described 类型 T 当前层与内层成员的键在「成员名 ↔ 别名」之间改写。
@@ -255,29 +266,110 @@ namespace httplib::json
             }
             else if constexpr (shape_of_v<U> == shape::enumeration)
             {
-                // Boost.JSON 写出原枚举名、读入只认原枚举名：这里在别名与原枚举名之间改写。
-                if (jv.is_string())
+                constexpr auto scope = ::httplib::dto::alias_scope::json;
+                if constexpr (::httplib::dto::detail::enum_numeric_v<U, scope>)
                 {
-                    auto const& str = jv.as_string();
-                    std::string_view text(str.data(), str.size());
+                    static_assert(!::httplib::dto::detail::enum_numeric_conflict_v<U, scope>,
+                                  "httplib: HTTPLIB_ENUM_NUMERIC conflicts with HTTPLIB_ENUM_ALIAS in the same scope");
                     if constexpr (ToAlias)
                     {
-                        if (auto alias
-                            = ::httplib::dto::detail::enum_alias_from_canonical<U, ::httplib::dto::alias_scope::json>(
-                                text);
-                            !alias.empty())
+                        // Boost.JSON 把已知枚举值写成原枚举名；数字模式改写成底层整数。
+                        if (jv.is_string())
                         {
-                            jv.as_string().assign(alias.data(), alias.size());
+                            auto const& str = jv.as_string();
+                            std::string_view text(str.data(), str.size());
+                            U val {};
+                            if (::httplib::dto::detail::enum_from_name<U>(text, val))
+                            {
+                                using underlying = std::underlying_type_t<U>;
+                                if constexpr (::httplib::dto::detail::enum_underlying_unsigned_v<U>)
+                                {
+                                    jv = static_cast<uint64_t>(static_cast<underlying>(val));
+                                }
+                                else
+                                {
+                                    jv = static_cast<int64_t>(static_cast<underlying>(val));
+                                }
+                            }
                         }
                     }
                     else
                     {
-                        if (auto canonical
-                            = ::httplib::dto::detail::enum_canonical_from_alias<U, ::httplib::dto::alias_scope::json>(
-                                text);
-                            !canonical.empty())
+                        // 读入只接受已描述枚举值对应的整数：还原成原枚举名交给 Boost.JSON；
+                        // 其余输入（字符串、小数、未知数字等）置 null，由 Boost.JSON 报错拒绝。
+                        U val {};
+                        bool ok = false;
+                        if constexpr (::httplib::dto::detail::enum_underlying_unsigned_v<U>)
                         {
-                            jv.as_string().assign(canonical.data(), canonical.size());
+                            if (jv.is_int64())
+                            {
+                                auto raw = jv.as_int64();
+                                if (raw >= 0)
+                                {
+                                    ok = ::httplib::dto::detail::enum_from_uint64<U, scope>(
+                                        static_cast<uint64_t>(raw), val);
+                                }
+                            }
+                            else if (jv.is_uint64())
+                            {
+                                ok = ::httplib::dto::detail::enum_from_uint64<U, scope>(jv.as_uint64(), val);
+                            }
+                        }
+                        else
+                        {
+                            if (jv.is_int64())
+                            {
+                                ok = ::httplib::dto::detail::enum_from_int64<U, scope>(jv.as_int64(), val);
+                            }
+                            else if (jv.is_uint64())
+                            {
+                                auto raw = jv.as_uint64();
+                                if (raw <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
+                                {
+                                    ok = ::httplib::dto::detail::enum_from_int64<U, scope>(
+                                        static_cast<int64_t>(raw), val);
+                                }
+                            }
+                        }
+                        if (ok)
+                        {
+                            if (auto name = ::httplib::dto::detail::enum_to_name<U>(val); name != nullptr)
+                            {
+                                jv.emplace_string().assign(name);
+                            }
+                            else
+                            {
+                                mark_invalid_enum_input(jv);
+                            }
+                        }
+                        else
+                        {
+                            mark_invalid_enum_input(jv);
+                        }
+                    }
+                }
+                else
+                {
+                    // 文本模式：Boost.JSON 写出原枚举名、读入只认原枚举名，这里在别名与原枚举名之间改写。
+                    if (jv.is_string())
+                    {
+                        auto const& str = jv.as_string();
+                        std::string_view text(str.data(), str.size());
+                        if constexpr (ToAlias)
+                        {
+                            if (auto alias = ::httplib::dto::detail::enum_alias_from_canonical<U, scope>(text);
+                                !alias.empty())
+                            {
+                                jv.as_string().assign(alias.data(), alias.size());
+                            }
+                        }
+                        else
+                        {
+                            if (auto canonical = ::httplib::dto::detail::enum_canonical_from_alias<U, scope>(text);
+                                !canonical.empty())
+                            {
+                                jv.as_string().assign(canonical.data(), canonical.size());
+                            }
                         }
                     }
                 }
@@ -408,7 +500,8 @@ namespace httplib::json
             }
             else if constexpr (shape_of_v<V> == shape::enumeration)
             {
-                return ::httplib::dto::detail::enum_has_alias_v<V, ::httplib::dto::alias_scope::json>;
+                return ::httplib::dto::detail::enum_has_alias_v<V, ::httplib::dto::alias_scope::json>
+                       || ::httplib::dto::detail::enum_numeric_v<V, ::httplib::dto::alias_scope::json>;
             }
             else
             {

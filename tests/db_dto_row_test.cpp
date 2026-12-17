@@ -101,6 +101,40 @@ namespace
     };
     HTTPLIB_DTO(dto_enum_row, (), (role, level, backup))
 
+    enum class dto_num_u : uint8_t
+    {
+        zero = 0,
+        two = 2
+    };
+    HTTPLIB_ENUM(dto_num_u, zero, two)
+    HTTPLIB_ENUM_NUMERIC(dto_num_u, httplib::dto::db)
+
+    enum class dto_num_s : int16_t
+    {
+        neg = -3,
+        pos = 4
+    };
+    HTTPLIB_ENUM(dto_num_s, neg, pos)
+    HTTPLIB_ENUM_NUMERIC(dto_num_s, httplib::dto::db)
+
+    /// 数字模式枚举按底层整数读取。
+    struct dto_enum_numeric_row
+    {
+        dto_num_u u = dto_num_u::zero;
+        dto_num_s s = dto_num_s::neg;
+        std::optional<dto_num_u> opt;
+    };
+    HTTPLIB_DTO(dto_enum_numeric_row, (), (u, s, opt))
+
+    /// 省略作用域的 HTTPLIB_ENUM_NUMERIC：三个适配器都按数字模式。
+    enum class dto_num_all : int32_t
+    {
+        neg = -1,
+        pos = 5
+    };
+    HTTPLIB_ENUM(dto_num_all, neg, pos)
+    HTTPLIB_ENUM_NUMERIC(dto_num_all)
+
     /// 继承：dto_derived 复用 dto_base 的 id / name。
     struct dto_base
     {
@@ -300,6 +334,51 @@ TEST_CASE("db(dto): 枚举成员按枚举名文本读取", "[db][dto]")
     {
         (void)bad_res[0].to<dto_enum_row>();
         FAIL("未知枚举名应抛异常");
+    }
+    catch (db::db_exception const& e)
+    {
+        REQUIRE(e.code() == db::make_error_code(db::error::type_mismatch));
+    }
+}
+
+TEST_CASE("db(dto): HTTPLIB_ENUM_NUMERIC 枚举成员按底层整数读取", "[db][dto]")
+{
+    db::result::resultset rs;
+    rs.names = {"u", "s", "opt"};
+    rs.types = {db::column_type::uint64, db::column_type::int64, db::column_type::uint64};
+    rs.rows.push_back({db::field {uint64_t {2}}, db::field {int64_t {-3}}, db::field {std::monostate {}}});
+    rs.rows.push_back({db::field {int64_t {0}}, db::field {int64_t {4}}, db::field {uint64_t {2}}});
+    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+
+    auto a = res[0].to<dto_enum_numeric_row>();
+    REQUIRE(a.u == dto_num_u::two);
+    REQUIRE(a.s == dto_num_s::neg);
+    REQUIRE_FALSE(a.opt.has_value());
+
+    auto b = res[1].to<dto_enum_numeric_row>();
+    REQUIRE(b.u == dto_num_u::zero);
+    REQUIRE(b.s == dto_num_s::pos);
+    REQUIRE(b.opt.has_value());
+    REQUIRE(*b.opt == dto_num_u::two);
+    REQUIRE(res[0].get<dto_num_u>("u") == dto_num_u::two);
+
+    db::result::resultset all_rs;
+    all_rs.names = {"n"};
+    all_rs.types = {db::column_type::int64};
+    all_rs.rows.push_back({db::field {int64_t {5}}});
+    db::result all_res {std::vector<db::result::resultset> {std::move(all_rs)}};
+    REQUIRE(all_res[0].get<dto_num_all>("n") == dto_num_all::pos);
+
+    // 未描述的数值按 type_mismatch 拒绝。
+    db::result::resultset bad;
+    bad.names = {"u", "s", "opt"};
+    bad.types = {db::column_type::uint64, db::column_type::int64, db::column_type::uint64};
+    bad.rows.push_back({db::field {uint64_t {7}}, db::field {int64_t {-3}}, db::field {std::monostate {}}});
+    db::result bad_res {std::vector<db::result::resultset> {std::move(bad)}};
+    try
+    {
+        (void)bad_res[0].to<dto_enum_numeric_row>();
+        FAIL("未描述的枚举数值应抛异常");
     }
     catch (db::db_exception const& e)
     {

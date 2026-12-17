@@ -1779,6 +1779,30 @@ namespace
     };
     HTTPLIB_DTO(enum_io_dto, (), (id, state, score))
 
+    enum class bind_num_state : uint8_t
+    {
+        off = 0,
+        on = 1
+    };
+    HTTPLIB_ENUM(bind_num_state, off, on)
+    HTTPLIB_ENUM_NUMERIC(bind_num_state, httplib::dto::db)
+
+    enum class bind_num_rank : int16_t
+    {
+        neg = -2,
+        pos = 3
+    };
+    HTTPLIB_ENUM(bind_num_rank, neg, pos)
+    HTTPLIB_ENUM_NUMERIC(bind_num_rank, httplib::dto::db)
+
+    struct enum_numeric_io_dto
+    {
+        int64_t id = 0;
+        bind_num_state state = bind_num_state::off;
+        std::optional<bind_num_rank> rank;
+    };
+    HTTPLIB_DTO(enum_numeric_io_dto, (), (id, state, rank))
+
     // 列参与标志：secret 只跳过 SELECT（但可显式用于 where_eq），
     // created_at 跳过 INSERT/UPDATE，rev 跳过 UPDATE。
     struct skip_dto
@@ -1913,6 +1937,49 @@ TEST_CASE("db(sql): 枚举成员按文本名绑定（插入/条件，支持别�
             co_await sess.query(std::move(sel));
             REQUIRE(fmt_params(fx.rec->executed[0])
                     == std::vector<std::string> { "7", "'DB_ON'", "'pos'" });
+        });
+}
+
+TEST_CASE("db(sql): HTTPLIB_ENUM_NUMERIC 枚举按底层整数绑定", "[db][sql][dto]")
+{
+    std::vector<enum_numeric_io_dto> rows {
+        { 1, bind_num_state::on, bind_num_rank::neg },
+        { 2, bind_num_state::off, std::nullopt },
+    };
+    auto vals = db::sql::make_values(rows);
+    auto row_params = [](std::vector<db::fragment> const& cells)
+    {
+        std::vector<db::param> out;
+        for (auto const& cell : cells)
+        {
+            for (auto const& b : cell.binds())
+            {
+                out.push_back(b.value);
+            }
+        }
+        return out;
+    };
+    REQUIRE(fmt_params(row_params(vals.rows[0])) == std::vector<std::string> { "1", "1", "-2" });
+    REQUIRE(fmt_params(row_params(vals.rows[1])) == std::vector<std::string> { "2", "0", "NULL" });
+
+    // 未匹配的枚举值仍写底层整数。
+    auto unmatched = db::sql::make_values(
+        std::vector<enum_numeric_io_dto> { { 3, static_cast<bind_num_state>(9), std::nullopt } });
+    REQUIRE(fmt_params(row_params(unmatched.rows[0])) == std::vector<std::string> { "3", "9", "NULL" });
+
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+            enum_numeric_io_dto u { 7, bind_num_state::on, bind_num_rank::pos };
+            auto sel = db::sql::select()
+                           .columns<enum_numeric_io_dto>()
+                           .from("t")
+                           .where_eq(u, "id", "state", "rank")
+                           .build();
+            co_await sess.query(std::move(sel));
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "1", "3" });
         });
 }
 

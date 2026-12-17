@@ -4,6 +4,7 @@
 #include <boost/json/parse.hpp>
 #include <boost/json/value_from.hpp>
 #include <boost/json/value_to.hpp>
+#include <boost/system/system_error.hpp>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -154,6 +155,30 @@ namespace json_dto
         std::optional<color> accent;
     };
     HTTPLIB_DTO(with_enum, (), (favorite, accent))
+
+    enum class level : int32_t
+    {
+        low = -2,
+        high = 3
+    };
+    HTTPLIB_ENUM(level, low, high)
+    HTTPLIB_ENUM_NUMERIC(level, httplib::dto::json)
+
+    enum class flag : uint8_t
+    {
+        off = 0,
+        on = 1
+    };
+    HTTPLIB_ENUM(flag, off, on)
+    HTTPLIB_ENUM_NUMERIC(flag, httplib::dto::json)
+
+    struct with_numeric_enum
+    {
+        level lv = level::low;
+        std::optional<flag> flag_opt;
+        std::vector<flag> flags;
+    };
+    HTTPLIB_DTO(with_numeric_enum, (), (lv, flag_opt, flags))
 } // namespace json_dto
 
 // HTTPLIB_DTO 展开为类型所在命名空间里的「描述 + 登记」。
@@ -522,6 +547,48 @@ TEST_CASE("json(dto): HTTPLIB_ENUM 枚举成员按文本名读写（支持别名
     // 未匹配的枚举值写出退回底层整数（Boost.JSON 的既有行为）。
     e.favorite = static_cast<json_dto::color>(99);
     REQUIRE(hjson::value_from(e).as_object().at("favColor") == 99);
+}
+
+TEST_CASE("json(dto): HTTPLIB_ENUM_NUMERIC 枚举成员按底层整数读写", "[json][dto]")
+{
+    json_dto::with_numeric_enum e;
+    e.lv = json_dto::level::high;
+    e.flag_opt = json_dto::flag::on;
+    e.flags = { json_dto::flag::off, json_dto::flag::on };
+
+    auto jv = hjson::value_from(e);
+    REQUIRE(jv.as_object().at("lv") == 3);
+    REQUIRE(jv.as_object().at("flag_opt") == 1);
+    auto const& flags = jv.as_object().at("flags").as_array();
+    REQUIRE(flags.size() == 2);
+    REQUIRE(flags.at(0) == 0);
+    REQUIRE(flags.at(1) == 1);
+
+    auto back = hjson::value_to<json_dto::with_numeric_enum>(jv);
+    REQUIRE(back.lv == json_dto::level::high);
+    REQUIRE(back.flag_opt.has_value());
+    REQUIRE(*back.flag_opt == json_dto::flag::on);
+    REQUIRE(back.flags == std::vector<json_dto::flag> { json_dto::flag::off, json_dto::flag::on });
+
+    e.flag_opt = std::nullopt;
+    auto null_jv = hjson::value_from(e);
+    REQUIRE(null_jv.as_object().at("flag_opt").is_null());
+    auto null_back = hjson::value_to<json_dto::with_numeric_enum>(null_jv);
+    REQUIRE_FALSE(null_back.flag_opt.has_value());
+
+    // 未匹配的枚举值写出仍退回底层整数。
+    e.lv = static_cast<json_dto::level>(99);
+    REQUIRE(hjson::value_from(e).as_object().at("lv") == 99);
+
+    // 读入只接受已描述枚举值对应的整数：未知数字与枚举名文本都拒绝（含 optional 内）。
+    auto bad_num = boost::json::parse(R"({"lv":99,"flag_opt":1,"flags":[]})");
+    REQUIRE_THROWS_AS(hjson::value_to<json_dto::with_numeric_enum>(bad_num), boost::system::system_error);
+    auto bad_opt = boost::json::parse(R"({"lv":3,"flag_opt":7,"flags":[]})");
+    REQUIRE_THROWS_AS(hjson::value_to<json_dto::with_numeric_enum>(bad_opt), boost::system::system_error);
+    auto bad_str = boost::json::parse(R"({"lv":"high","flag_opt":1,"flags":[]})");
+    REQUIRE_THROWS_AS(hjson::value_to<json_dto::with_numeric_enum>(bad_str), boost::system::system_error);
+    auto bad_list = boost::json::parse(R"({"lv":3,"flag_opt":null,"flags":[0,2]})");
+    REQUIRE_THROWS_AS(hjson::value_to<json_dto::with_numeric_enum>(bad_list), boost::system::system_error);
 }
 
 TEST_CASE("json(dto): value_to 支持右值（就地改写，免深拷贝）", "[json][dto]")

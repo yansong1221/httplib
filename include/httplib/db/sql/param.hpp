@@ -165,27 +165,42 @@ namespace httplib::db
         return tp;
     }
 
-    /// 枚举：需用 `HTTPLIB_ENUM` / `BOOST_DESCRIBE_ENUM` 描述，按文本名绑定
-    /// （`HTTPLIB_ENUM_ALIAS` 别名优先，没有别名用枚举名）；未匹配的枚举值退回底层整数文本。
+    /// 枚举：需用 `HTTPLIB_ENUM` / `BOOST_DESCRIBE_ENUM` 描述。文本模式按文本名绑定
+    /// （`HTTPLIB_ENUM_ALIAS` 别名优先，没有别名用枚举名），未匹配的枚举值退回底层整数文本；
+    /// 数字模式（`HTTPLIB_ENUM_NUMERIC`）直接绑定底层整数（按有符号 / 无符号类型）。
     template <typename E>
         requires ::httplib::dto::detail::described_enum_v<E>
     inline param
     to_param(E v)
     {
-        if (auto name = ::httplib::dto::detail::enum_name_of<E, ::httplib::dto::alias_scope::db>(v);
-            !name.empty())
-        {
-            return text(std::string(name));
-        }
         using enum_type = std::remove_cvref_t<E>;
         using underlying = std::underlying_type_t<enum_type>;
-        if constexpr (std::is_same_v<underlying, bool>)
+        if constexpr (::httplib::dto::detail::enum_numeric_v<E, ::httplib::dto::alias_scope::db>)
         {
-            return text(std::string(static_cast<bool>(v) ? "1" : "0"));
+            if constexpr (::httplib::dto::detail::enum_underlying_unsigned_v<E>)
+            {
+                return static_cast<uint64_t>(static_cast<underlying>(v));
+            }
+            else
+            {
+                return static_cast<int64_t>(static_cast<underlying>(v));
+            }
         }
         else
         {
-            return text(std::to_string(static_cast<underlying>(v)));
+            if (auto name = ::httplib::dto::detail::enum_name_of<E, ::httplib::dto::alias_scope::db>(v);
+                !name.empty())
+            {
+                return text(std::string(name));
+            }
+            if constexpr (std::is_same_v<underlying, bool>)
+            {
+                return text(std::string(static_cast<bool>(v) ? "1" : "0"));
+            }
+            else
+            {
+                return text(std::to_string(static_cast<underlying>(v)));
+            }
         }
     }
 

@@ -287,18 +287,53 @@ namespace httplib::db
                           "db: enum type in row::get<T>() must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
             if constexpr (::httplib::dto::detail::described_enum_v<T>)
             {
-                auto sv = as_string(col);
-                if (!sv)
-                {
-                    return std::nullopt;
-                }
                 T out {};
-                if (!::httplib::dto::detail::enum_from_text<T, ::httplib::dto::alias_scope::db>(*sv, out))
+                if constexpr (::httplib::dto::detail::enum_numeric_v<T, ::httplib::dto::alias_scope::db>)
                 {
-                    throw db_exception(make_error_code(error::type_mismatch),
-                                       "db: unknown enum value: " + std::string(*sv));
+                    if constexpr (::httplib::dto::detail::enum_underlying_unsigned_v<T>)
+                    {
+                        auto raw = as_uint64(col);
+                        if (!raw)
+                        {
+                            return std::nullopt;
+                        }
+                        if (!::httplib::dto::detail::enum_from_uint64<T, ::httplib::dto::alias_scope::db>(*raw,
+                                                                                                             out))
+                        {
+                            throw db_exception(make_error_code(error::type_mismatch),
+                                               "db: unknown enum value: " + std::to_string(*raw));
+                        }
+                    }
+                    else
+                    {
+                        auto raw = as_int64(col);
+                        if (!raw)
+                        {
+                            return std::nullopt;
+                        }
+                        if (!::httplib::dto::detail::enum_from_int64<T, ::httplib::dto::alias_scope::db>(*raw,
+                                                                                                            out))
+                        {
+                            throw db_exception(make_error_code(error::type_mismatch),
+                                               "db: unknown enum value: " + std::to_string(*raw));
+                        }
+                    }
+                    return out;
                 }
-                return out;
+                else
+                {
+                    auto sv = as_string(col);
+                    if (!sv)
+                    {
+                        return std::nullopt;
+                    }
+                    if (!::httplib::dto::detail::enum_from_text<T, ::httplib::dto::alias_scope::db>(*sv, out))
+                    {
+                        throw db_exception(make_error_code(error::type_mismatch),
+                                           "db: unknown enum value: " + std::string(*sv));
+                    }
+                    return out;
+                }
             }
             else
             {

@@ -12,6 +12,10 @@
 /// 读取同时接受别名与原枚举名（别名优先）。省略作用域时三个适配器共用，写
 /// `httplib::dto::db` / `httplib::dto::json` / `httplib::dto::query` 只覆盖该场景；
 /// 取名顺序与 `HTTPLIB_DTO_ALIAS` 相同：该作用域别名 > 通用别名 > 枚举名。
+///
+/// `HTTPLIB_ENUM_NUMERIC(TYPE[, SCOPE])` 把某个作用域切换成按底层整数读写（默认是文本名）；
+/// 数字模式写出底层整数，读取只接受已描述枚举值对应的数字，未知数字按各适配器的错误码
+/// 拒绝。数字模式与同一作用域下的文本别名互斥（编译期报错）。
 
 #include "httplib/dto/scope.hpp"
 
@@ -20,6 +24,7 @@
 #include <boost/describe/enum_to_string.hpp>
 #include <boost/describe/enumerators.hpp>
 #include <boost/mp11/algorithm.hpp>
+#include <cstdint>
 #include <string_view>
 #include <type_traits>
 
@@ -67,7 +72,43 @@
         ::httplib::dto::detail::enum_alias_visible<TYPE, TYPE::ENUMERATOR, ##__VA_ARGS__>(NAME),      \
         "httplib: HTTPLIB_ENUM_ALIAS must be written in the namespace that declares " #TYPE           \
         " (right below the enum definition), otherwise the alias is invisible to ADL and the "       \
-        "enumerator name is used silently");
+        "enumerator name is used silently");                                                          \
+    static_assert(                                                                                    \
+        ::httplib::dto::detail::enum_alias_decl_ok(                                                   \
+            ::httplib::dto::detail::enum_alias_tag<TYPE, TYPE::ENUMERATOR, ##__VA_ARGS__> {}),        \
+        "httplib: HTTPLIB_ENUM_ALIAS conflicts with HTTPLIB_ENUM_NUMERIC in the same scope");
+
+/**
+ * \brief 把枚举在指定作用域切换为按底层整数读写（数字模式）。
+ * \param TYPE  枚举类型；宏要写在枚举所在命名空间（嵌套枚举写在类外）。
+ * \param SCOPE 可选作用域：`httplib::dto::db` / `httplib::dto::json` /
+ *              `httplib::dto::query`；省略时三个适配器都用数字模式。
+ * \note 默认是文本模式（枚举名 / 别名）；数字模式下写出底层整数，读取只接受已描述的
+ *       枚举值对应的数字（未知数字按 DB `type_mismatch` / query `invalid_value` /
+ *       JSON 解析错误拒绝）。同一作用域内不能同时使用 `HTTPLIB_ENUM_ALIAS`。
+ * \note 枚举必须先用 `HTTPLIB_ENUM` / `HTTPLIB_NESTED_ENUM` 描述，且声明要对所有使用该
+ *       枚举的翻译单元可见。
+ */
+#define HTTPLIB_ENUM_NUMERIC(TYPE, ...)                                                               \
+    static_assert(::std::is_enum_v<TYPE>, "httplib: HTTPLIB_ENUM_NUMERIC requires an enum type");     \
+    static_assert(::httplib::dto::detail::described_enum_v<TYPE>,                                     \
+                  "httplib: call HTTPLIB_ENUM(" #TYPE ", ...) in the namespace of " #TYPE           \
+                  " before HTTPLIB_ENUM_NUMERIC");                                                    \
+    constexpr bool                                                                                    \
+    httplib_enum_numeric(::httplib::dto::detail::enum_numeric_tag<TYPE, ##__VA_ARGS__>) noexcept      \
+    {                                                                                                 \
+        return true;                                                                                  \
+    }                                                                                                 \
+    static_assert(                                                                                    \
+        ::httplib::dto::detail::enum_numeric_visible(                                                 \
+            ::httplib::dto::detail::enum_numeric_tag<TYPE, ##__VA_ARGS__> {}),                        \
+        "httplib: HTTPLIB_ENUM_NUMERIC must be written in the namespace that declares " #TYPE         \
+        " (right below the enum definition), otherwise the numeric mode is invisible to ADL and "    \
+        "the enumerator name is used silently");                                                      \
+    static_assert(                                                                                    \
+        ::httplib::dto::detail::enum_numeric_decl_ok(                                                 \
+            ::httplib::dto::detail::enum_numeric_tag<TYPE, ##__VA_ARGS__> {}),                        \
+        "httplib: HTTPLIB_ENUM_NUMERIC conflicts with HTTPLIB_ENUM_ALIAS in the same scope");
 
 namespace httplib::dto
 {
@@ -121,6 +162,77 @@ namespace httplib::dto
         enum_alias_visible(std::string_view name) noexcept
         {
             return enum_alias_of<E, Value, Scope>() == name;
+        }
+
+        /**
+         * \brief 数字模式标记的 ADL 标签：以枚举类型作为类型实参，ADL 才能看到用户命名空间
+         *        里的 `httplib_enum_numeric` 重载；作用域是非类型实参。
+         */
+        template <typename E, alias_scope Scope = alias_scope::all>
+        struct enum_numeric_tag
+        {
+        };
+
+        /// 兜底：没有声明数字模式时为 `false`。由 \ref HTTPLIB_ENUM_NUMERIC 生成的重载覆盖它。
+        template <typename E, alias_scope Scope>
+        constexpr bool
+        httplib_enum_numeric(enum_numeric_tag<E, Scope>) noexcept
+        {
+            return false;
+        }
+
+        /// 该枚举在给定作用域下是否按底层整数读写（作用域标记优先，未标记时回退通用标记）。
+        template <typename E, alias_scope Scope = alias_scope::all>
+        constexpr bool
+        enum_numeric_mode() noexcept
+        {
+            constexpr bool scoped = httplib_enum_numeric(enum_numeric_tag<E, Scope> {});
+            if constexpr (Scope == alias_scope::all)
+            {
+                return scoped;
+            }
+            else
+            {
+                return scoped || enum_numeric_mode<E, alias_scope::all>();
+            }
+        }
+
+        template <typename E, alias_scope Scope = alias_scope::all>
+        inline constexpr bool enum_numeric_v = enum_numeric_mode<E, Scope>();
+
+        /// 这条别名声明的作用域是否与某个数字模式声明重叠。
+        template <typename E, alias_scope Scope>
+        constexpr bool
+        enum_alias_conflicts_numeric() noexcept
+        {
+            if constexpr (Scope == alias_scope::all)
+            {
+                return enum_numeric_mode<E, alias_scope::all>() || enum_numeric_mode<E, alias_scope::db>()
+                       || enum_numeric_mode<E, alias_scope::json>() || enum_numeric_mode<E, alias_scope::query>();
+            }
+            else
+            {
+                return enum_numeric_mode<E, Scope>();
+            }
+        }
+
+        template <typename E, alias_scope Scope>
+        inline constexpr bool enum_alias_conflicts_numeric_v = enum_alias_conflicts_numeric<E, Scope>();
+
+        /// 自检：`HTTPLIB_ENUM_ALIAS` 不得与同作用域的数字模式并存。
+        template <typename E, E Value, alias_scope Scope>
+        constexpr bool
+        enum_alias_decl_ok(enum_alias_tag<E, Value, Scope>) noexcept
+        {
+            return !enum_alias_conflicts_numeric_v<E, Scope>;
+        }
+
+        /// 自检：数字模式标记必须能经 ADL 找到。
+        template <typename E, alias_scope Scope>
+        constexpr bool
+        enum_numeric_visible(enum_numeric_tag<E, Scope>) noexcept
+        {
+            return enum_numeric_mode<E, Scope>();
         }
 
         /// 该枚举值是否在 `HTTPLIB_ENUM` 的描述列表里。
@@ -213,61 +325,6 @@ namespace httplib::dto
             }
         }
 
-        /// 枚举值 → 文本名（别名优先，没有别名用描述里的枚举名）；未匹配的枚举值返回空。
-        template <typename E, alias_scope Scope = alias_scope::all>
-        constexpr std::string_view
-        enum_name_of(E v) noexcept
-        {
-            static_assert(described_enum_v<E>,
-                          "httplib: enum type must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
-            static_assert(require_unique_enum_names<E, Scope>(),
-                          "httplib: HTTPLIB_ENUM_ALIAS alias collides with another enumerator name/alias of the "
-                          "same enum in this scope");
-            std::string_view result {};
-            if constexpr (described_enum_v<E>)
-            {
-                ::boost::mp11::mp_for_each<::boost::describe::describe_enumerators<E>>(
-                    [&result, v](auto D)
-                    {
-                        using Dt = decltype(D);
-                        if (v == Dt::value)
-                        {
-                            constexpr std::string_view alias = enum_alias_of<E, Dt::value, Scope>();
-                            result = alias.empty() ? std::string_view(Dt::name) : alias;
-                        }
-                    });
-            }
-            return result;
-        }
-
-        /// 文本名 → 枚举值：接受该作用域别名与原枚举名（别名优先，冲突已由上面的检查禁止）。
-        template <typename E, alias_scope Scope = alias_scope::all>
-        bool
-        enum_from_text(std::string_view text, E& out) noexcept
-        {
-            static_assert(described_enum_v<E>,
-                          "httplib: enum type must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
-            static_assert(require_unique_enum_names<E, Scope>(),
-                          "httplib: HTTPLIB_ENUM_ALIAS alias collides with another enumerator name/alias of the "
-                          "same enum in this scope");
-            bool found = false;
-            if constexpr (described_enum_v<E>)
-            {
-                ::boost::mp11::mp_for_each<::boost::describe::describe_enumerators<E>>(
-                    [&found, &out, text](auto D)
-                    {
-                        using Dt = decltype(D);
-                        constexpr std::string_view alias = enum_alias_of<E, Dt::value, Scope>();
-                        if (!found && (text == Dt::name || (!alias.empty() && text == alias)))
-                        {
-                            out = Dt::value;
-                            found = true;
-                        }
-                    });
-            }
-            return found;
-        }
-
         /// 该枚举在给定作用域下是否有任何别名（JSON 适配器用于判断是否需要改写）。
         template <typename E, alias_scope Scope = alias_scope::all>
         constexpr bool
@@ -296,6 +353,157 @@ namespace httplib::dto
         template <typename E, alias_scope Scope = alias_scope::all>
         inline constexpr bool enum_has_alias_v = enum_has_alias<E, Scope>();
 
+        /// 同一作用域（或通用声明覆盖到的所有作用域）是否同时存在数字模式和文本别名。
+        template <typename E, alias_scope Scope>
+        constexpr bool
+        enum_numeric_conflict() noexcept
+        {
+            if constexpr (!described_enum_v<E> || !enum_numeric_mode<E, Scope>())
+            {
+                return false;
+            }
+            else if constexpr (Scope == alias_scope::all)
+            {
+                return enum_has_alias<E, alias_scope::all>() || enum_has_alias<E, alias_scope::db>()
+                       || enum_has_alias<E, alias_scope::json>() || enum_has_alias<E, alias_scope::query>();
+            }
+            else
+            {
+                return enum_has_alias<E, Scope>();
+            }
+        }
+
+        template <typename E, alias_scope Scope = alias_scope::all>
+        inline constexpr bool enum_numeric_conflict_v = enum_numeric_conflict<E, Scope>();
+
+        /// 自检：`HTTPLIB_ENUM_NUMERIC` 不得与同作用域的文本别名并存。
+        template <typename E, alias_scope Scope>
+        constexpr bool
+        enum_numeric_decl_ok(enum_numeric_tag<E, Scope>) noexcept
+        {
+            return !enum_numeric_conflict_v<E, Scope>;
+        }
+
+        /// 枚举底层类型是否为无符号（`bool` 也归入这一侧，按 0 / 1 处理）。
+        template <typename E>
+        inline constexpr bool enum_underlying_unsigned_v
+            = std::is_unsigned_v<std::underlying_type_t<std::remove_cvref_t<E>>>;
+
+        /// 枚举值 → 文本名（别名优先，没有别名用描述里的枚举名）；未匹配的枚举值返回空。
+        template <typename E, alias_scope Scope = alias_scope::all>
+        constexpr std::string_view
+        enum_name_of(E v) noexcept
+        {
+            static_assert(described_enum_v<E>,
+                          "httplib: enum type must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
+            static_assert(require_unique_enum_names<E, Scope>(),
+                          "httplib: HTTPLIB_ENUM_ALIAS alias collides with another enumerator name/alias of the "
+                          "same enum in this scope");
+            static_assert(!enum_numeric_conflict_v<E, Scope>,
+                          "httplib: HTTPLIB_ENUM_NUMERIC conflicts with HTTPLIB_ENUM_ALIAS in the same scope");
+            std::string_view result {};
+            if constexpr (described_enum_v<E>)
+            {
+                ::boost::mp11::mp_for_each<::boost::describe::describe_enumerators<E>>(
+                    [&result, v](auto D)
+                    {
+                        using Dt = decltype(D);
+                        if (v == Dt::value)
+                        {
+                            constexpr std::string_view alias = enum_alias_of<E, Dt::value, Scope>();
+                            result = alias.empty() ? std::string_view(Dt::name) : alias;
+                        }
+                    });
+            }
+            return result;
+        }
+
+        /// 文本名 → 枚举值：接受该作用域别名与原枚举名（别名优先，冲突已由上面的检查禁止）。
+        template <typename E, alias_scope Scope = alias_scope::all>
+        bool
+        enum_from_text(std::string_view text, E& out) noexcept
+        {
+            static_assert(described_enum_v<E>,
+                          "httplib: enum type must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
+            static_assert(require_unique_enum_names<E, Scope>(),
+                          "httplib: HTTPLIB_ENUM_ALIAS alias collides with another enumerator name/alias of the "
+                          "same enum in this scope");
+            static_assert(!enum_numeric_conflict_v<E, Scope>,
+                          "httplib: HTTPLIB_ENUM_NUMERIC conflicts with HTTPLIB_ENUM_ALIAS in the same scope");
+            bool found = false;
+            if constexpr (described_enum_v<E>)
+            {
+                ::boost::mp11::mp_for_each<::boost::describe::describe_enumerators<E>>(
+                    [&found, &out, text](auto D)
+                    {
+                        using Dt = decltype(D);
+                        constexpr std::string_view alias = enum_alias_of<E, Dt::value, Scope>();
+                        if (!found && (text == Dt::name || (!alias.empty() && text == alias)))
+                        {
+                            out = Dt::value;
+                            found = true;
+                        }
+                    });
+            }
+            return found;
+        }
+
+        /// 数字 → 枚举值（有符号底层类型）：只接受描述过的枚举值。
+        template <typename E, alias_scope Scope = alias_scope::all>
+        bool
+        enum_from_int64(int64_t raw, E& out) noexcept
+        {
+            static_assert(described_enum_v<E>,
+                          "httplib: enum type must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
+            static_assert(!enum_underlying_unsigned_v<E>,
+                          "httplib: enum_from_int64 requires an enum with a signed underlying type");
+            static_assert(!enum_numeric_conflict_v<E, Scope>,
+                          "httplib: HTTPLIB_ENUM_NUMERIC conflicts with HTTPLIB_ENUM_ALIAS in the same scope");
+            bool found = false;
+            if constexpr (described_enum_v<E> && !enum_underlying_unsigned_v<E>)
+            {
+                ::boost::mp11::mp_for_each<::boost::describe::describe_enumerators<E>>(
+                    [&found, &out, raw](auto D)
+                    {
+                        using Dt = decltype(D);
+                        if (!found && static_cast<int64_t>(Dt::value) == raw)
+                        {
+                            out = Dt::value;
+                            found = true;
+                        }
+                    });
+            }
+            return found;
+        }
+
+        /// 数字 → 枚举值（无符号底层类型）：只接受描述过的枚举值。
+        template <typename E, alias_scope Scope = alias_scope::all>
+        bool
+        enum_from_uint64(uint64_t raw, E& out) noexcept
+        {
+            static_assert(described_enum_v<E>,
+                          "httplib: enum type must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
+            static_assert(enum_underlying_unsigned_v<E>,
+                          "httplib: enum_from_uint64 requires an enum with an unsigned underlying type");
+            static_assert(!enum_numeric_conflict_v<E, Scope>,
+                          "httplib: HTTPLIB_ENUM_NUMERIC conflicts with HTTPLIB_ENUM_ALIAS in the same scope");
+            bool found = false;
+            if constexpr (described_enum_v<E> && enum_underlying_unsigned_v<E>)
+            {
+                ::boost::mp11::mp_for_each<::boost::describe::describe_enumerators<E>>(
+                    [&found, &out, raw](auto D)
+                    {
+                        using Dt = decltype(D);
+                        if (!found && static_cast<uint64_t>(Dt::value) == raw)
+                        {
+                            out = Dt::value;
+                            found = true;
+                        }
+                    });
+            }
+            return found;
+        }
+
         /**
          * \brief 写出方向：把 Boost.JSON 写出的原枚举名换成该作用域的别名；
          *        没有别名（或不是枚举名）返回空。
@@ -309,6 +517,8 @@ namespace httplib::dto
             static_assert(require_unique_enum_names<E, Scope>(),
                           "httplib: HTTPLIB_ENUM_ALIAS alias collides with another enumerator name/alias of the "
                           "same enum in this scope");
+            static_assert(!enum_numeric_conflict_v<E, Scope>,
+                          "httplib: HTTPLIB_ENUM_NUMERIC conflicts with HTTPLIB_ENUM_ALIAS in the same scope");
             std::string_view result {};
             if constexpr (described_enum_v<E>)
             {
@@ -339,6 +549,8 @@ namespace httplib::dto
             static_assert(require_unique_enum_names<E, Scope>(),
                           "httplib: HTTPLIB_ENUM_ALIAS alias collides with another enumerator name/alias of the "
                           "same enum in this scope");
+            static_assert(!enum_numeric_conflict_v<E, Scope>,
+                          "httplib: HTTPLIB_ENUM_NUMERIC conflicts with HTTPLIB_ENUM_ALIAS in the same scope");
             std::string_view result {};
             if constexpr (described_enum_v<E>)
             {

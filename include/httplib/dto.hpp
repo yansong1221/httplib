@@ -13,7 +13,9 @@
 ///
 /// 枚举类型用 `HTTPLIB_ENUM(TYPE, ENUMERATORS)` 描述（等价于 `BOOST_DESCRIBE_ENUM`），
 /// 三个适配器都按枚举名文本读写；用 `HTTPLIB_ENUM_ALIAS(TYPE, ENUMERATOR, NAME[, SCOPE])`
-/// 可以给枚举值绑定文本别名（可带 `db` / `json` / `query` 作用域，省略时三个场景共用）。
+/// 可以给枚举值绑定文本别名（可带 `db` / `json` / `query` 作用域，省略时三个场景共用），
+/// 用 `HTTPLIB_ENUM_NUMERIC(TYPE[, SCOPE])` 把某个作用域切换成按底层整数读写
+/// （与同作用域文本别名互斥，编译期拒绝）。
 ///
 /// \code
 ///     struct user { int64_t id = 0; std::string name; enum class role { guest, admin }; };

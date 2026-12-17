@@ -90,6 +90,23 @@ namespace query_dto
         std::vector<sort_order> history;
     };
     HTTPLIB_DTO(enum_query, (), (order, fallback, history))
+
+    enum class numeric_order : int16_t
+    {
+        asc = -1,
+        desc = 2
+    };
+    HTTPLIB_ENUM(numeric_order, asc, desc)
+    HTTPLIB_ENUM_NUMERIC(numeric_order, httplib::dto::query)
+
+    /// 数字模式枚举按底层整数文本读写。
+    struct numeric_enum_query
+    {
+        numeric_order order = numeric_order::asc;
+        std::optional<numeric_order> fallback;
+        std::vector<numeric_order> history;
+    };
+    HTTPLIB_DTO(numeric_enum_query, (), (order, fallback, history))
 } // namespace query_dto
 
 using query_dto::filter;
@@ -283,6 +300,45 @@ TEST_CASE("query(dto): 枚举成员按文本名读写（支持别名与作用域
     unmatched.history.clear();
     auto unmatched_encoded = httplib::query::to(unmatched);
     REQUIRE(unmatched_encoded.at("order") == "9");
+}
+
+TEST_CASE("query(dto): HTTPLIB_ENUM_NUMERIC 枚举按底层整数文本读写", "[query][dto]")
+{
+    httplib::query::params params;
+    REQUIRE(params.decode("order=2&history=-1&history=2"));
+    auto q = httplib::query::from<query_dto::numeric_enum_query>(params);
+    REQUIRE(q.order == query_dto::numeric_order::desc);
+    REQUIRE_FALSE(q.fallback.has_value());
+    REQUIRE(q.history
+            == std::vector<query_dto::numeric_order> { query_dto::numeric_order::asc,
+                                                       query_dto::numeric_order::desc });
+
+    query_dto::numeric_enum_query e;
+    e.order = query_dto::numeric_order::asc;
+    e.fallback = query_dto::numeric_order::desc;
+    e.history = { query_dto::numeric_order::desc };
+    auto encoded = httplib::query::to(e);
+    REQUIRE(encoded.at("order") == "-1");
+    REQUIRE(encoded.at("fallback") == "2");
+    REQUIRE(encoded.all("history").size() == 1);
+    REQUIRE(encoded.all("history")[0] == "2");
+    auto back = httplib::query::from<query_dto::numeric_enum_query>(encoded);
+    REQUIRE(back.order == e.order);
+    REQUIRE(back.fallback == e.fallback);
+    REQUIRE(back.history == e.history);
+
+    // 原枚举名文本与未描述数值均拒绝。
+    httplib::query::params bad_name;
+    REQUIRE(bad_name.decode("order=desc&history=-1"));
+    auto invalid_name = httplib::query::try_from<query_dto::numeric_enum_query>(bad_name);
+    REQUIRE_FALSE(invalid_name.has_value());
+    REQUIRE(invalid_name.error() == httplib::make_error_code(httplib::error::invalid_value));
+
+    httplib::query::params bad_num;
+    REQUIRE(bad_num.decode("order=7&history=-1"));
+    auto invalid_num = httplib::query::try_from<query_dto::numeric_enum_query>(bad_num);
+    REQUIRE_FALSE(invalid_num.has_value());
+    REQUIRE(invalid_num.error() == httplib::make_error_code(httplib::error::invalid_value));
 }
 
 TEST_CASE("query(dto): 继承成员沿用基类别名", "[query][dto]")

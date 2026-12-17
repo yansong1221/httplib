@@ -51,7 +51,9 @@
 #include <boost/system/error_code.hpp>
 #include <boost/system/result.hpp>
 #include <boost/system/system_error.hpp>
+#include <charconv>
 #include <concepts>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -127,7 +129,34 @@ namespace httplib::query
                           "types and std::string_view members are not supported");
         }
 
-        /// 读取一个标量 key；枚举按枚举名解析。
+        /// 数字模式枚举：把十进制文本解析成底层整数，再映射到描述过的枚举值。
+        template <typename U>
+        bool
+        parse_enum_number(std::string_view text, U& out) noexcept
+        {
+            if constexpr (::httplib::dto::detail::enum_underlying_unsigned_v<U>)
+            {
+                uint64_t raw = 0;
+                auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), raw);
+                if (ec != std::errc {} || ptr != text.data() + text.size())
+                {
+                    return false;
+                }
+                return ::httplib::dto::detail::enum_from_uint64<U, ::httplib::dto::alias_scope::query>(raw, out);
+            }
+            else
+            {
+                int64_t raw = 0;
+                auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), raw);
+                if (ec != std::errc {} || ptr != text.data() + text.size())
+                {
+                    return false;
+                }
+                return ::httplib::dto::detail::enum_from_int64<U, ::httplib::dto::alias_scope::query>(raw, out);
+            }
+        }
+
+        /// 读取一个标量 key；文本模式枚举按枚举名 / 别名解析，数字模式枚举按底层整数解析。
         template <typename U>
         boost::system::result<U>
         parse_scalar(params const& in, std::string const& key)
@@ -140,9 +169,19 @@ namespace httplib::query
                     return sv.error();
                 }
                 U val {};
-                if (!::httplib::dto::detail::enum_from_text<U, ::httplib::dto::alias_scope::query>(*sv, val))
+                if constexpr (::httplib::dto::detail::enum_numeric_v<U, ::httplib::dto::alias_scope::query>)
                 {
-                    return make_error_code(error::invalid_value);
+                    if (!parse_enum_number<U>(*sv, val))
+                    {
+                        return make_error_code(error::invalid_value);
+                    }
+                }
+                else
+                {
+                    if (!::httplib::dto::detail::enum_from_text<U, ::httplib::dto::alias_scope::query>(*sv, val))
+                    {
+                        return make_error_code(error::invalid_value);
+                    }
                 }
                 return val;
             }
@@ -152,7 +191,7 @@ namespace httplib::query
             }
         }
 
-        /// 读取某个 key 的全部同名值；枚举按枚举名 / 别名逐个解析。
+        /// 读取某个 key 的全部同名值；枚举按该作用域的文本 / 数字模式逐个解析。
         template <typename U>
         boost::system::result<std::vector<U>>
         parse_list(params const& in, std::string const& key)
@@ -169,9 +208,19 @@ namespace httplib::query
                 for (auto sv : *raws)
                 {
                     U val {};
-                    if (!::httplib::dto::detail::enum_from_text<U, ::httplib::dto::alias_scope::query>(sv, val))
+                    if constexpr (::httplib::dto::detail::enum_numeric_v<U, ::httplib::dto::alias_scope::query>)
                     {
-                        return make_error_code(error::invalid_value);
+                        if (!parse_enum_number<U>(sv, val))
+                        {
+                            return make_error_code(error::invalid_value);
+                        }
+                    }
+                    else
+                    {
+                        if (!::httplib::dto::detail::enum_from_text<U, ::httplib::dto::alias_scope::query>(sv, val))
+                        {
+                            return make_error_code(error::invalid_value);
+                        }
                     }
                     out.push_back(val);
                 }
@@ -296,15 +345,29 @@ namespace httplib::query
             // 其余形状：上面的 static_assert 已经报错，这里不再实例化任何转换。
         }
 
-        /// 写一个标量值：枚举写文本名（别名优先），未匹配的枚举值退回底层整数文本。
+        /// 写一个标量值：文本模式枚举写别名 / 枚举名（未匹配值退回底层整数文本）；
+        /// 数字模式枚举写底层整数的十进制文本。
         template <typename U>
         void
         write_value(params& out, std::string const& key, U const& value)
         {
             if constexpr (::httplib::dto::detail::described_enum_v<U>)
             {
-                if (auto name = ::httplib::dto::detail::enum_name_of<U, ::httplib::dto::alias_scope::query>(value);
-                    !name.empty())
+                if constexpr (::httplib::dto::detail::enum_numeric_v<U, ::httplib::dto::alias_scope::query>)
+                {
+                    using underlying = std::underlying_type_t<U>;
+                    if constexpr (std::is_same_v<underlying, bool>)
+                    {
+                        out.add(key, std::string(static_cast<bool>(value) ? "1" : "0"));
+                    }
+                    else
+                    {
+                        out.add(key, std::to_string(static_cast<underlying>(value)));
+                    }
+                }
+                else if (auto name
+                         = ::httplib::dto::detail::enum_name_of<U, ::httplib::dto::alias_scope::query>(value);
+                         !name.empty())
                 {
                     out.add(key, name);
                 }
