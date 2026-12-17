@@ -597,7 +597,8 @@ namespace httplib::db::sql
     }
 
     /// upsert 冲突时“本次插入提出的列值”：方言渲染成 `excluded.{col}` / `new.{col}` 等。
-    /// 用于 \ref upsert_parts::updates，例如 `assign(col, add(incoming(col), val(1)))`。
+    /// 用于 upsert 冲突更新表达式（`on_conflict_set`），例如
+    /// `assign(col, add(incoming(col), val(1)))`。
     HTTPLIB_API expr incoming(identifier_parts column);
 
     /// 标量子查询：`(subquery)`；执行时由同一方言递归编译。

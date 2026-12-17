@@ -307,7 +307,7 @@ namespace httplib::db
             fragment q { w.recursive ? "WITH RECURSIVE " : "WITH " };
             for (std::size_t i = 0; i < w.ctes.size(); ++i)
             {
-                auto const& cte = w.ctes[i];
+                auto const& cte = *get_impl(w.ctes[i]);
                 if (i > 0)
                 {
                     q += ", ";
@@ -341,17 +341,18 @@ namespace httplib::db
     fragment
     dialect::compile(statement const& st) const
     {
+        auto const& impl = *get_impl(st);
         fragment q;
-        if (st.with_clause())
+        if (impl.with)
         {
-            q += render_with(*st.with_clause(), *this);
+            q += render_with(*impl.with, *this);
         }
 
         switch (st.kind())
         {
             case statement_kind::select:
             {
-                auto const& p = st.as_select();
+                auto const& p = std::get<select_parts>(impl.parts);
                 q += "SELECT ";
                 if (p.distinct)
                 {
@@ -408,7 +409,7 @@ namespace httplib::db
             }
             case statement_kind::insert:
             {
-                auto const& p = st.as_insert();
+                auto const& p = std::get<insert_parts>(impl.parts);
                 q += "INSERT ";
                 q += insert_prefix(p);
                 q += "INTO ";
@@ -457,7 +458,7 @@ namespace httplib::db
             }
             case statement_kind::update:
             {
-                auto const& p = st.as_update();
+                auto const& p = std::get<update_parts>(impl.parts);
                 q += "UPDATE ";
                 q += update_target(p);
                 q += " SET ";
@@ -478,7 +479,7 @@ namespace httplib::db
             }
             case statement_kind::delete_:
             {
-                auto const& p = st.as_delete();
+                auto const& p = std::get<delete_parts>(impl.parts);
                 q += "DELETE FROM ";
                 q += delete_target(p);
                 q += render_where_clause(p.where, *this);
@@ -488,7 +489,7 @@ namespace httplib::db
             }
             case statement_kind::compound:
             {
-                auto const& p = st.as_compound();
+                auto const& p = std::get<compound_parts>(impl.parts);
                 if (!p.first)
                 {
                     throw std::invalid_argument("db: compound has no first statement");

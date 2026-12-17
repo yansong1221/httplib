@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -28,6 +29,11 @@ namespace httplib::db
       public:
         /// `alias` 非空时生成 `DELETE FROM {table} AS {alias} ...`（目标表别名，方言支持时使用）。
         explicit delete_builder(identifier_parts table, std::string_view alias = {});
+        delete_builder(delete_builder const&);
+        delete_builder(delete_builder&&) noexcept;
+        delete_builder& operator=(delete_builder const&);
+        delete_builder& operator=(delete_builder&&) noexcept;
+        ~delete_builder();
 
         /// 追加多表 DELETE 的来源：渲染成 `DELETE FROM t USING {table} [AS alias] ...`。
         /// 可多次调用追加多个来源；不支持的方言（SQLite / SQL Server）执行时抛错。
@@ -141,8 +147,10 @@ namespace httplib::db
         }
 
       private:
-        delete_parts parts_;
-        std::optional<with_parts> with_;
+        struct impl;
+        friend std::unique_ptr<impl>& get_impl(delete_builder& self);
+        friend std::unique_ptr<impl> const& get_impl(delete_builder const& self);
+        std::unique_ptr<impl> impl_;
     };
 
     namespace sql

@@ -2,6 +2,7 @@
 #include "db/backend/mysql/mysql_lex.hpp"
 #include "db/dialect/registry.hpp"
 #include "db/sql/render.hpp"
+#include "db/sql/statement_parts.hpp"
 #include "feature_flags.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/runtime/session.hpp"
@@ -221,14 +222,19 @@ namespace
         db::fragment
         compile(db::statement const& st) const override
         {
-            if (st.kind() == db::statement_kind::insert && st.as_insert().upsert)
+            auto const& impl = *get_impl(st);
+            if (st.kind() == db::statement_kind::insert)
             {
-                db::fragment f { "MERGE INTO " };
-                auto const id = db::sql::unique_ident();
-                f.bind_ident(id.name, st.as_insert().table.name);
-                f += id.text;
-                f += " /*merge*/";
-                return f;
+                auto const& parts = std::get<db::insert_parts>(impl.parts);
+                if (parts.upsert)
+                {
+                    db::fragment f { "MERGE INTO " };
+                    auto const id = db::sql::unique_ident();
+                    f.bind_ident(id.name, parts.table.name);
+                    f += id.text;
+                    f += " /*merge*/";
+                    return f;
+                }
             }
             return db::dialect::compile(st);
         }
@@ -2017,8 +2023,8 @@ TEST_CASE("db(sql): make_values 反射绑定 DTO 行，optional 空值落 NULL",
         { 2, "b", int64_t { 9 } },
     };
     auto vals = db::sql::make_values(rows);
-    REQUIRE(vals.rows.size() == 2);
-    REQUIRE(vals.rows[0].size() == 3);
+    REQUIRE(get_impl(vals)->rows.size() == 2);
+    REQUIRE(get_impl(vals)->rows[0].size() == 3);
     auto row_params = [](std::vector<db::fragment> const& cells)
     {
         std::vector<db::param> out;
@@ -2031,8 +2037,8 @@ TEST_CASE("db(sql): make_values 反射绑定 DTO 行，optional 空值落 NULL",
         }
         return out;
     };
-    REQUIRE(fmt_params(row_params(vals.rows[0])) == std::vector<std::string> { "1", "'a'", "NULL" });
-    REQUIRE(fmt_params(row_params(vals.rows[1])) == std::vector<std::string> { "2", "'b'", "9" });
+    REQUIRE(fmt_params(row_params(get_impl(vals)->rows[0])) == std::vector<std::string> { "1", "'a'", "NULL" });
+    REQUIRE(fmt_params(row_params(get_impl(vals)->rows[1])) == std::vector<std::string> { "2", "'b'", "9" });
 }
 
 TEST_CASE("db(sql): 枚举成员按文本名绑定（插入/条件，支持别名与作用域）", "[db][sql][dto]")
@@ -2042,7 +2048,7 @@ TEST_CASE("db(sql): 枚举成员按文本名绑定（插入/条件，支持别�
         { 2, bind_state::off, std::nullopt },
     };
     auto vals = db::sql::make_values(rows);
-    REQUIRE(vals.rows.size() == 2);
+    REQUIRE(get_impl(vals)->rows.size() == 2);
     auto row_params = [](std::vector<db::fragment> const& cells)
     {
         std::vector<db::param> out;
@@ -2055,12 +2061,12 @@ TEST_CASE("db(sql): 枚举成员按文本名绑定（插入/条件，支持别�
         }
         return out;
     };
-    REQUIRE(fmt_params(row_params(vals.rows[0])) == std::vector<std::string> { "1", "'DB_ON'", "'NEG'" });
-    REQUIRE(fmt_params(row_params(vals.rows[1])) == std::vector<std::string> { "2", "'OFF'", "NULL" });
+    REQUIRE(fmt_params(row_params(get_impl(vals)->rows[0])) == std::vector<std::string> { "1", "'DB_ON'", "'NEG'" });
+    REQUIRE(fmt_params(row_params(get_impl(vals)->rows[1])) == std::vector<std::string> { "2", "'OFF'", "NULL" });
 
     // 未匹配的枚举值退回底层整数文本。
     auto unmatched = db::sql::make_values(std::vector<enum_io_dto> { { 3, static_cast<bind_state>(9), std::nullopt } });
-    REQUIRE(fmt_params(row_params(unmatched.rows[0])) == std::vector<std::string> { "3", "'9'", "NULL" });
+    REQUIRE(fmt_params(row_params(get_impl(unmatched)->rows[0])) == std::vector<std::string> { "3", "'9'", "NULL" });
 
     auto fx = make_fixture();
     run(
@@ -2098,13 +2104,13 @@ TEST_CASE("db(sql): HTTPLIB_ENUM_NUMERIC 枚举按底层整数绑定", "[db][sql
         }
         return out;
     };
-    REQUIRE(fmt_params(row_params(vals.rows[0])) == std::vector<std::string> { "1", "1", "-2" });
-    REQUIRE(fmt_params(row_params(vals.rows[1])) == std::vector<std::string> { "2", "0", "NULL" });
+    REQUIRE(fmt_params(row_params(get_impl(vals)->rows[0])) == std::vector<std::string> { "1", "1", "-2" });
+    REQUIRE(fmt_params(row_params(get_impl(vals)->rows[1])) == std::vector<std::string> { "2", "0", "NULL" });
 
     // 未匹配的枚举值仍写底层整数。
     auto unmatched = db::sql::make_values(
         std::vector<enum_numeric_io_dto> { { 3, static_cast<bind_num_state>(9), std::nullopt } });
-    REQUIRE(fmt_params(row_params(unmatched.rows[0])) == std::vector<std::string> { "3", "9", "NULL" });
+    REQUIRE(fmt_params(row_params(get_impl(unmatched)->rows[0])) == std::vector<std::string> { "3", "9", "NULL" });
 
     auto fx = make_fixture();
     run(
@@ -3014,7 +3020,7 @@ TEST_CASE("db(sql): structured values validate upsert update columns", "[db][sql
     REQUIRE_THROWS_AS(bad.build(), std::invalid_argument);
 
     // 结构化 VALUES 的行数为 0 → 与原始 VALUES 缺失一样被拒绝。
-    auto empty = db::sql::insert_into(db::identifier_parts{"t"}).values(db::insert_values { {} });
+    auto empty = db::sql::insert_into(db::identifier_parts{"t"}).values(db::insert_values {});
     REQUIRE_THROWS_AS(empty.build(), std::invalid_argument);
 }
 
@@ -3133,9 +3139,11 @@ TEST_CASE("db(sql): mysql dialect compiles upsert and validates pagination", "[d
     REQUIRE(d.compile(with_target).identifiers().size() == d.compile(no_target).identifiers().size());
 
     // 更新列为空则无法生成 upsert（用结构体形态绕开空 initializer_list 的重载歧义）。
+    auto const empty_target = std::array<db::identifier_parts, 1> { db::identifier_parts{"id"} };
     auto empty_update = db::sql::insert_into(db::identifier_parts{"t"})
                             .values(db::fragment { "VALUES (1)" })
-                            .on_conflict_update(db::upsert_parts { { db::identifier_parts{"id"} }, {} })
+                            .on_conflict_update(std::span<db::identifier_parts const>(empty_target),
+                                                std::span<db::identifier_parts const>())
                             .build();
     REQUIRE_THROWS_AS(d.compile(empty_update), std::invalid_argument);
 

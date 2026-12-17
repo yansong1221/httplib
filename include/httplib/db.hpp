@@ -40,7 +40,7 @@
 /// | \c sql/expr.hpp | 表达式构造入口与全部条件（`col` / `val` / 函数 / `cmp_op` / `like` / `escape_like` / `and_` …） |
 /// | \c sql/builder.hpp | `db::select_builder` / `insert_builder` / `update_builder` / `delete_builder` / `compound_builder`（聚合入口，声明拆在 `sql/builder/` 子头） |
 /// | \c sql/reflect.hpp | DTO 反射等值条件 `db::sql::dto_eq` |
-/// | \c sql/statement.hpp | `db::statement` / 结构化子句（select / insert / update / delete / compound `_parts`，含共享的 `where_parts` / `tail_parts`） |
+/// | \c sql/statement.hpp | `db::statement` / `db::cte_parts` / `db::insert_values`（不透明句柄；语句子句结构在库内隐藏） |
 /// | \c runtime/statement.hpp | `db::prepared_statement` |
 /// | \c runtime/session.hpp | `db::session` / `db::query_log_entry` |
 /// | \c runtime/pool.hpp | `db::connection_pool` / `db::pool_params` |

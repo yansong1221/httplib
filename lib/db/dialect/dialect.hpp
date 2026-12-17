@@ -1,7 +1,7 @@
 #pragma once
 
+#include "db/sql/statement_parts.hpp"
 #include "httplib/db/sql/fragment.hpp"
-#include "httplib/db/sql/statement.hpp"
 #include <cstdint>
 #include <optional>
 #include <span>

@@ -1,4 +1,5 @@
 #include "httplib/db/sql/dsl.hpp"
+#include "db/sql/statement_parts.hpp"
 #include <atomic>
 #include <cctype>
 #include <utility>
@@ -149,7 +150,8 @@ namespace httplib::db
         fragment
         render_values(insert_values const& values, std::span<identifier_parts const> columns)
         {
-            if (values.rows.empty())
+            auto const& rows = get_impl(values)->rows;
+            if (rows.empty())
             {
                 return {};
             }
@@ -162,14 +164,14 @@ namespace httplib::db
             }
             q += "VALUES ";
 
-            for (std::size_t row = 0; row < values.rows.size(); ++row)
+            for (std::size_t row = 0; row < rows.size(); ++row)
             {
                 if (row > 0)
                 {
                     q += ", ";
                 }
                 q += "(";
-                auto const& cells = values.rows[row];
+                auto const& cells = rows[row];
                 for (std::size_t col = 0; col < cells.size(); ++col)
                 {
                     if (col > 0)
@@ -187,8 +189,9 @@ namespace httplib::db
         cte(identifier_parts name, statement query)
         {
             cte_parts out;
-            out.name = std::move(name);
-            out.query = std::make_shared<statement const>(std::move(query));
+            auto& impl = *get_impl(out);
+            impl.name = std::move(name);
+            impl.query = std::make_shared<statement const>(std::move(query));
             return out;
         }
 
@@ -196,9 +199,10 @@ namespace httplib::db
         cte(identifier_parts name, std::initializer_list<identifier_parts> columns, statement query)
         {
             cte_parts out;
-            out.name = std::move(name);
-            out.columns.assign(columns.begin(), columns.end());
-            out.query = std::make_shared<statement const>(std::move(query));
+            auto& impl = *get_impl(out);
+            impl.name = std::move(name);
+            impl.columns.assign(columns.begin(), columns.end());
+            impl.query = std::make_shared<statement const>(std::move(query));
             return out;
         }
 

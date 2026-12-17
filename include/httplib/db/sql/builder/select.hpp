@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -29,7 +30,12 @@ namespace httplib::db
         /// JOIN 类型别名（定义在 \ref db::join_type）。
         using join_type = db::join_type;
 
-        select_builder() = default;
+        select_builder();
+        select_builder(select_builder const&);
+        select_builder(select_builder&&) noexcept;
+        select_builder& operator=(select_builder const&);
+        select_builder& operator=(select_builder&&) noexcept;
+        ~select_builder();
 
         /// `SELECT DISTINCT`。
         select_builder& distinct(bool on = true);
@@ -272,8 +278,10 @@ namespace httplib::db
         }
 
       private:
-        select_parts parts_;
-        std::optional<with_parts> with_;
+        struct impl;
+        friend std::unique_ptr<impl>& get_impl(select_builder& self);
+        friend std::unique_ptr<impl> const& get_impl(select_builder const& self);
+        std::unique_ptr<impl> impl_;
     };
 
     /// SQL 构造子命名空间：`select()` 是 SELECT 组装入口。

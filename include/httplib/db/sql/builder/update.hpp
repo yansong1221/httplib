@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -29,6 +30,11 @@ namespace httplib::db
       public:
         /// `alias` 非空时生成 `UPDATE {table} AS {alias} ...`（目标表别名，方言支持时使用）。
         explicit update_builder(identifier_parts table, std::string_view alias = {});
+        update_builder(update_builder const&);
+        update_builder(update_builder&&) noexcept;
+        update_builder& operator=(update_builder const&);
+        update_builder& operator=(update_builder&&) noexcept;
+        ~update_builder();
 
         /// 追加 SET 赋值片段（如 `db::sql::eq(value, {"col"})`）。
         update_builder& set(fragment assignment);
@@ -176,8 +182,10 @@ namespace httplib::db
         }
 
       private:
-        update_parts parts_;
-        std::optional<with_parts> with_;
+        struct impl;
+        friend std::unique_ptr<impl>& get_impl(update_builder& self);
+        friend std::unique_ptr<impl> const& get_impl(update_builder const& self);
+        std::unique_ptr<impl> impl_;
     };
 
     namespace sql

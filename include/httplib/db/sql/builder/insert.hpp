@@ -12,6 +12,7 @@
 #include <array>
 #include <initializer_list>
 #include <iterator>
+#include <memory>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -27,6 +28,11 @@ namespace httplib::db
     {
       public:
         explicit insert_builder(identifier_parts table);
+        insert_builder(insert_builder const&);
+        insert_builder(insert_builder&&) noexcept;
+        insert_builder& operator=(insert_builder const&);
+        insert_builder& operator=(insert_builder&&) noexcept;
+        ~insert_builder();
 
         /// 追加多个目标列（等价于一次传入 \ref identifier_parts 列表）；列名可直接传字符串。
         template <typename... Cols>
@@ -66,7 +72,7 @@ namespace httplib::db
         values(Rows const& rows, Cols&&... columns)
         {
             auto vals = sql::make_values(rows, columns...);
-            parts_.columns.assign({ std::forward<Cols>(columns)... });
+            this->columns(std::forward<Cols>(columns)...);
             return values(std::move(vals));
         }
 
@@ -79,7 +85,8 @@ namespace httplib::db
         values(Rows const& rows)
         {
             using row_type = std::decay_t<decltype(*std::begin(rows))>;
-            parts_.columns = sql::dto_columns<row_type>(column_operation::insert);
+            auto cols = sql::dto_columns<row_type>(column_operation::insert);
+            columns(std::span<identifier_parts const>(cols.data(), cols.size()));
             return values(sql::make_values(rows));
         }
 
@@ -90,7 +97,8 @@ namespace httplib::db
         values(T const& dto)
         {
             std::span<T const> rows(&dto, 1);
-            parts_.columns = sql::dto_columns<T>(column_operation::insert);
+            auto cols = sql::dto_columns<T>(column_operation::insert);
+            columns(std::span<identifier_parts const>(cols.data(), cols.size()));
             return values(sql::make_values(rows));
         }
 
@@ -100,9 +108,6 @@ namespace httplib::db
         /// 追加原始尾部片段（如需手写数据库专有语法）。常规 upsert 请用
         /// \ref on_conflict_update 交给后端方言生成。
         insert_builder& tail(fragment extra);
-
-        /// 请求 upsert（最通用形态）：完整描述冲突键、要更新的列与动作。
-        insert_builder& on_conflict_update(upsert_parts intent);
 
         /// 请求 upsert（无显式冲突键）：冲突时更新给定的列，冲突目标交给后端隐含处理
         /// （MySQL 用主键，SQLite 作用于任意唯一约束）。
@@ -185,7 +190,7 @@ namespace httplib::db
             return on_conflict_update(dto, std::span<identifier_parts const>(target.begin(), target.size()));
         }
 
-        /// 冲突时执行赋值表达式（覆盖 \ref upsert_parts::updates），可引用
+        /// 冲突时执行赋值表达式（覆盖冲突更新表达式），可引用
         /// \ref db::sql::incoming(col) 表示“本次插入提出的值”。
         insert_builder& on_conflict_set(std::initializer_list<sql::expr> updates);
 
@@ -226,8 +231,10 @@ namespace httplib::db
         }
 
       private:
-        insert_parts parts_;
-        std::optional<with_parts> with_;
+        struct impl;
+        friend std::unique_ptr<impl>& get_impl(insert_builder& self);
+        friend std::unique_ptr<impl> const& get_impl(insert_builder const& self);
+        std::unique_ptr<impl> impl_;
     };
 
     namespace sql

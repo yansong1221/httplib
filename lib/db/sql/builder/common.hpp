@@ -4,12 +4,12 @@
 /// \details
 /// 五个 builder 只持有自己的 `*_parts`；「往某个子句里追加一项」的规则集中在这里：
 /// WHERE 条件与 `EXISTS` / `IN` 子查询、`ORDER BY` / `LIMIT` / `OFFSET`、`RETURNING`、CTE。
-/// 加一个共享子句时只需改 \c statement.hpp 的 parts 结构与这里的一处实现，
+/// 加一个共享子句时只需在 \c statement_parts.hpp 的 parts 结构与这里的一处实现，
 /// 不必在 select / update / delete 之间复制三份；各 builder 只保留「转发 + 返回 `*this`」。
 /// \n
-/// 都是 `inline`：本头只被 \c lib/db/sql/builder/*.cpp 包含，改动会重编这几个 TU。
+/// 都是 `inline`：本头只在 \c lib/db/sql/builder/*.cpp 包含，改动会重编这几个 TU。
 
-#include "httplib/db/sql/builder.hpp"
+#include "db/sql/statement_parts.hpp"
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -91,7 +91,7 @@ namespace httplib::db
             }
         }
 
-        /// 追加 `[NOT] EXISTS (subquery)` 或 `{column} [NOT] IN (subquery)`；`column` 仅 `in` 用。
+        /// 追加 `[NOT] EXISTS (subquery)` 与 `{column} [NOT] IN (subquery)`；`column` 是 `in` 用的。
         inline void
         push_subquery(where_parts& where, subquery_kind kind, bool negate, identifier_parts column, statement query)
         {
@@ -164,7 +164,7 @@ namespace httplib::db
             }
         }
 
-        /// 追加一条 CTE；`recursive` 为真时同时标记 `WITH RECURSIVE`。
+        /// 追加一个 CTE；`recursive` 为真时同时标记 `WITH RECURSIVE`。
         inline void
         push_cte(std::optional<with_parts>& with, cte_parts cte, bool recursive = false)
         {

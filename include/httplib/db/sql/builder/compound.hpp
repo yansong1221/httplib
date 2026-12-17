@@ -10,6 +10,7 @@
 #include "httplib/export.hpp"
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 
 namespace httplib::db
@@ -23,6 +24,11 @@ namespace httplib::db
     {
       public:
         explicit compound_builder(statement first);
+        compound_builder(compound_builder const&);
+        compound_builder(compound_builder&&) noexcept;
+        compound_builder& operator=(compound_builder const&);
+        compound_builder& operator=(compound_builder&&) noexcept;
+        ~compound_builder();
 
         /// 追加一个集合运算（最通用形态）。
         compound_builder& append(set_op op, statement query);
@@ -58,8 +64,10 @@ namespace httplib::db
         }
 
       private:
-        compound_parts parts_;
-        std::optional<with_parts> with_;
+        struct impl;
+        friend std::unique_ptr<impl>& get_impl(compound_builder& self);
+        friend std::unique_ptr<impl> const& get_impl(compound_builder const& self);
+        std::unique_ptr<impl> impl_;
     };
 
     namespace sql

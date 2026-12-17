@@ -13,10 +13,10 @@
 /// 所有标识符（表/列/别名/CTE 名）都走 `{name}` 占位，渲染时由执行后端按方言引用；
 /// 值参数走 `:name` 占位。计算列用 \ref db::sql::expr（\c expr.hpp）。
 /// \n
-/// 每个 builder 只持有自己的 \ref db::select_parts 等子句结构（`build()` 直接把它交给
-/// \ref db::statement），不另存一份字段。SELECT / UPDATE / DELETE 共用的 WHERE 与
-/// 排序分页由 \ref db::where_parts / \ref db::tail_parts 表达，追加规则只在
-/// `lib/db/sql/builder/` 里实现一次。
+/// 每个 builder 只持有自己的不透明实现（`build()` 直接把它转成 \ref db::statement），
+/// 内部子句结构（SELECT / INSERT / UPDATE / DELETE / 集合运算各自的 parts，以及共享的 WHERE、
+/// 排序分页）全部定义在 `lib/db/sql/` 内，不进入公共头；字段增删不改变公共类型布局。
+/// builder 与 statement 保持值语义：拷贝、赋值、移动均受支持。
 /// \n
 /// 动态条件推荐用 \ref select_builder::where 与 \ref select_builder::where_if：
 /// 前者把非空片段按 AND 追加，后者仅在条件成立时追加。

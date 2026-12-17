@@ -130,7 +130,7 @@ namespace httplib::db
                         (append(values), ...);
                     },
                     row);
-                out.rows.push_back(std::move(cells));
+                out.append_row(std::move(cells));
             }
             return out;
         }
@@ -159,7 +159,6 @@ namespace httplib::db
         {
             using row_type = std::decay_t<decltype(*std::begin(rows))>;
             insert_values out;
-            out.rows.reserve(rows.size());
             for (auto const& row : rows)
             {
                 std::vector<fragment> cells;
@@ -173,7 +172,7 @@ namespace httplib::db
                         cell.bind(token.name, row.*(std::remove_cvref_t<decltype(Md)>::pointer));
                         cells.push_back(std::move(cell));
                     });
-                out.rows.push_back(std::move(cells));
+                out.append_row(std::move(cells));
             }
             return out;
         }
