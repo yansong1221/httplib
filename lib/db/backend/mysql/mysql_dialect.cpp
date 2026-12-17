@@ -25,17 +25,13 @@ namespace httplib::db::detail
                 fragment q;
                 if (limit)
                 {
-                    auto const p = sql::unique_param();
                     q += " LIMIT ";
-                    q += p.text;
-                    q.bind(p.name, *limit);
+                    q += sql::make_param(*limit);
                 }
                 if (offset)
                 {
-                    auto const p = sql::unique_param();
                     q += " OFFSET ";
-                    q += p.text;
-                    q.bind(p.name, *offset);
+                    q += sql::make_param(*offset);
                 }
                 return q;
             }
@@ -73,10 +69,8 @@ namespace httplib::db::detail
                 }
                 if (tail.limit)
                 {
-                    auto const p = sql::unique_param();
                     q += " LIMIT ";
-                    q += p.text;
-                    q.bind(p.name, *tail.limit);
+                    q += sql::make_param(*tail.limit);
                 }
                 return q;
             }
@@ -161,9 +155,7 @@ namespace httplib::db::detail
             {
                 // MySQL 8.0.19+ 的行别名：`VALUES (...) AS new` 之后用 `new.{col}`。
                 fragment q { "new." };
-                auto const id = sql::unique_ident();
-                q.bind_ident(id.name, column);
-                q += id.text;
+                q += sql::make_ident(column);
                 return q;
             }
 

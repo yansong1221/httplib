@@ -27,17 +27,13 @@ namespace httplib::db::detail
                 fragment q;
                 if (limit)
                 {
-                    auto const p = sql::unique_param();
                     q += " LIMIT ";
-                    q += p.text;
-                    q.bind(p.name, *limit);
+                    q += sql::make_param(*limit);
                 }
                 if (offset)
                 {
-                    auto const p = sql::unique_param();
                     q += " OFFSET ";
-                    q += p.text;
-                    q.bind(p.name, *offset);
+                    q += sql::make_param(*offset);
                 }
                 return q;
             }
@@ -59,9 +55,7 @@ namespace httplib::db::detail
                             q += ", ";
                         }
                         first_target = false;
-                        auto const id = sql::unique_ident();
-                        q.bind_ident(id.name, key);
-                        q += id.text;
+                        q += sql::make_ident(key);
                     }
                     q += ") ";
                 }

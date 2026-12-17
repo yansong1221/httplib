@@ -25,9 +25,7 @@ namespace httplib::db::detail
                 fragment q { " OFFSET " };
                 if (offset)
                 {
-                    auto const p = sql::unique_param();
-                    q += p.text;
-                    q.bind(p.name, *offset);
+                    q += sql::make_param(*offset);
                 }
                 else
                 {
@@ -36,10 +34,8 @@ namespace httplib::db::detail
                 q += " ROWS";
                 if (limit)
                 {
-                    auto const p = sql::unique_param();
                     q += " FETCH NEXT ";
-                    q += p.text;
-                    q.bind(p.name, *limit);
+                    q += sql::make_param(*limit);
                     q += " ROWS ONLY";
                 }
                 return q;

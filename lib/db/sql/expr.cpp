@@ -591,19 +591,11 @@ namespace httplib::db::detail
 
                 if constexpr (std::is_same_v<T, sql::expr_column>)
                 {
-                    fragment q;
-                    auto const id = sql::unique_ident();
-                    q.bind_ident(id.name, n.parts);
-                    q += id.text;
-                    return q;
+                    return sql::make_ident(n.parts);
                 }
                 else if constexpr (std::is_same_v<T, sql::expr_value>)
                 {
-                    fragment q;
-                    auto const p = sql::unique_param();
-                    q += p.text;
-                    q.bind(p.name, n.value);
-                    return q;
+                    return sql::make_param(n.value);
                 }
                 else if constexpr (std::is_same_v<T, sql::expr_fragment>)
                 {
@@ -687,10 +679,7 @@ namespace httplib::db::detail
                 }
                 else if constexpr (std::is_same_v<T, sql::expr_assign>)
                 {
-                    fragment q;
-                    auto const id = sql::unique_ident();
-                    q.bind_ident(id.name, n.column);
-                    q += id.text;
+                    fragment q = sql::make_ident(n.column);
                     q += " = ";
                     q += render_expr(n.value, d);
                     return q;

@@ -12,8 +12,15 @@ namespace httplib::db
 
         namespace
         {
+            /// 内部占位符描述：`name` 是裸名，`text` 是带语法的完整 token。
+            struct bind_token
+            {
+                std::string name;
+                std::string text;
+            };
+
             /// 生成进程内唯一的参数名（线程安全），形如 `hint_7`；`{}` / `:` 的命名规则只在这里维护。
-            /// 非法字符被剔除，空名或数字开头补 `_` 前缀。只服务于 unique_ident / unique_param。
+            /// 非法字符被剔除，空名或数字开头补 `_` 前缀。只服务于本文件内的 unique_ident / unique_param。
             std::string
             unique_bind_name(std::string_view hint)
             {
@@ -37,29 +44,48 @@ namespace httplib::db
                 name += std::to_string(counter.fetch_add(1, std::memory_order_relaxed));
                 return name;
             }
+
+            /// 生成唯一标识符占位符 token（默认 `{col_N}`）；只在本文件内供 make_ident 使用。
+            bind_token
+            unique_ident(std::string_view hint = {})
+            {
+                auto name = unique_bind_name(hint.empty() ? std::string_view("col") : hint);
+                return { name, "{" + name + "}" };
+            }
+
+            /// 生成唯一值参数占位符 token（默认 `:v_N`）；只在本文件内供 make_param 使用。
+            bind_token
+            unique_param(std::string_view hint = {})
+            {
+                auto name = unique_bind_name(hint.empty() ? std::string_view("v") : hint);
+                return { name, ":" + name };
+            }
         } // namespace
 
-        bind_token
-        unique_ident(std::string_view hint)
+        fragment
+        make_ident(identifier_parts parts)
         {
-            auto name = unique_bind_name(hint.empty() ? std::string_view("col") : hint);
-            return { name, "{" + name + "}" };
+            fragment q;
+            auto const id = unique_ident();
+            q.bind_ident(id.name, std::move(parts));
+            q += id.text;
+            return q;
         }
 
-        bind_token
-        unique_param(std::string_view hint)
+        fragment
+        make_param(::httplib::db::param value)
         {
-            auto name = unique_bind_name(hint.empty() ? std::string_view("v") : hint);
-            return { name, ":" + name };
+            fragment q;
+            auto const token = unique_param();
+            q += token.text;
+            q.bind(token.name, std::move(value));
+            return q;
         }
 
         fragment
         order_clause(identifier_parts parts, bool desc)
         {
-            fragment q;
-            auto const ident = unique_ident("ord");
-            q.bind_ident(ident.name, std::move(parts));
-            q += ident.text;
+            fragment q = make_ident(std::move(parts));
             if (desc)
             {
                 q += " DESC";
@@ -139,9 +165,7 @@ namespace httplib::db
                 {
                     q += ", ";
                 }
-                auto const ident = unique_ident();
-                q.bind_ident(ident.name, columns[i]);
-                q += ident.text;
+                q += make_ident(columns[i]);
             }
             q += ")";
             return q;

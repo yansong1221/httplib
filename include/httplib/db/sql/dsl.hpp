@@ -21,7 +21,8 @@
 /// 本头只产出 \ref fragment（文本 + 绑定），不做条件构造：条件（`eq` / `cmp` / `in_` /
 /// `between` / `is_null` / `like` / `and_` / `or_` / `&&` / `||`）以及比较运算符、LIKE 转义
 /// 一律属于 \ref expr 表达式模型，见 \c expr.hpp。这里保留的是「拼 SQL 文本」这件独立的事：
-/// 排序子句、批量插入 VALUES、CTE，以及手工拼装时用得到的唯一占位符工具。
+/// 排序子句、批量插入 VALUES、CTE，以及手工拼装时生成唯一占位符片段的 `make_ident` /
+/// `make_param`。
 /// \n
 /// 只拼原始 SQL 的调用方包含本头即可，不必付表达式模板的实例化成本。
 
@@ -33,20 +34,25 @@ namespace httplib::db
     namespace sql
     {
 
-        // ---- 占位符与类型 ----
-        /// 一个占位符：`name` 是裸名（给绑定 API 用），`text` 是带语法的完整 token（给 SQL 拼接用）。
-        /// 手工拼装条件的调用方用 \ref unique_ident / \ref unique_param 生成，保证进程内全局唯一。
-        struct bind_token
+        // ---- 占位符片段 ----
+        /// 生成一个已登记标识符绑定的引用片段：文本是进程内唯一的 `{col_N}` 占位符，
+        /// `bind_ident` 已绑定到 `parts`。各段按标识符白名单校验，非法时抛
+        /// \ref error::invalid_identifier。可直接用 `+=` / `join` 与其他片段拼接，
+        /// 或作为 `from_raw` / `join_raw` 等接收 `fragment` 的入口的输入。
+        HTTPLIB_API fragment make_ident(identifier_parts parts);
+
+        /// `make_param` 的重载：传入已封送好的 \ref db::param（不再调用 `to_param`）。
+        /// 生成进程内唯一的 `:v_N` 占位符并完成命名值绑定。
+        HTTPLIB_API fragment make_param(::httplib::db::param value);
+
+        /// 生成一个已绑定值的参数占位片段：值经 \ref to_param 封送后，生成进程内唯一的
+        /// `:v_N` 占位符并完成命名值绑定；可直接用 `+=` / `join` 与其他片段拼接。
+        template <typename T>
+        fragment
+        make_param(T&& value)
         {
-            std::string name; ///< `col_7` / `v_8`
-            std::string text; ///< `{col_7}` / `:v_8`
-        };
-
-        /// 生成唯一标识符占位符（默认 `{col_N}`；`hint` 仅用于命名可读性）。
-        HTTPLIB_API bind_token unique_ident(std::string_view hint = {});
-
-        /// 生成唯一值参数占位符（默认 `:v_N`；`hint` 仅用于命名可读性）。
-        HTTPLIB_API bind_token unique_param(std::string_view hint = {});
+            return make_param(::httplib::db::to_param(std::forward<T>(value)));
+        }
 
         // ---- 排序 ----
         /// 生成 `{col}[ DESC]` 单列排序片段；列用 identifier_parts 传入，方向缺省为升序。
@@ -121,11 +127,7 @@ namespace httplib::db
                     {
                         auto append = [&](auto const& value)
                         {
-                            auto const token = unique_param();
-                            fragment cell;
-                            cell += token.text;
-                            cell.bind(token.name, value);
-                            cells.push_back(std::move(cell));
+                            cells.push_back(make_param(value));
                         };
                         (append(values), ...);
                     },
@@ -166,11 +168,7 @@ namespace httplib::db
                     column_operation::insert,
                     [&](auto Md, std::string_view)
                     {
-                        auto const token = unique_param();
-                        fragment cell;
-                        cell += token.text;
-                        cell.bind(token.name, row.*(std::remove_cvref_t<decltype(Md)>::pointer));
-                        cells.push_back(std::move(cell));
+                        cells.push_back(make_param(row.*(std::remove_cvref_t<decltype(Md)>::pointer)));
                     });
                 out.append_row(std::move(cells));
             }

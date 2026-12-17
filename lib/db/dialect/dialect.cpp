@@ -105,9 +105,7 @@ namespace httplib::db
                     break;
                 case subquery_kind::in:
                 {
-                    auto const id = sql::unique_ident();
-                    q.bind_ident(id.name, cond.column);
-                    q += id.text;
+                    q += sql::make_ident(cond.column);
                     q += cond.negate ? " NOT IN (" : " IN (";
                     q += d.compile(*cond.query);
                     q += ")";
@@ -198,10 +196,8 @@ namespace httplib::db
             fragment q = render_expr(item.value, d);
             if (!item.alias.empty())
             {
-                auto const a = sql::unique_ident();
                 q += " AS ";
-                q += a.text;
-                q.bind_ident(a.name, item.alias);
+                q += sql::make_ident(item.alias);
             }
             return q;
         }
@@ -263,16 +259,12 @@ namespace httplib::db
                 {
                     throw std::invalid_argument("db: table source has neither a table, subquery nor raw SQL");
                 }
-                auto const id = sql::unique_ident();
-                q.bind_ident(id.name, src.name);
-                q += id.text;
+                q += sql::make_ident(src.name);
             }
             if (!src.alias.empty())
             {
-                auto const a = sql::unique_ident();
                 q += " AS ";
-                q += a.text;
-                q.bind_ident(a.name, src.alias);
+                q += sql::make_ident(src.alias);
             }
             return q;
         }
@@ -316,9 +308,7 @@ namespace httplib::db
                 {
                     throw std::invalid_argument("db: CTE has no statement");
                 }
-                auto const name = sql::unique_ident();
-                q.bind_ident(name.name, cte.name);
-                q += name.text;
+                q += sql::make_ident(cte.name);
                 if (!cte.columns.empty())
                 {
                     q += " ";
@@ -647,9 +637,7 @@ namespace httplib::db
     dialect::render_incoming(identifier_parts const& column) const
     {
         fragment q { "excluded." };
-        auto const id = sql::unique_ident();
-        q.bind_ident(id.name, column);
-        q += id.text;
+        q += sql::make_ident(column);
         return q;
     }
 
@@ -698,17 +686,13 @@ namespace httplib::db
                 fragment q;
                 if (limit)
                 {
-                    auto const p = sql::unique_param();
                     q += " LIMIT ";
-                    q += p.text;
-                    q.bind(p.name, *limit);
+                    q += sql::make_param(*limit);
                 }
                 if (offset)
                 {
-                    auto const p = sql::unique_param();
                     q += " OFFSET ";
-                    q += p.text;
-                    q.bind(p.name, *offset);
+                    q += sql::make_param(*offset);
                 }
                 return q;
             }

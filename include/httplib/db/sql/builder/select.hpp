@@ -107,7 +107,8 @@ namespace httplib::db
         select_builder& from(statement query, std::string_view alias);
 
         /// 设置 FROM 为原始 SQL 表来源（表函数 / 索引提示等），生成 `<source>[ AS {alias}]`。
-        /// 片段使用 `{name}` 标识符占位时需自行 `bind_ident`，并建议用 `sql::unique_ident` 生成占位名。
+        /// 片段里写了 `{name}` 标识符占位时需自行 `bind_ident`；也可用 `sql::make_ident(parts)`
+        /// 生成已绑定好的标识符片段再拼接进来。
         /// 若 `source` 含 MySQL 索引提示（`FORCE INDEX(...)` 等），别名须写在 `source` 内且位于提示
         /// 之前（如 `t AS a FORCE INDEX(...)`），不要依赖 `alias` 参数（别名总是追加在 `source` 之后）。
         select_builder& from_raw(fragment source, std::string_view alias = {});

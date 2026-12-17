@@ -229,9 +229,7 @@ namespace
                 if (parts.upsert)
                 {
                     db::fragment f { "MERGE INTO " };
-                    auto const id = db::sql::unique_ident();
-                    f.bind_ident(id.name, parts.table.name);
-                    f += id.text;
+                    f += db::sql::make_ident(parts.table.name);
                     f += " /*merge*/";
                     return f;
                 }
@@ -738,31 +736,34 @@ TEST_CASE("db(sql): eq builds a structured condition with deferred placeholders"
     REQUIRE(q.identifiers()[0].parts == db::identifier_parts{"t", "state"});
 }
 
-TEST_CASE("db(sql): unique_ident/unique_param generate reusable placeholder tokens", "[db][sql]")
+TEST_CASE("db(sql): make_ident/make_param build bound fragments", "[db][sql]")
 {
-    auto ident = db::sql::unique_ident();
-    auto ord = db::sql::unique_ident("ord");
-    auto limit = db::sql::unique_param("limit");
-    auto val = db::sql::unique_param();
+    auto f1 = db::sql::make_ident("t.c");
+    auto f2 = db::sql::make_ident(db::identifier_parts{"t", "d"});
+    REQUIRE(f1.identifiers().size() == 1);
+    REQUIRE(f2.identifiers().size() == 1);
+    REQUIRE(f1.identifiers()[0].name != f2.identifiers()[0].name);
+    REQUIRE(f1.identifiers()[0].parts == db::identifier_parts{"t", "c"});
+    REQUIRE(f2.identifiers()[0].parts == db::identifier_parts{"t", "d"});
+    REQUIRE(f1.text() == "{" + f1.identifiers()[0].name + "}");
+    REQUIRE(f2.text() == "{" + f2.identifiers()[0].name + "}");
 
-    REQUIRE(ident.name != ord.name);
-    REQUIRE(limit.name != val.name);
-    REQUIRE(ident.text == "{" + ident.name + "}");
-    REQUIRE(ord.text == "{" + ord.name + "}");
-    REQUIRE(limit.text == ":" + limit.name);
-    REQUIRE(val.text == ":" + val.name);
-    REQUIRE(ord.name.rfind("ord_", 0) == 0);
-    REQUIRE(limit.name.rfind("limit_", 0) == 0);
-    REQUIRE(ident.name.rfind("col_", 0) == 0);
-    REQUIRE(val.name.rfind("v_", 0) == 0);
+    auto p1 = db::sql::make_param(1);
+    auto p2 = db::sql::make_param(std::string("x"));
+    REQUIRE(p1.binds().size() == 1);
+    REQUIRE(p2.binds().size() == 1);
+    REQUIRE(p1.binds()[0].name != p2.binds()[0].name);
+    REQUIRE(p1.binds()[0].name.rfind("v_", 0) == 0);
+    REQUIRE(p1.text() == ":" + p1.binds()[0].name);
+    REQUIRE(p2.text() == ":" + p2.binds()[0].name);
+    REQUIRE(fmt_param(p1.binds()[0].value) == "1");
+    REQUIRE(fmt_param(p2.binds()[0].value) == "'x'");
 
-    // 生成的 token 可直接手工拼装条件并登记绑定
-    db::fragment f { ord.text + " IS NOT NULL" };
-    f.bind_ident(ord.name, db::identifier_parts{"t", "c"});
-    REQUIRE(f.text() == ord.text + " IS NOT NULL");
-    REQUIRE(f.identifiers().size() == 1);
-    REQUIRE(f.identifiers()[0].name == ord.name);
-    REQUIRE(f.identifiers()[0].parts == db::identifier_parts{"t", "c"});
+    // 生成的片段可直接拼接并复用占位名绑定
+    db::fragment f = db::sql::make_param(1);
+    f += " IS NOT NULL";
+    REQUIRE(f.text() == ":" + f.binds()[0].name + " IS NOT NULL");
+    REQUIRE(f.binds().size() == 1);
 }
 
 TEST_CASE("db(sql): in_ handles empty range and qualified names", "[db][sql]")
@@ -2823,26 +2824,18 @@ TEST_CASE("db(sql): raw table sources render from and join", "[db][sql]")
         {
             auto sess = co_await db::session::connect(ex, fx.name, "");
 
-            auto const table = db::sql::unique_ident("table");
-            auto const alias = db::sql::unique_ident("alias");
-            auto const index = db::sql::unique_ident("index");
             db::fragment source;
-            source += table.text;
+            source += db::sql::make_ident("detect_component");
             source += " AS ";
-            source += alias.text;
+            source += db::sql::make_ident("dw");
             source += " FORCE INDEX(";
-            source += index.text;
+            source += db::sql::make_ident("_idx_program_time");
             source += ")";
-            source.bind_ident(table.name, "detect_component");
-            source.bind_ident(alias.name, "dw");
-            source.bind_ident(index.name, "_idx_program_time");
 
-            auto const defect = db::sql::unique_ident("defect");
             db::fragment json_table;
             json_table += "JSON_TABLE(";
-            json_table += defect.text;
+            json_table += db::sql::make_ident("dw.defect_name");
             json_table += ", '$[*]' COLUMNS(defect_name TEXT PATH '$'))";
-            json_table.bind_ident(defect.name, "dw.defect_name");
 
             auto const q = db::sql::select()
                                .column(db::sql::col("jt.defect_name"), "name")

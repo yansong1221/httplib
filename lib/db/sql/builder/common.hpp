@@ -10,6 +10,7 @@
 /// 都是 `inline`：本头只在 \c lib/db/sql/builder/*.cpp 包含，改动会重编这几个 TU。
 
 #include "db/sql/statement_parts.hpp"
+#include "httplib/db/sql/dsl.hpp"
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -62,11 +63,7 @@ namespace httplib::db
         inline fragment
         make_column(identifier_parts column)
         {
-            fragment f;
-            auto const id = sql::unique_ident();
-            f.bind_ident(id.name, std::move(column));
-            f += id.text;
-            return f;
+            return sql::make_ident(std::move(column));
         }
 
         // ---- WHERE ----
