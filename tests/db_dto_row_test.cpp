@@ -1,3 +1,4 @@
+#include "db/value/result_impl.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/value/into.hpp"
 #include "httplib/db/value/result.hpp"
@@ -56,12 +57,12 @@ namespace
     db::result
     make_users()
     {
-        db::result::resultset rs;
+        db::detail::resultset rs;
         rs.names = {"id", "name", "score"};
         rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
         rs.rows.push_back({db::field {int64_t {1}}, db::field {db::text {std::string("alice")}}, db::field {9.5}});
         rs.rows.push_back({db::field {int64_t {2}}, db::field {db::text {std::string("bob")}}, db::field {std::monostate {}}});
-        return db::result {std::vector<db::result::resultset> {std::move(rs)}};
+        return db::detail::make_result({std::move(rs)});
     }
 
     /// 覆盖多种成员类型，验证 read_member 按成员类型分派 get<T>。
@@ -276,7 +277,7 @@ TEST_CASE("db(dto): 显式 map_columns 映射仍可覆盖成员名", "[db][dto]"
 
 TEST_CASE("db(dto): 多种成员类型按名读取", "[db][dto]")
 {
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"i", "u", "d", "b", "s", "os"};
     rs.types = {db::column_type::int64,  db::column_type::uint64, db::column_type::double_,
                 db::column_type::int64,  db::column_type::string, db::column_type::string};
@@ -286,7 +287,7 @@ TEST_CASE("db(dto): 多种成员类型按名读取", "[db][dto]")
                        db::field {int64_t {1}},
                        db::field {db::text {std::string("hi")}},
                        db::field {std::monostate {}}});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result res = db::detail::make_result({std::move(rs)});
 
     auto t = res[0].to<dto_types>();
     REQUIRE(t.i == -5);
@@ -300,13 +301,13 @@ TEST_CASE("db(dto): 多种成员类型按名读取", "[db][dto]")
 TEST_CASE("db(dto): 枚举成员按枚举名文本读取", "[db][dto]")
 {
     auto text_field = [](std::string s) { return db::field {db::text {std::move(s)}}; };
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"role", "level", "backup"};
     rs.types = {db::column_type::string, db::column_type::string, db::column_type::string};
     rs.rows.push_back({text_field("A"), text_field("low"), db::field {std::monostate {}}});
     // 别名与原枚举名都接受（别名优先写出）。
     rs.rows.push_back({text_field("guest"), text_field("high"), text_field("A")});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result res = db::detail::make_result({std::move(rs)});
 
     auto a = res[0].to<dto_enum_row>();
     REQUIRE(a.role == dto_role::admin);
@@ -325,11 +326,11 @@ TEST_CASE("db(dto): 枚举成员按枚举名文本读取", "[db][dto]")
     REQUIRE(roles == std::vector<dto_role> { dto_role::admin, dto_role::guest });
     REQUIRE(res[0].get<dto_role>("role") == dto_role::admin);
 
-    db::result::resultset bad;
+    db::detail::resultset bad;
     bad.names = {"role", "level", "backup"};
     bad.types = {db::column_type::string, db::column_type::string, db::column_type::string};
     bad.rows.push_back({text_field("root"), text_field("low"), db::field {std::monostate {}}});
-    db::result bad_res {std::vector<db::result::resultset> {std::move(bad)}};
+    db::result bad_res = db::detail::make_result({std::move(bad)});
     try
     {
         (void)bad_res[0].to<dto_enum_row>();
@@ -343,12 +344,12 @@ TEST_CASE("db(dto): 枚举成员按枚举名文本读取", "[db][dto]")
 
 TEST_CASE("db(dto): HTTPLIB_ENUM_NUMERIC 枚举成员按底层整数读取", "[db][dto]")
 {
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"u", "s", "opt"};
     rs.types = {db::column_type::uint64, db::column_type::int64, db::column_type::uint64};
     rs.rows.push_back({db::field {uint64_t {2}}, db::field {int64_t {-3}}, db::field {std::monostate {}}});
     rs.rows.push_back({db::field {int64_t {0}}, db::field {int64_t {4}}, db::field {uint64_t {2}}});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result res = db::detail::make_result({std::move(rs)});
 
     auto a = res[0].to<dto_enum_numeric_row>();
     REQUIRE(a.u == dto_num_u::two);
@@ -362,19 +363,19 @@ TEST_CASE("db(dto): HTTPLIB_ENUM_NUMERIC 枚举成员按底层整数读取", "[d
     REQUIRE(*b.opt == dto_num_u::two);
     REQUIRE(res[0].get<dto_num_u>("u") == dto_num_u::two);
 
-    db::result::resultset all_rs;
+    db::detail::resultset all_rs;
     all_rs.names = {"n"};
     all_rs.types = {db::column_type::int64};
     all_rs.rows.push_back({db::field {int64_t {5}}});
-    db::result all_res {std::vector<db::result::resultset> {std::move(all_rs)}};
+    db::result all_res = db::detail::make_result({std::move(all_rs)});
     REQUIRE(all_res[0].get<dto_num_all>("n") == dto_num_all::pos);
 
     // 未描述的数值按 type_mismatch 拒绝。
-    db::result::resultset bad;
+    db::detail::resultset bad;
     bad.names = {"u", "s", "opt"};
     bad.types = {db::column_type::uint64, db::column_type::int64, db::column_type::uint64};
     bad.rows.push_back({db::field {uint64_t {7}}, db::field {int64_t {-3}}, db::field {std::monostate {}}});
-    db::result bad_res {std::vector<db::result::resultset> {std::move(bad)}};
+    db::result bad_res = db::detail::make_result({std::move(bad)});
     try
     {
         (void)bad_res[0].to<dto_enum_numeric_row>();
@@ -389,10 +390,10 @@ TEST_CASE("db(dto): HTTPLIB_ENUM_NUMERIC 枚举成员按底层整数读取", "[d
 TEST_CASE("db(dto): 空结果清空 vector 已有数据", "[db][dto]")
 {
     // 真实的 SELECT 空结果：列元数据在，零行。
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"id", "name", "score"};
     rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
-    db::result empty {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result empty = db::detail::make_result({std::move(rs)});
 
     std::vector<dto_user> all {dto_user {}};
     db::detail::apply_extractors(empty, db::into(all));
@@ -401,11 +402,11 @@ TEST_CASE("db(dto): 空结果清空 vector 已有数据", "[db][dto]")
 
 TEST_CASE("db(dto): JSON 列经 Boost.JSON 转结构体", "[db][dto]")
 {
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"data"};
     rs.types = {db::column_type::string};
     rs.rows.push_back({db::field {db::text {std::string(R"({"id":7,"name":"carol","score":1.5})")}}});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result res = db::detail::make_result({std::move(rs)});
 
     // 取成 boost::json::value 后交给 Boost.JSON 的 value_to
     auto jv = res[0].get<boost::json::value>("data");
@@ -435,11 +436,11 @@ TEST_CASE("db(dto): into(vector) 缺列抛 column_not_found", "[db][dto]")
 
 TEST_CASE("db(dto): 继承的公有成员也纳入映射", "[db][dto]")
 {
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"id", "name", "score"};
     rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
     rs.rows.push_back({db::field {int64_t {5}}, db::field {db::text {std::string("eve")}}, db::field {3.5}});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result res = db::detail::make_result({std::move(rs)});
 
     auto d = res[0].to<dto_derived>();
     REQUIRE(d.id == 5);
@@ -491,10 +492,10 @@ TEST_CASE("db(dto): C 数组固定长度读取", "[db][dto]")
 
 TEST_CASE("db(dto): 空结果时 optional<DTO> 保持原值", "[db][dto]")
 {
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"id", "name", "score"};
     rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
-    db::result empty {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result empty = db::detail::make_result({std::move(rs)});
 
     std::optional<dto_user> one;
     one.emplace();
@@ -506,11 +507,11 @@ TEST_CASE("db(dto): 空结果时 optional<DTO> 保持原值", "[db][dto]")
 
 TEST_CASE("db(dto): HTTPLIB_DTO_ALIAS 别名用于单行读取", "[db][dto]")
 {
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"user_id", "nick", "score"};
     rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
     rs.rows.push_back({db::field {int64_t {7}}, db::field {db::text {std::string("carol")}}, db::field {1.5}});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result res = db::detail::make_result({std::move(rs)});
 
     auto u = res[0].to<dto_alias::user>();
     REQUIRE(u.id == 7);
@@ -521,13 +522,13 @@ TEST_CASE("db(dto): HTTPLIB_DTO_ALIAS 别名用于单行读取", "[db][dto]")
 
 TEST_CASE("db(dto): HTTPLIB_DTO_ALIAS 别名用于批量与 optional 读取", "[db][dto]")
 {
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"user_id", "nick", "score"};
     rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
     rs.rows.push_back({db::field {int64_t {1}}, db::field {db::text {std::string("alice")}}, db::field {9.5}});
     rs.rows.push_back(
         {db::field {int64_t {2}}, db::field {db::text {std::string("bob")}}, db::field {std::monostate {}}});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result res = db::detail::make_result({std::move(rs)});
 
     std::vector<dto_alias::user> all;
     db::detail::apply_extractors(res, db::into(all));
@@ -547,11 +548,11 @@ TEST_CASE("db(dto): HTTPLIB_DTO_ALIAS 别名用于批量与 optional 读取", "[
 TEST_CASE("db(dto): 显式 map_columns 优先于 HTTPLIB_DTO_ALIAS 别名", "[db][dto]")
 {
     // 结果集里既没有 user_id 也没有 nick：若显式映射未生效，会去查别名列并报 column_not_found。
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"uid", "nickname", "score"};
     rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
     rs.rows.push_back({db::field {int64_t {3}}, db::field {db::text {std::string("dave")}}, db::field {2.0}});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result res = db::detail::make_result({std::move(rs)});
 
     auto u = res[0].to<dto_alias::user>(db::map_columns(db::map_column<&dto_alias::user::id>("uid"),
                                                         db::map_column<&dto_alias::user::name>("nickname"),
@@ -564,11 +565,11 @@ TEST_CASE("db(dto): 显式 map_columns 优先于 HTTPLIB_DTO_ALIAS 别名", "[db
 
 TEST_CASE("db(dto): 继承成员的别名", "[db][dto]")
 {
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"base_id", "name"};
     rs.types = {db::column_type::int64, db::column_type::string};
     rs.rows.push_back({db::field {int64_t {11}}, db::field {db::text {std::string("eve")}}});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result res = db::detail::make_result({std::move(rs)});
 
     auto d = res[0].to<dto_alias::derived>();
     REQUIRE(d.id == 11);      // 基类成员用 base 的别名
@@ -583,11 +584,11 @@ TEST_CASE("db(dto): 继承成员的别名", "[db][dto]")
 
 TEST_CASE("db(dto): 别名列缺失时报 column_not_found", "[db][dto]")
 {
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"id", "name", "score"}; // 只有成员名，没有别名列
     rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
     rs.rows.push_back({db::field {int64_t {1}}, db::field {db::text {std::string("alice")}}, db::field {9.5}});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result res = db::detail::make_result({std::move(rs)});
 
     try
     {
@@ -618,11 +619,11 @@ namespace dto_cross
 TEST_CASE("db(dto): 同一类型同时用于数据库读取与 JSON 序列化（共享别名）", "[db][dto]")
 {
     // DB 侧：按 HTTPLIB_DTO_ALIAS 的列名读取。
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"user_id", "user_name"};
     rs.types = {db::column_type::int64, db::column_type::string};
     rs.rows.push_back({db::field {int64_t {42}}, db::field {db::text {std::string("gina")}}});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result res = db::detail::make_result({std::move(rs)});
 
     auto obj = res[0].to<dto_cross::user>();
     REQUIRE(obj.id == 42);
@@ -651,7 +652,7 @@ TEST_CASE("db(dto): skip_select 成员不读取并保留默认值，结果集无
     // 结果集不含 secret 列：row::to 与 db::into 都不要求该列存在。
     auto make = [](bool with_secret)
     {
-        db::result::resultset rs;
+        db::detail::resultset rs;
         rs.names = with_secret ? std::vector<std::string> { "id", "name", "secret" }
                                : std::vector<std::string> { "id", "name" };
         rs.types = {db::column_type::int64, db::column_type::string};
@@ -666,7 +667,7 @@ TEST_CASE("db(dto): skip_select 成员不读取并保留默认值，结果集无
         {
             rs.rows.push_back({db::field {int64_t {7}}, db::field {db::text {std::string("alice")}}});
         }
-        return db::result {std::vector<db::result::resultset> {std::move(rs)}};
+        return db::detail::make_result({std::move(rs)});
     };
 
     auto missing = make(false);
@@ -691,11 +692,11 @@ TEST_CASE("db(dto): skip_select 成员不读取并保留默认值，结果集无
 
 TEST_CASE("db(dto): skip_select 全部成员时 row::to 与 db::into 抛 invalid_argument", "[db][dto]")
 {
-    db::result::resultset rs;
+    db::detail::resultset rs;
     rs.names = {"id"};
     rs.types = {db::column_type::int64};
     rs.rows.push_back({db::field {int64_t {1}}});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
+    db::result res = db::detail::make_result({std::move(rs)});
 
     REQUIRE_THROWS_AS((res[0].to<dto_skip::hidden>()), std::invalid_argument);
 

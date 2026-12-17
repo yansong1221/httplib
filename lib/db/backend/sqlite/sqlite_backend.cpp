@@ -2,6 +2,7 @@
 #include "httplib/forward.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_SQLITE
 #include "db/dialect/registry.hpp"
+#include "db/value/result_impl.hpp"
 #include "error_classify.hpp"
 #include "sqlite_backend.hpp"
 #include <boost/algorithm/string/predicate.hpp>
@@ -299,7 +300,7 @@ namespace httplib::db::detail
         // sqlite3_changes / sqlite3_last_insert_rowid 是连接级状态，DML 的计数 / rowid 会泄漏给
         // 后续的 SELECT 结果（MySQL 多结果集中 SELECT 同样不携带插入信息）。
         int
-        collect_statement(sqlite3* db, sqlite3_stmt* stmt, result::resultset& s)
+        collect_statement(sqlite3* db, sqlite3_stmt* stmt, resultset& s)
         {
             int col_count = sqlite3_column_count(stmt);
             s.names.reserve(col_count);
@@ -434,7 +435,7 @@ namespace httplib::db::detail
     result
     sqlite_backend::exec_all(std::string const& sql)
     {
-        std::vector<result::resultset> sets;
+        std::vector<resultset> sets;
         std::vector<std::shared_ptr<sqlite3_stmt>> live;
         size_t tail = 0;
         while (tail < sql.size())
@@ -459,7 +460,7 @@ namespace httplib::db::detail
             }
             auto owner = own_stmt(raw); // RAII：异常路径由 live 析构统一 finalize
             live.push_back(owner);
-            result::resultset s;
+            resultset s;
             int rc2 = collect_statement(db_.get(), raw, s);
             if (rc2 != 0)
             {
@@ -468,7 +469,7 @@ namespace httplib::db::detail
             sets.push_back(std::move(s));
             tail = static_cast<size_t>(next - sql.data());
         }
-        return result(std::move(sets));
+        return make_result(std::move(sets));
     }
 
     net::awaitable<result>
@@ -515,7 +516,7 @@ namespace httplib::db::detail
         }
         bind_params(db_.get(), stmt, params);
 
-        result::resultset s;
+        resultset s;
         rc = collect_statement(db_.get(), stmt, s);
         if (rc != 0)
         {
@@ -523,9 +524,9 @@ namespace httplib::db::detail
             fail("sqlite step failed", rc, stmt);
         }
 
-        std::vector<result::resultset> sets;
+        std::vector<resultset> sets;
         sets.push_back(std::move(s));
-        co_return result(std::move(sets));
+        co_return make_result(std::move(sets));
     }
 
     net::awaitable<void>

@@ -4,6 +4,7 @@
 #include "db/dialect/registry.hpp"
 #include "db/sql/render.hpp"
 #include "db/sql/split.hpp"
+#include "db/value/result_impl.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/options.hpp"
 #include "httplib/db/runtime/pool.hpp"
@@ -24,6 +25,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -252,13 +254,13 @@ TEST_CASE("db: into(vector) is cleared on empty result", "[db][regression]")
 {
     // 修复前：row_count()==0 时 apply_extractors 提前 return，不清空已有 vector。
     std::vector<int64_t> ids { 1, 2, 3 };
-    db::result empty(std::vector<db::result::resultset> {});
+    db::result empty = db::detail::make_result({});
     db::detail::apply_extractors(empty, db::into(ids));
     REQUIRE(ids.empty());
 
     // sanity：非空结果先 clear 再填充。
-    db::result one({
-        db::result::resultset { { { db::field { static_cast<int64_t>(9) } } }, { "v" }, { db::column_type::int64 } }
+    db::result one = db::detail::make_result({
+        db::detail::resultset { { { db::field { static_cast<int64_t>(9) } } }, { "v" }, { db::column_type::int64 } }
     });
     std::vector<int64_t> vals { 1 };
     db::detail::apply_extractors(one, db::into(vals));
@@ -270,7 +272,7 @@ TEST_CASE("db: into(vector) is cleared on empty result", "[db][regression]")
 TEST_CASE("db: into resolves a named column once at resolve stage", "[db][regression]")
 {
     // 两列同类型，以便用列名 / 下标 / 位置三种寻址各取一列，互不干扰。
-    db::result two({ db::result::resultset {
+    db::result two = db::detail::make_result({ db::detail::resultset {
         { { db::field { static_cast<int64_t>(10) }, db::field { static_cast<int64_t>(20) } } },
         { "a", "b" },
         { db::column_type::int64, db::column_type::int64 } } });
@@ -290,7 +292,7 @@ TEST_CASE("db: into resolves a named column once at resolve stage", "[db][regres
     // 空结果 + 不存在的列名：resolve 阶段即报 column_not_found。
     // 修复前逐行查名，没有行就静默通过，拼错的列名发现不了。
     std::optional<int64_t> untouched = 7;
-    db::result empty(std::vector<db::result::resultset> {});
+    db::result empty = db::detail::make_result({});
     try
     {
         db::detail::apply_extractors(empty, db::into(untouched, "nope"));
@@ -321,7 +323,7 @@ namespace
     {
         using ct = db::column_type;
 
-        db::result::resultset set;
+        db::detail::resultset set;
         set.names = { "id", "name", "score", "level", "tag_name" };
         set.types = { ct::int64, ct::string, ct::int64, ct::int64, ct::string };
         std::vector<db::field> row0 { db::field { int64_t { 1 } },
@@ -332,7 +334,7 @@ namespace
         std::vector<db::field> row1(5); // 除 id 外全 NULL
         row1[0] = db::field { int64_t { 2 } };
         set.rows = { std::move(row0), std::move(row1) };
-        return db::result({ std::move(set) });
+        return db::detail::make_result({ std::move(set) });
     }
 } // namespace
 
@@ -370,14 +372,14 @@ TEST_CASE("db: member mapping reads a DTO with NULL tolerance", "[db][regression
     REQUIRE(panels[1].level == 7);
 
     // 零行但列元数据齐全：清空输出，不因没有行而残留上一批结果。
-    db::result::resultset empty_set;
+    db::detail::resultset empty_set;
     empty_set.names = { "id", "name", "score", "level", "tag_name" };
     empty_set.types = { db::column_type::int64,
                         db::column_type::string,
                         db::column_type::int64,
                         db::column_type::int64,
                         db::column_type::string };
-    db::result empty({ std::move(empty_set) });
+    db::result empty = db::detail::make_result({ std::move(empty_set) });
     db::detail::apply_extractors(empty, db::into(panels, m));
     REQUIRE(panels.empty());
 
@@ -405,6 +407,54 @@ TEST_CASE("db: to_connection_string quotes newline values", "[db][regression]")
     REQUIRE(s.find('"') != std::string::npos);
     auto parsed = db::options::parse(s);
     REQUIRE(parsed.get_or("note") == "line1\nline2");
+}
+
+TEST_CASE("db: options copy/move value semantics survive pimpl", "[db][regression]")
+{
+    db::options original;
+    original.set("host", "127.0.0.1");
+
+    db::options copy(original);
+    REQUIRE(copy.get_or("host") == "127.0.0.1");
+    copy.set("host", "db.local");
+    REQUIRE(original.get_or("host") == "127.0.0.1");
+    REQUIRE(copy.get_or("host") == "db.local");
+
+    db::options assigned;
+    assigned = original;
+    REQUIRE(assigned.get_or("host") == "127.0.0.1");
+
+    db::options moved(std::move(original));
+    REQUIRE(moved.get_or("host") == "127.0.0.1");
+    REQUIRE_FALSE(original.has("host"));
+    REQUIRE(original.to_connection_string().empty());
+
+    // 移动后的对象仍可复用。
+    original.set("port", "3306");
+    REQUIRE(original.get_or("port") == "3306");
+}
+
+TEST_CASE("db: result moved-from stays usable as empty result", "[db][regression]")
+{
+    using ct = db::column_type;
+    db::result r = db::detail::make_result({
+        db::detail::resultset { { { db::field { int64_t { 1 } } } }, { "v" }, { ct::int64 } }
+    });
+    REQUIRE(r.row_count() == 1);
+
+    db::result moved(std::move(r));
+    REQUIRE(moved.row_count() == 1);
+    REQUIRE(r.empty());
+    REQUIRE(r.resultset_count() == 0);
+    REQUIRE(r.row_count() == 0);
+    REQUIRE_FALSE(r.next_resultset());
+    REQUIRE_THROWS_AS(r[0].as_int64(0), std::out_of_range);
+
+    // 移动后的对象可重新接收结果。
+    r = db::detail::make_result({
+        db::detail::resultset { { { db::field { int64_t { 2 } } } }, { "v" }, { ct::int64 } }
+    });
+    REQUIRE(r[0].as_int64(0) == 2);
 }
 
 // ---- bug 3（高）：连接创建失败时未唤醒其他等待者，后者睡到超时 ----
@@ -791,8 +841,8 @@ TEST_CASE("db: enriched error keeps only a short SQL / parameter preview", "[db]
 
 TEST_CASE("db: row/result access errors are typed db_exception, bounds keep std::out_of_range", "[db][regression]")
 {
-    db::result r({
-        db::result::resultset { { { db::field { std::string("hello") } } }, { "v" }, { db::column_type::string } }
+    db::result r = db::detail::make_result({
+        db::detail::resultset { { { db::field { std::string("hello") } } }, { "v" }, { db::column_type::string } }
     });
 
     // 类型不匹配 → db_exception（此前为 std::runtime_error）

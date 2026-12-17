@@ -1,5 +1,3 @@
-#include "httplib/db/error.hpp"
-#include "httplib/db/value/result.hpp"
 #include "httplib/dto/alias.hpp"
 #include "httplib/json.hpp"
 #include "httplib/query.hpp"
@@ -9,8 +7,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-namespace db = httplib::db;
 
 /// 同一个成员按作用域各绑一个名字：数据库列 `user_id`、JSON 字段 `userId`、
 /// query key `uid`。`name` 只写通用别名（三个场景共用），`score` 没有别名（用成员名）。
@@ -37,21 +33,6 @@ namespace alias_scope
     HTTPLIB_DTO(clash, (), (a, b))
     HTTPLIB_DTO_ALIAS(clash, a, "b", httplib::dto::json)
 } // namespace alias_scope
-
-TEST_CASE("dto(alias): db 作用域只认 dto::db 别名", "[dto][alias]")
-{
-    db::result::resultset rs;
-    rs.names = {"user_id", "display_name", "score"};
-    rs.types = {db::column_type::int64, db::column_type::string, db::column_type::double_};
-    rs.rows.push_back({db::field {int64_t {7}}, db::field {db::text {std::string("carol")}}, db::field {1.5}});
-    db::result res {std::vector<db::result::resultset> {std::move(rs)}};
-
-    auto u = res[0].to<alias_scope::user>();
-    REQUIRE(u.id == 7);
-    REQUIRE(u.name == "carol");      // 通用别名（all）在 db 作用域同样生效
-    REQUIRE(u.score.has_value());    // 没有别名，回退成员名
-    REQUIRE(*u.score == 1.5);
-}
 
 TEST_CASE("dto(alias): json 作用域只认 dto::json 别名", "[dto][alias]")
 {

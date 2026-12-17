@@ -3,7 +3,7 @@
 #include "httplib/export.hpp"
 #include <chrono>
 #include <cstdint>
-#include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -34,7 +34,12 @@ namespace httplib::db
     class HTTPLIB_API options
     {
       public:
-        options() = default;
+        options();
+        options(options const& other);
+        options& operator=(options const& other);
+        options(options&&) noexcept;
+        options& operator=(options&&) noexcept;
+        ~options();
 
         /// 解析连接串为选项集合；空串返回空 options。规则见类注释。
         static options parse(std::string_view conn_string);
@@ -67,7 +72,8 @@ namespace httplib::db
         std::string to_connection_string() const;
 
       private:
-        std::map<std::string, std::string, std::less<>> kv_;
+        struct impl;
+        std::unique_ptr<impl> impl_;
     };
 
 } // namespace httplib::db

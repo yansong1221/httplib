@@ -2,6 +2,7 @@
 #include "httplib/forward.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_MYSQL
 #include "db/dialect/registry.hpp"
+#include "db/value/result_impl.hpp"
 #include "mysql_backend.hpp"
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -227,13 +228,13 @@ namespace httplib::db::detail
             std::shared_ptr<void> anchor(holder, nullptr);
             boost::mysql::results& d = *holder;
 
-            std::vector<result::resultset> sets;
+            std::vector<resultset> sets;
             if (d.has_value())
             {
                 for (size_t rs_idx = 0; rs_idx < d.size(); ++rs_idx)
                 {
                     auto rs = d[rs_idx];
-                    result::resultset s;
+                    resultset s;
                     s.affected = rs.affected_rows();
                     s.last_insert_id = rs.last_insert_id();
 
@@ -265,7 +266,7 @@ namespace httplib::db::detail
                     sets.push_back(std::move(s));
                 }
             }
-            return result(std::move(sets));
+            return make_result(std::move(sets));
         }
     } // namespace
 

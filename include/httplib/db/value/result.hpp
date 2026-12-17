@@ -1,15 +1,14 @@
 #pragma once
 
 #include "httplib/db/fwd.hpp"
-#include "httplib/db/value/field.hpp"
 #include "httplib/db/value/row.hpp"
 #include "httplib/export.hpp"
-#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
+#include <memory>
 #include <string>
 #include <string_view>
-#include <vector>
 
 namespace httplib::db
 {
@@ -30,16 +29,6 @@ namespace httplib::db
     class HTTPLIB_API result
     {
       public:
-        /// 单个结果集的数据（后端填充用）。
-        struct resultset
-        {
-            std::vector<std::vector<field>> rows;
-            std::vector<std::string> names;
-            std::vector<db::column_type> types;
-            uint64_t affected = 0;
-            uint64_t last_insert_id = 0;
-        };
-
         result();
         result(result&&) noexcept;
         result& operator=(result&&) noexcept;
@@ -130,15 +119,14 @@ namespace httplib::db
         iterator begin() const;
         iterator end() const;
 
-        /// 由后端填充的构造入口。
-        explicit result(std::vector<resultset> sets);
-
       private:
-        resultset const& cur() const;
+        struct impl;
+        friend std::unique_ptr<impl>& get_impl(result& self);
+        friend std::unique_ptr<impl> const& get_impl(result const& self);
+
         field const& at(size_t row, size_t col) const;
 
-        std::vector<resultset> sets_;
-        size_t idx_ = 0;
+        std::unique_ptr<impl> impl_;
 
         friend class row;
     };

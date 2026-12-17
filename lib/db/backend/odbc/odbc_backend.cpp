@@ -2,6 +2,7 @@
 #include "httplib/forward.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_ODBC
 #include "db/dialect/registry.hpp"
+#include "db/value/result_impl.hpp"
 #include "error_classify.hpp"
 #include "odbc_async.hpp"
 #include "odbc_backend.hpp"
@@ -344,10 +345,10 @@ namespace httplib::db::detail
     net::awaitable<result>
     odbc_backend::read_all(odbc_stmt& s)
     {
-        std::vector<result::resultset> sets;
+        std::vector<resultset> sets;
         while (true)
         {
-            result::resultset rs;
+            resultset rs;
             SQLSMALLINT ncols = 0;
             SQLRETURN rc = SQLNumResultCols(s.stmt, &ncols);
             check_ok(rc, s.stmt, SQL_HANDLE_STMT, "odbc num result cols");
@@ -447,7 +448,7 @@ namespace httplib::db::detail
             }
             check_ok(rc, s.stmt, SQL_HANDLE_STMT, "odbc more results");
         }
-        co_return result(std::move(sets));
+        co_return make_result(std::move(sets));
     }
 
     net::awaitable<statement_handle>

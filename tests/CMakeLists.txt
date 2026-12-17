@@ -151,6 +151,7 @@ endif()
 # 数据库核心模块始终编译；各后端套件在自己的 TU 里按后端宏
 # 编译成 skip 用例（see tests/feature_flags.hpp）。
 add_httplib_test(httplib_test_db db
+    db_alias_scope_test.cpp
     db_bug_test.cpp
     db_dto_row_test.cpp
     db_error_test.cpp

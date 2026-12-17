@@ -1,28 +1,58 @@
-#include "httplib/db/value/result.hpp"
 #include "httplib/db/error.hpp"
+#include "httplib/db/value/result.hpp"
+#include "db/value/result_impl.hpp"
 #include <stdexcept>
+#include <utility>
 
 namespace httplib::db
 {
+
+    namespace
+    {
+        detail::resultset const&
+        empty_resultset()
+        {
+            static detail::resultset const empty {};
+            return empty;
+        }
+    } // namespace
+
+    std::unique_ptr<result::impl>&
+    get_impl(result& self)
+    {
+        if (!self.impl_)
+        {
+            self.impl_ = std::make_unique<result::impl>();
+        }
+        return self.impl_;
+    }
+
+    std::unique_ptr<result::impl> const&
+    get_impl(result const& self)
+    {
+        return self.impl_;
+    }
+
+    namespace detail
+    {
+        result
+        make_result(std::vector<resultset> sets)
+        {
+            result r;
+            get_impl(r)->sets = std::move(sets);
+            return r;
+        }
+    } // namespace detail
 
     result::result() = default;
     result::result(result&&) noexcept = default;
     result& result::operator=(result&&) noexcept = default;
     result::~result() = default;
 
-    result::result(std::vector<resultset> sets) : sets_(std::move(sets)) {}
-
-    result::resultset const&
-    result::cur() const
-    {
-        static resultset const empty_set {};
-        return sets_.empty() ? empty_set : sets_.at(idx_);
-    }
-
     field const&
     result::at(size_t row, size_t col) const
     {
-        auto const& rs = cur();
+        auto const& rs = impl_ ? impl_->current() : empty_resultset();
         if (row >= rs.rows.size())
         {
             throw std::out_of_range("db: row index out of range");
@@ -37,54 +67,54 @@ namespace httplib::db
     bool
     result::empty() const
     {
-        return sets_.empty() || cur().rows.empty();
+        return !impl_ || impl_->sets.empty() || impl_->current().rows.empty();
     }
 
     size_t
     result::resultset_count() const
     {
-        return sets_.size();
+        return impl_ ? impl_->sets.size() : 0;
     }
 
     bool
     result::next_resultset()
     {
-        if (idx_ + 1 >= sets_.size())
+        if (!impl_ || impl_->idx + 1 >= impl_->sets.size())
         {
             return false;
         }
-        ++idx_;
+        ++impl_->idx;
         return true;
     }
 
     size_t
     result::row_count() const
     {
-        return cur().rows.size();
+        return (impl_ ? impl_->current() : empty_resultset()).rows.size();
     }
 
     uint64_t
     result::affected_rows() const
     {
-        return cur().affected;
+        return (impl_ ? impl_->current() : empty_resultset()).affected;
     }
 
     uint64_t
     result::last_insert_id() const
     {
-        return cur().last_insert_id;
+        return (impl_ ? impl_->current() : empty_resultset()).last_insert_id;
     }
 
     size_t
     result::column_count() const
     {
-        return cur().names.size();
+        return (impl_ ? impl_->current() : empty_resultset()).names.size();
     }
 
     size_t
     result::column_index(std::string_view name) const
     {
-        auto& names = cur().names;
+        auto const& names = (impl_ ? impl_->current() : empty_resultset()).names;
         for (size_t i = 0; i < names.size(); ++i)
         {
             if (names[i] == name)
@@ -98,13 +128,13 @@ namespace httplib::db
     std::string const&
     result::column_name(size_t col) const
     {
-        return cur().names.at(col);
+        return (impl_ ? impl_->current() : empty_resultset()).names.at(col);
     }
 
     db::column_type
     result::column_type(size_t col) const
     {
-        return cur().types.at(col);
+        return (impl_ ? impl_->current() : empty_resultset()).types.at(col);
     }
 
     row

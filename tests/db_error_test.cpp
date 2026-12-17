@@ -1,5 +1,6 @@
 #include "db/dialect/backend.hpp"
 #include "db/sql/render.hpp"
+#include "db/value/result_impl.hpp"
 #include "httplib/db/error.hpp"
 #include "httplib/db/runtime/pool.hpp"
 #include "httplib/db/sql/bind.hpp"
@@ -116,8 +117,8 @@ namespace
     db::result
     one_string_result()
     {
-        return db::result({
-            db::result::resultset { { { db::field { std::string("hello") } } },
+        return db::detail::make_result({
+            db::detail::resultset { { { db::field { std::string("hello") } } },
                                    { "v" },
                                    { db::column_type::string } }
         });

@@ -1,10 +1,40 @@
 #include "httplib/db/options.hpp"
 #include <cctype>
 #include <charconv>
+#include <map>
 #include <utility>
 
 namespace httplib::db
 {
+
+    struct options::impl
+    {
+        std::map<std::string, std::string, std::less<>> kv;
+    };
+
+    options::options() = default;
+
+    options::options(options const& other)
+        : impl_(other.impl_ ? std::make_unique<impl>(*other.impl_) : nullptr)
+    {
+    }
+
+    options&
+    options::operator=(options const& other)
+    {
+        if (this != &other)
+        {
+            impl_ = other.impl_ ? std::make_unique<impl>(*other.impl_) : nullptr;
+        }
+        return *this;
+    }
+
+    options::options(options&&) noexcept = default;
+
+    options&
+    options::operator=(options&&) noexcept = default;
+
+    options::~options() = default;
 
     options
     options::parse(std::string_view s)
@@ -73,20 +103,28 @@ namespace httplib::db
     void
     options::set(std::string_view key, std::string value)
     {
-        kv_.insert_or_assign(std::string(key), std::move(value));
+        if (!impl_)
+        {
+            impl_ = std::make_unique<impl>();
+        }
+        impl_->kv.insert_or_assign(std::string(key), std::move(value));
     }
 
     bool
     options::has(std::string_view key) const
     {
-        return kv_.find(key) != kv_.end();
+        return impl_ && impl_->kv.find(key) != impl_->kv.end();
     }
 
     std::optional<std::string>
     options::get(std::string_view key) const
     {
-        auto it = kv_.find(key);
-        if (it == kv_.end())
+        if (!impl_)
+        {
+            return std::nullopt;
+        }
+        auto it = impl_->kv.find(key);
+        if (it == impl_->kv.end())
         {
             return std::nullopt;
         }
@@ -96,8 +134,12 @@ namespace httplib::db
     std::string
     options::get_or(std::string_view key, std::string def) const
     {
-        auto it = kv_.find(key);
-        return it == kv_.end() ? std::move(def) : it->second;
+        if (!impl_)
+        {
+            return def;
+        }
+        auto it = impl_->kv.find(key);
+        return it == impl_->kv.end() ? std::move(def) : it->second;
     }
 
     std::optional<uint16_t>
@@ -174,7 +216,11 @@ namespace httplib::db
     options::to_connection_string() const
     {
         std::string out;
-        for (auto const& [k, v] : kv_)
+        if (!impl_)
+        {
+            return out;
+        }
+        for (auto const& [k, v] : impl_->kv)
         {
             if (!out.empty())
             {
