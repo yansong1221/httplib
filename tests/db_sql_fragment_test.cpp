@@ -520,6 +520,33 @@ TEST_CASE("db(sql): self-merge is safe", "[db][sql]")
     REQUIRE(named.binds().size() == 1);
 }
 
+TEST_CASE("db(sql): fragment keeps value semantics across copy and move", "[db][sql]")
+{
+    db::fragment original { "SELECT :a" };
+    original.bind(1);
+
+    db::fragment copy = original;
+    copy += " OR :a = 2";
+    REQUIRE(original.text() == "SELECT :a");
+    REQUIRE(original.binds().size() == 1);
+    REQUIRE(copy.text() == "SELECT :a OR :a = 2");
+    REQUIRE(copy.binds().size() == 1);
+
+    db::fragment moved = std::move(copy);
+    REQUIRE(copy.empty());
+    REQUIRE(copy.text().empty());
+    REQUIRE(copy.binds().empty());
+    REQUIRE(copy.identifiers().empty());
+    REQUIRE(moved.text() == "SELECT :a OR :a = 2");
+    REQUIRE(moved.binds().size() == 1);
+
+    // 移动后的片段仍可重新绑定使用。
+    copy += "SELECT :b";
+    copy.bind(3);
+    REQUIRE(copy.text() == "SELECT :b");
+    REQUIRE(copy.binds().size() == 1);
+}
+
 TEST_CASE("db(sql): query(sql) binds params without caching", "[db][sql]")
 {
     auto fx = make_fixture();

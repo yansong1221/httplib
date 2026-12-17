@@ -4,11 +4,11 @@
 #include "httplib/export.hpp"
 #include <cstddef>
 #include <initializer_list>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 namespace httplib::db
 {
@@ -52,8 +52,13 @@ namespace httplib::db
     class HTTPLIB_API fragment
     {
       public:
-        fragment() = default;
+        fragment();
         fragment(std::string_view text);
+        fragment(fragment const&);
+        fragment(fragment&&) noexcept;
+        fragment& operator=(fragment const&);
+        fragment& operator=(fragment&&) noexcept;
+        ~fragment();
 
         /// 追加原始 SQL 文本（不插入空格，也不解析占位符）。
         fragment& operator+=(std::string_view text);
@@ -69,8 +74,7 @@ namespace httplib::db
         fragment&
         bind(std::string_view name, T&& value)
         {
-            detail::collect(binds_, param_arg(name, to_param(std::forward<T>(value))));
-            return *this;
+            return bind_param(name, to_param(std::forward<T>(value)));
         }
 
         /// 追加一个位置参数（按 `:name` 占位符出现顺序消费）；命名/位置混用会立即抛异常。
@@ -78,32 +82,21 @@ namespace httplib::db
         fragment&
         bind(T&& value)
         {
-            detail::collect(binds_, param_arg(to_param(std::forward<T>(value))));
-            return *this;
+            return bind_param(to_param(std::forward<T>(value)));
         }
 
         /// 位置式：登记一个标识符段列表，按 `{name}` 占位符在 SQL 里的出现顺序消费。
         /// 一次调用对应一个占位符：`bind_ident(db::identifier_parts{"col"})` 或
         /// `bind_ident(db::identifier_parts{"users", "name"})`（限定名）；
         /// 点分字符串可隐式转换，`bind_ident("t.user")` 等价按 '.' 拆段。
-        fragment&
-        bind_ident(identifier_parts parts)
-        {
-            detail::collect(idents_, identifier_arg(std::move(parts)));
-            return *this;
-        }
+        fragment& bind_ident(identifier_parts parts);
 
         /// 命名式：首参数是占位名，第二个参数是标识符段列表
         /// （如 `bind_ident("c", db::identifier_parts{"users", "name"})`）。
         /// 点分字符串可隐式转换，`bind_ident("c", "t.user")` 等价按 '.' 拆段。
         /// 各段分别按方言引用后用 `.` 连接。两种模式不能混用。
         /// 只接受字母/数字/下划线，且首字符不能是数字；非法输入抛 \ref error::invalid_identifier。
-        fragment&
-        bind_ident(std::string_view name, identifier_parts parts)
-        {
-            detail::collect(idents_, identifier_arg(name, std::move(parts)));
-            return *this;
-        }
+        fragment& bind_ident(std::string_view name, identifier_parts parts);
 
         /// 片段是否为空（文本、值绑定、标识符绑定都没有）。
         bool empty() const noexcept;
@@ -116,11 +109,13 @@ namespace httplib::db
         std::span<identifier_arg const> identifiers() const;
 
       private:
-        friend class prepared_statement;
+        fragment& bind_param(param value);
+        fragment& bind_param(std::string_view name, param value);
 
-        std::string text_;
-        std::vector<param_arg> binds_;
-        std::vector<identifier_arg> idents_;
+        struct impl;
+        friend std::unique_ptr<impl>& get_impl(fragment& self);
+        friend std::unique_ptr<impl> const& get_impl(fragment const& self);
+        std::unique_ptr<impl> impl_;
     };
 
     inline fragment

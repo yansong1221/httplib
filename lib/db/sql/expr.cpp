@@ -2,6 +2,7 @@
 #include "httplib/db/sql/expr.hpp"
 #include "httplib/db/sql/identifier.hpp"
 #include "db/dialect/dialect.hpp"
+#include "db/sql/expr_node_impl.hpp"
 #include "db/sql/expr_render.hpp"
 #include <cctype>
 #include <memory>
@@ -14,13 +15,30 @@
 namespace httplib::db::sql
 {
 
+    expr::expr(std::shared_ptr<expr_node const> node) : node_(std::move(node)) {}
+
+    namespace detail
+    {
+        expr
+        make_expr(std::shared_ptr<expr_node const> node)
+        {
+            return expr(std::move(node));
+        }
+
+        expr
+        make_value_expr(::httplib::db::param value)
+        {
+            return make_expr(std::make_shared<expr_node const>(expr_node { expr_value { std::move(value) } }));
+        }
+    } // namespace detail
+
     namespace
     {
         /// 由节点构造表达式。
         expr
         make(expr_variant v)
         {
-            return expr(std::make_shared<expr_node const>(expr_node { std::move(v) }));
+            return detail::make_expr(std::make_shared<expr_node const>(expr_node { std::move(v) }));
         }
 
         /// 把 cmp_op 映射到固定 SQL 比较文本；未知枚举抛 std::invalid_argument。
@@ -221,7 +239,7 @@ namespace httplib::db::sql
     expr
     date_add(expr base, std::int64_t amount, expr_interval_add::unit unit)
     {
-        return make(expr_interval_add { std::move(base), val(amount), unit });
+        return make(expr_interval_add_node { std::move(base), val(amount), unit });
     }
 
     expr
@@ -275,19 +293,19 @@ namespace httplib::db::sql
     expr
     bit_and(expr lhs, expr rhs)
     {
-        return make(expr_bitwise { expr_bitwise::op::bit_and, std::move(lhs), std::move(rhs) });
+        return make(expr_bitwise_node { expr_bitwise::op::bit_and, std::move(lhs), std::move(rhs) });
     }
 
     expr
     bit_or(expr lhs, expr rhs)
     {
-        return make(expr_bitwise { expr_bitwise::op::bit_or, std::move(lhs), std::move(rhs) });
+        return make(expr_bitwise_node { expr_bitwise::op::bit_or, std::move(lhs), std::move(rhs) });
     }
 
     expr
     bit_xor(expr lhs, expr rhs)
     {
-        return make(expr_bitwise { expr_bitwise::op::bit_xor, std::move(lhs), std::move(rhs) });
+        return make(expr_bitwise_node { expr_bitwise::op::bit_xor, std::move(lhs), std::move(rhs) });
     }
 
     expr
@@ -299,13 +317,13 @@ namespace httplib::db::sql
     expr
     shift_left(expr value, expr count)
     {
-        return make(expr_bitwise { expr_bitwise::op::shift_left, std::move(value), std::move(count) });
+        return make(expr_bitwise_node { expr_bitwise::op::shift_left, std::move(value), std::move(count) });
     }
 
     expr
     shift_right(expr value, expr count)
     {
-        return make(expr_bitwise { expr_bitwise::op::shift_right, std::move(value), std::move(count) });
+        return make(expr_bitwise_node { expr_bitwise::op::shift_right, std::move(value), std::move(count) });
     }
 
     expr
@@ -615,7 +633,7 @@ namespace httplib::db::detail
                     }
                     return d.render_function(n.name, args);
                 }
-                else if constexpr (std::is_same_v<T, sql::expr_interval_add>)
+                else if constexpr (std::is_same_v<T, sql::expr_interval_add_node>)
                 {
                     // base / amount 各渲染成片段（amount 已回退为绑定占位），拼写交给方言。
                     return d.render_date_add(render_expr(n.base, d), render_expr(n.amount, d), n.kind);
@@ -654,7 +672,7 @@ namespace httplib::db::detail
                     }
                     return q;
                 }
-                else if constexpr (std::is_same_v<T, sql::expr_bitwise>)
+                else if constexpr (std::is_same_v<T, sql::expr_bitwise_node>)
                 {
                     auto left = render_expr(n.lhs, d);
                     auto right = render_expr(n.rhs, d);

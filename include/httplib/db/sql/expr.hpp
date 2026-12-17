@@ -53,7 +53,7 @@ namespace httplib::db::sql
     expr
     val(T&& v)
     {
-        return expr(std::make_shared<expr_node const>(expr_node { expr_value { to_param(std::forward<T>(v)) } }));
+        return detail::make_value_expr(::httplib::db::to_param(std::forward<T>(v)));
     }
 
     /// 原样文本（非参数化）。只用于常量或方言函数等可信内容。

@@ -1,6 +1,7 @@
 #include "httplib/db/runtime/session.hpp"
 #include "httplib/db/runtime/statement.hpp"
 #include "db/dialect/param_args.hpp"
+#include "db/sql/fragment_impl.hpp"
 #include "db/sql/render.hpp"
 #include <algorithm>
 #include <string>
@@ -31,15 +32,20 @@ namespace httplib::db
         impl_->owner = &sess;
         impl_->original_sql = std::string(q.text());
         impl_->presets.assign(q.binds().begin(), q.binds().end());
-        impl_->identifiers.assign(q.idents_.begin(), q.idents_.end());
+        impl_->identifiers.assign(q.identifiers().begin(), q.identifiers().end());
     }
 
     prepared_statement::prepared_statement(session& sess, fragment&& q) : impl_(std::make_unique<impl>())
     {
         impl_->owner = &sess;
-        impl_->original_sql = std::move(q.text_);
-        impl_->presets = std::move(q.binds_);
-        impl_->identifiers = std::move(q.idents_);
+        if (!q.empty())
+        {
+            auto& source = get_impl(q);
+            impl_->original_sql = std::move(source->text);
+            impl_->presets = std::move(source->binds);
+            impl_->identifiers = std::move(source->idents);
+            source.reset();
+        }
     }
 
     prepared_statement::prepared_statement(prepared_statement&&) noexcept = default;
