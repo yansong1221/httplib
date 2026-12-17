@@ -23,8 +23,8 @@
 #include <boost/mp11/algorithm.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
-#include <optional>
 #include <string_view>
 #include <tuple>
 #include <type_traits>
@@ -34,31 +34,32 @@ namespace httplib::json
 {
     namespace detail
     {
-        template <typename>
-        inline constexpr bool is_optional_v = false;
-
+        /// optional-like 的值类型（与 Boost.JSON 的 is_optional_like 同一判据：`.value()` / `.reset()`）。
         template <typename U>
-        inline constexpr bool is_optional_v<std::optional<U>> = true;
+        using optional_value_t = std::decay_t<decltype(std::declval<U&>().value())>;
 
-        /// 是否有 `std::tuple_size`（pair / tuple / array；array 已被序列分支先接住）。
-        template <typename, typename = void>
-        inline constexpr bool is_tuple_v = false;
-
+        /// 序列容器 / 原始数组 / map 的元素类型：走迭代器，兼容不暴露 value_type 的自定义容器。
         template <typename U>
-        inline constexpr bool is_tuple_v<U, std::void_t<decltype(std::tuple_size<U>::value)>> = true;
+        using range_value_t
+            = std::remove_cvref_t<typename std::iterator_traits<decltype(std::begin(std::declval<U&>()))>::value_type>;
+
+        /// map-like 的 value 类型（元素是 pair<K, M>）。
+        template <typename U>
+        using mapped_value_t = std::tuple_element_t<1, range_value_t<U>>;
 
         /**
          * \brief 成员值在 Boost.JSON 转换模型里的形状。
          * \details 顺序与 Boost.JSON 的转换分派一致（string → optional → map → sequence →
-         *          tuple → described）。别名的递归改写、可映射性判断、别名存在性判断三处
-         *          共用这一份分类，新增一种容器类型只需要改这里。
+         *          tuple → described class / enum）。别名的递归改写、可映射性判断、别名存在性
+         *          判断三处共用这一份分类，新增一种容器类型只需要改这里。
          */
         enum class shape
         {
-            scalar,   ///< 原子值、std::variant、自定义 tag_invoke：别名不再下探
-            optional, ///< std::optional
+            scalar,      ///< 原子值、自定义 tag_invoke：别名不再下探
+            variant,     ///< std::variant / boost::variant2::variant：可映射但别名不下探
+            optional,    ///< optional-like（std::optional / boost::optional 等）
             map,         ///< 字符串键 map
-            sequence,    ///< 序列容器
+            sequence,    ///< 序列容器 / 原始数组
             tuple,       ///< pair / tuple
             enumeration, ///< HTTPLIB_ENUM 描述过的枚举（枚举值文本别名的载体）
             described    ///< BOOST_DESCRIBE 过的类型（别名的载体）
@@ -73,7 +74,11 @@ namespace httplib::json
             {
                 return shape::scalar;
             }
-            else if constexpr (is_optional_v<V>)
+            else if constexpr (boost::json::is_variant_like<V>::value)
+            {
+                return shape::variant;
+            }
+            else if constexpr (boost::json::is_optional_like<V>::value)
             {
                 return shape::optional;
             }
@@ -85,15 +90,16 @@ namespace httplib::json
             {
                 return shape::sequence;
             }
-            else if constexpr (is_tuple_v<V>)
+            else if constexpr (boost::json::is_tuple_like<V>::value)
             {
                 return shape::tuple;
             }
-            else if constexpr (::httplib::dto::detail::described_enum_v<V>)
+            else if constexpr (::httplib::dto::detail::described_enum_v<V>
+                               && boost::json::is_described_enum<V>::value)
             {
                 return shape::enumeration;
             }
-            else if constexpr (boost::describe::has_describe_members<V>::value)
+            else if constexpr (boost::json::is_described_class<V>::value)
             {
                 return shape::described;
             }
@@ -232,11 +238,15 @@ namespace httplib::json
         void rename_member(boost::json::value& jv)
         {
             using U = std::remove_cvref_t<MT>;
-            if constexpr (shape_of_v<U> == shape::optional)
+            if constexpr (::httplib::dto::detail::unregistered_enum_v<U>)
+            {
+                HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(U);
+            }
+            else if constexpr (shape_of_v<U> == shape::optional)
             {
                 if (!jv.is_null())
                 {
-                    rename_member<ToAlias, typename U::value_type>(jv);
+                    rename_member<ToAlias, optional_value_t<U>>(jv);
                 }
             }
             else if constexpr (shape_of_v<U> == shape::map)
@@ -246,7 +256,7 @@ namespace httplib::json
                 {
                     for (auto& kv : jv.as_object())
                     {
-                        rename_member<ToAlias, typename U::mapped_type>(kv.value());
+                        rename_member<ToAlias, mapped_value_t<U>>(kv.value());
                     }
                 }
             }
@@ -256,13 +266,17 @@ namespace httplib::json
                 {
                     for (auto& e : jv.as_array())
                     {
-                        rename_member<ToAlias, typename U::value_type>(e);
+                        rename_member<ToAlias, range_value_t<U>>(e);
                     }
                 }
             }
             else if constexpr (shape_of_v<U> == shape::tuple)
             {
                 rename_tuple<ToAlias, U>(jv, std::make_index_sequence<std::tuple_size<U>::value> {});
+            }
+            else if constexpr (shape_of_v<U> == shape::variant)
+            {
+                // JSON 不携带分支类型，无法判断当前 JSON 对应哪个备选类型；按 Boost.JSON 原行为透传。
             }
             else if constexpr (shape_of_v<U> == shape::enumeration)
             {
@@ -390,26 +404,33 @@ namespace httplib::json
             return sizeof...(I) > 0 && (mappable_deep<std::tuple_element_t<I, U>>() && ...);
         }
 
-        /// 递归判定 T 是否可映射：described 类型本身，或包裹它的 optional / 容器 / map / tuple 里有 described 类型。
+        /// 递归判定 T 是否可映射：described 类型或已描述枚举本身，或包裹它们的 optional / 容器 / map / tuple。
         template <typename T>
         constexpr bool mappable_deep() noexcept
         {
             using U = std::remove_cvref_t<T>;
-            if constexpr (shape_of_v<U> == shape::described)
+            if constexpr (::httplib::dto::detail::unregistered_enum_v<U>)
             {
+                HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(U);
+                return false;
+            }
+            else if constexpr (shape_of_v<U> == shape::described || shape_of_v<U> == shape::enumeration
+                               || shape_of_v<U> == shape::variant)
+            {
+                // variant 的备选类型无法通用枚举（也没有别名改写），按 Boost.JSON 原行为放行。
                 return true;
             }
             else if constexpr (shape_of_v<U> == shape::optional)
             {
-                return mappable_deep<typename U::value_type>();
+                return mappable_deep<optional_value_t<U>>();
             }
             else if constexpr (shape_of_v<U> == shape::map)
             {
-                return mappable_deep<typename U::mapped_type>();
+                return mappable_deep<mapped_value_t<U>>();
             }
             else if constexpr (shape_of_v<U> == shape::sequence)
             {
-                return mappable_deep<typename U::value_type>();
+                return mappable_deep<range_value_t<U>>();
             }
             else if constexpr (shape_of_v<U> == shape::tuple)
             {
@@ -453,6 +474,11 @@ namespace httplib::json
             {
                 return false;
             }
+            else if constexpr (::httplib::dto::detail::unregistered_enum_v<V>)
+            {
+                HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(V);
+                return false;
+            }
             else if constexpr (shape_of_v<V> == shape::described)
             {
                 // 无任何改写时两个适配器会直接透传，不再经过 rename_object，因此登记检查放在这里：
@@ -483,20 +509,24 @@ namespace httplib::json
             }
             else if constexpr (shape_of_v<V> == shape::optional)
             {
-                return needs_rewrite_v<ForWrite, typename V::value_type, Seen>;
+                return needs_rewrite_v<ForWrite, optional_value_t<V>, Seen>;
             }
             else if constexpr (shape_of_v<V> == shape::map)
             {
-                return needs_rewrite_v<ForWrite, typename V::mapped_type, Seen>;
+                return needs_rewrite_v<ForWrite, mapped_value_t<V>, Seen>;
             }
             else if constexpr (shape_of_v<V> == shape::sequence)
             {
-                return needs_rewrite_v<ForWrite, typename V::value_type, Seen>;
+                return needs_rewrite_v<ForWrite, range_value_t<V>, Seen>;
             }
             else if constexpr (shape_of_v<V> == shape::tuple)
             {
                 return needs_rewrite_tuple<ForWrite, V, Seen>(
                     std::make_index_sequence<std::tuple_size<V>::value> {});
+            }
+            else if constexpr (shape_of_v<V> == shape::variant)
+            {
+                return false; // 不深入 variant，避免因内部别名改变 Boost.JSON 的原行为
             }
             else if constexpr (shape_of_v<V> == shape::enumeration)
             {
@@ -514,7 +544,7 @@ namespace httplib::json
      * \brief 按 \ref HTTPLIB_DTO_ALIAS 别名与 `httplib::json::column` 参与标志把 DTO 转成 JSON。
      * \details 内部先调用 `boost::json::value_from`，再把有别名成员的键改写为别名并省略
      *          `httplib::json::skip_write` 成员（递归到嵌套类型）。
-     *          T 可以是 described 类型，也可以是包裹 described 类型的 `std::optional`、序列容器、
+     *          T 可以是 described 类型或已描述枚举，也可以是包裹它们的 `std::optional`、序列容器、
      *          字符串键 map 或 pair / tuple（含任意嵌套组合）。没有别名的成员保持成员名，
      *          行为与直接 `value_from` 一致；整棵类型树都没有别名与 `skip_write` 时不做改写遍历。
      * \note 参与映射的每个 described 类型都必须在其头文件里用 \ref HTTPLIB_DTO 登记，
@@ -526,6 +556,7 @@ namespace httplib::json
     {
         static_assert(detail::is_mappable_v<T>,
                       "json: value_from<T> requires BOOST_DESCRIBE_STRUCT/CLASS with public data members "
+                      "or an enum described with HTTPLIB_ENUM / HTTPLIB_NESTED_ENUM "
                       "(optionally wrapped in optional / sequence / map / tuple)");
         auto jv = boost::json::value_from(obj);
         if constexpr (detail::needs_rewrite_v<true, T>)
@@ -539,7 +570,7 @@ namespace httplib::json
      * \brief 按 \ref HTTPLIB_DTO_ALIAS 别名与 `httplib::json::column` 参与标志把 JSON 转成 DTO。
      * \details 先把有别名成员的键递归改回成员名，忽略 `httplib::json::skip_read` 字段并补上 `T{}`
      *          默认值，再交给 `boost::json::value_to`。
-     *          T 可以是 described 类型，也可以是包裹 described 类型的 `std::optional`、序列容器、
+     *          T 可以是 described 类型或已描述枚举，也可以是包裹它们的 `std::optional`、序列容器、
      *          字符串键 map 或 pair / tuple。输入里同时出现别名与成员名时**别名优先**；
      *          两者都没有的字段按 Boost.JSON 的规则处理（非 optional 成员缺失会报错，但
      *          `skip_read` 成员不要求字段存在）。
@@ -553,6 +584,7 @@ namespace httplib::json
     {
         static_assert(detail::is_mappable_v<T>,
                       "json: value_to<T> requires BOOST_DESCRIBE_STRUCT/CLASS with public data members "
+                      "or an enum described with HTTPLIB_ENUM / HTTPLIB_NESTED_ENUM "
                       "(optionally wrapped in optional / sequence / map / tuple)");
         if constexpr (!detail::needs_rewrite_v<false, T>)
         {
@@ -578,6 +610,7 @@ namespace httplib::json
     {
         static_assert(detail::is_mappable_v<T>,
                       "json: value_to<T> requires BOOST_DESCRIBE_STRUCT/CLASS with public data members "
+                      "or an enum described with HTTPLIB_ENUM / HTTPLIB_NESTED_ENUM "
                       "(optionally wrapped in optional / sequence / map / tuple)");
         if constexpr (detail::needs_rewrite_v<false, T>)
         {

@@ -165,7 +165,7 @@ namespace httplib::db
         return tp;
     }
 
-    /// 枚举：需用 `HTTPLIB_ENUM` / `BOOST_DESCRIBE_ENUM` 描述。文本模式按文本名绑定
+    /// 枚举：需用 `HTTPLIB_ENUM` / `HTTPLIB_NESTED_ENUM` 描述。文本模式按文本名绑定
     /// （`HTTPLIB_ENUM_ALIAS` 别名优先，没有别名用枚举名），未匹配的枚举值退回底层整数文本；
     /// 数字模式（`HTTPLIB_ENUM_NUMERIC`）直接绑定底层整数（按有符号 / 无符号类型）。
     template <typename E>
@@ -202,6 +202,17 @@ namespace httplib::db
                 return text(std::to_string(static_cast<underlying>(v)));
             }
         }
+    }
+
+    /// 仅用 `BOOST_DESCRIBE_ENUM` / `BOOST_DESCRIBE_NESTED_ENUM` 描述的枚举：参数绑定路径给出
+    /// 明确的编译期诊断，而不是让调用方在重载解析里收到难以定位的“无匹配函数”。
+    template <typename E>
+        requires ::httplib::dto::detail::unregistered_enum_v<E>
+    inline param
+    to_param(E)
+    {
+        HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(E);
+        return {};
     }
 
     /// std::optional：有值 → 值；nullopt → NULL。

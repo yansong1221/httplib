@@ -231,7 +231,12 @@ namespace httplib::db
     detail::extractor
     into(std::optional<T>& v, detail::column_ref ref = {})
     {
-        static_assert(detail::is_optional_into_type_v<T>, "db: unsupported type for into(std::optional)");
+        static_assert(detail::is_optional_into_type_v<T> || ::httplib::dto::detail::unregistered_enum_v<T>,
+                      "db: unsupported type for into(std::optional)");
+        if constexpr (::httplib::dto::detail::unregistered_enum_v<T>)
+        {
+            HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(T);
+        }
         return { [ref](result const& res, size_t& next_col) { return detail::resolve_column(ref, res, next_col); },
                  0,
                  [&v, first = true](row const& r, size_t c, size_t) mutable
@@ -251,7 +256,12 @@ namespace httplib::db
     detail::extractor
     into(std::vector<T>& v, detail::column_ref ref = {})
     {
-        static_assert(detail::is_vector_into_type_v<T>, "db: unsupported type for into(std::vector)");
+        static_assert(detail::is_vector_into_type_v<T> || ::httplib::dto::detail::unregistered_enum_v<T>,
+                      "db: unsupported type for into(std::vector)");
+        if constexpr (::httplib::dto::detail::unregistered_enum_v<T>)
+        {
+            HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(T);
+        }
         return { [ref](result const& res, size_t& next_col) { return detail::resolve_column(ref, res, next_col); },
                  0,
                  [&v, first = true](row const& r, size_t c, size_t row_count) mutable
@@ -280,7 +290,12 @@ namespace httplib::db
     detail::extractor
     into(T& v, detail::column_ref ref = {})
     {
-        static_assert(detail::is_scalar_into_type_v<T>, "db: unsupported type for into(scalar)");
+        static_assert(detail::is_scalar_into_type_v<T> || ::httplib::dto::detail::unregistered_enum_v<T>,
+                      "db: unsupported type for into(scalar)");
+        if constexpr (::httplib::dto::detail::unregistered_enum_v<T>)
+        {
+            HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(T);
+        }
         return { [ref](result const& res, size_t& next_col) { return detail::resolve_column(ref, res, next_col); },
                  0,
                  [&v, first = true](row const& r, size_t c, size_t) mutable

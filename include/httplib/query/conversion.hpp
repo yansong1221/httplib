@@ -15,7 +15,7 @@
 /// 保留默认值。
 ///
 /// 成员形状只支持四种，其余在编译期 `static_assert` 拒绝：
-/// - 标量：整数、浮点、`bool`、`std::string`，或用 `HTTPLIB_ENUM` / `BOOST_DESCRIBE_ENUM`
+/// - 标量：整数、浮点、`bool`、`std::string`，或用 `HTTPLIB_ENUM` / `HTTPLIB_NESTED_ENUM`
 ///   描述的枚举（按枚举名文本读写）——必填，同名多值时取第一个；
 /// - `std::optional<标量>`——缺 key 得到 `nullopt`；
 /// - `std::vector<标量>`——必填，收同名多值（空列表只在写出方向出现）；
@@ -78,9 +78,20 @@ namespace httplib::query
         inline constexpr bool is_list_v<std::vector<U>> = true;
 
         /// 标量成员可用的类型：\ref httplib::query::scalar，或已用 `HTTPLIB_ENUM` /
-        /// `BOOST_DESCRIBE_ENUM` 描述的枚举。
+        /// `HTTPLIB_NESTED_ENUM` 描述的枚举。
         template <typename T>
         concept dto_scalar = scalar<T> || ::httplib::dto::detail::described_enum_v<T>;
+
+        /// 成员形状里是否包含只用 `BOOST_DESCRIBE_ENUM` / `BOOST_DESCRIBE_NESTED_ENUM` 描述、
+        /// 没有用 `HTTPLIB_*` 宏登记的枚举（用于给出针对性诊断）。
+        template <typename T>
+        inline constexpr bool has_unregistered_enum_v = ::httplib::dto::detail::unregistered_enum_v<T>;
+
+        template <typename U>
+        inline constexpr bool has_unregistered_enum_v<std::optional<U>> = has_unregistered_enum_v<U>;
+
+        template <typename U>
+        inline constexpr bool has_unregistered_enum_v<std::vector<U>> = has_unregistered_enum_v<U>;
 
         /// 成员形状是否为受支持的四种之一（标量 / optional<标量> / vector<标量> /
         /// optional<vector<标量>>）。「标量」就是 \ref dto_scalar（`std::string_view`
@@ -122,11 +133,18 @@ namespace httplib::query
         constexpr void
         require_member_value()
         {
-            static_assert(member_value_v<U>,
-                          "httplib: query::from<T>() / query::to(obj) support integral, floating-point, bool, "
-                          "std::string and described enum (HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM) members, wrapped in "
-                          "std::optional or std::vector (including std::optional<std::vector<...>>); nested described "
-                          "types and std::string_view members are not supported");
+            if constexpr (has_unregistered_enum_v<U>)
+            {
+                HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(U);
+            }
+            else
+            {
+                static_assert(member_value_v<U>,
+                              "httplib: query::from<T>() / query::to(obj) support integral, floating-point, bool, "
+                              "std::string and described enum (HTTPLIB_ENUM / HTTPLIB_NESTED_ENUM) members, wrapped "
+                              "in std::optional or std::vector (including std::optional<std::vector<...>>); nested "
+                              "described types and std::string_view members are not supported");
+            }
         }
 
         /// 数字模式枚举：把十进制文本解析成底层整数，再映射到描述过的枚举值。

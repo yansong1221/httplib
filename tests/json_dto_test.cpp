@@ -1,6 +1,7 @@
 #include "httplib/json.hpp"
 #include "httplib/query/column.hpp"
 #include <boost/describe/class.hpp>
+#include <boost/optional.hpp>
 #include <boost/json/parse.hpp>
 #include <boost/json/value_from.hpp>
 #include <boost/json/value_to.hpp>
@@ -12,6 +13,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
 
@@ -138,7 +140,7 @@ namespace json_dto
     };
     HTTPLIB_DTO(skip_all, (), (name))
 
-    /// 通过 HTTPLIB_ENUM（等价于 BOOST_DESCRIBE_ENUM）描述的枚举：成员按枚举名读写。
+    /// 通过 HTTPLIB_ENUM 描述的枚举（它同时生成 Boost.Describe 描述与 httplib 登记）：成员按枚举名读写。
     enum class color
     {
         red,
@@ -179,6 +181,28 @@ namespace json_dto
         std::vector<flag> flags;
     };
     HTTPLIB_DTO(with_numeric_enum, (), (lv, flag_opt, flags))
+
+    /// 类内嵌套枚举用 HTTPLIB_NESTED_ENUM 描述（登记靠类内隐藏 friend 经 ADL 找到）。
+    struct with_nested_enum
+    {
+        enum class mode
+        {
+            fast,
+            slow
+        };
+        HTTPLIB_NESTED_ENUM(mode, fast, slow)
+
+        mode current = mode::fast;
+    };
+    HTTPLIB_DTO(with_nested_enum, (), (current))
+
+    /// Boost.JSON 的 is_optional_like 不限于 std::optional，boost::optional 同样支持。
+    struct with_boost_optional
+    {
+        boost::optional<inner> maybe;
+        boost::optional<color> tint;
+    };
+    HTTPLIB_DTO(with_boost_optional, (), (maybe, tint))
 } // namespace json_dto
 
 // HTTPLIB_DTO 展开为类型所在命名空间里的「描述 + 登记」。
@@ -212,6 +236,7 @@ namespace json_dto
     HTTPLIB_DTO_COLUMN(skip_all, name, httplib::json::skip_read | httplib::json::skip_write)
 
     HTTPLIB_DTO_ALIAS(with_enum, favorite, "favColor")
+    HTTPLIB_ENUM_ALIAS(with_nested_enum::mode, fast, "F", httplib::dto::json)
 } // namespace json_dto
 
 namespace
@@ -549,6 +574,22 @@ TEST_CASE("json(dto): HTTPLIB_ENUM 枚举成员按文本名读写（支持别名
     REQUIRE(hjson::value_from(e).as_object().at("favColor") == 99);
 }
 
+TEST_CASE("json(dto): HTTPLIB_NESTED_ENUM 类内嵌套枚举可映射", "[json][dto]")
+{
+    json_dto::with_nested_enum e;
+    e.current = json_dto::with_nested_enum::mode::fast;
+
+    auto jv = hjson::value_from(e);
+    REQUIRE(jv.as_object().at("current") == "F");
+    auto back = hjson::value_to<json_dto::with_nested_enum>(jv);
+    REQUIRE(back.current == json_dto::with_nested_enum::mode::fast);
+
+    // 独立嵌套枚举同样支持读写。
+    using mode = json_dto::with_nested_enum::mode;
+    REQUIRE(hjson::value_from(mode::fast) == "F");
+    REQUIRE(hjson::value_to<mode>(boost::json::value("slow")) == mode::slow);
+}
+
 TEST_CASE("json(dto): HTTPLIB_ENUM_NUMERIC 枚举成员按底层整数读写", "[json][dto]")
 {
     json_dto::with_numeric_enum e;
@@ -589,6 +630,102 @@ TEST_CASE("json(dto): HTTPLIB_ENUM_NUMERIC 枚举成员按底层整数读写", "
     REQUIRE_THROWS_AS(hjson::value_to<json_dto::with_numeric_enum>(bad_str), boost::system::system_error);
     auto bad_list = boost::json::parse(R"({"lv":3,"flag_opt":null,"flags":[0,2]})");
     REQUIRE_THROWS_AS(hjson::value_to<json_dto::with_numeric_enum>(bad_list), boost::system::system_error);
+}
+
+TEST_CASE("json(dto): 独立枚举与容器包裹的枚举可直接 value_from / value_to", "[json][dto]")
+{
+    // 文本模式：独立枚举、optional / 序列 / map 里的枚举都应识别为可映射类型。
+    REQUIRE(hjson::value_from(json_dto::color::green) == "G");
+    REQUIRE(hjson::value_from(json_dto::color::blue) == "blue");
+    REQUIRE(hjson::value_to<json_dto::color>(boost::json::value("G")) == json_dto::color::green);
+    REQUIRE(hjson::value_to<json_dto::color>(boost::json::value("blue")) == json_dto::color::blue);
+
+    auto opt = hjson::value_from(std::optional<json_dto::color>(json_dto::color::green));
+    REQUIRE(opt == "G");
+    auto opt_back = hjson::value_to<std::optional<json_dto::color>>(opt);
+    REQUIRE(opt_back.has_value());
+    REQUIRE(*opt_back == json_dto::color::green);
+
+    auto vec = hjson::value_from(std::vector<json_dto::color> {json_dto::color::green, json_dto::color::blue});
+    REQUIRE(vec.as_array() == boost::json::array {"G", "blue"});
+    auto vec_back = hjson::value_to<std::vector<json_dto::color>>(vec);
+    REQUIRE(vec_back == std::vector<json_dto::color> {json_dto::color::green, json_dto::color::blue});
+
+    // 数字模式：独立枚举同样按底层整数读写，未知值拒绝。
+    REQUIRE(hjson::value_from(json_dto::level::high) == 3);
+    REQUIRE(hjson::value_from(json_dto::flag::on) == 1);
+    REQUIRE(hjson::value_to<json_dto::level>(boost::json::value(3)) == json_dto::level::high);
+    REQUIRE_THROWS_AS(hjson::value_to<json_dto::level>(boost::json::value(99)), boost::system::system_error);
+    REQUIRE_THROWS_AS(hjson::value_to<json_dto::level>(boost::json::value("high")), boost::system::system_error);
+}
+
+TEST_CASE("json(dto): optional-like 与原始数组也能映射", "[json][dto]")
+{
+    json_dto::with_boost_optional o;
+    o.maybe = json_dto::inner {7, "x"};
+    o.tint = json_dto::color::green;
+
+    auto jv = hjson::value_from(o);
+    REQUIRE(jv.as_object().at("maybe").as_object().count("innerCode") == 1);
+    REQUIRE(jv.as_object().at("maybe").as_object().count("code") == 0);
+    REQUIRE(jv.as_object().at("tint") == "G");
+
+    auto back = hjson::value_to<json_dto::with_boost_optional>(jv);
+    REQUIRE(back.maybe.has_value());
+    REQUIRE(back.maybe->code == 7);
+    REQUIRE(back.tint.has_value());
+    REQUIRE(*back.tint == json_dto::color::green);
+
+    // 空的 boost::optional 写成 null，读回 nullopt。
+    json_dto::with_boost_optional empty;
+    auto ejv = hjson::value_from(empty);
+    REQUIRE(ejv.as_object().at("maybe").is_null());
+    REQUIRE(ejv.as_object().at("tint").is_null());
+    auto eback = hjson::value_to<json_dto::with_boost_optional>(ejv);
+    REQUIRE_FALSE(eback.maybe.has_value());
+    REQUIRE_FALSE(eback.tint.has_value());
+
+    // 顶层 optional-like，以及数字模式枚举放在 boost::optional 里。
+    boost::optional<json_dto::inner> top = json_dto::inner {8, "y"};
+    auto tjv = hjson::value_from(top);
+    REQUIRE(tjv.as_object().count("innerLabel") == 1);
+    auto tback = hjson::value_to<boost::optional<json_dto::inner>>(tjv);
+    REQUIRE(tback.has_value());
+    REQUIRE(tback->label == "y");
+
+    boost::optional<json_dto::level> lv = json_dto::level::high;
+    auto lvjv = hjson::value_from(lv);
+    REQUIRE(lvjv == 3);
+    auto lvback = hjson::value_to<boost::optional<json_dto::level>>(lvjv);
+    REQUIRE(lvback.has_value());
+    REQUIRE(*lvback == json_dto::level::high);
+
+    // 原始 C 数组属于 is_sequence_like，顶层 value_from 按序列递归别名。
+    json_dto::inner arr[2] = {{1, "a"}, {2, "b"}};
+    auto ajv = hjson::value_from(arr);
+    REQUIRE(ajv.is_array());
+    REQUIRE(ajv.as_array().size() == 2);
+    REQUIRE(ajv.as_array()[0].as_object().count("innerCode") == 1);
+    REQUIRE(ajv.as_array()[1].as_object().at("innerLabel") == "b");
+}
+
+TEST_CASE("json(dto): variant 顶层与成员均按 Boost.JSON 原行为透传", "[json][dto]")
+{
+    // 已描述枚举与 described 类型都能放进 variant；别名不改写内部键，也不做数字模式改写。
+    std::variant<json_dto::color, int> ec = json_dto::color::green;
+    REQUIRE(hjson::value_from(ec) == "green");
+    auto eback = hjson::value_to<std::variant<json_dto::color, int>>(boost::json::value("green"));
+    REQUIRE(std::holds_alternative<json_dto::color>(eback));
+    REQUIRE(std::get<json_dto::color>(eback) == json_dto::color::green);
+
+    std::variant<json_dto::inner, int> vc = json_dto::inner {9, "z"};
+    auto vjv = hjson::value_from(vc);
+    REQUIRE(vjv.is_object());
+    REQUIRE(vjv.as_object().count("code") == 1);      // 保持 Boost.JSON 原成员名
+    REQUIRE(vjv.as_object().count("innerCode") == 0); // 不改写成别名
+    auto vback = hjson::value_to<std::variant<json_dto::inner, int>>(vjv);
+    REQUIRE(std::holds_alternative<json_dto::inner>(vback));
+    REQUIRE(std::get<json_dto::inner>(vback).label == "z");
 }
 
 TEST_CASE("json(dto): value_to 支持右值（就地改写，免深拷贝）", "[json][dto]")

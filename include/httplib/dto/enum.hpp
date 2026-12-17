@@ -2,10 +2,12 @@
 /// \file
 /// \brief 枚举描述 / 枚举值文本别名宏与 DTO 适配器共用的枚举辅助。
 ///
-/// `HTTPLIB_ENUM(TYPE, ENUMERATORS)` 等价于 `BOOST_DESCRIBE_ENUM(TYPE, ENUMERATORS)`，
-/// 和 `HTTPLIB_DTO` 一样写在枚举所在命名空间（类内嵌套枚举在类定义里用
+/// `HTTPLIB_ENUM(TYPE, ENUMERATORS)` 等价于 `BOOST_DESCRIBE_ENUM(TYPE, ENUMERATORS)` + 登记，
+/// 与 `HTTPLIB_DTO` 同构，写在枚举所在命名空间（类内嵌套枚举在类定义里用
 /// `HTTPLIB_NESTED_ENUM`）。数据库整行映射、query DTO 适配器与 JSON 适配器都只接受用
-/// `HTTPLIB_ENUM` 描述过的枚举：枚举值按枚举名文本读写（与 Boost.JSON 的原生规则一致）。
+/// `HTTPLIB_ENUM` / `HTTPLIB_NESTED_ENUM` 登记过的枚举；直接写 `BOOST_DESCRIBE_ENUM` /
+/// `BOOST_DESCRIBE_NESTED_ENUM`（或 `BOOST_DEFINE_ENUM*`）不会登记，调用我们的逻辑会静态报错。
+/// 枚举值按枚举名文本读写（与 Boost.JSON 的原生规则一致）。
 ///
 /// `HTTPLIB_ENUM_ALIAS(TYPE, ENUMERATOR, NAME[, SCOPE])` 给某个枚举值绑定一个可选的
 /// 文本别名（数据库存 `"active"` 而 C++ 枚举名是 `Active` 这类场景）：写出固定用别名，
@@ -33,14 +35,25 @@
  * \param TYPE       枚举类型；宏要写在类型所在命名空间。
  * \param ...        枚举值列表，照抄 `BOOST_DESCRIBE_ENUM` 的写法，
  *                   如 `HTTPLIB_ENUM(color, red, green, blue)`。
- * \note 等价于 `BOOST_DESCRIBE_ENUM(TYPE, ENUMERATORS)`。
+ * \note 等价于 `BOOST_DESCRIBE_ENUM(TYPE, ENUMERATORS)` + 登记（与 `HTTPLIB_DTO` 同构）；
+ *       直接用 `BOOST_DESCRIBE_ENUM` 描述的枚举不会被三个适配器接受。
  */
-#define HTTPLIB_ENUM(TYPE, ...) BOOST_DESCRIBE_ENUM(TYPE, __VA_ARGS__)
+#define HTTPLIB_ENUM(TYPE, ...)                                                                        \
+    BOOST_DESCRIBE_ENUM(TYPE, __VA_ARGS__)                                                             \
+    [[maybe_unused]] inline void httplib_enum_register(                                                \
+        ::httplib::dto::detail::enum_register_tag<TYPE>*)                                              \
+    {                                                                                                  \
+    }
 
 /**
- * \brief 描述类内嵌套枚举，等价于 `BOOST_DESCRIBE_NESTED_ENUM`（用于类定义内部）。
+ * \brief 描述类内嵌套枚举（用于类定义内部）；等价于 `BOOST_DESCRIBE_NESTED_ENUM` + 登记。
+ * \note 必须写在类定义内部；直接用 `BOOST_DESCRIBE_NESTED_ENUM` 不会被三个适配器接受。
  */
-#define HTTPLIB_NESTED_ENUM(TYPE, ...) BOOST_DESCRIBE_NESTED_ENUM(TYPE, __VA_ARGS__)
+#define HTTPLIB_NESTED_ENUM(TYPE, ...)                                                                 \
+    BOOST_DESCRIBE_NESTED_ENUM(TYPE, __VA_ARGS__)                                                      \
+    friend void httplib_enum_register(::httplib::dto::detail::enum_register_tag<TYPE>*)                \
+    {                                                                                                  \
+    }
 
 /**
  * \brief 给枚举值绑定文本别名（显式写出 / 读入时使用的名字）。
@@ -57,11 +70,10 @@
  */
 #define HTTPLIB_ENUM_ALIAS(TYPE, ENUMERATOR, NAME, ...)                                               \
     static_assert(::std::is_enum_v<TYPE>, "httplib: HTTPLIB_ENUM_ALIAS requires an enum type");       \
-    static_assert(::httplib::dto::detail::described_enum_v<TYPE>,                                     \
-                  "httplib: call HTTPLIB_ENUM(" #TYPE ", ...) in the namespace of " #TYPE           \
-                  " before HTTPLIB_ENUM_ALIAS");                                                      \
+    HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(TYPE);                                                      \
     static_assert(::httplib::dto::detail::enum_value_is_described_v<TYPE, TYPE::ENUMERATOR>,          \
-                  "httplib: HTTPLIB_ENUM_ALIAS enumerator is not listed in HTTPLIB_ENUM");           \
+                  "httplib: HTTPLIB_ENUM_ALIAS enumerator is not listed in HTTPLIB_ENUM / "          \
+                  "HTTPLIB_NESTED_ENUM");                                                            \
     constexpr ::std::string_view                                                                      \
     httplib_enum_alias(::httplib::dto::detail::enum_alias_tag<TYPE, TYPE::ENUMERATOR, ##__VA_ARGS__>) \
         noexcept                                                                                      \
@@ -91,9 +103,7 @@
  */
 #define HTTPLIB_ENUM_NUMERIC(TYPE, ...)                                                               \
     static_assert(::std::is_enum_v<TYPE>, "httplib: HTTPLIB_ENUM_NUMERIC requires an enum type");     \
-    static_assert(::httplib::dto::detail::described_enum_v<TYPE>,                                     \
-                  "httplib: call HTTPLIB_ENUM(" #TYPE ", ...) in the namespace of " #TYPE           \
-                  " before HTTPLIB_ENUM_NUMERIC");                                                    \
+    HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(TYPE);                                                      \
     constexpr bool                                                                                    \
     httplib_enum_numeric(::httplib::dto::detail::enum_numeric_tag<TYPE, ##__VA_ARGS__>) noexcept      \
     {                                                                                                 \
@@ -110,15 +120,61 @@
             ::httplib::dto::detail::enum_numeric_tag<TYPE, ##__VA_ARGS__> {}),                        \
         "httplib: HTTPLIB_ENUM_NUMERIC conflicts with HTTPLIB_ENUM_ALIAS in the same scope");
 
+/**
+ * \brief 内部用：在需要枚举转换的函数里断言「枚举已用 \ref HTTPLIB_ENUM /
+ *        \ref HTTPLIB_NESTED_ENUM 登记」。
+ * \details 文案只维护这一份，枚举辅助函数与 db / query / JSON 三个适配器共用。
+ */
+#define HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(TYPE)                                                    \
+    static_assert(::httplib::dto::detail::described_enum_v<TYPE>,                                      \
+                  "httplib: enum type must be described with HTTPLIB_ENUM / HTTPLIB_NESTED_ENUM "     \
+                  "(BOOST_DESCRIBE_ENUM / BOOST_DESCRIBE_NESTED_ENUM alone is not accepted)")
+
 namespace httplib::dto
 {
     namespace detail
     {
-        /// 是否是已用 `HTTPLIB_ENUM` / `BOOST_DESCRIBE_ENUM` 描述的枚举类型。
+        /// 登记函数的形参标签：与 \ref httplib::dto::detail::register_tag 同构，确保只匹配
+        /// 「恰好是该枚举」的重载（不会误命中别的枚举）。
+        template <typename E>
+        struct enum_register_tag
+        {
+        };
+
+        /// 永不定义的占位声明。有了它，未登记枚举也能解析到一个函数，于是「是否登记」
+        /// 表达为 requires 的真假，而不是硬编译错误。
+        void httplib_enum_register();
+
+        /// 是否已在枚举所在命名空间 / 类内声明登记重载（只能由 \ref HTTPLIB_ENUM /
+        /// \ref HTTPLIB_NESTED_ENUM 产生）。
+        template <typename T>
+        constexpr bool
+        has_enum_registration() noexcept
+        {
+            return requires {
+                httplib_enum_register(static_cast<enum_register_tag<std::remove_cvref_t<T>>*>(nullptr));
+            };
+        }
+
+        /// 是否已用 `HTTPLIB_ENUM` / `HTTPLIB_NESTED_ENUM` 登记过（仅 Boost.Describe 描述不算）。
+        template <typename T>
+        inline constexpr bool enum_registered_v
+            = std::is_enum_v<std::remove_cvref_t<T>> && has_enum_registration<T>();
+
+        /// 是否是仅由 `BOOST_DESCRIBE_ENUM` / `BOOST_DESCRIBE_NESTED_ENUM` 描述、但没有用
+        /// `HTTPLIB_ENUM` / `HTTPLIB_NESTED_ENUM` 登记的枚举（适配器据此给出编译期诊断）。
+        template <typename T>
+        inline constexpr bool unregistered_enum_v
+            = std::is_enum_v<std::remove_cvref_t<T>>
+              && ::boost::describe::has_describe_enumerators<std::remove_cvref_t<T>>::value
+              && !enum_registered_v<T>;
+
+        /// 是否是已用 `HTTPLIB_ENUM` / `HTTPLIB_NESTED_ENUM` 描述的枚举类型（仅 Boost 宏描述的不算）。
         template <typename T>
         inline constexpr bool described_enum_v
             = std::is_enum_v<std::remove_cvref_t<T>>
-              && ::boost::describe::has_describe_enumerators<std::remove_cvref_t<T>>::value;
+              && ::boost::describe::has_describe_enumerators<std::remove_cvref_t<T>>::value
+              && enum_registered_v<T>;
 
         /**
          * \brief 枚举值别名的 ADL 标签：以枚举类型作为类型实参，ADL 才能看到用户命名空间
@@ -394,8 +450,7 @@ namespace httplib::dto
         constexpr std::string_view
         enum_name_of(E v) noexcept
         {
-            static_assert(described_enum_v<E>,
-                          "httplib: enum type must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
+            HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(E);
             static_assert(require_unique_enum_names<E, Scope>(),
                           "httplib: HTTPLIB_ENUM_ALIAS alias collides with another enumerator name/alias of the "
                           "same enum in this scope");
@@ -423,8 +478,7 @@ namespace httplib::dto
         bool
         enum_from_text(std::string_view text, E& out) noexcept
         {
-            static_assert(described_enum_v<E>,
-                          "httplib: enum type must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
+            HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(E);
             static_assert(require_unique_enum_names<E, Scope>(),
                           "httplib: HTTPLIB_ENUM_ALIAS alias collides with another enumerator name/alias of the "
                           "same enum in this scope");
@@ -453,8 +507,7 @@ namespace httplib::dto
         bool
         enum_from_int64(int64_t raw, E& out) noexcept
         {
-            static_assert(described_enum_v<E>,
-                          "httplib: enum type must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
+            HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(E);
             static_assert(!enum_underlying_unsigned_v<E>,
                           "httplib: enum_from_int64 requires an enum with a signed underlying type");
             static_assert(!enum_numeric_conflict_v<E, Scope>,
@@ -481,8 +534,7 @@ namespace httplib::dto
         bool
         enum_from_uint64(uint64_t raw, E& out) noexcept
         {
-            static_assert(described_enum_v<E>,
-                          "httplib: enum type must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
+            HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(E);
             static_assert(enum_underlying_unsigned_v<E>,
                           "httplib: enum_from_uint64 requires an enum with an unsigned underlying type");
             static_assert(!enum_numeric_conflict_v<E, Scope>,
@@ -512,8 +564,7 @@ namespace httplib::dto
         std::string_view
         enum_alias_from_canonical(std::string_view canonical) noexcept
         {
-            static_assert(described_enum_v<E>,
-                          "httplib: enum type must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
+            HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(E);
             static_assert(require_unique_enum_names<E, Scope>(),
                           "httplib: HTTPLIB_ENUM_ALIAS alias collides with another enumerator name/alias of the "
                           "same enum in this scope");
@@ -544,8 +595,7 @@ namespace httplib::dto
         std::string_view
         enum_canonical_from_alias(std::string_view text) noexcept
         {
-            static_assert(described_enum_v<E>,
-                          "httplib: enum type must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
+            HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(E);
             static_assert(require_unique_enum_names<E, Scope>(),
                           "httplib: HTTPLIB_ENUM_ALIAS alias collides with another enumerator name/alias of the "
                           "same enum in this scope");

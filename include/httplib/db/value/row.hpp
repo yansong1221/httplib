@@ -93,7 +93,7 @@ namespace httplib::db
          * \brief 按模板参数类型读取列值。
          * \details
          * 支持 int64_t / uint64_t / int / unsigned / short / unsigned short / double / float / bool /
-         * 枚举（需用 `HTTPLIB_ENUM` / `BOOST_DESCRIBE_ENUM` 描述，按枚举名文本读取）/
+         * 枚举（需用 `HTTPLIB_ENUM` / `HTTPLIB_NESTED_ENUM` 描述，按枚举名文本读取）/
          * std::string / std::string_view / std::span<const std::byte> / text / blob / date /
          * datetime / time / timestamp / boost::json::value。
          * \param col 列下标。
@@ -283,8 +283,7 @@ namespace httplib::db
         }
         else if constexpr (std::is_enum_v<T>)
         {
-            static_assert(::httplib::dto::detail::described_enum_v<T>,
-                          "db: enum type in row::get<T>() must be described with HTTPLIB_ENUM / BOOST_DESCRIBE_ENUM");
+            HTTPLIB_ENUM_DETAIL_REQUIRE_DESCRIBED(T);
             if constexpr (::httplib::dto::detail::described_enum_v<T>)
             {
                 T out {};

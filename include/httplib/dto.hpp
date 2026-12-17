@@ -11,8 +11,10 @@
 /// 紧跟类型定义。数据库整行映射（`row::to` / `db::into`）、JSON 适配器
 /// （`httplib::json::value_from` / `value_to`）与 query 适配器共用这份登记、别名与参与标志。
 ///
-/// 枚举类型用 `HTTPLIB_ENUM(TYPE, ENUMERATORS)` 描述（等价于 `BOOST_DESCRIBE_ENUM`），
-/// 三个适配器都按枚举名文本读写；用 `HTTPLIB_ENUM_ALIAS(TYPE, ENUMERATOR, NAME[, SCOPE])`
+/// 枚举类型用 `HTTPLIB_ENUM(TYPE, ENUMERATORS)`（类内嵌套枚举用 `HTTPLIB_NESTED_ENUM`）描述；
+/// 它同时生成 Boost.Describe 描述与 httplib 登记，直接写 `BOOST_DESCRIBE_ENUM` /
+/// `BOOST_DESCRIBE_NESTED_ENUM` 不会被三个适配器接受。三个适配器都按枚举名文本读写；
+/// 用 `HTTPLIB_ENUM_ALIAS(TYPE, ENUMERATOR, NAME[, SCOPE])`
 /// 可以给枚举值绑定文本别名（可带 `db` / `json` / `query` 作用域，省略时三个场景共用），
 /// 用 `HTTPLIB_ENUM_NUMERIC(TYPE[, SCOPE])` 把某个作用域切换成按底层整数读写
 /// （与同作用域文本别名互斥，编译期拒绝）。
