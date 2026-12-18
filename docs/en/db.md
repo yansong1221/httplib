@@ -165,6 +165,8 @@ co_await handle->query("SELECT 1");
 
 Errors are thrown as `db::db_exception` carrying a `boost::system::error_code`. Deadlocks, lock-wait timeouts, lost connections and unknown commit outcomes are normalized to `db::error::deadlock` / `lock_timeout` / `connection_lost` / `outcome_unknown`.
 
+**SQL Server (ODBC) dialect**: `on_conflict_update` / `on_conflict_do_nothing` compile to `MERGE INTO ... USING (VALUES ...) AS source ...` when given structured `values(rows, cols...)` (or a DTO `values(rows)`) and an explicit conflict target; raw `values(fragment)` or a missing conflict target throws `std::invalid_argument`. `returning(...)` renders `OUTPUT inserted.*` for INSERT/UPDATE and `OUTPUT deleted.*` for DELETE. `for_update()` / `for_share()` map to source table hints `WITH (UPDLOCK, ROWLOCK)` / `WITH (HOLDLOCK, ROWLOCK)` with `READPAST` appended for `skip_locked` on `for_update`; `nowait` has no table-hint equivalent and throws `std::invalid_argument`, as does `for_share` with `skip_locked` (HOLDLOCK is SERIALIZABLE and cannot be combined with READPAST). Aliased / multi-table UPDATE and DELETE compile to `UPDATE x ... FROM t AS x, ...` and `DELETE x FROM t AS x, ...`.
+
 ## Reading rows into structs (DTO)
 
 One `HTTPLIB_DTO` line both describes the public data members and registers the type; the **member names then default to the column names** -- no hand-written `db::map_columns(...)` mapping needed. The whole DTO mapping only needs three macros:

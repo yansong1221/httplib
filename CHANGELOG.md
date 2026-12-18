@@ -133,13 +133,21 @@
   MySQL / SQLite 用 `LIMIT ? OFFSET ?`、ODBC（SQL Server）用 `OFFSET ? ROWS FETCH NEXT ? ROWS ONLY`
   （要求 ORDER BY）；upsert 分别为 `ON DUPLICATE KEY UPDATE` / `ON CONFLICT (target) DO UPDATE`；
   `DO NOTHING` 为 `ON CONFLICT ... DO NOTHING`（MySQL 用 `INSERT IGNORE` 模拟）；RETURNING 默认
-  渲染 `RETURNING`，MySQL 抛错、SQL Server 需 `OUTPUT`（暂未实现）；行锁默认 `FOR UPDATE` / `FOR SHARE`，
-  SQLite / SQL Server 抛错。upsert 意图是 `upsert_parts { target, update, updates, action }`：冲突键可选，
+  渲染 `RETURNING`，MySQL 抛错、SQL Server 渲染 `OUTPUT inserted/deleted.{col}`；行锁默认
+  `FOR UPDATE` / `FOR SHARE`，SQLite 抛错、SQL Server 渲染 FROM/JOIN 表提示
+  （`FOR UPDATE` -> `WITH (UPDLOCK, ROWLOCK)`，`FOR SHARE` -> `WITH (HOLDLOCK, ROWLOCK)`，
+  `FOR UPDATE + SKIP LOCKED` -> 追加 `READPAST`；`NOWAIT` 与 `FOR SHARE + SKIP LOCKED`
+  在 SQL Server 无合法对应，抛错）。upsert 意图是
+  `upsert_parts { target, update, updates, action }`：冲突键可选，
   MySQL 忽略、SQLite/MERGE 使用；`update` 只是列清单便捷写法，`build()` 会把它规范成
   `assign(col, incoming(col))` 放进 `updates`，方言只渲染这一份赋值表达式 —— 与 UPDATE 的 SET
   共用同一套 `expr` 赋值模型，因此可以写 `assign(n, add(incoming(n), val(1)))` 做计数累加
-  （`incoming` 由方言渲染成 `excluded.{col}` / `new.{col}`）。方言钩子直接接收该结构体。
-  结构化 VALUES 让方言可以重排 VALUES（MERGE 的 `USING (VALUES ...)` 已具备输入），
+  （`incoming` 由方言渲染成 `excluded.{col}` / `new.{col}` / SQL Server MERGE 的 `source.{col}`）。
+  方言钩子直接接收该结构体。SQL Server 把「结构化 INSERT + 显式冲突键」整句改写成
+  `MERGE INTO ... USING (VALUES ...) AS source ...`（原始 VALUES 片段或缺显式冲突键抛
+  `std::invalid_argument`）；别名 / 多表 UPDATE / DELETE 也支持，
+  分别渲染为 `UPDATE x ... FROM t AS x, ...` 与 `DELETE x FROM t AS x, ...`。结构化 VALUES
+  让方言可以重排 VALUES（MERGE 的 `USING (VALUES ...)` 已具备输入），
   builder 也会校验 upsert 更新列确实属于插入列。派生表 / CTE / `INSERT ... SELECT` 的嵌套查询
   同样以 `std::shared_ptr<statement const>` 持有，由同一方言递归 `compile`，因此方言的引用规则
   对嵌套语句一致生效；`select_parts::from` / `joins` 改为结构化的 `table_source` / `join_parts`，

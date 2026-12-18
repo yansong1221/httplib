@@ -269,12 +269,12 @@ namespace httplib::db
             return q;
         }
 
-        /// 编译一个 JOIN：类型 + 表来源 + `ON` / `USING`（两者都没有时不输出）。
+        /// 编译一个 JOIN：类型 + 已渲染的表来源 + `ON` / `USING`（两者都没有时不输出）。
         fragment
-        render_join(join_parts const& j, dialect const& d)
+        render_join(join_parts const& j, fragment const& rendered_source, dialect const& d)
         {
             fragment q { join_type_text(j.type) };
-            q += render_source(j.source, d);
+            q += rendered_source;
             if (!j.using_columns.empty())
             {
                 q += " USING ";
@@ -361,11 +361,20 @@ namespace httplib::db
                 q += join_columns(p.columns);
                 if (p.from)
                 {
+                    auto source_with_lock = [&](table_source const& src)
+                    {
+                        fragment rendered = render_source(src, *this);
+                        if (p.lock && row_lock_on_sources())
+                        {
+                            rendered += row_lock_hint(*p.lock);
+                        }
+                        return rendered;
+                    };
                     q += " FROM ";
-                    q += render_source(*p.from, *this);
+                    q += source_with_lock(*p.from);
                     for (auto const& j : p.joins)
                     {
-                        q += render_join(j, *this);
+                        q += render_join(j, source_with_lock(j.source), *this);
                     }
                 }
                 q += render_where_clause(p.where, *this);
@@ -404,31 +413,33 @@ namespace httplib::db
                 q += insert_prefix(p);
                 q += "INTO ";
                 q += render_source(p.table, *this);
+                // 列清单独立渲染，输出顺序固定为 `INTO t (cols)`，方言可把
+                // `OUTPUT` / `RETURNING` 放在列清单与 VALUES 之间（SQL Server OUTPUT）。
+                if (!p.columns.empty())
+                {
+                    q += " ";
+                    q += sql::render_columns(p.columns);
+                }
+                bool const returning_early = returning_before_body();
+                if (returning_early)
+                {
+                    q += returning(statement_kind::insert, p.returning);
+                }
                 if (p.values)
                 {
-                    // 结构化 VALUES：列清单与行值一起渲染，方言可整体重排。
+                    // 结构化 VALUES 的行值（列清单已在上面输出）。
                     q += " ";
-                    q += sql::render_values(*p.values, p.columns);
+                    q += sql::render_values(*p.values, std::span<identifier_parts const> {});
                 }
                 else if (p.select_source)
                 {
                     // `INSERT INTO t (cols) <select>`：列清单可选。
-                    if (!p.columns.empty())
-                    {
-                        q += " ";
-                        q += sql::render_columns(p.columns);
-                    }
                     q += " ";
                     q += compile(*p.select_source);
                 }
                 else
                 {
                     // 原始 VALUES 片段（`.values(fragment)` 兼容路径）；列清单可选。
-                    if (!p.columns.empty())
-                    {
-                        q += " ";
-                        q += sql::render_columns(p.columns);
-                    }
                     q += " ";
                     for (auto const& v : p.raw_values)
                     {
@@ -443,7 +454,10 @@ namespace httplib::db
                 {
                     q += on_conflict_update(*p.upsert);
                 }
-                q += returning(p.returning);
+                if (!returning_early)
+                {
+                    q += returning(statement_kind::insert, p.returning);
+                }
                 return q;
             }
             case statement_kind::update:
@@ -461,20 +475,37 @@ namespace httplib::db
                     }
                     q += sql::join(", ", std::span<fragment const>(rendered));
                 }
+                bool const returning_early = returning_before_body();
+                if (returning_early)
+                {
+                    q += returning(statement_kind::update, p.returning);
+                }
                 q += update_from(p);
                 q += render_where_clause(p.where, *this);
                 q += update_delete_tail(p.tail, !p.from_sources.empty());
-                q += returning(p.returning);
+                if (!returning_early)
+                {
+                    q += returning(statement_kind::update, p.returning);
+                }
                 return q;
             }
             case statement_kind::delete_:
             {
                 auto const& p = std::get<delete_parts>(impl.parts);
-                q += "DELETE FROM ";
+                q += delete_prefix(p);
                 q += delete_target(p);
+                bool const returning_early = returning_before_body();
+                if (returning_early)
+                {
+                    q += returning(statement_kind::delete_, p.returning);
+                }
+                q += delete_from(p);
                 q += render_where_clause(p.where, *this);
                 q += update_delete_tail(p.tail, !p.using_sources.empty());
-                q += returning(p.returning);
+                if (!returning_early)
+                {
+                    q += returning(statement_kind::delete_, p.returning);
+                }
                 return q;
             }
             case statement_kind::compound:
@@ -525,7 +556,7 @@ namespace httplib::db
     }
 
     fragment
-    dialect::returning(std::vector<fragment> const& columns) const
+    dialect::returning(statement_kind /*kind*/, std::vector<fragment> const& columns) const
     {
         if (columns.empty())
         {
@@ -534,6 +565,12 @@ namespace httplib::db
         fragment q { " RETURNING " };
         q += sql::join(", ", std::span<fragment const>(columns));
         return q;
+    }
+
+    bool
+    dialect::returning_before_body() const
+    {
+        return false;
     }
 
     fragment
@@ -555,6 +592,18 @@ namespace httplib::db
         return q;
     }
 
+    bool
+    dialect::row_lock_on_sources() const
+    {
+        return false;
+    }
+
+    fragment
+    dialect::row_lock_hint(lock_parts const& /*lock*/) const
+    {
+        return {};
+    }
+
     fragment
     dialect::update_delete_tail(tail_parts const& tail, bool /*multi_table*/) const
     {
@@ -570,6 +619,12 @@ namespace httplib::db
     dialect::render_table_source(table_source const& src) const
     {
         return render_source(src, *this);
+    }
+
+    fragment
+    dialect::render_with_clause(with_parts const& with) const
+    {
+        return render_with(with, *this);
     }
 
     fragment
@@ -598,6 +653,12 @@ namespace httplib::db
     }
 
     fragment
+    dialect::delete_prefix(delete_parts const& /*parts*/) const
+    {
+        return fragment { "DELETE FROM " };
+    }
+
+    fragment
     dialect::delete_target(delete_parts const& parts) const
     {
         fragment q = render_source(parts.table, *this);
@@ -614,6 +675,12 @@ namespace httplib::db
             }
         }
         return q;
+    }
+
+    fragment
+    dialect::delete_from(delete_parts const& /*parts*/) const
+    {
+        return {};
     }
 
     fragment

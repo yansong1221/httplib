@@ -78,14 +78,31 @@ namespace httplib::db
         insert_prefix(insert_parts const& parts) const;
 
         /// 生成 `RETURNING` / `OUTPUT` 子句（含前导空格）；空列返回空片段。
-        /// 默认输出标准 ` RETURNING {col}, ...`；不支持的方言覆写为抛错或改用 `OUTPUT`。
+        /// 默认输出标准 ` RETURNING {col}, ...`；不支持的方言覆写为抛错，
+        /// SQL Server 覆写为 ` OUTPUT inserted/deleted.{col}, ...`（按语句种类选伪表）。
         virtual fragment
-        returning(std::vector<fragment> const& columns) const;
+        returning(statement_kind kind, std::vector<fragment> const& columns) const;
+
+        /// `RETURNING` / `OUTPUT` 是否位于语句主体之前（SQL Server 的 `OUTPUT` 必须在
+        /// `VALUES` / `SET` / `FROM` / `WHERE` 之前）；默认 false（放在语句末尾）。
+        virtual bool
+        returning_before_body() const;
 
         /// 生成 SELECT 的行锁子句（含前导空格），如 ` FOR UPDATE SKIP LOCKED`。
-        /// 默认输出标准语法；不支持的方言（如 SQLite / SQL Server）覆写为抛错。
+        /// 默认输出标准语法；不支持尾部行锁的方言可覆写为抛错或返回空，
+        /// 改由 \ref row_lock_on_sources / \ref row_lock_hint 在表来源上输出表提示。
         virtual fragment
         row_lock(lock_parts const& lock) const;
+
+        /// 行锁是否以表来源提示的形式输出（SQL Server `WITH (UPDLOCK, ROWLOCK)`）。
+        /// 默认 false：调用 \ref row_lock 输出标准尾部子句。
+        virtual bool
+        row_lock_on_sources() const;
+
+        /// 生成附加在 FROM / JOIN 表来源之后的锁提示（含前导空格）；仅在
+        /// \ref row_lock_on_sources 返回 true 时调用。
+        virtual fragment
+        row_lock_hint(lock_parts const& lock) const;
 
         /// 生成 UPDATE / DELETE 的 `ORDER BY` / `LIMIT` / `OFFSET` 尾部（含前导空格）。
         /// 标准 SQL 不允许对 DML 排序或限制：默认在任一子句出现时抛错；支持的方言（如 MySQL）覆写。
@@ -95,19 +112,35 @@ namespace httplib::db
         update_delete_tail(tail_parts const& tail, bool multi_table) const;
 
         /// UPDATE 的目标部分（`UPDATE ` 之后、`SET` 之前）。默认只有目标表；
-        /// 把来源放进逗号列表的方言（MySQL）覆写为 `{table}, {source}, ...`。
+        /// 把来源放进逗号列表的方言（MySQL）覆写为 `{table}, {source}, ...`；
+        /// SQL Server 带别名/多表时只输出别名（目标表在 FROM 里以别名出现）。
         virtual fragment
         update_target(update_parts const& parts) const;
 
         /// UPDATE 的来源部分，插在 `SET ...` 之后（含前导空格）。
-        /// 默认渲染标准 ` FROM {source}, ...`；来源已在 \ref update_target 输出的方言覆写为空。
+        /// 默认渲染标准 ` FROM {source}, ...`；来源已在 \ref update_target 输出的方言覆写为空；
+        /// SQL Server 把目标表及别名一并放进 `FROM`，满足 `UPDATE x ... FROM t AS x`。
         virtual fragment
         update_from(update_parts const& parts) const;
 
-        /// DELETE 的「目标表 [+ USING 来源]」部分（`DELETE FROM ` 之后）。
-        /// 默认 `{table}[ USING {source}, ...]`；不支持的方言覆写为抛错。
+        /// DELETE 的动词前缀（默认 `DELETE FROM `）。SQL Server 带别名/多表时用 `DELETE `，
+        /// 目标引用放在 \ref delete_target，实际表来源放在 \ref delete_from。
+        virtual fragment
+        delete_prefix(delete_parts const& parts) const;
+
+        /// DELETE 的目标引用部分（前缀之后、`WHERE` 之前）。
+        /// 默认 `{table}[ USING {source}, ...]`；不支持的方言覆写为抛错或改用 \ref delete_from。
         virtual fragment
         delete_target(delete_parts const& parts) const;
+
+        /// DELETE 的来源部分（目标引用之后、`WHERE` 之前，含前导空格）。
+        /// 默认空片段（标准方言的 `USING` 已由 \ref delete_target 输出）；
+        /// SQL Server 带别名/多表时输出 ` FROM {table}, {source}, ...`。
+        virtual fragment
+        delete_from(delete_parts const& parts) const;
+
+        /// 渲染 `WITH [RECURSIVE] ...` 前缀（含尾随空格）；供覆写 \ref compile 的方言复用。
+        fragment render_with_clause(with_parts const& with) const;
 
         /// 渲染一个表来源（普通表 / 派生表 + 别名），供方言钩子复用。
         fragment render_table_source(table_source const& src) const;

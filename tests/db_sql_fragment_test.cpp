@@ -1598,6 +1598,282 @@ TEST_CASE("db(sql): bitwise expressions follow dialect syntax", "[db][sql]")
 #endif
 }
 
+#if HTTPLIB_TEST_DATABASE_ODBC
+TEST_CASE("db(sql): odbc dialect renders SQL Server MERGE / OUTPUT / hints / aliased DML", "[db][sql]")
+{
+    auto const& d = db::detail::odbc_sql_dialect();
+    auto fx = make_fixture({}, &d);
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            using row = std::tuple<int, std::string>;
+            std::vector<row> rows { { 1, "a" }, { 2, "b" } };
+
+            // 结构化 INSERT + 显式冲突键 → T-SQL MERGE；VALUES 放进 USING (VALUES ...) AS source，
+            // 冲突更新引用 source.<col>，OUTPUT 位于 MERGE 末尾。
+            auto merge = db::sql::insert_into(db::identifier_parts{"t"})
+                             .values(rows, db::identifier_parts{"id"}, db::identifier_parts{"name"})
+                             .on_conflict_update({ db::identifier_parts{"id"} }, { db::identifier_parts{"name"} })
+                             .returning({ db::identifier_parts{"id"} })
+                             .build();
+            REQUIRE(sess.render(merge)
+                    == "MERGE INTO \"t\" AS \"target\" USING (VALUES (?, ?), (?, ?)) AS \"source\" "
+                       "(\"id\", \"name\") ON \"target\".\"id\" = \"source\".\"id\" "
+                       "WHEN MATCHED THEN UPDATE SET \"name\" = \"source\".\"name\" "
+                       "WHEN NOT MATCHED THEN INSERT (\"id\", \"name\") VALUES (\"source\".\"id\", \"source\".\"name\") "
+                       "OUTPUT inserted.\"id\";");
+
+            // DO NOTHING：只保留 WHEN NOT MATCHED THEN INSERT。
+            auto merge_nothing = db::sql::insert_into(db::identifier_parts{"t"})
+                                     .values(rows, db::identifier_parts{"id"}, db::identifier_parts{"name"})
+                                     .on_conflict_do_nothing({ db::identifier_parts{"id"} })
+                                     .build();
+            REQUIRE(sess.render(merge_nothing)
+                    == "MERGE INTO \"t\" AS \"target\" USING (VALUES (?, ?), (?, ?)) AS \"source\" "
+                       "(\"id\", \"name\") ON \"target\".\"id\" = \"source\".\"id\" "
+                       "WHEN NOT MATCHED THEN INSERT (\"id\", \"name\") VALUES (\"source\".\"id\", \"source\".\"name\");");
+
+            // 多列冲突键用 AND 组合。
+            using row3 = std::tuple<int, int, std::string>;
+            std::vector<row3> rows3 { { 1, 10, "a" }, { 2, 20, "b" } };
+            auto merge_multi_target = db::sql::insert_into(db::identifier_parts{"t"})
+                                           .values(rows3,
+                                                   db::identifier_parts{"tenant"},
+                                                   db::identifier_parts{"id"},
+                                                   db::identifier_parts{"name"})
+                                           .on_conflict_update({ db::identifier_parts{"tenant"},
+                                                                 db::identifier_parts{"id"} },
+                                                               { db::identifier_parts{"name"} })
+                                           .build();
+            REQUIRE(sess.render(merge_multi_target)
+                    == "MERGE INTO \"t\" AS \"target\" USING (VALUES (?, ?, ?), (?, ?, ?)) AS \"source\" "
+                       "(\"tenant\", \"id\", \"name\") "
+                       "ON \"target\".\"tenant\" = \"source\".\"tenant\" AND \"target\".\"id\" = \"source\".\"id\" "
+                       "WHEN MATCHED THEN UPDATE SET \"name\" = \"source\".\"name\" "
+                       "WHEN NOT MATCHED THEN INSERT (\"tenant\", \"id\", \"name\") "
+                       "VALUES (\"source\".\"tenant\", \"source\".\"id\", \"source\".\"name\");");
+
+            // 带 CTE 的 MERGE：WITH 前缀保留在 MERGE 之前。
+            auto cte_query = db::sql::select()
+                                 .column(db::identifier_parts{"id"})
+                                 .from(db::identifier_parts{"t"})
+                                 .build();
+            auto merge_with_cte = db::sql::insert_into(db::identifier_parts{"t"})
+                                      .with(db::sql::cte(db::identifier_parts{"c"}, std::move(cte_query)))
+                                      .values(rows, db::identifier_parts{"id"}, db::identifier_parts{"name"})
+                                      .on_conflict_update({ db::identifier_parts{"id"} },
+                                                          { db::identifier_parts{"name"} })
+                                      .build();
+            REQUIRE(sess.render(merge_with_cte)
+                    == "WITH \"c\" AS (SELECT \"id\" FROM \"t\") "
+                       "MERGE INTO \"t\" AS \"target\" USING (VALUES (?, ?), (?, ?)) AS \"source\" "
+                       "(\"id\", \"name\") ON \"target\".\"id\" = \"source\".\"id\" "
+                       "WHEN MATCHED THEN UPDATE SET \"name\" = \"source\".\"name\" "
+                       "WHEN NOT MATCHED THEN INSERT (\"id\", \"name\") VALUES (\"source\".\"id\", \"source\".\"name\");");
+
+            // 计算赋值里的 incoming 同样渲染成 source.<col>。
+            auto merge_expr = db::sql::insert_into(db::identifier_parts{"t"})
+                                  .values(rows, db::identifier_parts{"id"}, db::identifier_parts{"n"})
+                                  .on_conflict_set({ db::sql::assign(
+                                      db::identifier_parts{"n"},
+                                      db::sql::add(db::sql::incoming(db::identifier_parts{"n"}),
+                                                   db::sql::val(1))) })
+                                  .build();
+            REQUIRE_THROWS_AS(sess.render(merge_expr), std::invalid_argument); // 缺显式冲突键
+
+            auto merge_expr_with_target = db::sql::insert_into(db::identifier_parts{"t"})
+                                              .values(rows, db::identifier_parts{"id"}, db::identifier_parts{"n"})
+                                              .on_conflict_update({ db::identifier_parts{"id"} }, {})
+                                              .on_conflict_set({ db::sql::assign(
+                                                  db::identifier_parts{"n"},
+                                                  db::sql::add(db::sql::incoming(db::identifier_parts{"n"}),
+                                                               db::sql::val(1))) })
+                                              .build();
+            REQUIRE(sess.render(merge_expr_with_target)
+                    == "MERGE INTO \"t\" AS \"target\" USING (VALUES (?, ?), (?, ?)) AS \"source\" "
+                       "(\"id\", \"n\") ON \"target\".\"id\" = \"source\".\"id\" "
+                       "WHEN MATCHED THEN UPDATE SET \"n\" = (\"source\".\"n\" + ?) "
+                       "WHEN NOT MATCHED THEN INSERT (\"id\", \"n\") VALUES (\"source\".\"id\", \"source\".\"n\");");
+
+            // 原始 VALUES 或缺少显式冲突键都不能生成 MERGE。
+            auto raw_upsert = db::sql::insert_into(db::identifier_parts{"t"})
+                                  .columns("id", "name")
+                                  .values(db::fragment { "VALUES (1, 'a')" })
+                                  .on_conflict_update({ db::identifier_parts{"id"} }, { db::identifier_parts{"name"} })
+                                  .build();
+            REQUIRE_THROWS_AS(sess.render(raw_upsert), std::invalid_argument);
+
+            auto no_target = db::sql::insert_into(db::identifier_parts{"t"})
+                                 .values(rows, db::identifier_parts{"id"}, db::identifier_parts{"name"})
+                                 .on_conflict_update({ db::identifier_parts{"name"} })
+                                 .build();
+            REQUIRE_THROWS_AS(sess.render(no_target), std::invalid_argument);
+
+            // MERGE 的其他拒绝分支：raw tail、缺显式列清单、空更新表达式、行宽不匹配。
+            auto raw_tail = db::sql::insert_into(db::identifier_parts{"t"})
+                                .values(rows, db::identifier_parts{"id"}, db::identifier_parts{"name"})
+                                .on_conflict_update({ db::identifier_parts{"id"} },
+                                                    { db::identifier_parts{"name"} })
+                                .tail(db::fragment { " /* tail */" })
+                                .build();
+            REQUIRE_THROWS_AS(sess.render(raw_tail), std::invalid_argument);
+
+            auto no_columns = db::sql::insert_into(db::identifier_parts{"t"})
+                                  .values(db::sql::make_values(rows,
+                                                               db::identifier_parts{"id"},
+                                                               db::identifier_parts{"name"}))
+                                  .on_conflict_update({ db::identifier_parts{"id"} },
+                                                      { db::identifier_parts{"name"} })
+                                  .build();
+            REQUIRE_THROWS_AS(sess.render(no_columns), std::invalid_argument);
+
+            auto empty_updates = db::sql::insert_into(db::identifier_parts{"t"})
+                                     .values(rows, db::identifier_parts{"id"}, db::identifier_parts{"name"})
+                                     .on_conflict_update({ db::identifier_parts{"id"} }, {})
+                                     .build();
+            REQUIRE_THROWS_AS(sess.render(empty_updates), std::invalid_argument);
+
+            auto mismatch_values
+                = db::sql::make_values(std::vector<std::tuple<int>> { { 1 } }, db::identifier_parts{"id"});
+            auto width_mismatch = db::sql::insert_into(db::identifier_parts{"t"})
+                                      .columns("id", "name")
+                                      .values(std::move(mismatch_values))
+                                      .on_conflict_update({ db::identifier_parts{"id"} },
+                                                          { db::identifier_parts{"name"} })
+                                      .build();
+            REQUIRE_THROWS_AS(sess.render(width_mismatch), std::invalid_argument);
+
+            // OUTPUT 位置：INSERT 放在列清单之后、VALUES 之前；UPDATE 在 SET 之后、FROM 之前；
+            // DELETE 在目标之后、FROM/WHERE 之前。
+            auto returning_insert = db::sql::insert_into(db::identifier_parts{"t"})
+                                        .values(rows, db::identifier_parts{"id"}, db::identifier_parts{"name"})
+                                        .returning({ db::identifier_parts{"id"}, db::identifier_parts{"name"} })
+                                        .build();
+            REQUIRE(sess.render(returning_insert)
+                    == "INSERT INTO \"t\" (\"id\", \"name\") OUTPUT inserted.\"id\", inserted.\"name\" "
+                       "VALUES (?, ?), (?, ?)");
+
+            auto returning_update = db::sql::update(db::identifier_parts{"t"}, "x")
+                                        .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
+                                        .from(db::identifier_parts{"u"}, "u")
+                                        .where(db::sql::eq(db::sql::col(db::identifier_parts{"x", "id"}),
+                                                           db::sql::col(db::identifier_parts{"u", "id"})))
+                                        .returning({ db::identifier_parts{"n"} })
+                                        .build();
+            REQUIRE(sess.render(returning_update)
+                    == "UPDATE \"x\" SET \"n\" = ? OUTPUT inserted.\"n\" FROM \"t\" AS \"x\", \"u\" AS \"u\" "
+                       "WHERE \"x\".\"id\" = \"u\".\"id\"");
+
+            auto returning_delete = db::sql::delete_from(db::identifier_parts{"t"}, "x")
+                                        .where(db::sql::eq(db::sql::col(db::identifier_parts{"x", "id"}),
+                                                           db::sql::val(7)))
+                                        .returning({ db::identifier_parts{"id"} })
+                                        .build();
+            REQUIRE(sess.render(returning_delete)
+                    == "DELETE \"x\" OUTPUT deleted.\"id\" FROM \"t\" AS \"x\" WHERE \"x\".\"id\" = ?");
+
+            // 行锁映射为 FROM/JOIN 表来源上的表提示。
+            auto lock_update = db::sql::select()
+                                   .column(db::identifier_parts{"id"})
+                                   .from(db::identifier_parts{"t"})
+                                   .for_update()
+                                   .build();
+            REQUIRE(sess.render(lock_update) == "SELECT \"id\" FROM \"t\" WITH (UPDLOCK, ROWLOCK)");
+
+            auto lock_update_skip = db::sql::select()
+                                        .column(db::identifier_parts{"id"})
+                                        .from(db::identifier_parts{"t"}, "x")
+                                        .join(db::join_type::inner,
+                                              db::identifier_parts{"u"},
+                                              "y",
+                                              db::sql::eq(db::sql::col(db::identifier_parts{"x", "id"}),
+                                                          db::sql::col(db::identifier_parts{"y", "id"})))
+                                        .for_update(false, true)
+                                        .build();
+            REQUIRE(sess.render(lock_update_skip)
+                    == "SELECT \"id\" FROM \"t\" AS \"x\" WITH (UPDLOCK, ROWLOCK, READPAST) "
+                       "INNER JOIN \"u\" AS \"y\" WITH (UPDLOCK, ROWLOCK, READPAST) ON (\"x\".\"id\" = \"y\".\"id\")");
+
+            auto lock_share = db::sql::select()
+                                  .column(db::identifier_parts{"id"})
+                                  .from(db::identifier_parts{"t"}, "x")
+                                  .for_share()
+                                  .build();
+            REQUIRE(sess.render(lock_share) == "SELECT \"id\" FROM \"t\" AS \"x\" WITH (HOLDLOCK, ROWLOCK)");
+
+            // HOLDLOCK 等价于 SERIALIZABLE，SQL Server 不允许在其上叠加 READPAST。
+            auto lock_share_skip = db::sql::select()
+                                       .column(db::identifier_parts{"id"})
+                                       .from(db::identifier_parts{"t"})
+                                       .for_share(false, true)
+                                       .build();
+            REQUIRE_THROWS_AS(sess.render(lock_share_skip), std::invalid_argument);
+
+            auto lock_nowait = db::sql::select()
+                                   .column(db::identifier_parts{"id"})
+                                   .from(db::identifier_parts{"t"})
+                                   .for_update(true)
+                                   .build();
+            REQUIRE_THROWS_AS(sess.render(lock_nowait), std::invalid_argument);
+
+            auto lock_nowait_skip = db::sql::select()
+                                        .column(db::identifier_parts{"id"})
+                                        .from(db::identifier_parts{"t"})
+                                        .for_update(true, true)
+                                        .build();
+            REQUIRE_THROWS_AS(sess.render(lock_nowait_skip), std::invalid_argument);
+
+            // 别名 / 多表 UPDATE 与 DELETE 使用 T-SQL 的 `UPDATE x ... FROM t AS x` / `DELETE x FROM ...`。
+            auto alias_update = db::sql::update(db::identifier_parts{"t"}, "x")
+                                    .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
+                                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"x", "id"}),
+                                                       db::sql::val(7)))
+                                    .build();
+            REQUIRE(sess.render(alias_update)
+                    == "UPDATE \"x\" SET \"n\" = ? FROM \"t\" AS \"x\" WHERE \"x\".\"id\" = ?");
+
+            auto multi_update = db::sql::update(db::identifier_parts{"t"})
+                                    .set(db::sql::assign(db::identifier_parts{"n"},
+                                                         db::sql::col(db::identifier_parts{"u", "n"})))
+                                    .from(db::identifier_parts{"u"}, "u")
+                                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"t", "id"}),
+                                                       db::sql::col(db::identifier_parts{"u", "id"})))
+                                    .build();
+            REQUIRE(sess.render(multi_update)
+                    == "UPDATE \"t\" SET \"n\" = \"u\".\"n\" FROM \"t\", \"u\" AS \"u\" "
+                       "WHERE \"t\".\"id\" = \"u\".\"id\"");
+
+            auto alias_delete = db::sql::delete_from(db::identifier_parts{"t"}, "x")
+                                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"x", "id"}),
+                                                       db::sql::val(7)))
+                                    .build();
+            REQUIRE(sess.render(alias_delete) == "DELETE \"x\" FROM \"t\" AS \"x\" WHERE \"x\".\"id\" = ?");
+
+            auto multi_delete = db::sql::delete_from(db::identifier_parts{"t"})
+                                    .using_(db::identifier_parts{"u"}, "u")
+                                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"t", "id"}),
+                                                       db::sql::col(db::identifier_parts{"u", "id"})))
+                                    .build();
+            REQUIRE(sess.render(multi_delete)
+                    == "DELETE \"t\" FROM \"t\", \"u\" AS \"u\" WHERE \"t\".\"id\" = \"u\".\"id\"");
+
+            // 普通单表 UPDATE / DELETE 保持原形态。
+            REQUIRE(sess.render(db::sql::delete_from(db::identifier_parts{"t"}).build()) == "DELETE FROM \"t\"");
+            REQUIRE(sess.render(db::sql::update(db::identifier_parts{"t"})
+                                    .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
+                                    .build())
+                    == "UPDATE \"t\" SET \"n\" = ?");
+        });
+}
+#else
+TEST_CASE("db(sql): odbc dialect renders SQL Server MERGE / OUTPUT / hints / aliased DML", "[db][sql]")
+{
+    SKIP("requires HTTPLIB_ENABLED_DATABASE_ODBC");
+}
+#endif
+
 TEST_CASE("db(sql): expressions work in where, having and update set", "[db][sql]")
 {
     auto fx = make_fixture();

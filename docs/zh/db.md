@@ -189,7 +189,8 @@ auto del = db::sql::delete_from(db::identifier_parts{"t"})
                .where_if(true, db::sql::eq(1, db::identifier_parts{"id"}))
                .build();
 
-// upsert：MySQL 生成 ON DUPLICATE KEY UPDATE，SQLite 生成 ON CONFLICT (target) DO UPDATE；SQL Server 需自行 MERGE
+// upsert：MySQL 生成 ON DUPLICATE KEY UPDATE，SQLite 生成 ON CONFLICT (target) DO UPDATE；
+// SQL Server 生成 MERGE（要求结构化 VALUES + 显式冲突键，原始 VALUES 片段或缺冲突键会抛错）
 // 显式冲突键可选：on_conflict_update(target, update)；只有 update 时交给后端隐含（MySQL 主键 / SQLite 任意唯一约束）
 auto upsert = db::sql::insert_into(db::identifier_parts{"t"})
                   .values(values)
@@ -197,14 +198,16 @@ auto upsert = db::sql::insert_into(db::identifier_parts{"t"})
                   .build();
 co_await sess.query(std::move(upsert));
 
-// DO NOTHING：SQLite 生成 ON CONFLICT DO NOTHING；MySQL 用 INSERT IGNORE 模拟
+// DO NOTHING：SQLite 生成 ON CONFLICT DO NOTHING；MySQL 用 INSERT IGNORE 模拟；
+// SQL Server 生成只含 WHEN NOT MATCHED THEN INSERT 的 MERGE
 auto skip = db::sql::insert_into(db::identifier_parts{"t"})
                 .values(values)
                 .on_conflict_do_nothing({ db::identifier_parts{"id"} })
                 .build();
 
 // 结构化 VALUES（列清单 + 行值）与 RETURNING：方言可据此重排 VALUES / 生成 OUTPUT
-// SQLite 支持 RETURNING；MySQL 不支持（执行时抛错）；SQL Server 需 OUTPUT（暂未实现）
+// SQLite 支持 RETURNING；MySQL 不支持（执行时抛错）；
+// SQL Server 生成 OUTPUT（INSERT/UPDATE 用 inserted，DELETE 用 deleted）
 auto returning = db::sql::insert_into(db::identifier_parts{"t"})
                      .values(rows, db::identifier_parts{"id"}, db::identifier_parts{"name"})
                      .returning({ db::identifier_parts{"id"} })
@@ -221,6 +224,10 @@ auto exists = db::sql::select()
                   .where_exists(sub)                                    // 还有 where_not_exists / where_in / where_not_in
                   .for_update(false, true)                              // FOR UPDATE SKIP LOCKED；SQLite 不支持
                   .build();
+// SQL Server 把行锁渲染成 FROM / JOIN 表来源上的表提示：
+// FOR UPDATE -> WITH (UPDLOCK, ROWLOCK)，FOR SHARE -> WITH (HOLDLOCK, ROWLOCK)，
+// FOR UPDATE + SKIP LOCKED 追加 READPAST；NOWAIT 与 FOR SHARE + SKIP LOCKED 无合法对应
+// （HOLDLOCK 等价 SERIALIZABLE，不允许 READPAST），编译时抛 std::invalid_argument
 
 // 派生表：from(statement, alias) / join(type, statement, alias, on)，子查询同样递归编译
 auto counts = db::sql::select()
@@ -253,7 +260,8 @@ auto archive = db::sql::insert_into(db::identifier_parts{"archive"})
                    .build();
 
 // 多表 DML：标准形态 `UPDATE ... FROM` / `DELETE ... USING`；MySQL 的 UPDATE 用逗号列表，
-// 多表 DELETE 在 MySQL / SQLite / SQL Server 上编译时报错（各自语法不同，暂不支持）
+// SQL Server UPDATE 渲染 `UPDATE x ... FROM t AS x, ...`、DELETE 渲染 `DELETE x FROM ...`；
+// MySQL 的多表 DELETE 暂不支持，编译时抛错
 auto multi_upd = db::sql::update(db::identifier_parts{"t"})
                      .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
                      .from(db::identifier_parts{"u"}, "u")
@@ -275,8 +283,8 @@ auto counter = db::sql::insert_into(db::identifier_parts{"t"})
                        db::sql::add(db::sql::incoming(db::identifier_parts{"n"}), db::sql::val(1))) })
                    .build();
 
-// DML 目标表可带别名。UPDATE 别名在 MySQL / SQLite 合法；SQL Server 的 UPDATE 与三者的
-// DELETE 别名需要 `... FROM t AS x` 形态，编译时报错（不会发出非法 SQL）
+// DML 目标表可带别名。SQL Server 会把 UPDATE / DELETE 别名改写成
+// `UPDATE x ... FROM t AS x` / `DELETE x FROM t AS x` 形态（与多表 DML 共用）
 auto aliased = db::sql::update(db::identifier_parts{"t"}, "x")
                    .set(db::sql::assign(db::identifier_parts{"n"}, db::sql::val(1)))
                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"x", "id"}), db::sql::val(7)))

@@ -2,6 +2,7 @@
 #include "httplib/db/retry.hpp"
 #include "httplib/db/runtime/session.hpp"
 #include "httplib/db/sql/bind.hpp"
+#include "httplib/db/sql/builder.hpp"
 #include "httplib/db/sql/dsl.hpp"
 #include "httplib/db/value/temporal.hpp"
 #include "httplib/forward.hpp"
@@ -787,6 +788,190 @@ TEST_CASE("db(odbc): circular lock is reported as error::deadlock", "[db][odbc][
             {
             }
             co_await a.query("IF OBJECT_ID('httplib_odbc_dl', 'U') IS NOT NULL DROP TABLE httplib_odbc_dl");
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    rethrow_or_skip(err);
+}
+
+TEST_CASE("db(odbc): SQL Server MERGE / OUTPUT / row-lock hints / aliased DML", "[db][odbc]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess
+                = co_await db::session::connect(ioc.get_executor(), "odbc", odbc_test_config().to_connection_string());
+            co_await setup_database(sess);
+
+            co_await sess.query("IF OBJECT_ID('httplib_odbc_dm', 'U') IS NOT NULL DROP TABLE httplib_odbc_dm");
+            co_await sess.query(
+                "CREATE TABLE httplib_odbc_dm (id INT PRIMARY KEY, n INT NULL, name VARCHAR(50) NULL)");
+            co_await sess.query("IF OBJECT_ID('httplib_odbc_du', 'U') IS NOT NULL DROP TABLE httplib_odbc_du");
+            co_await sess.query("CREATE TABLE httplib_odbc_du (id INT PRIMARY KEY, n INT NULL)");
+
+            using row = std::tuple<int, int, std::string>;
+            std::vector<row> initial { { 1, 11, "a" }, { 2, 22, "b" } };
+            co_await sess.query(db::sql::insert_into("httplib_odbc_dm")
+                                    .values(initial,
+                                            db::identifier_parts{"id"},
+                                            db::identifier_parts{"n"},
+                                            db::identifier_parts{"name"}));
+
+            // MERGE upsert: update existing row 1 and insert new row 3.
+            std::vector<row> upsert_rows { { 1, 12, "a2" }, { 2, 22, "b" }, { 3, 33, "c" } };
+            co_await sess.query(
+                db::sql::insert_into("httplib_odbc_dm")
+                    .values(upsert_rows,
+                            db::identifier_parts{"id"},
+                            db::identifier_parts{"n"},
+                            db::identifier_parts{"name"})
+                    .on_conflict_update({ db::identifier_parts{"id"} },
+                                        { db::identifier_parts{"n"}, db::identifier_parts{"name"} }));
+            auto merged = co_await sess.query("SELECT id, n, name FROM httplib_odbc_dm ORDER BY id");
+            REQUIRE(merged.row_count() == 3);
+            REQUIRE(*merged[0].as_int64("n") == 12);
+            REQUIRE(*merged[0].as_string("name") == "a2");
+            REQUIRE(*merged[2].as_int64("n") == 33);
+
+            // MERGE ... OUTPUT inserted.* returns the updated / inserted row.
+            std::vector<row> merge_ret { { 1, 13, "a3" } };
+            auto merge_out = co_await sess.query(
+                db::sql::insert_into("httplib_odbc_dm")
+                    .values(merge_ret,
+                            db::identifier_parts{"id"},
+                            db::identifier_parts{"n"},
+                            db::identifier_parts{"name"})
+                    .on_conflict_update({ db::identifier_parts{"id"} },
+                                        { db::identifier_parts{"n"}, db::identifier_parts{"name"} })
+                    .returning({ db::identifier_parts{"id"}, db::identifier_parts{"n"} }));
+            REQUIRE(merge_out.row_count() == 1);
+            REQUIRE(*merge_out[0].as_int64("id") == 1);
+            REQUIRE(*merge_out[0].as_int64("n") == 13);
+
+            // OUTPUT: INSERT / UPDATE / DELETE 都返回受影响行的列。
+            std::vector<row> r4 { { 4, 44, "d" } };
+            auto inserted = co_await sess.query(
+                db::sql::insert_into("httplib_odbc_dm")
+                    .values(r4, db::identifier_parts{"id"}, db::identifier_parts{"n"}, db::identifier_parts{"name"})
+                    .returning({ db::identifier_parts{"id"}, db::identifier_parts{"n"} }));
+            REQUIRE(inserted.row_count() == 1);
+            REQUIRE(*inserted[0].as_int64("id") == 4);
+            REQUIRE(*inserted[0].as_int64("n") == 44);
+
+            auto updated = co_await sess.query(
+                db::sql::update("httplib_odbc_dm")
+                    .set("n", 45)
+                    .where(db::sql::eq(4, db::identifier_parts{"id"}))
+                    .returning({ db::identifier_parts{"n"} }));
+            REQUIRE(updated.row_count() == 1);
+            REQUIRE(*updated[0].as_int64("n") == 45);
+
+            auto deleted = co_await sess.query(
+                db::sql::delete_from("httplib_odbc_dm")
+                    .where(db::sql::eq(4, db::identifier_parts{"id"}))
+                    .returning({ db::identifier_parts{"id"} }));
+            REQUIRE(deleted.row_count() == 1);
+            REQUIRE(*deleted[0].as_int64("id") == 4);
+
+            // Row-lock table hints: FOR UPDATE / FOR SHARE + SKIP LOCKED / NOWAIT rejection.
+            auto locked = co_await sess.query(db::sql::select()
+                                                  .column(db::identifier_parts{"id"})
+                                                  .from("httplib_odbc_dm")
+                                                  .where(db::sql::eq(1, db::identifier_parts{"id"}))
+                                                  .for_update());
+            REQUIRE(locked.row_count() == 1);
+            auto locked_share = co_await sess.query(db::sql::select()
+                                                        .column(db::identifier_parts{"id"})
+                                                        .from("httplib_odbc_dm")
+                                                        .where(db::sql::eq(1, db::identifier_parts{"id"}))
+                                                        .for_share());
+            REQUIRE(locked_share.row_count() == 1);
+            auto locked_skip = co_await sess.query(db::sql::select()
+                                                       .column(db::identifier_parts{"id"})
+                                                       .from("httplib_odbc_dm")
+                                                       .where(db::sql::eq(1, db::identifier_parts{"id"}))
+                                                       .for_update(false, true));
+            REQUIRE(locked_skip.row_count() == 1);
+            auto share_skip = db::sql::select()
+                                  .column(db::identifier_parts{"id"})
+                                  .from("httplib_odbc_dm")
+                                  .for_share(false, true)
+                                  .build();
+            REQUIRE_THROWS_AS(sess.render(share_skip), std::invalid_argument);
+            auto nowait = db::sql::select()
+                              .column(db::identifier_parts{"id"})
+                              .from("httplib_odbc_dm")
+                              .for_update(true)
+                              .build();
+            REQUIRE_THROWS_AS(sess.render(nowait), std::invalid_argument);
+
+            // Aliased UPDATE: UPDATE x SET ... FROM dm AS x WHERE x.id = 1.
+            co_await sess.query(db::sql::update("httplib_odbc_dm", "x")
+                                    .set("n", 1000)
+                                    .where(db::sql::eq(1, db::identifier_parts{"x", "id"})));
+            auto after_alias_upd = co_await sess.query("SELECT n FROM httplib_odbc_dm WHERE id = 1");
+            REQUIRE(*after_alias_upd[0].as_int64("n") == 1000);
+
+            // Multi-table UPDATE without alias: UPDATE dm SET n = u.n FROM dm, du AS u WHERE ...
+            co_await sess.query("INSERT INTO httplib_odbc_du VALUES (1, 100), (2, 200)");
+            co_await sess.query(
+                db::sql::update("httplib_odbc_dm")
+                    .set(db::sql::assign(db::identifier_parts{"n"},
+                                         db::sql::col(db::identifier_parts{"u", "n"})))
+                    .from("httplib_odbc_du", "u")
+                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"httplib_odbc_dm", "id"}),
+                                       db::sql::col(db::identifier_parts{"u", "id"}))));
+            auto after_multi_upd
+                = co_await sess.query("SELECT id, n FROM httplib_odbc_dm WHERE id IN (1, 2) ORDER BY id");
+            REQUIRE(*after_multi_upd[0].as_int64("n") == 100);
+            REQUIRE(*after_multi_upd[1].as_int64("n") == 200);
+
+            // Aliased DELETE with OUTPUT: DELETE x OUTPUT deleted.id FROM dm AS x WHERE ...
+            co_await sess.query("INSERT INTO httplib_odbc_dm VALUES (5, 55, 'e')");
+            auto alias_deleted = co_await sess.query(
+                db::sql::delete_from("httplib_odbc_dm", "x")
+                    .where(db::sql::eq(5, db::identifier_parts{"x", "id"}))
+                    .returning({ db::identifier_parts{"id"} }));
+            REQUIRE(alias_deleted.row_count() == 1);
+            REQUIRE(*alias_deleted[0].as_int64("id") == 5);
+
+            // Multi-table DELETE without alias: DELETE dm FROM dm, du AS u WHERE ...
+            co_await sess.query("INSERT INTO httplib_odbc_dm VALUES (6, 66, 'f')");
+            co_await sess.query("INSERT INTO httplib_odbc_du VALUES (6, 600)");
+            co_await sess.query(
+                db::sql::delete_from("httplib_odbc_dm")
+                    .using_("httplib_odbc_du", "u")
+                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"httplib_odbc_dm", "id"}),
+                                       db::sql::col(db::identifier_parts{"u", "id"})))
+                    .where(db::sql::eq(6, db::identifier_parts{"httplib_odbc_dm", "id"})));
+            auto remaining = co_await sess.query("SELECT id FROM httplib_odbc_dm ORDER BY id");
+            REQUIRE(remaining.row_count() == 3);
+            REQUIRE(*remaining[0].as_int64("id") == 1);
+            REQUIRE(*remaining[1].as_int64("id") == 2);
+            REQUIRE(*remaining[2].as_int64("id") == 3);
+
+            // MERGE ... DO NOTHING: existing row is untouched, missing row is inserted.
+            std::vector<row> do_nothing_rows { { 1, 999, "z" }, { 8, 88, "h" } };
+            co_await sess.query(
+                db::sql::insert_into("httplib_odbc_dm")
+                    .values(do_nothing_rows,
+                            db::identifier_parts{"id"},
+                            db::identifier_parts{"n"},
+                            db::identifier_parts{"name"})
+                    .on_conflict_do_nothing({ db::identifier_parts{"id"} }));
+            auto after_do_nothing = co_await sess.query("SELECT id, n, name FROM httplib_odbc_dm ORDER BY id");
+            REQUIRE(after_do_nothing.row_count() == 4);
+            REQUIRE(*after_do_nothing[0].as_int64("n") == 100);
+            REQUIRE(*after_do_nothing[0].as_string("name") == "a3");
+            REQUIRE(*after_do_nothing[3].as_int64("id") == 8);
+            REQUIRE(*after_do_nothing[3].as_int64("n") == 88);
+            REQUIRE(*after_do_nothing[3].as_string("name") == "h");
+
+            co_await sess.query("IF OBJECT_ID('httplib_odbc_dm', 'U') IS NOT NULL DROP TABLE httplib_odbc_dm");
+            co_await sess.query("IF OBJECT_ID('httplib_odbc_du', 'U') IS NOT NULL DROP TABLE httplib_odbc_du");
         },
         [&](std::exception_ptr e) { err = e; });
     ioc.run();

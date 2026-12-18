@@ -176,7 +176,7 @@ namespace httplib::db::detail
             }
 
             fragment
-            returning(std::vector<fragment> const& columns) const override
+            returning(statement_kind /*kind*/, std::vector<fragment> const& columns) const override
             {
                 if (!columns.empty())
                 {
