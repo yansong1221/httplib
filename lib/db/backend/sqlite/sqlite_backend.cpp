@@ -4,13 +4,17 @@
 #include "db/dialect/registry.hpp"
 #include "db/value/result_impl.hpp"
 #include "error_classify.hpp"
+#include "sqlite_async.h"
 #include "sqlite_backend.hpp"
-#include <boost/algorithm/string/predicate.hpp>
-#include <cctype>
-#include <limits>
+#include "sqlite_convert.h"
+#include <atomic>
+#include <boost/asio/post.hpp>
+#include <memory>
 #include <sqlite3.h>
-#include <stdexcept>
+#include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace httplib::db::detail
 {
@@ -19,6 +23,24 @@ namespace httplib::db::detail
                       && !sqlite_is_deadlock(SQLITE_ERROR) && !sqlite_is_deadlock(SQLITE_DONE),
                   "sqlite retryable primary codes drifted");
 
+    struct sqlite_backend_state
+    {
+        sqlite_config cfg;
+        /// 连接专属 strand（挂在共享 net::thread_pool 上）：
+        /// 同一连接的所有 sqlite3 调用、语句 finalize 与连接关闭都按提交顺序在此串行执行。
+        net::any_io_executor serial;
+        /// sqlite3 连接：unique_ptr + sqlite3_deleter（close_v2 僵尸化，见 deleter 注释）。
+        std::unique_ptr<sqlite3, sqlite3_deleter> db;
+        /// 供任意线程无锁读取的存活标志（仅在 worker 或析构路径更新）。
+        std::atomic<bool> alive { false };
+
+        sqlite_backend_state(sqlite_config c, net::any_io_executor ex)
+            : cfg(std::move(c))
+            , serial(std::move(ex))
+        {
+        }
+    };
+
     namespace
     {
         // RAII 语句 owner：析构自动 finalize（借鉴 SQLiteCpp Statement::prepareStatement）。
@@ -26,253 +48,6 @@ namespace httplib::db::detail
         own_stmt(sqlite3_stmt* stmt)
         {
             return std::shared_ptr<sqlite3_stmt>(stmt, [](sqlite3_stmt* p) { sqlite3_finalize(p); });
-        }
-
-        // 展开绑定参数后的 SQL 文本（错误消息用，SQLite >= 3.14）；
-        // 存在 NULL 参数或未绑定参数时 sqlite3_expanded_sql 返回 NULL，此时返回空串。
-        std::string
-        expanded_sql(sqlite3_stmt* stmt)
-        {
-            char* e = sqlite3_expanded_sql(stmt);
-            if (!e)
-            {
-                return {};
-            }
-            std::string s(e);
-            sqlite3_free(e);
-            return s;
-        }
-
-        // 统一错误消息：连接 errmsg + sqlite 错误码（借鉴 SQLiteCpp 的 errcode/errstr）
-        // +（语句可用时）展开绑定参数后的 SQL。
-        std::string
-        sqlite_error_msg(sqlite3* db, int rc, std::string_view what, sqlite3_stmt* stmt = nullptr)
-        {
-            std::string msg
-                = std::string("db: ") + std::string(what) + ": " + (db ? sqlite3_errmsg(db) : "out of memory");
-            msg += " [sqlite rc=" + std::to_string(rc) + ", " + sqlite3_errstr(rc) + "]";
-            if (stmt)
-            {
-                std::string e = expanded_sql(stmt);
-                if (!e.empty())
-                {
-                    msg += " [expanded: " + e + "]";
-                }
-            }
-            return msg;
-        }
-
-        int
-        bind_text_value(sqlite3_stmt* stmt, int idx, std::string_view value)
-        {
-            return sqlite3_bind_text(stmt, idx, value.data(), static_cast<int>(value.size()), SQLITE_TRANSIENT);
-        }
-
-        // 把公开参数绑定到 sqlite3_stmt（从 1 开始编号）。
-        void
-        bind_params(sqlite3* db, sqlite3_stmt* stmt, std::vector<param> const& params)
-        {
-            int idx = 1;
-            for (auto const& p : params)
-            {
-                std::visit(
-                    [&](auto const& v)
-                    {
-                        using T = std::decay_t<decltype(v)>;
-                        int rc = SQLITE_OK;
-                        if constexpr (std::is_same_v<T, std::monostate>)
-                        {
-                            rc = sqlite3_bind_null(stmt, idx);
-                        }
-                        else if constexpr (std::is_same_v<T, int64_t>)
-                        {
-                            rc = sqlite3_bind_int64(stmt, idx, v);
-                        }
-                        else if constexpr (std::is_same_v<T, uint64_t>)
-                        {
-                            // SQLite 只有有符号 64 位整数，超出 INT64_MAX 的 uint64 无法无损存储，
-                            // 静默回绕会损坏数据，这里显式报错。
-                            if (v > static_cast<uint64_t>(std::numeric_limits<sqlite3_int64>::max()))
-                            {
-                                throw db_exception(boost::system::error_code {},
-                                                   sqlite_error_msg(db,
-                                                                    SQLITE_TOOBIG,
-                                                                    "sqlite bind failed: uint64 out of range",
-                                                                    stmt));
-                            }
-                            rc = sqlite3_bind_int64(stmt, idx, static_cast<sqlite3_int64>(v));
-                        }
-                        else if constexpr (std::is_same_v<T, double>)
-                        {
-                            rc = sqlite3_bind_double(stmt, idx, v);
-                        }
-                        else if constexpr (std::is_same_v<T, text>)
-                        {
-                            rc = bind_text_value(stmt, idx, v.data());
-                        }
-                        else if constexpr (std::is_same_v<T, blob>)
-                        {
-                            rc = sqlite3_bind_blob(stmt,
-                                                   idx,
-                                                   v.data().data(),
-                                                   static_cast<int>(v.data().size()),
-                                                   SQLITE_TRANSIENT);
-                        }
-                        else if constexpr (std::is_same_v<T, date> || std::is_same_v<T, datetime>
-                                           || std::is_same_v<T, time>)
-                        {
-                            rc = bind_text_value(stmt, idx, v.to_string());
-                        }
-                        else if constexpr (std::is_same_v<T, timestamp>)
-                        {
-                            // SQLite 无时区语义，无法无损保存绝对时间点，显式报错；
-                            // 需要存取时间点时改用 datetime（墙上时钟）并自行决定时区解释。
-                            throw db_exception(
-                                boost::system::error_code {},
-                                "db: sqlite bind timestamp is not supported (no timezone); use datetime");
-                        }
-                        else
-                        {
-                            static_assert(false, "db: unhandled field type in bind_params");
-                        }
-                        if (rc != SQLITE_OK)
-                        {
-                            throw db_exception(boost::system::error_code {},
-                                               sqlite_error_msg(db, rc, "sqlite bind failed", stmt));
-                        }
-                    },
-                    p);
-                ++idx;
-            }
-        }
-
-        // 根据列声明类型判断列语义；SQLite 只有 5 种存储类型，date/datetime/time 均以 TEXT 存储。
-        // 取声明首词并用 boost::iequals 大小写不敏感匹配（schema 里小写 `date` 或带精度修饰
-        // `datetime(3)` 都应识别）。
-        db::column_type
-        decltype_to_column_type(char const* decl)
-        {
-            if (!decl)
-            {
-                return db::column_type::unknown;
-            }
-            std::string_view word(decl);
-            size_t len = 0;
-            while (len < word.size() && std::isalpha(static_cast<unsigned char>(word[len])))
-            {
-                ++len;
-            }
-            word.remove_suffix(word.size() - len);
-            if (boost::iequals(word, "date"))
-            {
-                return db::column_type::date;
-            }
-            if (boost::iequals(word, "datetime") || boost::iequals(word, "timestamp"))
-            {
-                return db::column_type::datetime;
-            }
-            if (boost::iequals(word, "time"))
-            {
-                return db::column_type::time;
-            }
-            return db::column_type::unknown;
-        }
-
-        // 读一列，按声明类型把 TEXT 解析成 date/datetime/time。
-        field
-        column_to_field(sqlite3_stmt* stmt, int col, db::column_type declared)
-        {
-            int t = sqlite3_column_type(stmt, col);
-            switch (t)
-            {
-                case SQLITE_NULL:
-                    return std::monostate {};
-                case SQLITE_INTEGER:
-                    return static_cast<int64_t>(sqlite3_column_int64(stmt, col));
-                case SQLITE_FLOAT:
-                    return sqlite3_column_double(stmt, col);
-                case SQLITE_BLOB:
-                {
-                    auto const* p = static_cast<std::byte const*>(sqlite3_column_blob(stmt, col));
-                    int n = sqlite3_column_bytes(stmt, col);
-                    return blob(std::vector<std::byte>(p, p + n));
-                }
-                case SQLITE_TEXT:
-                {
-                    auto const* p = reinterpret_cast<char const*>(sqlite3_column_text(stmt, col));
-                    int n = sqlite3_column_bytes(stmt, col);
-                    std::string_view sv(p, static_cast<size_t>(n));
-                    switch (declared)
-                    {
-                        case db::column_type::date:
-                            if (auto d = date::from_string(sv))
-                            {
-                                return *d;
-                            }
-                            break;
-                        case db::column_type::datetime:
-                            if (auto d = datetime::from_string(sv))
-                            {
-                                return *d;
-                            }
-                            break;
-                        case db::column_type::time:
-                            if (auto d = time::from_string(sv))
-                            {
-                                return *d;
-                            }
-                            break;
-                        default:
-                            break;
-                    }
-                    return text(std::string(sv));
-                }
-                default:
-                    return std::monostate {};
-            }
-        }
-
-        // 提取语句首词（跳过前导空白），用于按语句类型区分计数语义。
-        std::string_view
-        stmt_first_word(sqlite3_stmt* stmt)
-        {
-            auto const* sql = sqlite3_sql(stmt);
-            if (!sql)
-            {
-                return {};
-            }
-            std::string_view sv(sql);
-            size_t i = 0;
-            while (i < sv.size() && std::isspace(static_cast<unsigned char>(sv[i])))
-            {
-                ++i;
-            }
-            size_t end = i;
-            while (end < sv.size() && std::isalpha(static_cast<unsigned char>(sv[end])))
-            {
-                ++end;
-            }
-            return sv.substr(i, end - i);
-        }
-
-        // 语句是否为 INSERT（含 REPLACE）：只有 INSERT 才更新 last_insert_rowid，
-        // UPDATE/DELETE 等写语句读取会拿到上一次 INSERT 的陈旧 rowid。
-        bool
-        stmt_is_insert(sqlite3_stmt* stmt)
-        {
-            auto word = stmt_first_word(stmt);
-            return boost::iequals(word, "insert") || boost::iequals(word, "replace");
-        }
-
-        // 语句是否为 DML（INSERT/REPLACE/UPDATE/DELETE）：只有 DML 才产生 affected 计数；
-        // DDL（CREATE/ALTER/DROP）、SELECT、PRAGMA 等不应报告 affected（sqlite3_changes 是
-        // 连接级状态、不被 DDL 更新，直接读会泄漏上一次 DML 的陈旧计数）。
-        bool
-        stmt_is_dml(sqlite3_stmt* stmt)
-        {
-            auto word = stmt_first_word(stmt);
-            return boost::iequals(word, "insert") || boost::iequals(word, "replace") || boost::iequals(word, "update")
-                   || boost::iequals(word, "delete");
         }
 
         // 数据库级故障（文件损坏/不是数据库/磁盘错误/被删）：连接本身已不可信，应标记失效；
@@ -295,48 +70,105 @@ namespace httplib::db::detail
             }
         }
 
-        // 执行并收集一条已 prepare/绑定语句的全部行（finalize 前调用）。
-        // 只读语句（SELECT 等）的 affected / last_insert_id 置 0：
-        // sqlite3_changes / sqlite3_last_insert_rowid 是连接级状态，DML 的计数 / rowid 会泄漏给
-        // 后续的 SELECT 结果（MySQL 多结果集中 SELECT 同样不携带插入信息）。
-        int
-        collect_statement(sqlite3* db, sqlite3_stmt* stmt, resultset& s)
+        /// 抛 db_exception；数据库级故障（文件损坏等）时 reset 连接并标记失效。
+        /// \p stmt 非空时错误消息附带展开绑定参数后的 SQL。
+        [[noreturn]] void
+        fail_state(sqlite_backend_state& st, std::string_view what, int rc, sqlite3_stmt* stmt = nullptr)
         {
-            int col_count = sqlite3_column_count(stmt);
-            s.names.reserve(col_count);
-            s.types.reserve(col_count);
-            for (int i = 0; i < col_count; ++i)
+            auto msg = sqlite_error_msg(st.db.get(), rc, what, stmt);
+            if (is_db_fault(rc))
             {
-                s.names.emplace_back(sqlite3_column_name(stmt, i));
-                s.types.push_back(decltype_to_column_type(sqlite3_column_decltype(stmt, i)));
+                // 数据库级故障：reset 触发 close_v2 僵尸化，让仍被缓存持有的语句 finalize 后自动释放；
+                // 直接丢指针会泄漏连接（fd/内存/WAL 锁）。
+                st.alive.store(false, std::memory_order_release);
+                st.db.reset();
             }
-            while (true)
+            // BUSY / LOCKED 是并发写冲突（服务端未执行或可重跑），归类为可重试的死锁类错误。
+            auto code = sqlite_is_deadlock(rc) ? make_error_code(error::deadlock) : boost::system::error_code {};
+            throw db_exception(code, std::move(msg));
+        }
+
+        /// 逐条 prepare → 执行，收集全部结果集（多语句 SQL 与 MySQL multi_queries 对齐）。
+        /// 只能在连接所属 worker 上调用。
+        result
+        exec_all(sqlite_backend_state& st, std::string const& sql)
+        {
+            std::vector<resultset> sets;
+            std::vector<std::shared_ptr<sqlite3_stmt>> live;
+            size_t tail = 0;
+            while (tail < sql.size())
             {
-                int rc = sqlite3_step(stmt);
-                if (rc == SQLITE_ROW)
+                auto const* start = sql.data() + tail;
+                sqlite3_stmt* raw = nullptr;
+                auto const* next = start;
+                int rc = sqlite3_prepare_v2(st.db.get(), start, -1, &raw, &next);
+                if (rc != SQLITE_OK)
                 {
-                    std::vector<field> values;
-                    values.reserve(col_count);
-                    for (int i = 0; i < col_count; ++i)
+                    fail_state(st, "sqlite prepare failed", rc);
+                }
+                if (!raw)
+                {
+                    // 空语句（多余分号等）不产生 stmt：跳到其后继续
+                    tail = static_cast<size_t>(next - sql.data());
+                    if (tail <= static_cast<size_t>(start - sql.data()))
                     {
-                        values.push_back(column_to_field(stmt, i, s.types[i]));
+                        break; // 防御：无进展时退出
                     }
-                    s.rows.push_back(std::move(values));
+                    continue;
                 }
-                else if (rc == SQLITE_DONE)
+                auto owner = own_stmt(raw); // RAII：异常路径由 live 析构统一 finalize
+                live.push_back(owner);
+                resultset s;
+                int rc2 = collect_statement(st.db.get(), raw, s);
+                if (rc2 != 0)
                 {
-                    break;
+                    fail_state(st, "sqlite step failed", rc2, raw);
                 }
-                else
+                sets.push_back(std::move(s));
+                tail = static_cast<size_t>(next - sql.data());
+            }
+            return make_result(std::move(sets));
+        }
+
+        /// 执行纯文本 SQL（无参数）。只能在连接所属 worker 上调用。
+        result
+        exec_one(sqlite_backend_state& st, std::string_view sql)
+        {
+            if (!st.db)
+            {
+                throw db_exception(make_error_code(error::not_initialized), "db: sqlite not connected");
+            }
+            return exec_all(st, std::string(sql));
+        }
+
+        /// 打开（或重开）连接并应用 busy_timeout。只能在连接所属 worker 上调用。
+        void
+        open_db(sqlite_backend_state& st)
+        {
+            st.alive.store(false, std::memory_order_release);
+            st.db.reset();
+
+            sqlite3* raw = nullptr;
+            int rc = sqlite3_open(st.cfg.path.c_str(), &raw);
+            st.db.reset(raw);
+            if (rc != SQLITE_OK)
+            {
+                auto msg = sqlite_error_msg(raw, rc, "sqlite open failed");
+                st.db.reset();
+                throw db_exception(boost::system::error_code {}, std::move(msg));
+            }
+            if (st.cfg.busy_timeout.count() > 0)
+            {
+                // 忙等待超时：写锁冲突时等待重试而非立即 SQLITE_BUSY（借鉴 SQLiteCpp setBusyTimeout）。
+                int rc2 = sqlite3_busy_timeout(st.db.get(), static_cast<int>(st.cfg.busy_timeout.count()));
+                if (rc2 != SQLITE_OK)
                 {
-                    return rc; // 调用方负责 finalize 与失效标记
+                    auto msg = sqlite_error_msg(st.db.get(), rc2, "sqlite set busy timeout failed");
+                    st.db.reset();
+                    throw db_exception(boost::system::error_code {}, std::move(msg));
                 }
             }
-            bool dml = stmt_is_dml(stmt);
-            bool insert = stmt_is_insert(stmt);
-            s.affected = dml ? static_cast<uint64_t>(sqlite3_changes(db)) : 0;
-            s.last_insert_id = insert ? static_cast<uint64_t>(sqlite3_last_insert_rowid(db)) : 0;
-            return 0;
+            st.alive.store(true, std::memory_order_release);
         }
     } // namespace
 
@@ -348,185 +180,162 @@ namespace httplib::db::detail
         sqlite3_close_v2(p);
     }
 
-    sqlite_backend::sqlite_backend(sqlite_config cfg) : cfg_(std::move(cfg)) {}
+    sqlite_backend::sqlite_backend(sqlite_config cfg)
+    {
+        auto serial = sqlite_make_serial();
+        state_ = std::make_shared<sqlite_backend_state>(std::move(cfg), std::move(serial));
+    }
 
-    // 析构走 unique_ptr 的 deleter（close_v2 僵尸化）：会话层缓存的语句句柄（RAII owner）
-    // 即使未及时 finalize 也可安全晚于本析构 finalize，最后一条语句 finalize 时才真正释放连接。
-    sqlite_backend::~sqlite_backend() = default;
+    // 析构把释放投递到连接所属串行执行器：排在已提交的操作之后执行 sqlite3_close_v2，
+    // 不阻塞调用线程；close_v2 保证晚于后端析构 finalize 的缓存语句仍安全。
+    sqlite_backend::~sqlite_backend()
+    {
+        if (!state_)
+        {
+            return;
+        }
+        auto st = std::move(state_);
+        st->alive.store(false, std::memory_order_release);
+        auto serial = st->serial;
+        try
+        {
+            // 捕获 shared_ptr 副本，保证即使 post 抛异常本地 st 仍有效。
+            net::post(serial, [st] { st->db.reset(); });
+        }
+        catch (...)
+        {
+            st->db.reset();
+        }
+    }
+
+    bool
+    sqlite_backend::alive() const
+    {
+        return state_ && state_->alive.load(std::memory_order_acquire);
+    }
 
     net::awaitable<void>
     sqlite_backend::connect()
     {
-        sqlite3* raw = nullptr;
-        int rc = sqlite3_open(cfg_.path.c_str(), &raw);
-        db_.reset(raw);
-        if (rc != SQLITE_OK)
-        {
-            auto msg = sqlite_error_msg(raw, rc, "sqlite open failed");
-            db_.reset();
-            throw db_exception(boost::system::error_code {}, std::move(msg));
-        }
-        if (cfg_.busy_timeout.count() > 0)
-        {
-            // 忙等待超时：写锁冲突时等待重试而非立即 SQLITE_BUSY（借鉴 SQLiteCpp setBusyTimeout）。
-            int rc2 = sqlite3_busy_timeout(db_.get(), static_cast<int>(cfg_.busy_timeout.count()));
-            if (rc2 != SQLITE_OK)
-            {
-                auto msg = sqlite_error_msg(db_.get(), rc2, "sqlite set busy timeout failed");
-                db_.reset();
-                throw db_exception(boost::system::error_code {}, std::move(msg));
-            }
-        }
+        auto st = state_;
+        co_await run_on_worker(st->serial, [st]() { open_db(*st); });
         co_return;
     }
 
     net::awaitable<void>
     sqlite_backend::reconnect()
     {
-        // 重连后会话层已先释放所有缓存语句句柄，这里只关闭并重新打开连接。
-        db_.reset();
-        co_await connect();
+        // 重连后会话层已先释放所有缓存语句句柄，这里在 worker 上关闭并重新打开连接。
+        auto st = state_;
+        co_await run_on_worker(st->serial, [st]() { open_db(*st); });
+        co_return;
     }
 
     net::awaitable<bool>
     sqlite_backend::ping()
     {
-        if (!db_)
-        {
-            co_return false;
-        }
-        try
-        {
-            // 执行真实 SQL 探测：文件被删/损坏/只读等故障时 report false，
-            // 供连接池 validate_on_borrow / 健康检查剔除（仅判 db_ 指针会漏报）。
-            co_return exec_all("SELECT 1").row_count() == 1;
-        }
-        catch (...)
-        {
-            co_return false;
-        }
-    }
-
-    void
-    sqlite_backend::fail(std::string_view what, int rc, sqlite3_stmt* stmt)
-    {
-        auto msg = sqlite_error_msg(db_.get(), rc, what, stmt);
-        if (is_db_fault(rc))
-        {
-            // 数据库级故障：reset 触发 close_v2 僵尸化，让仍被缓存持有的语句 finalize 后自动释放；
-            // 直接丢指针会泄漏连接（fd/内存/WAL 锁）。
-            db_.reset();
-        }
-        // BUSY / LOCKED 是并发写冲突（服务端未执行或可重跑），归类为可重试的死锁类错误。
-        auto code = sqlite_is_deadlock(rc) ? make_error_code(error::deadlock) : boost::system::error_code {};
-        throw db_exception(code, std::move(msg));
-    }
-
-    result
-    sqlite_backend::exec(std::string_view sql)
-    {
-        if (!db_)
-        {
-            throw db_exception(make_error_code(error::not_initialized), "db: sqlite not connected");
-        }
-        return exec_all(std::string(sql));
-    }
-
-    result
-    sqlite_backend::exec_all(std::string const& sql)
-    {
-        std::vector<resultset> sets;
-        std::vector<std::shared_ptr<sqlite3_stmt>> live;
-        size_t tail = 0;
-        while (tail < sql.size())
-        {
-            auto const* start = sql.data() + tail;
-            sqlite3_stmt* raw = nullptr;
-            auto const* next = start;
-            int rc = sqlite3_prepare_v2(db_.get(), start, -1, &raw, &next);
-            if (rc != SQLITE_OK)
-            {
-                fail("sqlite prepare failed", rc);
-            }
-            if (!raw)
-            {
-                // 空语句（多余分号等）不产生 stmt：跳到其后继续
-                tail = static_cast<size_t>(next - sql.data());
-                if (tail <= static_cast<size_t>(start - sql.data()))
-                {
-                    break; // 防御：无进展时退出
-                }
-                continue;
-            }
-            auto owner = own_stmt(raw); // RAII：异常路径由 live 析构统一 finalize
-            live.push_back(owner);
-            resultset s;
-            int rc2 = collect_statement(db_.get(), raw, s);
-            if (rc2 != 0)
-            {
-                fail("sqlite step failed", rc2, raw);
-            }
-            sets.push_back(std::move(s));
-            tail = static_cast<size_t>(next - sql.data());
-        }
-        return make_result(std::move(sets));
+        auto st = state_;
+        co_return co_await run_on_worker(st->serial,
+                                         [st]() -> bool
+                                         {
+                                             if (!st->db)
+                                             {
+                                                 return false;
+                                             }
+                                             try
+                                             {
+                                                 // 执行真实 SQL 探测：文件被删/损坏/只读等故障时 report false，
+                                                 // 供连接池 validate_on_borrow / 健康检查剔除（仅判 db_ 指针会漏报）。
+                                                 return exec_all(*st, "SELECT 1").row_count() == 1;
+                                             }
+                                             catch (...)
+                                             {
+                                                 return false;
+                                             }
+                                         });
     }
 
     net::awaitable<result>
     sqlite_backend::execute(std::string_view sql)
     {
-        co_return exec(sql);
+        auto st = state_;
+        std::string sql_owned(sql);
+        co_return co_await run_on_worker(st->serial,
+                                         [st, sql = std::move(sql_owned)]() -> result
+                                         { return exec_one(*st, sql); });
     }
 
     net::awaitable<statement_handle>
     sqlite_backend::prepare(std::string_view sql)
     {
-        if (!db_)
-        {
-            throw db_exception(make_error_code(error::not_initialized), "db: sqlite not connected");
-        }
-        std::string sql_str(sql);
-        sqlite3_stmt* stmt = nullptr;
-        int rc = sqlite3_prepare_v2(db_.get(), sql_str.c_str(), -1, &stmt, nullptr);
-        if (rc != SQLITE_OK)
-        {
-            throw db_exception(boost::system::error_code {}, sqlite_error_msg(db_.get(), rc, "sqlite prepare failed"));
-        }
-        co_return statement_handle { own_stmt(stmt) };
+        auto st = state_;
+        std::string sql_owned(sql);
+        co_return co_await run_on_worker(
+            st->serial,
+            [st, sql = std::move(sql_owned)]() -> statement_handle
+            {
+                if (!st->db)
+                {
+                    throw db_exception(make_error_code(error::not_initialized), "db: sqlite not connected");
+                }
+                sqlite3_stmt* stmt = nullptr;
+                int rc = sqlite3_prepare_v2(st->db.get(), sql.c_str(), -1, &stmt, nullptr);
+                if (rc != SQLITE_OK)
+                {
+                    if (stmt)
+                    {
+                        sqlite3_finalize(stmt);
+                    }
+                    fail_state(*st, "sqlite prepare failed", rc);
+                }
+                return statement_handle { std::make_shared<sqlite_statement>(stmt, st->serial) };
+            });
     }
 
     net::awaitable<result>
     sqlite_backend::execute_statement(statement_handle h, std::vector<param> const& params)
     {
-        auto* stmt = static_cast<sqlite3_stmt*>(h.state.get());
-        if (!stmt)
-        {
-            throw db_exception(make_error_code(error::not_initialized), "db: sqlite statement not prepared");
-        }
+        auto st = state_;
+        co_return co_await run_on_worker(
+            st->serial,
+            [st, h, &params]() -> result
+            {
+                if (!st->db)
+                {
+                    throw db_exception(make_error_code(error::not_initialized), "db: sqlite not connected");
+                }
+                auto* ws = static_cast<sqlite_statement*>(h.state.get());
+                auto* stmt = ws ? ws->stmt : nullptr;
+                if (!stmt)
+                {
+                    throw db_exception(make_error_code(error::not_initialized),
+                                       "db: sqlite statement not prepared");
+                }
 
-        // 复用语句：先 reset 再清残留绑定（上一次参数多于本次时会残留 NULL 以外的值）。
-        int rc = sqlite3_reset(stmt);
-        if (rc == SQLITE_OK)
-        {
-            rc = sqlite3_clear_bindings(stmt);
-        }
-        if (rc != SQLITE_OK)
-        {
-            fail("sqlite reset failed", rc, stmt);
-        }
-        bind_params(db_.get(), stmt, params);
+                // 复用语句：先 reset 再清残留绑定（上一次参数多于本次时会残留 NULL 以外的值）。
+                int rc = sqlite3_reset(stmt);
+                if (rc == SQLITE_OK)
+                {
+                    rc = sqlite3_clear_bindings(stmt);
+                }
+                if (rc != SQLITE_OK)
+                {
+                    fail_state(*st, "sqlite reset failed", rc, stmt);
+                }
+                bind_params(st->db.get(), stmt, params);
 
-        resultset s;
-        rc = collect_statement(db_.get(), stmt, s);
-        if (rc != 0)
-        {
-            // 不在此 finalize：句柄归统一层缓存 / close_statement 管理，避免双重释放
-            fail("sqlite step failed", rc, stmt);
-        }
+                resultset s;
+                rc = collect_statement(st->db.get(), stmt, s);
+                if (rc != 0)
+                {
+                    // 不在此 finalize：句柄归统一层缓存 / close_statement 管理，避免双重释放
+                    fail_state(*st, "sqlite step failed", rc, stmt);
+                }
 
-        std::vector<resultset> sets;
-        sets.push_back(std::move(s));
-        co_return make_result(std::move(sets));
+                std::vector<resultset> sets;
+                sets.push_back(std::move(s));
+                return make_result(std::move(sets));
+            });
     }
 
     net::awaitable<void>
@@ -536,7 +345,27 @@ namespace httplib::db::detail
         {
             co_return;
         }
-        h.state.reset(); // 触发 finalize（close_v2 后即使连接已僵尸化也安全）
+        // 持有句柄副本，保证投递期间（即使调用方取消）语句对象存活。
+        auto state = h.state;
+        auto* ws = static_cast<sqlite_statement*>(state.get());
+        auto serial = ws->serial;
+        try
+        {
+            co_await run_on_worker(serial,
+                                   [state]()
+                                   {
+                                       auto* holder = static_cast<sqlite_statement*>(state.get());
+                                       if (auto* raw = holder->release())
+                                       {
+                                           sqlite3_finalize(raw);
+                                       }
+                                   });
+        }
+        catch (...)
+        {
+            // co_spawn 取消等异常路径：保留给句柄析构器投递 finalize。
+        }
+        h.state.reset();
         co_return;
     }
 

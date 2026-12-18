@@ -12,6 +12,8 @@
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <filesystem>
@@ -1783,6 +1785,87 @@ TEST_CASE("db(sqlite): busy_timeout waits for a held write lock", "[db][sqlite]"
     {
         std::rethrow_exception(errB);
     }
+}
+TEST_CASE("db(sqlite): blocking SQLite waits run off the io thread", "[db][sqlite]")
+{
+    auto path = (std::filesystem::temp_directory_path() / "httplib_sqlite_async_io.db").string();
+    {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+
+    net::io_context ioc;
+    std::exception_ptr err;
+    bool timer_fired = false;
+    bool writer_failed_as_deadlock = false;
+    bool writer_succeeded = false;
+    auto timer_fired_at = std::chrono::steady_clock::time_point {};
+    auto writer_done_at = std::chrono::steady_clock::time_point {};
+    long long writer_elapsed_ms = 0;
+
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto holder = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=" + path);
+            co_await holder.query("CREATE TABLE t (id INTEGER PRIMARY KEY)");
+            co_await holder.query("BEGIN EXCLUSIVE");
+            co_await holder.query("INSERT INTO t VALUES (1)");
+
+            auto writer
+                = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=" + path + " busy_timeout=400");
+
+            net::steady_timer timer(ioc);
+            timer.expires_after(std::chrono::milliseconds(50));
+            net::co_spawn(
+                ioc,
+                [&]() -> net::awaitable<void>
+                {
+                    co_await timer.async_wait(net::use_awaitable);
+                    timer_fired_at = std::chrono::steady_clock::now();
+                    timer_fired = true;
+                },
+                [](std::exception_ptr) {});
+
+            auto const started = std::chrono::steady_clock::now();
+            try
+            {
+                // 参数化 query 会走 prepare -> execute_statement -> close_statement 三段落，
+                // 写锁冲突时忙等待发生在连接 strand（thread_pool）上，不应阻塞当前 io_context。
+                co_await writer.query("INSERT INTO t VALUES (:id)", db::bind("id", 2));
+                writer_succeeded = true;
+            }
+            catch (db::db_exception const& ex)
+            {
+                writer_failed_as_deadlock = ex.code() == db::make_error_code(db::error::deadlock);
+            }
+            writer_done_at = std::chrono::steady_clock::now();
+            writer_elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(writer_done_at - started).count();
+
+            // 再让出执行权一段时间：若忙等待阻塞了 io 线程，timer 只能在此刻之后才被调度，
+            // timer_fired_at 就会晚于 writer_done_at。
+            net::steady_timer settle(ioc);
+            settle.expires_after(std::chrono::milliseconds(150));
+            co_await settle.async_wait(net::use_awaitable);
+
+            co_await holder.query("ROLLBACK");
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+
+    {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+    REQUIRE_FALSE(writer_succeeded);
+    REQUIRE(writer_failed_as_deadlock);
+    REQUIRE(writer_elapsed_ms >= 250); // busy_timeout 确实等待了约 400ms
+    REQUIRE(timer_fired);
+    REQUIRE(timer_fired_at < writer_done_at); // io 线程在等待期间仍能调度定时器
 }
 #else
 #include <catch2/catch_test_macros.hpp>

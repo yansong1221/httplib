@@ -12,6 +12,10 @@ cmake .. -DHTTPLIB_ENABLED_DATABASE_SQLITE=ON
 
 后端名：`"sqlite"`、`"mysql"`、`"odbc"`。未启用的后端未注册，`connect()`/`make_pool()` 会返回 `unknown_backend` 错误码。
 
+SQLite 的 `sqlite3_*` 调用是同步 API，后端把连接绑定到共享 `net::thread_pool` 上的独立
+strand，由该 strand 串行执行打开、prepare、绑定执行、`ping`、事务、语句 finalize 与关闭；
+协程在调用方 executor 上恢复。因此慢查询或 `busy_timeout` 忙等待不会阻塞网络 io 线程。
+
 ```cpp
 #include <httplib/db/runtime/session.hpp>
 #include <httplib/db/config.hpp>

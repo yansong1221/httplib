@@ -15,6 +15,11 @@ cmake .. -DHTTPLIB_ENABLED_DATABASE_SQLITE=ON
 Backend names: `"sqlite"`, `"mysql"`, `"odbc"`. A backend that was not enabled is not registered,
 so `connect()` / `make_pool()` fail with the `unknown_backend` error code.
 
+SQLite's `sqlite3_*` API is synchronous. The backend assigns each connection its own strand on a
+shared `net::thread_pool`, which executes open, prepare, bind/execute, `ping`, transactions,
+statement finalize and close serially; the coroutine resumes on the caller's executor. Slow
+queries and `busy_timeout` waits therefore do not block the network io thread.
+
 ```cpp
 #include <httplib/db/runtime/session.hpp>
 #include <httplib/db/config.hpp>

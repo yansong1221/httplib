@@ -48,6 +48,10 @@
 
 ### 数据库
 
+- **SQLite 后端改为异步 strand 执行**：sqlite3 调用（打开/连接、prepare、绑定执行、ping、事务、
+  语句 finalize 与关闭连接）统一投递到进程级共享 `net::thread_pool`，每条连接绑定到池上的
+  独立 strand 串行执行。慢查询或 `busy_timeout` 忙等待不再阻塞调用方 io 线程；
+  公共 `session` / `prepared_statement` API 不变。
 - **`HTTPLIB_DTO_COLUMN(TYPE, MEMBER, FLAGS)` 声明成员的参与标志（db / json / query）**：通用的 ADL 声明机制在 `httplib/dto/column.hpp`，各适配器的标志枚举、常量、`|` 组合与跳过判定分别在 `httplib/db/column.hpp`、`httplib/json/column.hpp`、`httplib/query/column.hpp`；可在类型所在命名空间为登记的 DTO 成员声明三种适配器的标志（同一成员可分别声明）：
   - 数据库 `httplib::db::column`：`httplib::db::skip_insert` / `httplib::db::skip_update` / `httplib::db::skip_select`。`skip_insert` 作用于 `insert_builder::values(dto / rows)` 与 `columns<T>()`；`skip_update` 作用于 `update_builder::set(dto)` 与 `on_conflict_update(dto, target...)` 推导的更新列（与 insert 列取交集）；`skip_select` 作用于 `select_builder::columns<T>()`、三类 DML builder 的 `returning<T>()`、`row::to<T>()` 与整行 `db::into(...)`（读侧不读取该成员、保留默认值、结果集无需该列）。内部 `for_each_member` 增加按 `db::column_operation` 过滤的重载；`dto_columns<T>` 改为 `dto_columns<T>(db::column_operation)`。某操作下全部成员都被跳过时抛 `std::invalid_argument`；`where_eq` / `sql::dto_eq` 的显式列不受影响。
   - JSON `httplib::json::column`：`httplib::json::skip_read` 让 `json::value_to` 忽略输入字段（别名与成员名都忽略、保留默认值，输入缺该字段也不报错），`httplib::json::skip_write` 让 `json::value_from` 省略该成员（含别名键）；嵌套类型、容器与别名递归生效。

@@ -35,8 +35,9 @@ namespace httplib::db::detail
      * - 占位符文本由 \ref placeholder() 提供，渲染层只维护编号、按序号向后端取值；
      * - time_point 参数的时区换算由各后端自行消化（MySQL 用会话 UTC 偏移，SQLite 视为 UTC）。
      * \n
-     * 接口用协程签名：MySQL 后端内部 `co_await` 网络操作；SQLite 后端内部同步执行后 `co_return`
-     * （接受阻塞当前 io 线程，SQLite 查询极快）。
+     * 接口用协程签名：MySQL 后端内部 `co_await` 网络操作；SQLite 后端把同步的 sqlite3 调用
+     * 投递到共享 `net::thread_pool` 上、每条连接独立的 strand 执行，完成后切回调用方 executor
+     * 恢复协程，不阻塞 io 线程。
      */
     struct backend
     {
