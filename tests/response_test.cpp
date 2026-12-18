@@ -16,6 +16,7 @@
 #include <boost/asio/use_future.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
+#include <boost/json.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <filesystem>
@@ -1246,6 +1247,33 @@ TEST_CASE("response: compressed HTTP/1.0 response is not chunked", "[response][c
     // 明文体应原样送达，未被分帧改写。
     auto plain10_body = plain10.substr(plain10.find("\r\n\r\n") + 4);
     REQUIRE(plain10_body == std::string(2000, 'a'));
+}
+
+// 回归：HTTP/1.0 没有 chunked，未知长度 body（如 set_json_content）只能靠关闭连接定界。
+// 调用方显式 keep_alive(true) 时也不能绕过这个约束，否则对端（例如默认用 HTTP/1.0
+// 访问后端的 nginx）无法判断 body 边界，只能拿到响应头。
+TEST_CASE("response: HTTP/1.0 unknown-length body forces connection close", "[response]")
+{
+    test_common::test_scaffold sc;
+    sc.server.router().set_http_handler<httplib::method::get>(
+        "/json",
+        [](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.keep_alive(true);
+            resp.set_json_content(boost::json::object {{"code", -1}, {"msg", "bad"}});
+        });
+    sc.start();
+
+    auto raw = test_common::raw_request(sc.endpoint,
+                                        "GET /json HTTP/1.0\r\nHost: x\r\n"
+                                        "Connection: keep-alive\r\n\r\n");
+    REQUIRE(test_common::raw_version(raw) == 10);
+    REQUIRE(test_common::raw_header(raw, "Content-Length").empty());
+    REQUIRE(test_common::raw_header(raw, "Transfer-Encoding").empty());
+    // HTTP/1.0 默认关闭连接时不要求显式带 Connection: close，但不能是 keep-alive。
+    REQUIRE(test_common::raw_header(raw, "Connection") != "keep-alive");
+    auto body = raw.substr(raw.find("\r\n\r\n") + 4);
+    REQUIRE(body == R"({"code":-1,"msg":"bad"})");
 }
 
 // 回归：Range 响应不得压缩。206 的 body 就是原始文件的字节区间，Content-Range 描述的

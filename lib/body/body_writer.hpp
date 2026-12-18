@@ -246,33 +246,41 @@ namespace httplib::detail
                 msg_.erase(http::field::content_length);
                 msg_.body() = http::buffer_body::value_type {};
                 msg_.prepare_payload();
-                return;
             }
-
-            if (source_)
+            else if (source_)
             {
                 if (auto length = source_->content_length())
                 {
                     // source 自己知道长度：以它为准，顺带覆盖上一个 body 可能残留的 Content-Length。
                     msg_.chunked(false);
                     msg_.content_length(*length);
-                    return;
                 }
                 // source 报不出长度：调用方显式设了 Content-Length 就沿用，否则交给 Beast 分帧。
-                if (msg_.has_content_length())
+                else if (msg_.has_content_length())
                 {
                     msg_.chunked(false);
-                    return;
                 }
-                msg_.prepare_payload();
-                return;
+                else
+                {
+                    msg_.prepare_payload();
+                }
             }
-
             // 无 body：保留调用方显式设的 Content-Length（HEAD 回显 GET 的长度），否则记 CL:0。
-            if (!msg_.has_content_length())
+            else if (!msg_.has_content_length())
             {
                 msg_.chunked(false);
                 msg_.content_length(0);
+            }
+
+            // 响应在 HTTP/1.0（及更早）没有 chunked，无 Content-Length 时 body 只能靠关闭连接
+            // 定界。调用方可能显式 keep_alive(true)（例如异常处理器），但写出这种响应会让对端
+            // 无法判断 body 边界，因此这里强制关闭连接。
+            if constexpr (!IsRequest)
+            {
+                if (msg_.version() < 11 && !msg_.chunked() && !msg_.has_content_length())
+                {
+                    msg_.keep_alive(false);
+                }
             }
         }
 
