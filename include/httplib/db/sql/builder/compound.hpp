@@ -4,7 +4,7 @@
 /// \brief 集合运算组装器 `db::compound_builder`。
 
 #include "httplib/db/sql/dsl.hpp"
-#include "httplib/db/sql/expr.hpp"
+#include "httplib/db/sql/expr_node.hpp"
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/statement.hpp"
 #include "httplib/export.hpp"

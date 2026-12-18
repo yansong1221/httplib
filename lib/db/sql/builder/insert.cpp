@@ -1,4 +1,4 @@
-#include "httplib/db/sql/builder.hpp"
+#include "httplib/db/sql/builder/insert.hpp"
 #include "db/sql/builder/common.hpp"
 #include <algorithm>
 #include <stdexcept>

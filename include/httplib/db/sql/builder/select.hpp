@@ -5,7 +5,7 @@
 
 #include "httplib/db/sql/reflect.hpp"
 #include "httplib/db/sql/dsl.hpp"
-#include "httplib/db/sql/expr.hpp"
+#include "httplib/db/sql/expr_node.hpp"
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/statement.hpp"
 #include "httplib/export.hpp"

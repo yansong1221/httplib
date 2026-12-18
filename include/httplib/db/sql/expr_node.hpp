@@ -12,7 +12,7 @@
 /// \n
 /// 表达式节点的具体结构与 `expr_node` 定义已移入库内，本头只暴露值语义句柄和公开的运算符
 /// 枚举（`expr_bitwise::op` / `expr_interval_add::unit`）。构造入口（col / val / add /
-/// case_when……）在 \c expr.hpp。
+/// case_when……）聚合在 \c expr.hpp，具体声明拆在 \c expr/ 子目录。
 
 namespace httplib::db
 {

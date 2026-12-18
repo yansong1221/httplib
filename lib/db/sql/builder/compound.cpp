@@ -1,4 +1,4 @@
-#include "httplib/db/sql/builder.hpp"
+#include "httplib/db/sql/builder/compound.hpp"
 #include "db/sql/builder/common.hpp"
 #include <stdexcept>
 #include <utility>

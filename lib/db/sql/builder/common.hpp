@@ -11,6 +11,7 @@
 
 #include "db/sql/statement_parts.hpp"
 #include "httplib/db/sql/dsl.hpp"
+#include "httplib/db/sql/expr/core.hpp"
 #include <stdexcept>
 #include <string_view>
 #include <utility>

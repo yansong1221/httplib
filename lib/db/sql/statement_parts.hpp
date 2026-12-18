@@ -7,7 +7,7 @@
 /// 只暴露不透明 `statement` / `cte_parts` / `insert_values`，内部子句增删字段不会影响 ABI；
 /// 库内通过各句柄类的友元 `get_impl` 访问本文件中的 `impl` 结构。
 
-#include "httplib/db/sql/expr.hpp"
+#include "httplib/db/sql/expr_node.hpp"
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/identifier.hpp"
 #include "httplib/db/sql/statement.hpp"

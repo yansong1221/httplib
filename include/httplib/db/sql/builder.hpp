@@ -33,3 +33,4 @@
 #include "httplib/db/sql/builder/insert.hpp"
 #include "httplib/db/sql/builder/select.hpp"
 #include "httplib/db/sql/builder/update.hpp"
+#include "httplib/db/sql/expr.hpp"

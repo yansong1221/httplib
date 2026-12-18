@@ -8,7 +8,7 @@
 ///          不进 `conversion.hpp`（后者不依赖表达式与标识符类型，`value/` 也要能用）。
 
 #include "httplib/db/conversion.hpp"
-#include "httplib/db/sql/expr.hpp"
+#include "httplib/db/sql/expr/condition.hpp"
 #include "httplib/db/sql/identifier.hpp"
 #include <array>
 #include <initializer_list>
