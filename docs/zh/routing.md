@@ -80,6 +80,32 @@ v1.set_http_handler<method::get>("/items/:id", get_item);
 - `set_http_not_found_handler()`、`set_exception_handler()`、`set_post_routing_handler()` 只定义在根句柄 `router` 上，子句柄类型 `sub_router` 没有这些接口，误用会在编译期失败。
 - 子路由上的静态挂载点会加上组前缀并继承组中间件；WebSocket 路由只继承路径前缀，不经过组中间件。
 
+## 控制器
+
+`controller<Controller>` 把控制器实例与一个路由作用域绑定，省去每条路由重复传实例和写 `set_http_handler<method::...>`：
+
+```cpp
+struct user_controller {
+    net::awaitable<void> get(server::request& req, server::response& resp);
+    net::awaitable<void> create(server::request& req, server::response& resp);
+    net::awaitable<void> remove(server::request& req, server::response& resp);
+};
+
+user_controller ctrl;
+auto users = router.group("/api/users", auth_middleware{});
+
+server::controller<user_controller> routes(users, ctrl);
+routes.get("/:id", &user_controller::get);
+routes.post("/", &user_controller::create, rate_limit_middleware{});
+routes.del("/:id", &user_controller::remove);
+routes.use(logging_middleware{});  // 控制器级中间件
+```
+
+- `get` / `head` / `post` / `put` / `patch` / `del` / `options` 对应常用动词；其它动词或一次注册多个方法用 `set_http_handler<method::...>`，lazy handler 用 `set_lazy_http_handler<method::...>`。
+- handler 必须是 `Controller` 或其基类的成员函数指针，普通函数或协程均可；尾随 aspect 只作用于该条路由。
+- 绑定 `group()` 子作用域时继承前缀与组中间件，绑定根 `router` 时等价于根作用域注册；`use()` 作用于当前绑定作用域。
+- 控制器实例由调用方持有，必须比 `http_server` 活得久；`controller` 不接管所有权。需要 WebSocket 或静态挂载时可通过 `routes.router()` 访问底层 `sub_router`。
+
 路径匹配先按原始 `/` 分段，再逐段百分号解码：`/a%2Fb` 是一个路径段，
 `path_param()` 得到 `a/b`，不会命中 `/a/b`。`req.path()` 返回原始编码路径；
 `req.decoded_segments()` 返回保留段边界的解码结果（如 `["a/b"]`），适合路由、

@@ -91,6 +91,38 @@ v1.set_http_handler<method::get>("/items/:id", get_item);
 - Static mount points registered on a child inherit both the group prefix and group middleware;
   WebSocket routes inherit only the prefix and do not run group middleware.
 
+## Controllers
+
+`controller<Controller>` binds a controller instance to a routing scope and removes the repeated
+instance argument and `set_http_handler<method::...>` boilerplate from each route:
+
+```cpp
+struct user_controller {
+    net::awaitable<void> get(server::request& req, server::response& resp);
+    net::awaitable<void> create(server::request& req, server::response& resp);
+    net::awaitable<void> remove(server::request& req, server::response& resp);
+};
+
+user_controller ctrl;
+auto users = router.group("/api/users", auth_middleware{});
+
+server::controller<user_controller> routes(users, ctrl);
+routes.get("/:id", &user_controller::get);
+routes.post("/", &user_controller::create, rate_limit_middleware{});
+routes.del("/:id", &user_controller::remove);
+routes.use(logging_middleware{});  // controller-level middleware
+```
+
+- `get` / `head` / `post` / `put` / `patch` / `del` / `options` cover the common verbs; use
+  `set_http_handler<method::...>` for other verbs or multiple methods, and
+  `set_lazy_http_handler<method::...>` for lazy handlers.
+- The handler must be a member function pointer of `Controller` (or a base class), sync or
+  coroutine; trailing aspects apply to that route only.
+- Binding a `group()` scope inherits its prefix and group middleware; binding the root `router`
+  registers in the root scope. `use()` applies to the bound scope.
+- The caller owns the controller instance, which must outlive `http_server`; `controller` does
+  not take ownership. Use `routes.router()` for WebSocket routes or static mounts.
+
 Routing splits the raw path on `/` first, then percent-decodes each segment:
 `/a%2Fb` is one segment and `path_param()` returns `a/b`; it will not match `/a/b`.
 `req.path()` returns the raw encoded path; `req.decoded_segments()` returns the

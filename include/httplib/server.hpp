@@ -13,6 +13,7 @@
 ///     svr.router().set_http_handler<httplib::method::get>("/ping", handler);
 /// \endcode
 
+#include "httplib/server/controller.hpp"
 #include "httplib/server/middleware/auth.hpp"
 #include "httplib/server/middleware/cors.hpp"
 #include "httplib/server/middleware/data.hpp"

@@ -8,6 +8,8 @@ namespace httplib::server
     class http_server;
     class sub_router;
     class router;
+    template <typename Controller>
+    class controller;
     class websocket_conn;
     class mount_point_entry;
 

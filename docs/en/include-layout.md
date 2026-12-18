@@ -43,7 +43,7 @@ A facade is a convenience header, not the default way to include: production cod
 | Directory | Contents |
 | --- | --- |
 | `http/` | the wire vocabulary shared by server and client: `enums.hpp` (method / status / field; the X-macro tables are the single source of truth), `headers.hpp` (`header` / `headers`), `body.hpp` (`body_type` + `body_error`), `form_data.hpp`, `websocket_message.hpp` |
-| `server/` | `http_server` / `router` / `request` / `response` / `websocket_conn` / stream writers / proxy strategies; middleware under `server/middleware/` |
+| `server/` | `http_server` / `router` / `controller` / `request` / `response` / `websocket_conn` / stream writers / proxy strategies; middleware under `server/middleware/` |
 | `client/` | `http_client` / request and response / connection pool / downloader / disk cache / proxy tunnel / WebSocket client |
 | `db/` | see the layer table in [Database](db.md) |
 | `dto/` `json/` `query/` `jwt/` `url/` `util/` | their own modules |

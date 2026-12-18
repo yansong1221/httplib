@@ -93,6 +93,7 @@ add_httplib_test(httplib_test_core core
     body_utils_test.cpp
     chunked_test.cpp
     client_ip_test.cpp
+    controller_test.cpp
     dto_alias_scope_test.cpp
     fields_allocator_test.cpp
     fnv_test.cpp

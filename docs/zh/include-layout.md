@@ -43,7 +43,7 @@
 | 目录 | 内容 |
 | --- | --- |
 | `http/` | 服务端与客户端共用的线上词汇：`enums.hpp`（method / status / field，X-macro 是唯一事实来源）、`headers.hpp`（`header` / `headers`）、`body.hpp`（`body_type` + `body_error`）、`form_data.hpp`、`websocket_message.hpp` |
-| `server/` | `http_server` / `router` / `request` / `response` / `websocket_conn` / 流式写出器 / 代理策略；中间件在 `server/middleware/` |
+| `server/` | `http_server` / `router` / `controller` / `request` / `response` / `websocket_conn` / 流式写出器 / 代理策略；中间件在 `server/middleware/` |
 | `client/` | `http_client` / 请求与响应 / 连接池 / 下载器 / 磁盘缓存 / 代理隧道 / WebSocket 客户端 |
 | `db/` | 分层见 [数据库](db.md) |
 | `dto/` `json/` `query/` `jwt/` `url/` `util/` | 各自模块 |
