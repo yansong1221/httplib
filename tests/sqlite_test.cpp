@@ -208,6 +208,214 @@ TEST_CASE("db(sqlite): values_clause bulk insert", "[db][sqlite]")
     }
 }
 
+TEST_CASE("db(sqlite): upsert ON CONFLICT DO UPDATE / DO NOTHING executes", "[db][sqlite]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=:memory:");
+            co_await sess.query("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT NOT NULL, n INTEGER)");
+
+            using row = std::tuple<int64_t, std::string, int64_t>;
+            std::vector<row> initial { { 1, "a", 10 }, { 2, "b", 20 } };
+            co_await sess.query(
+                db::sql::insert_into(db::identifier_parts{"t"})
+                    .values(initial,
+                            db::identifier_parts{"id"},
+                            db::identifier_parts{"name"},
+                            db::identifier_parts{"n"}));
+
+            // 显式冲突键：更新 id=1，同时插入 id=3。
+            std::vector<row> upsert_rows { { 1, "a2", 11 }, { 3, "c", 30 } };
+            co_await sess.query(
+                db::sql::insert_into(db::identifier_parts{"t"})
+                    .values(upsert_rows,
+                            db::identifier_parts{"id"},
+                            db::identifier_parts{"name"},
+                            db::identifier_parts{"n"})
+                    .on_conflict_update({ db::identifier_parts{"id"} },
+                                        { db::identifier_parts{"name"}, db::identifier_parts{"n"} }));
+
+            // 省略冲突键：作用于任意唯一约束，更新 id=2。
+            std::vector<row> no_target_rows { { 2, "b2", 22 } };
+            co_await sess.query(
+                db::sql::insert_into(db::identifier_parts{"t"})
+                    .values(no_target_rows,
+                            db::identifier_parts{"id"},
+                            db::identifier_parts{"name"},
+                            db::identifier_parts{"n"})
+                    .on_conflict_update({ db::identifier_parts{"name"}, db::identifier_parts{"n"} }));
+
+            // 计算赋值：incoming(col) 在 SQLite 下渲染为 excluded.col。
+            std::vector<row> counter_rows { { 1, "ignored", 100 } };
+            co_await sess.query(
+                db::sql::insert_into(db::identifier_parts{"t"})
+                    .values(counter_rows,
+                            db::identifier_parts{"id"},
+                            db::identifier_parts{"name"},
+                            db::identifier_parts{"n"})
+                    .on_conflict_update({ db::identifier_parts{"id"} }, {})
+                    .on_conflict_set({ db::sql::assign(
+                        db::identifier_parts{"n"},
+                        db::sql::add(db::sql::incoming(db::identifier_parts{"n"}), db::sql::val(5))) }));
+
+            // DO NOTHING：已有 id=2 保持不变，缺失的 id=4 正常插入。
+            std::vector<row> do_nothing_rows { { 2, "x", 999 }, { 4, "d", 40 } };
+            co_await sess.query(
+                db::sql::insert_into(db::identifier_parts{"t"})
+                    .values(do_nothing_rows,
+                            db::identifier_parts{"id"},
+                            db::identifier_parts{"name"},
+                            db::identifier_parts{"n"})
+                    .on_conflict_do_nothing({ db::identifier_parts{"id"} }));
+
+            auto r = co_await sess.query("SELECT id, name, n FROM t ORDER BY id");
+            REQUIRE(r.row_count() == 4);
+            REQUIRE(*r[0].as_int64("id") == 1);
+            REQUIRE(*r[0].as_string("name") == "a2");
+            REQUIRE(*r[0].as_int64("n") == 105);
+            REQUIRE(*r[1].as_int64("id") == 2);
+            REQUIRE(*r[1].as_string("name") == "b2");
+            REQUIRE(*r[1].as_int64("n") == 22);
+            REQUIRE(*r[2].as_int64("id") == 3);
+            REQUIRE(*r[2].as_string("name") == "c");
+            REQUIRE(*r[2].as_int64("n") == 30);
+            REQUIRE(*r[3].as_int64("id") == 4);
+            REQUIRE(*r[3].as_string("name") == "d");
+            REQUIRE(*r[3].as_int64("n") == 40);
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+}
+
+TEST_CASE("db(sqlite): RETURNING executes for INSERT / UPDATE / DELETE", "[db][sqlite]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=:memory:");
+            co_await sess.query("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, n INTEGER)");
+
+            using row = std::tuple<int64_t, std::string, int64_t>;
+            std::vector<row> rows { { 1, "a", 10 }, { 2, "b", 20 } };
+            auto inserted = co_await sess.query(
+                db::sql::insert_into(db::identifier_parts{"t"})
+                    .values(rows,
+                            db::identifier_parts{"id"},
+                            db::identifier_parts{"name"},
+                            db::identifier_parts{"n"})
+                    .returning({ db::identifier_parts{"id"},
+                                 db::identifier_parts{"name"},
+                                 db::identifier_parts{"n"} }));
+            REQUIRE(inserted.row_count() == 2);
+            REQUIRE(*inserted[0].as_int64("id") == 1);
+            REQUIRE(*inserted[0].as_string("name") == "a");
+            REQUIRE(*inserted[1].as_int64("id") == 2);
+            REQUIRE(*inserted[1].as_int64("n") == 20);
+
+            auto updated = co_await sess.query(
+                db::sql::update(db::identifier_parts{"t"})
+                    .set("n", 21)
+                    .where(db::sql::eq(2, db::identifier_parts{"id"}))
+                    .returning({ db::identifier_parts{"id"}, db::identifier_parts{"n"} }));
+            REQUIRE(updated.row_count() == 1);
+            REQUIRE(*updated[0].as_int64("id") == 2);
+            REQUIRE(*updated[0].as_int64("n") == 21);
+
+            auto deleted = co_await sess.query(
+                db::sql::delete_from(db::identifier_parts{"t"})
+                    .where(db::sql::eq(1, db::identifier_parts{"id"}))
+                    .returning({ db::identifier_parts{"id"}, db::identifier_parts{"name"} }));
+            REQUIRE(deleted.row_count() == 1);
+            REQUIRE(*deleted[0].as_int64("id") == 1);
+            REQUIRE(*deleted[0].as_string("name") == "a");
+
+            // upsert + RETURNING：冲突更新返回更新后的行。
+            std::vector<row> upsert_ret { { 2, "b-new", 99 } };
+            auto upserted = co_await sess.query(
+                db::sql::insert_into(db::identifier_parts{"t"})
+                    .values(upsert_ret,
+                            db::identifier_parts{"id"},
+                            db::identifier_parts{"name"},
+                            db::identifier_parts{"n"})
+                    .on_conflict_update({ db::identifier_parts{"id"} },
+                                        { db::identifier_parts{"name"}, db::identifier_parts{"n"} })
+                    .returning({ db::identifier_parts{"id"},
+                                 db::identifier_parts{"name"},
+                                 db::identifier_parts{"n"} }));
+            REQUIRE(upserted.row_count() == 1);
+            REQUIRE(*upserted[0].as_int64("id") == 2);
+            REQUIRE(*upserted[0].as_string("name") == "b-new");
+            REQUIRE(*upserted[0].as_int64("n") == 99);
+
+            auto remaining = co_await sess.query("SELECT id, n FROM t ORDER BY id");
+            REQUIRE(remaining.row_count() == 1);
+            REQUIRE(*remaining[0].as_int64("id") == 2);
+            REQUIRE(*remaining[0].as_int64("n") == 99);
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+}
+
+TEST_CASE("db(sqlite): UPDATE ... FROM and target alias execute", "[db][sqlite]")
+{
+    net::io_context ioc;
+    std::exception_ptr err;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=:memory:");
+            co_await sess.query("CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER)");
+            co_await sess.query("CREATE TABLE u (id INTEGER PRIMARY KEY, n INTEGER)");
+            co_await sess.query("INSERT INTO t VALUES (1, 10), (2, 20), (3, 30)");
+            co_await sess.query("INSERT INTO u VALUES (1, 100), (2, 200)");
+
+            // SQLite 3.33+：UPDATE t SET n = u.n FROM u AS u WHERE ...
+            co_await sess.query(
+                db::sql::update(db::identifier_parts{"t"})
+                    .set(db::sql::assign(db::identifier_parts{"n"},
+                                         db::sql::col(db::identifier_parts{"u", "n"})))
+                    .from(db::identifier_parts{"u"}, "u")
+                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"t", "id"}),
+                                       db::sql::col(db::identifier_parts{"u", "id"}))));
+
+            auto r = co_await sess.query("SELECT id, n FROM t ORDER BY id");
+            REQUIRE(r.row_count() == 3);
+            REQUIRE(*r[0].as_int64("n") == 100);
+            REQUIRE(*r[1].as_int64("n") == 200);
+            REQUIRE(*r[2].as_int64("n") == 30);
+
+            // SQLite 3.25+：UPDATE t AS x SET ... WHERE x.id = ?
+            co_await sess.query(db::sql::update(db::identifier_parts{"t"}, "x")
+                                    .set("n", 300)
+                                    .where(db::sql::eq(db::sql::col(db::identifier_parts{"x", "id"}),
+                                                       db::sql::val(3))));
+            auto after_alias = co_await sess.query("SELECT n FROM t WHERE id = 3");
+            REQUIRE(*after_alias[0].as_int64("n") == 300);
+        },
+        [&](std::exception_ptr e) { err = e; });
+    ioc.run();
+    if (err)
+    {
+        std::rethrow_exception(err);
+    }
+}
+
 TEST_CASE("db(sqlite): connection pool round-trip", "[db][sqlite]")
 {
     auto path = (std::filesystem::temp_directory_path() / "httplib_pool_test.db").string();
