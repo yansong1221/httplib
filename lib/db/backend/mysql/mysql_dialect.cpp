@@ -176,6 +176,16 @@ namespace httplib::db::detail
             }
 
             fragment
+            render_from_unix_time(fragment const& seconds) const override
+            {
+                // MySQL：FROM_UNIXTIME(seconds)；结果按会话当前时区（由 SET time_zone / 连接配置决定）。
+                fragment q { "FROM_UNIXTIME(" };
+                q += seconds;
+                q += ")";
+                return q;
+            }
+
+            fragment
             returning(statement_kind /*kind*/, std::vector<fragment> const& columns) const override
             {
                 if (!columns.empty())

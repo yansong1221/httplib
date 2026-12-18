@@ -1598,6 +1598,32 @@ TEST_CASE("db(sql): bitwise expressions follow dialect syntax", "[db][sql]")
 #endif
 }
 
+TEST_CASE("db(sql): odbc dialect renders from_unix_time with DATEADD", "[db][sql]")
+{
+#if HTTPLIB_TEST_DATABASE_ODBC
+    auto const& d = db::detail::odbc_sql_dialect();
+    auto st = db::sql::select()
+                  .column(db::sql::from_unix_time(db::sql::val(std::int64_t { 1700000000 })), "ts")
+                  .from(db::identifier_parts{"t"})
+                  .build();
+    auto const frag = d.compile(st);
+    REQUIRE(frag.binds().size() == 1);
+    REQUIRE(std::get<std::int64_t>(frag.binds()[0].value) == 1700000000);
+
+    auto fx = make_fixture({}, &d);
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+            REQUIRE(sess.render(st)
+                    == "SELECT DATEADD(second, ?, DATEADD(second, DATEDIFF(second, GETUTCDATE(), GETDATE()), "
+                       "CAST('1970-01-01' AS datetime2))) AS \"ts\" FROM \"t\"");
+        });
+#else
+    SKIP("requires HTTPLIB_ENABLED_DATABASE_ODBC");
+#endif
+}
+
 #if HTTPLIB_TEST_DATABASE_ODBC
 TEST_CASE("db(sql): odbc dialect renders SQL Server MERGE / OUTPUT / hints / aliased DML", "[db][sql]")
 {
@@ -3376,6 +3402,31 @@ TEST_CASE("db(sql): date_add renders cross-dialect time arithmetic", "[db][sql]"
     REQUIRE(std::get<std::int64_t>(combined.binds()[0].value) == -3);
 }
 
+TEST_CASE("db(sql): from_unix_time renders cross-dialect unix time conversion", "[db][sql]")
+{
+    using namespace db::sql;
+
+    auto const from = db::identifier_parts { "t" };
+    auto const detect = col(db::identifier_parts { "detect_time" });
+
+    // ANSI 默认：UTC 时间点加秒后用 `AT LOCAL` 转当前会话时区；
+    // 秒数保持绑定参数，不外泄字面量，也不拼 FROM_UNIXTIME。
+    auto condition = select()
+                         .column(from_unix_time(val(std::int64_t { 1700000000 })), "ts")
+                         .from(from)
+                         .where(ge(detect, from_unix_time(val(std::int64_t { 1700000000 }))))
+                         .build();
+    auto frag = db::ansi_dialect().compile(condition);
+    REQUIRE(frag.text().find("CAST('1970-01-01 00:00:00+00:00' AS TIMESTAMP WITH TIME ZONE)")
+            != std::string::npos);
+    REQUIRE(frag.text().find("INTERVAL '1' SECOND") != std::string::npos);
+    REQUIRE(frag.text().find("AT LOCAL") != std::string::npos);
+    REQUIRE(frag.text().find("FROM_UNIXTIME") == std::string::npos);
+    REQUIRE(frag.binds().size() == 2);
+    REQUIRE(std::get<std::int64_t>(frag.binds()[0].value) == 1700000000);
+    REQUIRE(std::get<std::int64_t>(frag.binds()[1].value) == 1700000000);
+}
+
 TEST_CASE("db(sql): SELECT without FROM serves as INSERT row source", "[db][sql]")
 {
     // `SELECT 1, CURRENT_TIMESTAMP`：无 FROM 是标准写法，也是 INSERT ... SELECT 的行源。
@@ -3506,6 +3557,16 @@ TEST_CASE("db(sql): mysql dialect compiles upsert and validates pagination", "[d
     REQUIRE(sub_frag.text().find("DATE_SUB") == std::string::npos);
     REQUIRE(std::get<std::int64_t>(sub_frag.binds()[0].value) == -30);
 
+    // from_unix_time 渲染成 FROM_UNIXTIME(seconds)；seconds 保持占位。
+    auto unix_time = db::sql::select()
+                         .column(db::sql::from_unix_time(db::sql::val(std::int64_t { 1700000000 })), "ts")
+                         .from(db::identifier_parts{"t"})
+                         .build();
+    auto const unix_frag = d.compile(unix_time);
+    REQUIRE(unix_frag.text().find("FROM_UNIXTIME(") != std::string::npos);
+    REQUIRE(unix_frag.binds().size() == 1);
+    REQUIRE(std::get<std::int64_t>(unix_frag.binds()[0].value) == 1700000000);
+
     // upsert 的 SET 是结构化赋值：`new.{col}` 由方言渲染，可参与运算。
     auto expr_upsert = db::sql::insert_into(db::identifier_parts{"t"})
                            .values(db::fragment { "VALUES (1)" })
@@ -3518,6 +3579,7 @@ TEST_CASE("db(sql): mysql dialect compiles upsert and validates pagination", "[d
         [&](net::any_io_executor ex) -> net::awaitable<void>
         {
             auto sess = co_await db::session::connect(ex, fx.name, "");
+            REQUIRE(sess.render(unix_time) == "SELECT FROM_UNIXTIME(?) AS \"ts\" FROM \"t\"");
             REQUIRE(sess.render(expr_upsert)
                     == "INSERT INTO \"t\" VALUES (1) AS new ON DUPLICATE KEY UPDATE \"n\" = (new.\"n\" + ?)");
         });
@@ -3658,6 +3720,17 @@ TEST_CASE("db(sql): sqlite dialect renders explicit conflict target", "[db][sql]
             REQUIRE(sub_frag.text().find("datetime(") != std::string::npos);
             REQUIRE(sub_frag.text().find("minutes") != std::string::npos);
             REQUIRE(std::get<std::int64_t>(sub_frag.binds()[0].value) == -30);
+
+            // from_unix_time 渲染成 datetime(seconds, 'unixepoch', 'localtime')；seconds 保持占位。
+            auto unix_time = db::sql::select()
+                                 .column(db::sql::from_unix_time(db::sql::val(std::int64_t { 1700000000 })), "ts")
+                                 .from(db::identifier_parts{"t"})
+                                 .build();
+            REQUIRE(sess.render(unix_time)
+                    == "SELECT datetime(?, 'unixepoch', 'localtime') AS \"ts\" FROM \"t\"");
+            auto const unix_frag = db::detail::sqlite_sql_dialect().compile(unix_time);
+            REQUIRE(unix_frag.binds().size() == 1);
+            REQUIRE(std::get<std::int64_t>(unix_frag.binds()[0].value) == 1700000000);
         });
 }
 

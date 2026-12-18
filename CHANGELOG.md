@@ -206,6 +206,14 @@
   关键字，无注入面。默认 ANSI 实现保证 `expr::to_fragment()` 也能渲染出合法文本。
   减时间就传负数（各后端都接受负区间，不额外生成 `DATE_SUB`），不另设 `sub_*`。
   便捷入口 `add_seconds` / `add_minutes` / `add_hours` / `add_days` 只是固定单位。
+- **跨方言 Unix 时间转换 `db::sql::from_unix_time(seconds)`**：
+  把 Unix 秒表达式渲染成**当前会话/服务器时区的本地墙上时间** —— MySQL
+  `FROM_UNIXTIME(seconds)`（会话 `time_zone`）、SQLite
+  `datetime(seconds, 'unixepoch', 'localtime')`（本机时区）、SQL Server 用
+  `DATEDIFF(second, GETUTCDATE(), GETDATE())` 求当前本地偏移后
+  `DATEADD` 到 `datetime2`（服务器本地时间）；ANSI 默认把 UTC 时间点经 `AT LOCAL`
+  转会话时区。`seconds` 保持绑定参数（不内联），默认 ANSI 实现保证
+  `expr::to_fragment()` 也能渲染出合法文本。
 - **SELECT 允许不带 FROM**：`select().column(...).build()` 不再强制 FROM，渲染成标准写法
   `SELECT <cols>`（`WHERE` / `ORDER BY` / `LIMIT` 等照常可用），因此可直接作
   `insert_into(t).from_select(...)` 的行源，列值支持表达式（如 `now()`）。JOIN 与 `FOR UPDATE`

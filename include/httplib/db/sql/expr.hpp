@@ -143,6 +143,15 @@ namespace httplib::db::sql
         return date_add(std::move(base), n, expr_interval_add::unit::day);
     }
 
+    /// Unix 秒转日期时间表达式（`seconds` 通常是 `val(int64_t)`，走绑定参数）。
+    /// 各方言统一返回当前会话/服务器时区的本地墙上时间：
+    /// MySQL `FROM_UNIXTIME(seconds)`（会话 `time_zone`）、SQLite
+    /// `datetime(seconds, 'unixepoch', 'localtime')`（本机时区）、SQL Server
+    /// `DATEADD(second, seconds, DATEADD(second, DATEDIFF(second, GETUTCDATE(), GETDATE()),
+    /// CAST('1970-01-01' AS datetime2)))`（服务器当前本地时间偏移）；ANSI 默认把 UTC 时间点
+    /// 经 `AT LOCAL` 转到会话时区。
+    HTTPLIB_API expr from_unix_time(expr seconds);
+
     /// 字符串拼接：`CONCAT(a, ...)`；SQLite 方言渲染成 `a || b`。
     HTTPLIB_API expr concat(std::initializer_list<expr> args);
     /// 同上，参数直接列出。

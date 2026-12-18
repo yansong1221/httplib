@@ -119,6 +119,16 @@ namespace httplib::db::detail
             }
 
             fragment
+            render_from_unix_time(fragment const& seconds) const override
+            {
+                // SQLite：datetime(seconds, 'unixepoch', 'localtime')；按本机当前时区的本地墙上时间。
+                fragment q { "datetime(" };
+                q += seconds;
+                q += ", 'unixepoch', 'localtime')";
+                return q;
+            }
+
+            fragment
             render_bitwise(sql::expr_bitwise::op op, fragment const& lhs, fragment const& rhs) const override
             {
                 if (op != sql::expr_bitwise::op::bit_xor)
