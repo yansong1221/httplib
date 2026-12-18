@@ -735,17 +735,6 @@ namespace httplib::db
         return q;
     }
 
-    fragment
-    dialect::render_from_unix_time(fragment const& seconds) const
-    {
-        // ANSI：先以 UTC 时间点加秒，再经 `AT LOCAL` 转成会话时区的本地墙上时间；
-        // seconds 仍是绑定占位。
-        fragment q { "((CAST('1970-01-01 00:00:00+00:00' AS TIMESTAMP WITH TIME ZONE) + " };
-        q += seconds;
-        q += " * INTERVAL '1' SECOND) AT LOCAL)";
-        return q;
-    }
-
     namespace
     {
         /// 通用方言：`LIMIT ? OFFSET ?`。供默认后端使用。

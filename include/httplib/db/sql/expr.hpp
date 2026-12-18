@@ -17,7 +17,7 @@
 /// \n
 /// 具体声明按能力拆在 \c httplib/db/sql/expr/ 子目录：
 /// - \c core.hpp：基础构造（`col` / `val` / `func`）、算术 / 一元运算、CASE、SET 赋值、子查询；
-/// - \c functions.hpp：聚合、常用函数与时间函数（`date_add` / `from_unix_time`）；
+/// - \c functions.hpp：聚合、常用函数与时间函数（`date_add`）；
 /// - \c bitwise.hpp：位运算与 `& | ^ ~ << >>` 运算符；
 /// - \c condition.hpp：比较、`in_` / `between` / `is_null`、`and_` / `or_` 与 `&&` / `||`；
 /// - \c like.hpp：`like` / `not_like` 与 `escape_like` / `like_mode`。

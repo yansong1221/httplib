@@ -631,31 +631,6 @@ TEST_CASE("db(sqlite): file persistence and reconnect", "[db][sqlite]")
     std::filesystem::remove(path, ec);
 }
 
-TEST_CASE("db(sqlite): from_unix_time converts unix seconds to local datetime text", "[db][sqlite]")
-{
-    net::io_context ioc;
-    std::exception_ptr err;
-    net::co_spawn(
-        ioc,
-        [&]() -> net::awaitable<void>
-        {
-            auto sess = co_await db::session::connect(ioc.get_executor(), "sqlite", "db=:memory:");
-            auto q = db::sql::select()
-                         .column(db::sql::from_unix_time(db::sql::val(std::int64_t { 1700000000 })), "t")
-                         .build();
-            auto r = co_await sess.query(q);
-            auto expected = co_await sess.query("SELECT datetime(1700000000, 'unixepoch', 'localtime') AS t");
-            REQUIRE(r[0].as_string("t").has_value());
-            REQUIRE(*r[0].as_string("t") == *expected[0].as_string("t"));
-        },
-        [&](std::exception_ptr e) { err = e; });
-    ioc.run();
-    if (err)
-    {
-        std::rethrow_exception(err);
-    }
-}
-
 TEST_CASE("db(sqlite): temporal types round-trip", "[db][sqlite]")
 {
     net::io_context ioc;

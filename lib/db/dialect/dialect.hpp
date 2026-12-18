@@ -47,12 +47,6 @@ namespace httplib::db
         virtual fragment
         render_date_add(fragment const& base, fragment const& amount, sql::expr_interval_add::unit unit) const;
 
-        /// 渲染「Unix 秒 → 当前会话/服务器时区的本地墙上时间」（\ref db::sql::from_unix_time）。
-        /// `seconds` 已渲染成片段（通常是绑定占位）。默认给 ANSI 形式（UTC 时间点经 `AT LOCAL`
-        /// 转会话时区），MySQL / SQLite / SQL Server 各自覆写。库内部使用。
-        virtual fragment
-        render_from_unix_time(fragment const& seconds) const;
-
         /// 渲染二元位运算（\ref db::sql::bit_and 等）。默认直接拼 `lhs & rhs` / `lhs << rhs`；
         /// SQLite 没有 `^` 运算符、SQL Server 没有移位运算符，由各自方言覆写。库内部使用。
         virtual fragment

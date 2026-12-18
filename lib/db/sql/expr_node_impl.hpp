@@ -86,12 +86,6 @@ namespace httplib::db::sql
         expr_interval_add::unit kind = expr_interval_add::unit::minute;
     };
 
-    /// Unix 秒 → 日期时间节点；具体拼写由方言渲染。
-    struct expr_from_unix_time_node
-    {
-        expr seconds;
-    };
-
     /// `{column} = value` 赋值（UPDATE SET 用；不包外层括号，符合 SET 语法）。
     struct expr_assign
     {
@@ -172,7 +166,6 @@ namespace httplib::db::sql
                                       expr_bitwise_node,
                                       expr_cast,
                                       expr_interval_add_node,
-                                      expr_from_unix_time_node,
                                       expr_assign,
                                       expr_incoming,
                                       expr_in,

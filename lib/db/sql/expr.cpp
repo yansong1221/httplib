@@ -243,12 +243,6 @@ namespace httplib::db::sql
     }
 
     expr
-    from_unix_time(expr seconds)
-    {
-        return make(expr_from_unix_time_node { std::move(seconds) });
-    }
-
-    expr
     concat(std::initializer_list<expr> args)
     {
         return func("CONCAT", args);
@@ -643,10 +637,6 @@ namespace httplib::db::detail
                 {
                     // base / amount 各渲染成片段（amount 已回退为绑定占位），拼写交给方言。
                     return d.render_date_add(render_expr(n.base, d), render_expr(n.amount, d), n.kind);
-                }
-                else if constexpr (std::is_same_v<T, sql::expr_from_unix_time_node>)
-                {
-                    return d.render_from_unix_time(render_expr(n.seconds, d));
                 }
                 else if constexpr (std::is_same_v<T, sql::expr_binary>)
                 {

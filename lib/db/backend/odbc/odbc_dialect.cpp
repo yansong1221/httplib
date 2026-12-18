@@ -197,18 +197,6 @@ namespace httplib::db::detail
             }
 
             fragment
-            render_from_unix_time(fragment const& seconds) const override
-            {
-                // SQL Server：先把 1970-01-01 偏移到服务器当前本地时间（GETDATE 与 GETUTCDATE
-                // 的秒差），再加上 Unix 秒；datetime2 无时区，得到服务器本地墙上时间。
-                fragment q { "DATEADD(second, " };
-                q += seconds;
-                q += ", DATEADD(second, DATEDIFF(second, GETUTCDATE(), GETDATE()), "
-                     "CAST('1970-01-01' AS datetime2)))";
-                return q;
-            }
-
-            fragment
             render_incoming(identifier_parts const& column) const override
             {
                 // MERGE 的 `USING (...) AS source` 之后用 `source.{col}` 引用本次插入值。
