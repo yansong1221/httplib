@@ -223,7 +223,7 @@ namespace httplib::server
         auto& stream = st.stream;
         auto& server_impl = self.server_impl_;
         boost::system::error_code ec;
-        auto& _router = server_impl->router();
+        auto& _router = server_impl->router_backend();
 
         auto local_endp = stream.socket().local_endpoint(ec);
         auto remote_endp = stream.socket().remote_endpoint(ec);

@@ -6,6 +6,7 @@ namespace httplib::server
     class request;
     class response;
     class http_server;
+    class sub_router;
     class router;
     class websocket_conn;
     class mount_point_entry;

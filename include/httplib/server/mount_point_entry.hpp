@@ -27,6 +27,10 @@ namespace httplib::server
         std::string const& mount_point() const;
         fs::path const& base_dir() const;
 
+        /// 返回挂载点改为 @p mount_point 的副本，其它配置保持不变。
+        /// 供路由分组把组前缀拼到静态挂载点上。
+        mount_point_entry with_mount_point(std::string const& mount_point) const;
+
         void set_enabled_directory(bool enabled);
         void set_directory_format(dir_format_type type);
         void set_default_document_name(std::vector<std::string> const& default_document_name);

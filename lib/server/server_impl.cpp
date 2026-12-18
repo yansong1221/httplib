@@ -11,6 +11,7 @@
 #include "request_impl.hpp"
 #include "response_impl.hpp"
 #include "reverse_proxy_impl.h"
+#include "router_handle.h"
 #include "upstream_group.hpp"
 #include "util/logging.hpp"
 #include "ws_forward_impl.h"
@@ -81,6 +82,8 @@ namespace httplib::server
     http_server::impl::impl(net::any_io_executor const& ex)
         : httplib::detail::logger("httplib.server")
         , strand_(net::make_strand(ex))
+        , router_backend_(std::make_shared<router_impl>())
+        , router_(sub_router::impl::make_root(router_backend_))
         , acceptor_(strand_)
         , stop_event_(strand_)
         , session_event_(strand_)
@@ -165,10 +168,16 @@ namespace httplib::server
             net::use_awaitable);
     }
 
-    router_impl&
+    httplib::server::router&
     http_server::impl::router()
     {
         return router_;
+    }
+
+    router_impl&
+    http_server::impl::router_backend()
+    {
+        return *router_backend_;
     }
 
     net::awaitable<void>
@@ -210,7 +219,7 @@ namespace httplib::server
                     }
                 }
 
-                router_.reset();
+                router_backend_->reset();
                 running_ = false;
                 session_event_.close();
                 stop_event_.close();
@@ -567,7 +576,7 @@ namespace httplib::server
     {
         return impl_->stop();
     }
-    router&
+    httplib::server::router&
     http_server::router()
     {
         return impl_->router();

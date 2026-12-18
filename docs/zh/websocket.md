@@ -20,7 +20,7 @@ router.set_ws_handler(
     [](server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
 ```
 
-`websocket_conn` 还提供 `ping()` / `async_ping()`、`close()` / `async_close(reason)`、`abort()`，以及用于握手请求的 `http_request()`。WebSocket 处理器不接受中间件 aspect；如需鉴权，可在 open 回调里读取 `conn->http_request()` 自行校验。
+`websocket_conn` 还提供 `ping()` / `async_ping()`、`close()` / `async_close(reason)`、`abort()`，以及用于握手请求的 `http_request()`。WebSocket 处理器不接受中间件 aspect；如需鉴权，可在 open 回调里读取 `conn->http_request()` 自行校验。在 `router.group()` 子路由上注册时只继承路径前缀，不经过组中间件。
 
 ## 客户端
 

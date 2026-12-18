@@ -60,6 +60,37 @@ router.set_exception_handler([](server::request&, server::response& resp,
 });
 ```
 
+## Route Groups
+
+`router.group(prefix, aspects...)` returns a child router handle (type `sub_router`) with a path
+prefix and a group middleware scope:
+
+```cpp
+auto api = router.group("/api", auth_middleware{});
+api.set_http_handler<method::get>("/users", list_users);
+api.use(logging_middleware{});  // applies to all routes in api and its subgroups
+
+auto v1 = api.group("/v1", rate_limit_middleware{});
+v1.set_http_handler<method::get>("/items/:id", get_item);
+```
+
+- The root-scope handle is `router`, which publicly inherits `sub_router`; `group()` returns a
+  `sub_router` child handle.
+- A prefix gets a leading `/` and loses trailing `/`; a `*` segment (such as `/api/*`) throws
+  `std::invalid_argument`.
+- Keys registered on a child handle are joined as `"/users"` → `"<prefix>/users"`,
+  `"/"` → `"<prefix>/"`, `""` → `"<prefix>"`; nested groups keep appending prefixes.
+- Child handles are copyable value handles sharing the route table owned by `http_server`.
+  Using a handle after the `http_server` has been destroyed throws `std::logic_error`.
+- `use()` on a child handle applies only to that subgroup and its descendants, independent of
+  registration order (calling `use()` after registering routes still takes effect). `use()` on
+  the root router remains global middleware.
+- `set_http_not_found_handler()`, `set_exception_handler()`, and `set_post_routing_handler()`
+  are defined only on the root handle `router`; the child type `sub_router` has no such
+  interface, so misuse fails at compile time.
+- Static mount points registered on a child inherit both the group prefix and group middleware;
+  WebSocket routes inherit only the prefix and do not run group middleware.
+
 Routing splits the raw path on `/` first, then percent-decodes each segment:
 `/a%2Fb` is one segment and `path_param()` returns `a/b`; it will not match `/a/b`.
 `req.path()` returns the raw encoded path; `req.decoded_segments()` returns the

@@ -187,6 +187,18 @@ router.set_http_handler<method::get>("/api/b", handler_b);
 
 `set_post_routing_handler()` 是最后一个全局钩子，对每个请求在 `global_after` 之后运行；未命中路由（404/405）也适用。`set_http_not_found_handler()` 在 `global_after` 之前运行，未命中路由或 handler 返回 404 都会触发。
 
+## 组中间件
+
+在 `router.group(prefix, aspects...)` 传入的 aspect，或之后在返回的子路由句柄上调用 `use()` 添加的 aspect，只作用于该组及其子组的路由，不影响根路由或其他组：
+
+```cpp
+auto api = router.group("/api", auth_middleware{});
+api.set_http_handler<method::get>("/users", list_users);
+api.use(logging_middleware{});  // 与上方路由注册顺序无关，同样生效
+```
+
+完整执行顺序为：`global_before -> group_before（外→内） -> route_before -> handler -> route_after -> group_after（内→外） -> global_after -> post_routing`。组中间件沿用 aspect 的短路与异常语义：`before` 返回 false 会跳过后续组与路由处理，`after` 仍按已进入的组执行；路由 handler 异常仍先由 `set_exception_handler()` 收口，再执行路由与组 `after`。WebSocket 路由只继承前缀，不经过组中间件。`set_http_not_found_handler()`、`set_exception_handler()`、`set_post_routing_handler()` 只定义在根句柄 `router` 上，子句柄 `sub_router` 没有这些接口。
+
 ## 自定义中间件
 
 ```cpp

@@ -42,7 +42,8 @@ namespace httplib::server
         net::awaitable<void> async_stop();
         bool is_open() const;
 
-        router_impl& router();
+        httplib::server::router& router();
+        router_impl& router_backend();
 
         void set_read_timeout(std::chrono::steady_clock::duration const& dur);
         void set_write_timeout(std::chrono::steady_clock::duration const& dur);
@@ -135,7 +136,8 @@ namespace httplib::server
         net::strand<net::any_io_executor> strand_;
         static constexpr auto acceptor_count_ = 32;
 
-        router_impl router_;
+        std::shared_ptr<router_impl> router_backend_;
+        httplib::server::router router_;
         tcp::acceptor acceptor_;
         tcp::endpoint local_endpoint_;
 

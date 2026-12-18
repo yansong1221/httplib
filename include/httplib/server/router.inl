@@ -3,6 +3,9 @@
 #include "httplib/util/misc.hpp"
 #include <exception>
 #include <functional>
+#include <string>
+#include <tuple>
+#include <utility>
 
 namespace httplib::server
 {
@@ -126,48 +129,65 @@ namespace httplib::server
             }
             co_return;
         }
+
     } // namespace detail
 
     template <typename... Aspects>
     void
-    router::use(Aspects&&... asps)
+    sub_router::use(Aspects&&... asps)
     {
-        auto do_use = [this]<typename T>(T&& asp)
+        require_backend();
+        (add_middleware_aspect(std::forward<Aspects>(asps)), ...);
+    }
+
+    template <typename... Aspects>
+    sub_router
+    sub_router::group(std::string_view prefix, Aspects&&... aspects)
+    {
+        auto child = make_group_child(prefix);
+        (child.add_middleware_aspect(std::forward<Aspects>(aspects)), ...);
+        return child;
+    }
+
+    template <typename Aspect>
+    void
+    sub_router::add_middleware_aspect(Aspect&& aspect)
+    {
+        auto owned = detail::own_aspect(std::forward<Aspect>(aspect));
+        coro_mw_handler_type before = [owned](request& req, response& resp) mutable -> net::awaitable<bool>
         {
-            auto m = detail::own_aspect(std::forward<T>(asp));
-            use_impl(
-                [m](request& req, response& resp) mutable -> net::awaitable<bool>
-                {
-                    bool ok = true;
-                    co_await detail::do_before(detail::unwrap_aspect(*m), req, resp, ok);
-                    co_return ok;
-                },
-                [m](request& req, response& resp) mutable -> net::awaitable<bool>
-                {
-                    bool ok = true;
-                    co_await detail::do_after(detail::unwrap_aspect(*m), req, resp, ok);
-                    co_return ok;
-                });
+            bool ok = true;
+            co_await detail::do_before(detail::unwrap_aspect(*owned), req, resp, ok);
+            co_return ok;
         };
-        (do_use(std::forward<Aspects>(asps)), ...);
+        coro_mw_handler_type after = [owned](request& req, response& resp) mutable -> net::awaitable<bool>
+        {
+            bool ok = true;
+            co_await detail::do_after(detail::unwrap_aspect(*owned), req, resp, ok);
+            co_return ok;
+        };
+        append_middleware(std::move(before), std::move(after));
     }
 
     template <typename Func, typename... Aspects>
-    router::coro_http_handler_type
-    router::make_coro_http_handler(Func&& handler, Aspects&&... asps)
+    sub_router::coro_http_handler_type
+    sub_router::make_coro_http_handler(Func&& handler, Aspects&&... asps)
     {
+        require_backend();
+        auto dispatch = make_exception_dispatch();
         auto coro_handler = util::make_coro_handler(std::forward<Func>(handler));
 
+        coro_http_handler_type core_handler;
         if constexpr (sizeof...(Aspects) > 0)
         {
-            // 注册即拥有：与 router::use() 一致，rvalue 移入、lvalue 拷贝入 shared_ptr。
+            // 注册即拥有：与 sub_router::use() 一致，rvalue 移入、lvalue 拷贝入 shared_ptr。
             // 不能存 T&——传 lvalue 时闭包会长期持有调用方栈对象的地址。
             // 需要共享不可拷贝的有状态实例时用 std::ref(instance) 显式借用。
             auto aspects = std::make_tuple(detail::own_aspect(std::forward<Aspects>(asps))...);
 
-            return [this,
-                    coro_handler = std::move(coro_handler),
-                    aspects = std::move(aspects)](request& req, response& resp) mutable -> net::awaitable<void>
+            core_handler = [dispatch,
+                            coro_handler = std::move(coro_handler),
+                            aspects = std::move(aspects)](request& req, response& resp) mutable -> net::awaitable<void>
             {
                 bool ok = true;
 
@@ -195,7 +215,7 @@ namespace httplib::server
                 {
                     try
                     {
-                        if (co_await handle_exception(req, resp, eptr))
+                        if (co_await dispatch(req, resp, eptr))
                         {
                             eptr = nullptr;
                         }
@@ -221,8 +241,9 @@ namespace httplib::server
         }
         else
         {
-            return [this, coro_handler = std::move(coro_handler)](request& req,
-                                                                  response& resp) mutable -> net::awaitable<void>
+            core_handler
+                = [dispatch, coro_handler = std::move(coro_handler)](request& req,
+                                                                     response& resp) mutable -> net::awaitable<void>
             {
                 std::exception_ptr eptr;
                 try
@@ -236,76 +257,74 @@ namespace httplib::server
 
                 // 用户注册了异常处理器就交由此处收尾；否则保持原行为，异常上行到
                 // session 统一回 500。
-                if (eptr && !co_await handle_exception(req, resp, eptr))
+                if (eptr && !co_await dispatch(req, resp, eptr))
                 {
                     std::rethrow_exception(eptr);
                 }
             };
         }
+
+        return wrap_with_group(std::move(core_handler));
     }
 
     template <typename Func, typename... Aspects>
     void
-    router::set_http_handler(httplib::method method, std::string_view key, Func&& handler, Aspects&&... asps)
+    sub_router::set_http_handler(httplib::method method, std::string_view key, Func&& handler, Aspects&&... asps)
     {
-        set_http_handler_impl(method,
-                              key,
-                              make_coro_http_handler(std::forward<Func>(handler), std::forward<Aspects>(asps)...));
+        require_backend();
+        auto route = join_key(key);
+        auto wrapped = make_coro_http_handler(std::forward<Func>(handler), std::forward<Aspects>(asps)...);
+        register_http_handler(method, route, std::move(wrapped), false);
     }
 
     template <httplib::method... method, typename Func, typename... Aspects>
         requires std::is_member_function_pointer_v<Func>
     void
-    router::set_http_handler(std::string_view key, Func handler, util::class_type_t<Func>& owner, Aspects&&... asps)
+    sub_router::set_http_handler(std::string_view key, Func handler, util::class_type_t<Func>& owner, Aspects&&... asps)
     {
-        using return_type = typename util::function_traits<Func>::return_type;
-
-        using handler_type
-            = std::conditional_t<util::is_awaitable_v<return_type>, coro_http_handler_type, http_handler_type>;
-
-        handler_type f = std::bind(handler, &owner, std::placeholders::_1, std::placeholders::_2);
-        set_http_handler<method...>(key, std::move(f), std::forward<Aspects>(asps)...);
+        auto bound = [handler, &owner](request& req, response& resp) -> decltype(auto)
+        { return std::invoke(handler, owner, req, resp); };
+        set_http_handler<method...>(key, std::move(bound), std::forward<Aspects>(asps)...);
     }
 
     template <httplib::method... method, typename Func, typename... Aspects>
         requires std::is_member_function_pointer_v<Func>
     void
-    router::set_lazy_http_handler(std::string_view key,
-                                  Func handler,
-                                  util::class_type_t<Func>& owner,
-                                  Aspects&&... asps)
+    sub_router::set_lazy_http_handler(std::string_view key,
+                                      Func handler,
+                                      util::class_type_t<Func>& owner,
+                                      Aspects&&... asps)
     {
-        using return_type = typename util::function_traits<Func>::return_type;
-
-        using handler_type
-            = std::conditional_t<util::is_awaitable_v<return_type>, coro_http_handler_type, http_handler_type>;
-
-        handler_type f = std::bind(handler, &owner, std::placeholders::_1, std::placeholders::_2);
-        set_lazy_http_handler<method...>(key, std::move(f), std::forward<Aspects>(asps)...);
+        auto bound = [handler, &owner](request& req, response& resp) -> decltype(auto)
+        { return std::invoke(handler, owner, req, resp); };
+        set_lazy_http_handler<method...>(key, std::move(bound), std::forward<Aspects>(asps)...);
     }
 
     template <typename Func, typename... Aspects>
     void
     router::set_http_not_found_handler(Func&& handler, Aspects&&... asps)
     {
-        set_not_found_handler_impl(make_coro_http_handler(std::forward<Func>(handler), std::forward<Aspects>(asps)...));
+        auto wrapped = make_coro_http_handler(std::forward<Func>(handler), std::forward<Aspects>(asps)...);
+        register_not_found_handler(std::move(wrapped));
     }
 
     template <typename Func>
     void
     router::set_exception_handler(Func&& handler)
     {
-        set_exception_handler_impl(util::make_coro_handler(std::forward<Func>(handler)));
+        register_exception_handler(util::make_coro_handler(std::forward<Func>(handler)));
     }
 
     template <typename OpenFunc, typename MessageFunc, typename CloseFunc>
     void
-    router::set_ws_handler(std::string_view key,
-                           OpenFunc&& open_handler,
-                           MessageFunc&& message_handler,
-                           CloseFunc&& close_handler)
+    sub_router::set_ws_handler(std::string_view key,
+                               OpenFunc&& open_handler,
+                               MessageFunc&& message_handler,
+                               CloseFunc&& close_handler)
     {
-        set_ws_handler_impl(key,
+        require_backend();
+        auto route = join_key(key);
+        register_ws_handler(route,
                             util::make_coro_handler(std::forward<OpenFunc>(open_handler)),
                             util::make_coro_handler(std::forward<MessageFunc>(message_handler)),
                             util::make_coro_handler(std::forward<CloseFunc>(close_handler)));
@@ -313,14 +332,17 @@ namespace httplib::server
 
     template <typename... Aspects>
     void
-    router::set_static_mount_point(std::string const& mount_point, fs::path const& dir, Aspects&&... asps)
+    sub_router::set_static_mount_point(std::string const& mount_point, fs::path const& dir, Aspects&&... asps)
     {
         set_static_mount_point(mount_point_entry(mount_point, dir), std::forward<Aspects>(asps)...);
     }
     template <typename... Aspects>
     void
-    router::set_static_mount_point(mount_point_entry&& entry, Aspects&&... asps)
+    sub_router::set_static_mount_point(mount_point_entry&& entry, Aspects&&... asps)
     {
+        require_backend();
+        entry = apply_group_prefix(std::move(entry));
+
         // 挂载点本身（不带尾斜杠）也要注册：只注册 "/mount/*" 时，GET /mount
         // 不会命中静态处理器，若用户另有全局兜底路由（例如 OPTIONS "/*"），
         // 路由会把它判成 405 而不是进入静态目录。裸路径由 mount_point_entry
@@ -342,7 +364,7 @@ namespace httplib::server
         auto register_handler = [&](httplib::method m, std::string_view route)
         {
             auto copy = handler;
-            set_http_handler_impl(m, route, std::move(copy));
+            register_http_handler(m, route, std::move(copy), false);
         };
 
         register_handler(httplib::method::get, wildcard_key);
@@ -357,13 +379,12 @@ namespace httplib::server
     void
     router::set_post_routing_handler(Func&& handler)
     {
-        auto coro_handler = util::make_coro_handler(std::forward<Func>(handler));
-        set_post_routing_handler_impl(std::move(coro_handler));
+        register_post_routing_handler(util::make_coro_handler(std::forward<Func>(handler)));
     }
 
     template <typename Func, typename... Aspects>
     void
-    router::set_connect_handler(std::string_view key, Func&& handler, Aspects&&... asps)
+    sub_router::set_connect_handler(std::string_view key, Func&& handler, Aspects&&... asps)
     {
         // CONNECT 只是路由表中的一个普通动词：与其它 HTTP 方法共用注册/匹配/中间件管线。
         set_http_handler(httplib::method::connect, key, std::forward<Func>(handler), std::forward<Aspects>(asps)...);
@@ -371,11 +392,12 @@ namespace httplib::server
 
     template <typename Func, typename... Aspects>
     void
-    router::set_lazy_http_handler(httplib::method method, std::string_view key, Func&& handler, Aspects... asps)
+    sub_router::set_lazy_http_handler(httplib::method method, std::string_view key, Func&& handler, Aspects... asps)
     {
-        set_lazy_http_handler_impl(method,
-                                   key,
-                                   make_coro_http_handler(std::forward<Func>(handler), std::forward<Aspects>(asps)...));
+        require_backend();
+        auto route = join_key(key);
+        auto wrapped = make_coro_http_handler(std::forward<Func>(handler), std::forward<Aspects>(asps)...);
+        register_http_handler(method, route, std::move(wrapped), true);
     }
 
 } // namespace httplib::server

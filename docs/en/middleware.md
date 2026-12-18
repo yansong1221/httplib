@@ -166,6 +166,18 @@ Execution order: `global_before -> route_before -> handler -> route_after -> glo
 
 `set_post_routing_handler()` is the last global hook, running after `global_after` for every request, including unmatched routes (404/405). `set_http_not_found_handler()` runs before `global_after`, for unmatched routes and for any handler that returns 404.
 
+## Group Middleware
+
+Aspects passed to `router.group(prefix, aspects...)`, or added later with `use()` on the returned child handle, apply only to routes in that group and its subgroups. They do not affect root routes or other groups:
+
+```cpp
+auto api = router.group("/api", auth_middleware{});
+api.set_http_handler<method::get>("/users", list_users);
+api.use(logging_middleware{});  // still applies regardless of registration order
+```
+
+The full execution order is `global_before -> group_before (outer→inner) -> route_before -> handler -> route_after -> group_after (inner→outer) -> global_after -> post_routing`. Group middleware follows the same aspect semantics: a `before` returning false skips remaining groups and the route handler, while `after` still runs for groups that were entered; route handler exceptions are handled by `set_exception_handler()` before route and group `after` run. WebSocket routes inherit only the prefix and bypass group middleware. `set_http_not_found_handler()`, `set_exception_handler()`, and `set_post_routing_handler()` are defined only on the root handle `router`; the child handle `sub_router` has no such interface.
+
 ## Custom Middleware
 
 ```cpp

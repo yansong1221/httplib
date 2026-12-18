@@ -25,9 +25,14 @@ namespace httplib::server
         constexpr std::size_t match_step_limit = 1u << 20;
     } // namespace detail
 
-    class router_impl : public router
+    class router_impl
     {
       public:
+        using coro_http_handler_type = std::function<net::awaitable<void>(request& req, response& resp)>;
+        using coro_exception_handler_type
+            = std::function<net::awaitable<void>(request& req, response& resp, std::exception_ptr eptr)>;
+        using coro_mw_handler_type = std::function<net::awaitable<bool>(request& req, response& resp)>;
+
         router_impl();
 
         struct Node;
@@ -106,18 +111,17 @@ namespace httplib::server
 
         void reset();
 
-      protected:
-        void set_http_handler_impl(method m, std::string_view key, coro_http_handler_type&& handler) override;
-        void set_not_found_handler_impl(coro_http_handler_type&& handler) override;
-        void set_exception_handler_impl(coro_exception_handler_type&& handler) override;
-        net::awaitable<bool> handle_exception(request& req, response& resp, std::exception_ptr eptr) override;
+        void set_http_handler_impl(method m, std::string_view key, coro_http_handler_type&& handler);
+        void set_not_found_handler_impl(coro_http_handler_type&& handler);
+        void set_exception_handler_impl(coro_exception_handler_type&& handler);
+        net::awaitable<bool> handle_exception(request& req, response& resp, std::exception_ptr eptr);
         void set_ws_handler_impl(std::string_view path,
                                  websocket_conn::coro_open_handler_type&& open_handler,
                                  websocket_conn::coro_message_handler_type&& message_handler,
-                                 websocket_conn::coro_close_handler_type&& close_handler) override;
-        void set_post_routing_handler_impl(coro_http_handler_type&& handler) override;
-        void set_lazy_http_handler_impl(method m, std::string_view key, coro_http_handler_type&& handler) override;
-        void use_impl(coro_mw_handler_type&& before, coro_mw_handler_type&& after) override;
+                                 websocket_conn::coro_close_handler_type&& close_handler);
+        void set_post_routing_handler_impl(coro_http_handler_type&& handler);
+        void set_lazy_http_handler_impl(method m, std::string_view key, coro_http_handler_type&& handler);
+        void use_impl(coro_mw_handler_type&& before, coro_mw_handler_type&& after);
 
       private:
         std::unique_ptr<Node> root_;
@@ -125,7 +129,7 @@ namespace httplib::server
         // 这里刻意不加锁：路由表只在配置阶段（run 之前）写入，stop 时框架会在
         // 排空所有会话之后从 strand 上调用 reset()。请求期只读，且每次请求的
         // pre_routing -> dispatch 之间不持有任何同步原语。详见
-        // httplib::server::router 的线程安全说明。
+        // httplib::server::sub_router 的线程安全说明。
         coro_http_handler_type post_routing_handler_;
         coro_http_handler_type not_found_handler_;
         coro_exception_handler_type exception_handler_;

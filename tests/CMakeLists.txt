@@ -103,6 +103,7 @@ add_httplib_test(httplib_test_core core
     query_dto_test.cpp
     server_regression_test.cpp
     request_data_test.cpp
+    router_group_test.cpp
     router_test.cpp
     server_lifecycle_test.cpp
     session_cookie_test.cpp

@@ -21,7 +21,7 @@ router.set_ws_handler(
     [](server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; });
 ```
 
-`websocket_conn` also exposes `ping()` / `async_ping()`, `close()` / `async_close(reason)`, `abort()`, and `http_request()` for the handshake request. Middleware aspects are not applied to WebSocket handlers; authenticate inside the open handler using `conn->http_request()` if needed.
+`websocket_conn` also exposes `ping()` / `async_ping()`, `close()` / `async_close(reason)`, `abort()`, and `http_request()` for the handshake request. Middleware aspects are not applied to WebSocket handlers; authenticate inside the open handler using `conn->http_request()` if needed. When registered on a `router.group()` child handle, the route inherits only the path prefix and bypasses group middleware.
 
 ## Client
 

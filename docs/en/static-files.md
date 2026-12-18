@@ -17,6 +17,8 @@ router.set_static_mount_point("/secure-storage", "/data",
     middleware::basic_auth_middleware{...});
 ```
 
+Calling `set_static_mount_point()` on a `router.group()` child handle prefixes the mount point with the group path and applies the group middleware to the mounted files.
+
 A URL without a trailing `/` is redirected with 301 only when the directory exists. If directory
 listing is disabled and the directory has no default document, no redirect is issued and the request
 fails with 404 (the slash-less URL does not name a servable file, and this also avoids revealing the

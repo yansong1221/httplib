@@ -59,6 +59,27 @@ router.set_exception_handler([](server::request&, server::response& resp,
 });
 ```
 
+## 路由分组
+
+`router.group(prefix, aspects...)` 返回带路径前缀与组中间件作用域的子路由句柄（类型 `sub_router`）：
+
+```cpp
+auto api = router.group("/api", auth_middleware{});
+api.set_http_handler<method::get>("/users", list_users);
+api.use(logging_middleware{});  // 对 api 及其子组的所有路由生效
+
+auto v1 = api.group("/v1", rate_limit_middleware{});
+v1.set_http_handler<method::get>("/items/:id", get_item);
+```
+
+- 根作用域句柄是 `router`，公开继承 `sub_router`；`group()` 返回一个 `sub_router` 子句柄。
+- 前缀去掉尾部 `/`、补齐前导 `/`；`*` 段（如 `/api/*`）抛 `std::invalid_argument`。
+- 组内注册 key 拼接规则：`"/users"` → `"<prefix>/users"`、`"/"` → `"<prefix>/"`、`""` → `"<prefix>"`；嵌套组继续拼接前缀。
+- 子路由是可拷贝的值语义句柄，共享同一张由 `http_server` 持有的路由表；`http_server` 销毁后再使用句柄抛 `std::logic_error`。
+- 子路由上的 `use()` 只作用于该子路由及其子组，与注册顺序无关（先注册路由、后调用 `use()` 也会生效）；根 router 上的 `use()` 仍是全局中间件。
+- `set_http_not_found_handler()`、`set_exception_handler()`、`set_post_routing_handler()` 只定义在根句柄 `router` 上，子句柄类型 `sub_router` 没有这些接口，误用会在编译期失败。
+- 子路由上的静态挂载点会加上组前缀并继承组中间件；WebSocket 路由只继承路径前缀，不经过组中间件。
+
 路径匹配先按原始 `/` 分段，再逐段百分号解码：`/a%2Fb` 是一个路径段，
 `path_param()` 得到 `a/b`，不会命中 `/a/b`。`req.path()` 返回原始编码路径；
 `req.decoded_segments()` 返回保留段边界的解码结果（如 `["a/b"]`），适合路由、

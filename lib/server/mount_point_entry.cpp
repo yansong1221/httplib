@@ -129,6 +129,14 @@ namespace httplib::server
     {
         return impl_->base_dir;
     }
+    mount_point_entry
+    mount_point_entry::with_mount_point(std::string const& mount_point) const
+    {
+        mount_point_entry copy(*this);
+        copy.impl_->mount_point = mount_point;
+        copy.impl_->mount_segments = detail::split_mount_point(mount_point);
+        return copy;
+    }
     void
     mount_point_entry::operator()(request& req, response& res) const
     {

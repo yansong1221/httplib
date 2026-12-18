@@ -65,6 +65,35 @@ namespace
     };
 } // namespace
 
+TEST_CASE("Static mount: group prefix and middleware", "[mount][router]")
+{
+    temporary_dir tmp("httplib_mount_group");
+    write_file(tmp.path() / "file.txt", "grouped content");
+
+    run(
+        [&](auto& server)
+        {
+            auto api = server.router().group("/api", header_aspect {});
+            api.set_static_mount_point("/files/", tmp.path());
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            auto file = UNWRAP(co_await client.async_get("/api/files/file.txt"));
+            REQUIRE(file.result() == httplib::status::ok);
+            REQUIRE(file.as_string() == "grouped content");
+            REQUIRE(file["x-mount-aspect"] == "1");
+
+            auto bare = UNWRAP(co_await client.async_get("/api/files"));
+            REQUIRE(bare.result() == httplib::status::moved_permanently);
+            REQUIRE(bare[httplib::field::location] == "/api/files/");
+
+            auto unprefixed = UNWRAP(co_await client.async_get("/files/file.txt"));
+            REQUIRE(unprefixed.result() == httplib::status::not_found);
+
+            co_return;
+        });
+}
+
 TEST_CASE("Static mount: serves files and rejects missing paths", "[mount]")
 {
     temporary_dir tmp("httplib_mount_files");
