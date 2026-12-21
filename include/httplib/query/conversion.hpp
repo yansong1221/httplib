@@ -66,12 +66,6 @@ namespace httplib::query
     namespace detail
     {
         template <typename>
-        inline constexpr bool is_optional_v = false;
-
-        template <typename U>
-        inline constexpr bool is_optional_v<std::optional<U>> = true;
-
-        template <typename>
         inline constexpr bool is_list_v = false;
 
         template <typename U>
@@ -355,7 +349,7 @@ namespace httplib::query
             {
                 return fetch_list(out, in, key); // 缺 key → not_found
             }
-            else if constexpr (is_optional_v<U>)
+            else if constexpr (::httplib::dto::detail::is_optional_v<U>)
             {
                 using V = typename U::value_type;
                 if constexpr (dto_scalar<V>)
@@ -447,7 +441,7 @@ namespace httplib::query
             {
                 write_list(out, key, value);
             }
-            else if constexpr (is_optional_v<U>)
+            else if constexpr (::httplib::dto::detail::is_optional_v<U>)
             {
                 using V = typename U::value_type;
                 if constexpr (dto_scalar<V>)
@@ -483,14 +477,6 @@ namespace httplib::query
             }
         }
 
-        /// T 是否是可整行映射的 DTO（described 且至少一个公有数据成员）。
-        template <typename T, bool = boost::describe::has_describe_members<T>::value>
-        inline constexpr bool is_mappable_v = false;
-
-        template <typename T>
-        inline constexpr bool is_mappable_v<T, true>
-            = (boost::mp11::mp_size<boost::describe::describe_members<T, ::httplib::dto::detail::member_mods>>::value
-               > 0);
     } // namespace detail
 
     /**
@@ -507,7 +493,7 @@ namespace httplib::query
     boost::system::result<T>
     try_from(params const& in)
     {
-        static_assert(detail::is_mappable_v<T>,
+        static_assert(::httplib::dto::detail::has_described_members_v<T>,
                       "httplib: query::from<T>() requires BOOST_DESCRIBE_STRUCT/CLASS with public data members");
         HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
         static_assert(::httplib::dto::detail::require_unique_names_v<T, ::httplib::dto::alias_scope::query>,
@@ -567,7 +553,7 @@ namespace httplib::query
     params
     to(T const& obj)
     {
-        static_assert(detail::is_mappable_v<T>,
+        static_assert(::httplib::dto::detail::has_described_members_v<T>,
                       "httplib: query::to(obj) requires BOOST_DESCRIBE_STRUCT/CLASS with public data members");
         HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
         static_assert(::httplib::dto::detail::require_unique_names_v<T, ::httplib::dto::alias_scope::query>,

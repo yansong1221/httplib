@@ -75,7 +75,7 @@ namespace httplib::db
                 {
                     auto const& value = dto.*(std::remove_cvref_t<decltype(Md)>::pointer);
                     using value_type = std::remove_cvref_t<decltype(value)>;
-                    if constexpr (sql::detail::dto_is_optional_v<value_type>)
+                    if constexpr (::httplib::dto::detail::is_optional_v<value_type>)
                     {
                         if (!value.has_value() && mode == sql::dto_null_mode::skip)
                         {
@@ -173,6 +173,24 @@ namespace httplib::db
         update_builder& order_by(sql::order_keys keys);
         update_builder& order_by(identifier_parts col, bool desc = false);
         update_builder& order_by(sql::expr e, bool desc = false);
+
+        /// 按 DTO 成员指针追加单列排序；列名走 \ref db::dto_column_name（别名优先）。
+        /// `qualifier` 可作表限定前缀（如 `"u"` → `u.col`），`desc` 为真降序。
+        template <auto Member>
+        update_builder&
+        order_by(std::string_view qualifier = {}, bool desc = false)
+        {
+            return order_by(sql::detail::dto_column_identifier<Member>(qualifier), desc);
+        }
+
+        /// 仅接受 `bool` 的方向形式（`order_by<&T::m>(true)`），避免字符串字面量被当作方向。
+        template <auto Member, typename Desc>
+            requires std::is_same_v<std::remove_cvref_t<Desc>, bool>
+        update_builder&
+        order_by(Desc desc)
+        {
+            return order_by(sql::detail::dto_column_identifier<Member>({}), static_cast<bool>(desc));
+        }
 
         /// 请求限制（语法与支持情况由方言决定；标准 SQL / 多数方言不支持）。
         update_builder& limit(std::int64_t count);

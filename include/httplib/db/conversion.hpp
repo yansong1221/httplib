@@ -31,20 +31,6 @@ namespace httplib::db
 {
     namespace detail
     {
-        /**
-         * \brief 该类型是否可按成员映射的 DTO：公共描述成员（含继承来的）至少一个。
-         * \details 有意**不**检查登记：未登记的类型仍然命中的 DTO 重载，由 \ref require_dto
-         *          给出「先写 HTTPLIB_DTO」的诊断。若把登记写进约束，重载会静默消失，
-         *          调用方只能看到「不支持的类型」，反而更难定位。
-         */
-        template <typename T, bool = boost::describe::has_describe_members<T>::value>
-        inline constexpr bool is_dto_v = false;
-
-        template <typename T>
-        inline constexpr bool is_dto_v<T, true>
-            = (boost::mp11::mp_size<boost::describe::describe_members<T, ::httplib::dto::detail::member_mods>>::value
-               > 0);
-
         /// 成员在数据库侧的列名：`dto::db` 别名 > 通用别名 > 成员名。
         /// 全项目唯一取 `::httplib::dto::alias_scope::db` 的地方。
         template <class Md>
@@ -66,7 +52,7 @@ namespace httplib::db
         {
             using dto_type = std::remove_cvref_t<T>;
             HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(dto_type);
-            if constexpr (is_dto_v<dto_type>)
+            if constexpr (::httplib::dto::detail::has_described_members_v<dto_type>)
             {
                 static_assert(::httplib::dto::detail::require_unique_names_v<dto_type, ::httplib::dto::alias_scope::db>,
                               "httplib: duplicate database column name: an HTTPLIB_DTO_ALIAS alias collides "
@@ -121,6 +107,36 @@ namespace httplib::db
      *          这样漏登记时得到的是「先写 HTTPLIB_DTO」而不是「没有匹配的重载」。
      */
     template <typename T>
-    concept dto_row = detail::is_dto_v<std::remove_cvref_t<T>>;
+    concept dto_row = ::httplib::dto::detail::has_described_members_v<T>;
+
+    /**
+     * \brief 单个 DTO 成员在数据库侧的列名：`&T::member` 的解析结果（`std::string_view`）。
+     * \details 解析顺序与 `dto_columns` / `row::to` 相同：`httplib::dto::db` 作用域别名 >
+     *          通用别名 > 成员名。成员所在类型须先用 `HTTPLIB_DTO` 登记；传非既有公有数据成员
+     *          指针时编译期 `static_assert` 报错。结果指向静态存储，可直接用于 `order_by` /
+     *          `group_by` 的成员指针重载或手写 SQL 片段。
+     */
+    template <auto Member>
+    constexpr std::string_view
+    dto_column_name() noexcept
+    {
+        if constexpr (!std::is_member_object_pointer_v<decltype(Member)>)
+        {
+            static_assert(std::is_member_object_pointer_v<decltype(Member)>,
+                          "httplib: dto_column_name requires a member object pointer like &T::member");
+            return {};
+        }
+        else
+        {
+            using owner = typename ::httplib::dto::detail::member_owner<decltype(Member)>::type;
+            detail::require_dto<owner>();
+            constexpr std::string_view name
+                = ::httplib::dto::detail::field_name_of_member<Member, ::httplib::dto::alias_scope::db>();
+            static_assert(!name.empty(),
+                          "httplib: dto_column_name: member pointer does not name a described public member "
+                          "of a registered DTO");
+            return name;
+        }
+    }
 
 } // namespace httplib::db

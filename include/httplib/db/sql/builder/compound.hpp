@@ -12,6 +12,8 @@
 #include <initializer_list>
 #include <memory>
 #include <optional>
+#include <string_view>
+#include <type_traits>
 
 namespace httplib::db
 {
@@ -44,6 +46,24 @@ namespace httplib::db
         compound_builder& order_by(sql::order_keys keys);
         compound_builder& order_by(identifier_parts col, bool desc = false);
         compound_builder& order_by(sql::expr e, bool desc = false);
+
+        /// 按 DTO 成员指针追加整体结果排序；列名走 \ref db::dto_column_name（别名优先）。
+        /// `qualifier` 可作表限定前缀，`desc` 为真降序。
+        template <auto Member>
+        compound_builder&
+        order_by(std::string_view qualifier = {}, bool desc = false)
+        {
+            return order_by(sql::detail::dto_column_identifier<Member>(qualifier), desc);
+        }
+
+        /// 仅接受 `bool` 的方向形式（`order_by<&T::m>(true)`），避免字符串字面量被当作方向。
+        template <auto Member, typename Desc>
+            requires std::is_same_v<std::remove_cvref_t<Desc>, bool>
+        compound_builder&
+        order_by(Desc desc)
+        {
+            return order_by(sql::detail::dto_column_identifier<Member>({}), static_cast<bool>(desc));
+        }
 
         /// 整体结果的分页（语法由方言决定）。
         compound_builder& limit(std::int64_t count);

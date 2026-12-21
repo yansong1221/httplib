@@ -37,21 +37,6 @@ namespace httplib::db
 
         namespace detail
         {
-            /// DTO WHERE 等值条件里识别 std::optional 成员（nullopt 按策略生成 IS NULL 或跳过）。
-            template <typename T>
-            struct dto_is_optional : std::false_type
-            {
-            };
-
-            template <typename T>
-            struct dto_is_optional<std::optional<T>> : std::true_type
-            {
-                using value_type = T;
-            };
-
-            template <typename T>
-            inline constexpr bool dto_is_optional_v = dto_is_optional<std::remove_cvref_t<T>>::value;
-
             /// 对每个请求列名，在 DTO 描述成员中查找并生成等值条件；保留请求列顺序。
             /// 返回实际生成的条件数量（skip 策略下空 optional 成员不计入）。
             /// 空列清单、空标识符、未知列名或成员类型不可绑定时抛 std::invalid_argument。
@@ -86,9 +71,10 @@ namespace httplib::db
                             }
                             auto const& value = dto.*(member_type::pointer);
                             using value_type = std::remove_cvref_t<decltype(value)>;
-                            if constexpr (dto_is_optional_v<value_type>)
+                            if constexpr (::httplib::dto::detail::is_optional_v<value_type>)
                             {
-                                using inner_type = typename dto_is_optional<value_type>::value_type;
+                                using inner_type
+                                    = typename ::httplib::dto::detail::is_optional<value_type>::value_type;
                                 if constexpr (requires(inner_type const& v) { to_param(v); })
                                 {
                                     matched = true;

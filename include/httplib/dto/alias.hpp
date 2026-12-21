@@ -28,6 +28,7 @@
 #include <boost/describe/members.hpp>
 #include <boost/mp11/algorithm.hpp>
 #include <cstddef>
+#include <optional>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -100,6 +101,66 @@ namespace httplib::dto
 
         /// DTO 映射纳入的成员范围：公有成员 + 继承来的公有成员（隐藏成员由 Describe 过滤）。
         inline constexpr unsigned member_mods = boost::describe::mod_public | boost::describe::mod_inherited;
+
+        /// 类型是否描述了至少一个公共数据成员（含继承来的）；供各适配器的 DTO 重载约束共用。
+        template <typename T, bool = boost::describe::has_describe_members<std::remove_cvref_t<T>>::value>
+        inline constexpr bool has_described_members_v = false;
+
+        template <typename T>
+        inline constexpr bool has_described_members_v<T, true>
+            = (boost::mp11::mp_size<boost::describe::describe_members<std::remove_cvref_t<T>, member_mods>>::value
+               > 0);
+
+        /// `std::optional<U>` 判定与内部值类型；供各适配器共用的空值 / 缺省语义使用。
+        template <typename T>
+        struct is_optional : std::false_type
+        {
+        };
+
+        template <typename U>
+        struct is_optional<std::optional<U>> : std::true_type
+        {
+            using value_type = U;
+        };
+
+        template <typename T>
+        inline constexpr bool is_optional_v = is_optional<std::remove_cvref_t<T>>::value;
+
+        /**
+         * \brief 单个成员指针在映射里的实际名字：`Scope` 别名 > 通用别名 > 成员名。
+         * \details 供按 `&T::member` 取字段名的各适配器入口共用；在成员声明类
+         *          （`member_owner<decltype(Member)>::type`）的公共描述成员里查找描述符。
+         *          传非公有数据成员指针或未被 `BOOST_DESCRIBE` 描述的成员时返回空，
+         *          由调用方以编译期诊断报错。
+         */
+        template <auto Member, alias_scope Scope = alias_scope::all>
+        constexpr std::string_view
+        field_name_of_member() noexcept
+        {
+            if constexpr (!std::is_member_object_pointer_v<decltype(Member)>)
+            {
+                return {};
+            }
+            else
+            {
+                using owner = typename member_owner<decltype(Member)>::type;
+                std::string_view found{};
+                boost::mp11::mp_for_each<boost::describe::describe_members<owner, member_mods>>(
+                    [&found](auto Md)
+                    {
+                        using md_type = std::remove_cvref_t<decltype(Md)>;
+                        using pointer_type = std::remove_cv_t<decltype(md_type::pointer)>;
+                        if constexpr (std::is_same_v<pointer_type, decltype(Member)>)
+                        {
+                            if (md_type::pointer == Member)
+                            {
+                                found = field_name_of<md_type, Scope>();
+                            }
+                        }
+                    });
+                return found;
+            }
+        }
 
         /// 自检：别名必须能经 ADL 找到。写错作用域时别名对 ADL 不可见，会静默回退成员名，
         /// 所以 \ref HTTPLIB_DTO_ALIAS 用它把这种情况变成编译错误。

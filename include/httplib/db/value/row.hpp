@@ -186,19 +186,13 @@ namespace httplib::db
             return static_cast<T>(*v);
         }
 
-        template <typename>
-        inline constexpr bool is_optional_v = false;
-
-        template <typename U>
-        inline constexpr bool is_optional_v<std::optional<U>> = true;
-
         /// 读一列到 DTO 成员：optional 成员 NULL → nullopt；普通成员 NULL → 不覆盖已有默认值。
         template <typename T, auto Member>
         void
         read_member(T& obj, row const& r, std::string_view name)
         {
             using member_type = std::remove_cvref_t<decltype(obj.*Member)>;
-            if constexpr (is_optional_v<member_type>)
+            if constexpr (::httplib::dto::detail::is_optional_v<member_type>)
             {
                 obj.*Member = r.template get<typename member_type::value_type>(name);
             }
@@ -217,7 +211,7 @@ namespace httplib::db
         read_member_at(T& obj, row const& r, std::size_t col)
         {
             using member_type = std::remove_cvref_t<decltype(obj.*Member)>;
-            if constexpr (is_optional_v<member_type>)
+            if constexpr (::httplib::dto::detail::is_optional_v<member_type>)
             {
                 obj.*Member = r.template get<typename member_type::value_type>(col);
             }

@@ -2390,6 +2390,18 @@ namespace
                        id,
                        httplib::db::skip_insert | httplib::db::skip_update
                            | httplib::db::skip_select)
+
+    // 单成员列名与 order_by/group_by 成员指针：db 作用域别名 > 通用别名 > 成员名。
+    struct order_dto
+    {
+        int64_t id = 0;
+        std::string name;
+        int64_t created_at = 0;
+    };
+    HTTPLIB_DTO(order_dto, (), (id, name, created_at))
+    HTTPLIB_DTO_ALIAS(order_dto, id, "generic_id")
+    HTTPLIB_DTO_ALIAS(order_dto, id, "doc_id", httplib::dto::db)
+    HTTPLIB_DTO_ALIAS(order_dto, name, "display_name")
 } // namespace
 
 TEST_CASE("db(sql): dto_columns 由成员名/别名推导列清单并按操作跳过", "[db][sql][dto]")
@@ -2416,6 +2428,75 @@ TEST_CASE("db(sql): dto_columns 由成员名/别名推导列清单并按操作�
     REQUIRE(derived_ins == std::vector<db::identifier_parts> { "id", "name" });
     auto const derived_sel = db::sql::dto_columns<skip_derived_dto>(httplib::db::column_operation::select);
     REQUIRE(derived_sel == std::vector<db::identifier_parts> { "id", "created_at", "name" });
+}
+
+TEST_CASE("db(sql): dto_column_name 与 order_by/group_by 成员指针重载按别名解析", "[db][sql][dto]")
+{
+    static_assert(db::dto_column_name<&order_dto::id>() == "doc_id"); // db 作用域别名优先
+    static_assert(db::dto_column_name<&order_dto::name>() == "display_name"); // 通用别名回退
+    static_assert(db::dto_column_name<&order_dto::created_at>() == "created_at"); // 成员名回退
+    REQUIRE(db::dto_column_name<&order_dto::name>() == std::string_view("display_name"));
+
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            // 不带限定符：别名替换成员名；无参升序 / bool 指定方向。
+            co_await sess.query(db::sql::select()
+                                    .columns<order_dto>()
+                                    .from("t")
+                                    .group_by<&order_dto::name>()
+                                    .order_by<&order_dto::id>()
+                                    .order_by<&order_dto::created_at>(true));
+            REQUIRE(fx.rec->raw[0]
+                    == "SELECT \"doc_id\", \"display_name\", \"created_at\" FROM \"t\" GROUP BY "
+                       "\"display_name\" ORDER BY \"doc_id\", \"created_at\" DESC");
+
+            // 带限定符：作为前导标识符段，成员别名保持不变。
+            co_await sess.query(db::sql::select()
+                                    .columns<order_dto>("u")
+                                    .from("t", "u")
+                                    .group_by<&order_dto::name>("u")
+                                    .order_by<&order_dto::id>("u", true));
+            REQUIRE(fx.rec->raw[1]
+                    == "SELECT \"u\".\"doc_id\", \"u\".\"display_name\", \"u\".\"created_at\" FROM \"t\" AS "
+                       "\"u\" GROUP BY \"u\".\"display_name\" ORDER BY \"u\".\"doc_id\" DESC");
+
+            // 集合运算整体结果同样提供成员指针 order_by。
+            auto first = db::sql::select().column("id").from("t1").build();
+            auto second = db::sql::select().column("id").from("t2").build();
+            co_await sess.query(db::sql::compound(first).union_all(second).order_by<&order_dto::id>(true));
+            REQUIRE(fx.rec->raw[2]
+                    == "SELECT \"id\" FROM \"t1\" UNION ALL SELECT \"id\" FROM \"t2\" ORDER BY \"doc_id\" DESC");
+        });
+
+    // UPDATE / DELETE 同样提供成员指针 order_by；标准方言不支持 DML 排序，
+    // 这里始终构造语句以覆盖模板实例化，实际渲染断言只在 MySQL 方言下进行。
+    auto upd = db::sql::update("t", "u")
+                   .set("n", 1)
+                   .order_by<&order_dto::name>("u", true)
+                   .build();
+    auto del = db::sql::delete_from("t").order_by<&order_dto::created_at>().build();
+#if HTTPLIB_TEST_DATABASE_MYSQL
+    auto dml_fx = make_fixture({}, &db::detail::mysql_sql_dialect());
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, dml_fx.name, "");
+
+            co_await sess.query(upd);
+            REQUIRE(dml_fx.rec->prepared[0]
+                    == "UPDATE \"t\" AS \"u\" SET \"n\" = ? ORDER BY \"u\".\"display_name\" DESC");
+
+            co_await sess.query(del);
+            REQUIRE(dml_fx.rec->raw[0] == "DELETE FROM \"t\" ORDER BY \"created_at\"");
+        });
+#else
+    (void)upd;
+    (void)del;
+#endif
 }
 
 TEST_CASE("db(sql): make_values 反射绑定 DTO 行，optional 空值落 NULL", "[db][sql][dto]")
