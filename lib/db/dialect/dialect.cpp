@@ -452,7 +452,7 @@ namespace httplib::db
                 }
                 if (p.upsert)
                 {
-                    q += on_conflict_update(*p.upsert);
+                    q += on_conflict_update(p);
                 }
                 if (!returning_early)
                 {
@@ -765,7 +765,7 @@ namespace httplib::db
             }
 
             fragment
-            on_conflict_update(upsert_parts const& /*intent*/) const override
+            on_conflict_update(insert_parts const& /*parts*/) const override
             {
                 throw std::invalid_argument("db: the default dialect does not support upsert");
             }

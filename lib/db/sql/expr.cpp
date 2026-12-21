@@ -594,7 +594,7 @@ namespace httplib::db::detail
 {
 
     fragment
-    render_expr(sql::expr const& e, dialect const& d, bool top_level)
+    render_expr(sql::expr const& e, dialect const& d, bool top_level, expr_render_context const& ctx)
     {
         auto const* node = e.node();
         if (node == nullptr)
@@ -609,7 +609,13 @@ namespace httplib::db::detail
 
                 if constexpr (std::is_same_v<T, sql::expr_column>)
                 {
-                    return sql::make_ident(n.parts);
+                    if (ctx.existing_row_qualifier.empty() || n.parts.size() != 1)
+                    {
+                        return sql::make_ident(n.parts);
+                    }
+                    auto qualified = ctx.existing_row_qualifier;
+                    qualified.push_back(n.parts[0]);
+                    return sql::make_ident(qualified);
                 }
                 else if constexpr (std::is_same_v<T, sql::expr_value>)
                 {
@@ -629,14 +635,16 @@ namespace httplib::db::detail
                     args.reserve(n.args.size());
                     for (auto const& a : n.args)
                     {
-                        args.push_back(render_expr(a, d));
+                        args.push_back(render_expr(a, d, false, ctx));
                     }
                     return d.render_function(n.name, args);
                 }
                 else if constexpr (std::is_same_v<T, sql::expr_interval_add_node>)
                 {
                     // base / amount 各渲染成片段（amount 已回退为绑定占位），拼写交给方言。
-                    return d.render_date_add(render_expr(n.base, d), render_expr(n.amount, d), n.kind);
+                    return d.render_date_add(render_expr(n.base, d, false, ctx),
+                                             render_expr(n.amount, d, false, ctx),
+                                             n.kind);
                 }
                 else if constexpr (std::is_same_v<T, sql::expr_binary>)
                 {
@@ -645,11 +653,11 @@ namespace httplib::db::detail
                     {
                         q += "(";
                     }
-                    q += render_expr(n.lhs, d);
+                    q += render_expr(n.lhs, d, false, ctx);
                     q += " ";
                     q += n.op;
                     q += " ";
-                    q += render_expr(n.rhs, d);
+                    q += render_expr(n.rhs, d, false, ctx);
                     if (!top_level)
                     {
                         q += ")";
@@ -665,7 +673,7 @@ namespace httplib::db::detail
                     }
                     q += n.op;
                     q += " ";
-                    q += render_expr(n.operand, d);
+                    q += render_expr(n.operand, d, false, ctx);
                     if (!top_level)
                     {
                         q += ")";
@@ -674,8 +682,8 @@ namespace httplib::db::detail
                 }
                 else if constexpr (std::is_same_v<T, sql::expr_bitwise_node>)
                 {
-                    auto left = render_expr(n.lhs, d);
-                    auto right = render_expr(n.rhs, d);
+                    auto left = render_expr(n.lhs, d, false, ctx);
+                    auto right = render_expr(n.rhs, d, false, ctx);
                     auto body = d.render_bitwise(n.kind, left, right);
                     if (top_level)
                     {
@@ -689,7 +697,7 @@ namespace httplib::db::detail
                 else if constexpr (std::is_same_v<T, sql::expr_cast>)
                 {
                     fragment q { "CAST(" };
-                    q += render_expr(n.value, d);
+                    q += render_expr(n.value, d, false, ctx);
                     q += " AS ";
                     q += n.type;
                     q += ")";
@@ -699,7 +707,7 @@ namespace httplib::db::detail
                 {
                     fragment q = sql::make_ident(n.column);
                     q += " = ";
-                    q += render_expr(n.value, d);
+                    q += render_expr(n.value, d, false, ctx);
                     return q;
                 }
                 else if constexpr (std::is_same_v<T, sql::expr_incoming>)
@@ -717,7 +725,7 @@ namespace httplib::db::detail
                     {
                         q += "(";
                     }
-                    q += render_expr(n.value, d);
+                    q += render_expr(n.value, d, false, ctx);
                     q += n.negate ? " NOT IN (" : " IN (";
                     for (std::size_t i = 0; i < n.items.size(); ++i)
                     {
@@ -725,7 +733,7 @@ namespace httplib::db::detail
                         {
                             q += ", ";
                         }
-                        q += render_expr(n.items[i], d);
+                        q += render_expr(n.items[i], d, false, ctx);
                     }
                     q += ")";
                     if (!top_level)
@@ -741,11 +749,11 @@ namespace httplib::db::detail
                     {
                         q += "(";
                     }
-                    q += render_expr(n.value, d);
+                    q += render_expr(n.value, d, false, ctx);
                     q += n.negate ? " NOT BETWEEN " : " BETWEEN ";
-                    q += render_expr(n.low, d);
+                    q += render_expr(n.low, d, false, ctx);
                     q += " AND ";
-                    q += render_expr(n.high, d);
+                    q += render_expr(n.high, d, false, ctx);
                     if (!top_level)
                     {
                         q += ")";
@@ -759,7 +767,7 @@ namespace httplib::db::detail
                     {
                         q += "(";
                     }
-                    q += render_expr(n.value, d);
+                    q += render_expr(n.value, d, false, ctx);
                     q += n.negate ? " IS NOT NULL" : " IS NULL";
                     if (!top_level)
                     {
@@ -774,9 +782,9 @@ namespace httplib::db::detail
                     {
                         q += "(";
                     }
-                    q += render_expr(n.value, d);
+                    q += render_expr(n.value, d, false, ctx);
                     q += n.negate ? " NOT LIKE " : " LIKE ";
-                    q += render_expr(n.pattern, d);
+                    q += render_expr(n.pattern, d, false, ctx);
                     q += " ESCAPE '";
                     q += std::string_view(&n.escape, 1);
                     q += "'";
@@ -794,7 +802,7 @@ namespace httplib::db::detail
                     rendered.reserve(n.items.size());
                     for (auto const& item : n.items)
                     {
-                        auto part = render_expr(item, d, true);
+                        auto part = render_expr(item, d, true, ctx);
                         if (!part.empty())
                         {
                             rendered.push_back(std::move(part));
@@ -827,21 +835,21 @@ namespace httplib::db::detail
                     fragment q { "(CASE " };
                     if (n.operand)
                     {
-                        q += render_expr(*n.operand, d);
+                        q += render_expr(*n.operand, d, false, ctx);
                         q += " ";
                     }
                     for (auto const& [cond, value] : n.whens)
                     {
                         q += "WHEN ";
-                        q += render_expr(cond, d);
+                        q += render_expr(cond, d, false, ctx);
                         q += " THEN ";
-                        q += render_expr(value, d);
+                        q += render_expr(value, d, false, ctx);
                         q += " ";
                     }
                     if (n.else_value)
                     {
                         q += "ELSE ";
-                        q += render_expr(*n.else_value, d);
+                        q += render_expr(*n.else_value, d, false, ctx);
                         q += " ";
                     }
                     q += "END)";
@@ -853,6 +861,7 @@ namespace httplib::db::detail
                     {
                         throw std::invalid_argument("db: scalar subquery has no statement");
                     }
+                    // 子查询有自己的 FROM / 表作用域，不继承外层冲突更新的行限定。
                     fragment q { "(" };
                     q += d.compile(*n.query);
                     q += ")";

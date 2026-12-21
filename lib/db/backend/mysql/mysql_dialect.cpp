@@ -124,8 +124,9 @@ namespace httplib::db::detail
             }
 
             fragment
-            on_conflict_update(upsert_parts const& intent) const override
+            on_conflict_update(insert_parts const& parts) const override
             {
+                auto const& intent = *parts.upsert;
                 if (intent.action == upsert_action::nothing)
                 {
                     // 冲突时无操作由 insert_prefix 的 INSERT IGNORE 承担，尾部为空。
@@ -138,13 +139,24 @@ namespace httplib::db::detail
                 // MySQL 用主键（而非显式列）判定冲突，因此忽略 intent.target —— 与主流
                 // builder 一致（Knex / sea-query 也注明 MySQL 忽略 onConflict 的列）。
                 // MySQL 8.0.19+：`VALUES (...) AS new ON DUPLICATE KEY UPDATE {c} = new.{c}, ...`
+                // 引入 `AS new` 后，未限定的已有行列会与 new 同名冲突；因此这里把更新表达式里的
+                // 单段列引用统一限定为目标表列，`new.{col}` 仍专由 incoming() 渲染。
+                expr_render_context ctx;
+                if (!parts.table.alias.empty())
+                {
+                    ctx.existing_row_qualifier = identifier_parts(parts.table.alias);
+                }
+                else if (!parts.table.name.empty())
+                {
+                    ctx.existing_row_qualifier = parts.table.name;
+                }
                 fragment q { " AS new ON DUPLICATE KEY UPDATE " };
                 std::vector<fragment> rendered;
                 rendered.reserve(intent.updates.size());
                 for (auto const& update : intent.updates)
                 {
                     // SET 赋值是子句整体：`assign` 本身不括号，比较写法也不该多套一层。
-                    rendered.push_back(render_expr(update, *this, true));
+                    rendered.push_back(render_expr(update, *this, true, ctx));
                 }
                 q += sql::join(", ", std::span<fragment const>(rendered));
                 return q;

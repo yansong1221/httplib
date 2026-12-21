@@ -199,8 +199,9 @@ namespace
         }
 
         db::fragment
-        on_conflict_update(db::upsert_parts const& intent) const override
+        on_conflict_update(db::insert_parts const& parts) const override
         {
+            auto const& intent = *parts.upsert;
             return db::fragment { " /*upsert:" + std::to_string(intent.target.size()) + ","
                                   + std::to_string(intent.update.size()) + "*/" };
         }
@@ -217,7 +218,7 @@ namespace
         }
 
         db::fragment
-        on_conflict_update(db::upsert_parts const&) const override
+        on_conflict_update(db::insert_parts const&) const override
         {
             throw std::invalid_argument("merge_dialect: upsert must be handled by compile()");
         }
@@ -1755,6 +1756,21 @@ TEST_CASE("db(sql): odbc dialect renders SQL Server MERGE / OUTPUT / hints / ali
                     == "MERGE INTO \"t\" AS \"target\" USING (VALUES (?, ?), (?, ?)) AS \"source\" "
                        "(\"id\", \"n\") ON \"target\".\"id\" = \"source\".\"id\" "
                        "WHEN MATCHED THEN UPDATE SET \"n\" = (\"source\".\"n\" + ?) "
+                       "WHEN NOT MATCHED THEN INSERT (\"id\", \"n\") VALUES (\"source\".\"id\", \"source\".\"n\");");
+
+            // MERGE 的已有行列引用自动限定为 target.<col>，与 incoming 的 source.<col> 不冲突。
+            auto merge_expr_existing
+                = db::sql::insert_into(db::identifier_parts { "t" })
+                      .values(rows, db::identifier_parts { "id" }, db::identifier_parts { "n" })
+                      .on_conflict_update({ db::identifier_parts { "id" } }, {})
+                      .on_conflict_set({ db::sql::assign(db::identifier_parts { "n" },
+                                                         db::sql::add(db::sql::incoming(db::identifier_parts { "n" }),
+                                                                      db::sql::col(db::identifier_parts { "n" }))) })
+                      .build();
+            REQUIRE(sess.render(merge_expr_existing)
+                    == "MERGE INTO \"t\" AS \"target\" USING (VALUES (?, ?), (?, ?)) AS \"source\" "
+                       "(\"id\", \"n\") ON \"target\".\"id\" = \"source\".\"id\" "
+                       "WHEN MATCHED THEN UPDATE SET \"n\" = (\"source\".\"n\" + \"target\".\"n\") "
                        "WHEN NOT MATCHED THEN INSERT (\"id\", \"n\") VALUES (\"source\".\"id\", \"source\".\"n\");");
 
             // 原始 VALUES 或缺少显式冲突键都不能生成 MERGE。
@@ -3573,6 +3589,37 @@ TEST_CASE("db(sql): mysql dialect compiles upsert and validates pagination", "[d
                                db::identifier_parts{"n"},
                                db::sql::add(db::sql::incoming(db::identifier_parts{"n"}), db::sql::val(1))) })
                            .build();
+    // 已有行列引用自动限定为目标表列，即使整句带了 `AS new` 也不会歧义。
+    auto existing_col_upsert
+        = db::sql::insert_into(db::identifier_parts { "t" })
+              .values(db::fragment { "VALUES (1)" })
+              .on_conflict_set(
+                  { db::sql::assign(db::identifier_parts { "id" },
+                                    db::sql::func("LAST_INSERT_ID", db::sql::col(db::identifier_parts { "id" }))) })
+              .build();
+    auto mixed_upsert
+        = db::sql::insert_into(db::identifier_parts { "t" })
+              .values(db::fragment { "VALUES (1)" })
+              .on_conflict_set({ db::sql::assign(db::identifier_parts { "n" },
+                                                 db::sql::add(db::sql::incoming(db::identifier_parts { "n" }),
+                                                              db::sql::col(db::identifier_parts { "n" }))) })
+              .build();
+    auto qualified_col_upsert
+        = db::sql::insert_into(db::identifier_parts { "t" })
+              .values(db::fragment { "VALUES (1)" })
+              .on_conflict_set({ db::sql::assign(
+                  db::identifier_parts { "n" },
+                  db::sql::func("COALESCE", db::sql::col(db::identifier_parts { "u", "n" }), db::sql::val(0))) })
+              .build();
+    auto sub_select = db::sql::select()
+                          .column(db::sql::col(db::identifier_parts { "id" }))
+                          .from(db::identifier_parts { "u" })
+                          .build();
+    auto subquery_upsert = db::sql::insert_into(db::identifier_parts { "t" })
+                               .values(db::fragment { "VALUES (1)" })
+                               .on_conflict_set({ db::sql::assign(db::identifier_parts { "n" },
+                                                                  db::sql::subquery(std::move(sub_select))) })
+                               .build();
     auto fx = make_fixture({}, &d);
     run(
         [&](net::any_io_executor ex) -> net::awaitable<void>
@@ -3580,6 +3627,19 @@ TEST_CASE("db(sql): mysql dialect compiles upsert and validates pagination", "[d
             auto sess = co_await db::session::connect(ex, fx.name, "");
             REQUIRE(sess.render(expr_upsert)
                     == "INSERT INTO \"t\" VALUES (1) AS new ON DUPLICATE KEY UPDATE \"n\" = (new.\"n\" + ?)");
+            REQUIRE(sess.render(existing_col_upsert)
+                    == "INSERT INTO \"t\" VALUES (1) AS new ON DUPLICATE KEY UPDATE "
+                       "\"id\" = LAST_INSERT_ID(\"t\".\"id\")");
+            REQUIRE(sess.render(mixed_upsert)
+                    == "INSERT INTO \"t\" VALUES (1) AS new ON DUPLICATE KEY UPDATE "
+                       "\"n\" = (new.\"n\" + \"t\".\"n\")");
+            REQUIRE(sess.render(qualified_col_upsert)
+                    == "INSERT INTO \"t\" VALUES (1) AS new ON DUPLICATE KEY UPDATE "
+                       "\"n\" = COALESCE(\"u\".\"n\", ?)");
+            // 子查询内部的列属于子查询自己的表作用域，不继承外层的 `t.` 限定。
+            REQUIRE(sess.render(subquery_upsert)
+                    == "INSERT INTO \"t\" VALUES (1) AS new ON DUPLICATE KEY UPDATE "
+                       "\"n\" = (SELECT \"id\" FROM \"u\")");
         });
 }
 

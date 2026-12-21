@@ -67,10 +67,9 @@ namespace httplib::db
                    bool has_order) const = 0;
 
         /// 生成 INSERT 的 upsert 尾部（拼在 VALUES 之后）；方言不支持时抛 `std::invalid_argument`。
-        /// \param intent 冲突键 + 要更新的列 + 冲突动作；以后新增的 upsert 意图字段都加在
-        ///               \ref upsert_parts，因此本钩子的签名不需要随字段增加而变化。
-        virtual fragment
-        on_conflict_update(upsert_parts const& intent) const = 0;
+        /// \param parts 整条 INSERT 的结构化子句；`parts.upsert` 是冲突键 + 要更新的列 +
+        ///              冲突动作，`parts.table` 用于需要限定已有行列的方言（MySQL / SQL Server）。
+        virtual fragment on_conflict_update(insert_parts const& parts) const = 0;
 
         /// 生成 INSERT 前缀（位于 `INSERT` 与 `INTO` 之间，含尾随空格，默认空）。
         /// MySQL 用它在 `DO NOTHING` 时输出 `INSERT IGNORE INTO`；其他方言保持空。

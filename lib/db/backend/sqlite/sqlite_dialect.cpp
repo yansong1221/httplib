@@ -39,8 +39,9 @@ namespace httplib::db::detail
             }
 
             fragment
-            on_conflict_update(upsert_parts const& intent) const override
+            on_conflict_update(insert_parts const& parts) const override
             {
+                auto const& intent = *parts.upsert;
                 // `ON CONFLICT [(target)] DO UPDATE SET ...` / `DO NOTHING`：
                 // 有显式冲突键时渲染目标列；省略时适用于任意唯一约束。
                 fragment q { " ON CONFLICT " };

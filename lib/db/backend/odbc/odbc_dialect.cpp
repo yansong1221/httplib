@@ -132,7 +132,7 @@ namespace httplib::db::detail
             }
 
             fragment
-            on_conflict_update(upsert_parts const& /*intent*/) const override
+            on_conflict_update(insert_parts const& /*parts*/) const override
             {
                 throw std::invalid_argument("db: SQL Server upsert is rewritten as MERGE in compile()");
             }
@@ -378,11 +378,15 @@ namespace httplib::db::detail
                 if (intent.action == upsert_action::update)
                 {
                     q += " WHEN MATCHED THEN UPDATE SET ";
+                    // MERGE 同时存在 target / source 两个行作用域；未限定列属于已有行 target，
+                    // 自动补 `target.` 前缀，本次插入值仍只由 incoming() 渲染成 `source.{col}`。
+                    detail::expr_render_context ctx;
+                    ctx.existing_row_qualifier = identifier_parts("target");
                     std::vector<fragment> rendered;
                     rendered.reserve(intent.updates.size());
                     for (auto const& update : intent.updates)
                     {
-                        rendered.push_back(detail::render_expr(update, *this, true));
+                        rendered.push_back(detail::render_expr(update, *this, true, ctx));
                     }
                     q += sql::join(", ", std::span<fragment const>(rendered));
                 }

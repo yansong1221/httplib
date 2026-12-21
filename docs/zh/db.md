@@ -284,7 +284,10 @@ auto multi_del = db::sql::delete_from(db::identifier_parts{"t"})
                      .build();
 
 // upsert 的 SET 是结构化赋值，可引用“本次插入值”并参与运算：
-// incoming(col) 由方言渲染成 excluded.col / new.col，列清单写法只是它的便捷形式
+// incoming(col) 由方言渲染成 excluded.col / new.col，列清单写法只是它的便捷形式。
+// 已有行用 col：MySQL ON DUPLICATE KEY UPDATE / SQL Server MERGE 的更新表达式里，
+// 单段 col(...) 会自动限定为目标表列（如 t.n），避免与 new / source 的同名列歧义；
+// 已带限定的 col("u.n") 保持原样；子查询内部与 raw / wrap(fragment) 不做改写。
 auto counter = db::sql::insert_into(db::identifier_parts{"t"})
                    .values(values)
                    .on_conflict_set({ db::sql::assign(

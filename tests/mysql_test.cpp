@@ -3,7 +3,9 @@
 #include "httplib/db/options.hpp"
 #include "httplib/db/runtime/pool.hpp"
 #include "httplib/db/runtime/session.hpp"
+#include "httplib/db/sql/builder.hpp"
 #include "httplib/db/sql/dsl.hpp"
+#include "httplib/db/sql/expr.hpp"
 #include "httplib/db/value/result.hpp"
 #include "httplib/forward.hpp"
 #ifdef HTTPLIB_ENABLED_DATABASE_MYSQL
@@ -936,6 +938,66 @@ TEST_CASE("db(mysql): values_clause bulk insert", "[db][mysql]")
             REQUIRE(*r[1].as_string("name") == "o'reilly");
 
             co_await sess.query("DROP TABLE IF EXISTS __httplib_values");
+        });
+}
+
+TEST_CASE("db(mysql): upsert qualifies existing-row columns against row alias", "[db][mysql]")
+{
+    run(
+        [](db::session& sess) -> net::awaitable<void>
+        {
+            co_await sess.query("CREATE TABLE IF NOT EXISTS __httplib_upsert ("
+                                "id BIGINT PRIMARY KEY, n INT NOT NULL, tag VARCHAR(32) NOT NULL)");
+            co_await sess.query("DELETE FROM __httplib_upsert");
+
+            using row = std::tuple<int64_t, int, std::string>;
+            auto upsert = [](std::vector<row> rows)
+            {
+                return db::sql::insert_into(db::identifier_parts { "__httplib_upsert" })
+                    .values(rows,
+                            db::identifier_parts { "id" },
+                            db::identifier_parts { "n" },
+                            db::identifier_parts { "tag" })
+                    .on_conflict_set({ db::sql::assign(db::identifier_parts { "n" },
+                                                       db::sql::add(db::sql::col(db::identifier_parts { "n" }),
+                                                                    db::sql::incoming(db::identifier_parts { "n" }))),
+                                       db::sql::assign(db::identifier_parts { "tag" },
+                                                       db::sql::incoming(db::identifier_parts { "tag" })) })
+                    .build();
+            };
+
+            auto first = co_await sess.query(upsert({
+                { 1, 10, "a" }
+            }));
+            REQUIRE(first.affected_rows() == 1);
+            auto second = co_await sess.query(upsert({
+                { 1, 10, "b" }
+            }));
+            REQUIRE(second.affected_rows() == 2);
+
+            auto r = co_await sess.query("SELECT n, tag FROM __httplib_upsert WHERE id = 1");
+            REQUIRE(r.row_count() == 1);
+            REQUIRE(*r[0].as_int64("n") == 20);
+            REQUIRE(*r[0].as_string("tag") == "b");
+
+            // LAST_INSERT_ID(col("id")) also qualifies the existing-row reference and still
+            // returns the existing id when the unique key conflicts (0-row no-op update).
+            auto touch_id = db::sql::insert_into(db::identifier_parts {
+                                                     "__httplib_upsert"
+            })
+                                .values(std::vector<row> { { 1, 123, "c" } },
+                                        db::identifier_parts { "id" },
+                                        db::identifier_parts { "n" },
+                                        db::identifier_parts { "tag" })
+                                .on_conflict_set({ db::sql::assign(
+                                    db::identifier_parts { "id" },
+                                    db::sql::func("LAST_INSERT_ID", db::sql::col(db::identifier_parts { "id" }))) })
+                                .build();
+            auto touched = co_await sess.query(touch_id);
+            REQUIRE(touched.affected_rows() == 0);
+            REQUIRE(touched.last_insert_id() == 1);
+
+            co_await sess.query("DROP TABLE IF EXISTS __httplib_upsert");
         });
 }
 
