@@ -744,24 +744,25 @@ co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u
 
 列清单与返回列也可以直接由 DTO 推导：`select_builder::columns<T>()`（`columns<T>("u")` 生成 `u.col` 限定名，跳过 `skip_select`）、`insert_builder::columns<T>()`（跳过 `skip_insert`），以及 `insert_builder` / `update_builder` / `delete_builder` 的 `returning<T>()`（跳过 `skip_select`）；它们与 `dto_columns<T>(db::column_operation)` 共用同一套成员名 / 别名顺序与过滤规则。
 
-### 单成员列名与成员指针排序 / 分组
+### 单成员列名与成员指针列引用
 
-`db::dto_column_name<&T::member>()` 返回单个成员的数据库列名（`std::string_view`），解析顺序与整行映射一致：`httplib::dto::db` 作用域别名 > 通用别名 > 成员名；成员所在类型须先用 `HTTPLIB_DTO` 登记。
+`db::sql::col_name<&T::member>()` 返回单个成员的数据库列名（`std::string_view`），解析顺序与整行映射一致：`httplib::dto::db` 作用域别名 > 通用别名 > 成员名；成员所在类型须先用 `HTTPLIB_DTO` 登记。
 
-`select_builder::group_by` 与 `select_builder` / `update_builder` / `delete_builder` / `compound_builder` 的 `order_by` 提供成员指针重载，直接按 `&T::member` 解析列名（同一套别名规则），可选表限定符与方向：
+`db::sql::col<&T::member>([qualifier])` 与手写 `sql::col(identifier_parts)` 同构，返回列引用 `sql::expr`；`qualifier` 非空时作为前导标识符段（可含点号，如 `"u"` / `"s.u"`）。可直接用于 `select_builder::column`、`group_by`、`order_by`、`where` / `having` 条件与 `set(expr)` 等表达式入口。需要 `identifier_parts` 或列名的入口（如 `update_builder::set(column, value)`、`where_eq` / `dto_eq`、`where_in`）可传 `col_name<&T::member>()`（隐式转成标识符）。
 
 ```cpp
-// dto_column_name<&user::id>() == "user_id"；dto_column_name<&user::name>() == "nick"
+// col_name<&user::id>() == "user_id"；col_name<&user::name>() == "nick"
 auto q = db::sql::select()
-             .columns<user>("u")
+             .column(db::sql::col<&user::id>("u"))       // "u"."user_id"
+             .column(db::sql::col<&user::name>("u"))     // "u"."nick"
              .from("users", "u")
-             .group_by<&user::name>("u")       // GROUP BY "u"."nick"
-             .order_by<&user::id>("u", true)   // ORDER BY "u"."user_id" DESC
-             .order_by<&user::score>(true)     // 无表限定符，降序
+             .where(db::sql::eq(db::sql::col<&user::id>("u"), db::sql::val(1)))
+             .group_by(db::sql::col<&user::name>("u"))   // GROUP BY "u"."nick"
+             .order_by(db::sql::col<&user::id>("u"), true) // ORDER BY "u"."user_id" DESC
              .build();
 ```
 
-- `group_by<&T::member>()` 无参不带限定符，`group_by<&T::member>("u")` 加表限定前缀。
-- `order_by<&T::member>()` 默认升序，`order_by<&T::member>(true)` 降序；带限定符可写 `order_by<&T::member>("u")` / `order_by<&T::member>("u", true)`。成员指针重载只接受公有数据成员指针，不影响原有的 `identifier_parts` / `sql::expr` / `sql::order_keys` 重载。
+- `col<&user::name>()` 不带限定符，`col<&user::name>("u")` 生成 `"u"."nick"`；两者都只是 `sql::col` 的成员指针重载，不新增 builder 专用接口。
+- 只接受公有数据成员指针；未登记类型或未描述成员在编译期报错。
 
 完整可运行版本见 `examples/db_dto_demo`（需 `-DHTTPLIB_ENABLED_EXAMPLES=ON` 与 `-DHTTPLIB_ENABLED_DATABASE_SQLITE=ON`）。

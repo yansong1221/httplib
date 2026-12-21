@@ -109,34 +109,4 @@ namespace httplib::db
     template <typename T>
     concept dto_row = ::httplib::dto::detail::has_described_members_v<T>;
 
-    /**
-     * \brief 单个 DTO 成员在数据库侧的列名：`&T::member` 的解析结果（`std::string_view`）。
-     * \details 解析顺序与 `dto_columns` / `row::to` 相同：`httplib::dto::db` 作用域别名 >
-     *          通用别名 > 成员名。成员所在类型须先用 `HTTPLIB_DTO` 登记；传非既有公有数据成员
-     *          指针时编译期 `static_assert` 报错。结果指向静态存储，可直接用于 `order_by` /
-     *          `group_by` 的成员指针重载或手写 SQL 片段。
-     */
-    template <auto Member>
-    constexpr std::string_view
-    dto_column_name() noexcept
-    {
-        if constexpr (!std::is_member_object_pointer_v<decltype(Member)>)
-        {
-            static_assert(std::is_member_object_pointer_v<decltype(Member)>,
-                          "httplib: dto_column_name requires a member object pointer like &T::member");
-            return {};
-        }
-        else
-        {
-            using owner = typename ::httplib::dto::detail::member_owner<decltype(Member)>::type;
-            detail::require_dto<owner>();
-            constexpr std::string_view name
-                = ::httplib::dto::detail::field_name_of_member<Member, ::httplib::dto::alias_scope::db>();
-            static_assert(!name.empty(),
-                          "httplib: dto_column_name: member pointer does not name a described public member "
-                          "of a registered DTO");
-            return name;
-        }
-    }
-
 } // namespace httplib::db

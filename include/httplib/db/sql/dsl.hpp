@@ -34,34 +34,6 @@ namespace httplib::db
     namespace sql
     {
 
-        namespace detail
-        {
-            /// 由 DTO 成员指针构造列标识符：列名走 \ref db::dto_column_name（`db` 作用域别名优先），
-            /// `qualifier` 非空时作为前导标识符段（可含点号，如 `"u"` / `"s.u"`）。
-            template <auto Member>
-            identifier_parts
-            dto_column_identifier(std::string_view qualifier)
-            {
-                identifier_parts col(::httplib::db::dto_column_name<Member>());
-                if (qualifier.empty())
-                {
-                    return col;
-                }
-                identifier_parts prefix(qualifier);
-                identifier_parts out;
-                out.reserve(prefix.size() + col.size());
-                for (auto const& seg : prefix)
-                {
-                    out.push_back(seg);
-                }
-                for (auto const& seg : col)
-                {
-                    out.push_back(seg);
-                }
-                return out;
-            }
-        } // namespace detail
-
         // ---- 占位符片段 ----
         /// 生成一个已登记标识符绑定的引用片段：文本是进程内唯一的 `{col_N}` 占位符，
         /// `bind_ident` 已绑定到 `parts`。各段按标识符白名单校验，非法时抛

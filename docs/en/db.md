@@ -558,24 +558,25 @@ co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u
 
 Column and returning lists can also be derived directly from a DTO: `select_builder::columns<T>()` (`columns<T>("u")` emits qualified `u.col` columns, skipping `skip_select`), `insert_builder::columns<T>()` (skipping `skip_insert`), and `returning<T>()` on `insert_builder` / `update_builder` / `delete_builder` (skipping `skip_select`); they share the member-name / alias order and filtering rules of `dto_columns<T>(db::column_operation)`.
 
-### Single-member column names and member-pointer ordering / grouping
+### Single-member column names and member-pointer column references
 
-`db::dto_column_name<&T::member>()` returns the database column name of one member as `std::string_view`, resolving names the same way as whole-row mapping: `httplib::dto::db`-scoped alias > generic alias > member name. The type declaring the member must be registered with `HTTPLIB_DTO` first.
+`db::sql::col_name<&T::member>()` returns the database column name of one member as `std::string_view`, resolving names the same way as whole-row mapping: `httplib::dto::db`-scoped alias > generic alias > member name. The type declaring the member must be registered with `HTTPLIB_DTO` first.
 
-`select_builder::group_by` and `order_by` on `select_builder` / `update_builder` / `delete_builder` / `compound_builder` have member-pointer overloads that resolve `&T::member` with the same alias rules and accept an optional table qualifier and direction:
+`db::sql::col<&T::member>([qualifier])` mirrors hand-written `sql::col(identifier_parts)` and returns a column reference `sql::expr`; when non-empty, `qualifier` becomes leading identifier segments and may contain dots (e.g. `"u"` / `"s.u"`). It can be used directly in `select_builder::column`, `group_by`, `order_by`, `where` / `having` conditions, `set(expr)`, and other expression positions. Entry points that take `identifier_parts` or a column name (`update_builder::set(column, value)`, `where_eq` / `dto_eq`, `where_in`) can take `col_name<&T::member>()` (implicitly converted to an identifier).
 
 ```cpp
-// dto_column_name<&user::id>() == "user_id"; dto_column_name<&user::name>() == "nick"
+// col_name<&user::id>() == "user_id"; col_name<&user::name>() == "nick"
 auto q = db::sql::select()
-             .columns<user>("u")
+             .column(db::sql::col<&user::id>("u"))       // "u"."user_id"
+             .column(db::sql::col<&user::name>("u"))     // "u"."nick"
              .from("users", "u")
-             .group_by<&user::name>("u")       // GROUP BY "u"."nick"
-             .order_by<&user::id>("u", true)   // ORDER BY "u"."user_id" DESC
-             .order_by<&user::score>(true)     // unqualified, descending
+             .where(db::sql::eq(db::sql::col<&user::id>("u"), db::sql::val(1)))
+             .group_by(db::sql::col<&user::name>("u"))   // GROUP BY "u"."nick"
+             .order_by(db::sql::col<&user::id>("u"), true) // ORDER BY "u"."user_id" DESC
              .build();
 ```
 
-- `group_by<&T::member>()` is unqualified; `group_by<&T::member>("u")` adds a table-qualifier prefix.
-- `order_by<&T::member>()` defaults to ascending and `order_by<&T::member>(true)` is descending; qualified forms are `order_by<&T::member>("u")` / `order_by<&T::member>("u", true)`. The member-pointer overloads accept public data-member pointers only and leave the existing `identifier_parts` / `sql::expr` / `sql::order_keys` overloads unchanged.
+- `col<&user::name>()` is unqualified; `col<&user::name>("u")` produces `"u"."nick"`. Both are just member-pointer overloads of `sql::col`, with no builder-specific API.
+- Only public data-member pointers are accepted; unregistered types or undescribed members fail at compile time.
 
 A full runnable version lives in `examples/db_dto_demo` (build with `-DHTTPLIB_ENABLED_EXAMPLES=ON` and `-DHTTPLIB_ENABLED_DATABASE_SQLITE=ON`).

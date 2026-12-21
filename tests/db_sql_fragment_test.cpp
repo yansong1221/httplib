@@ -2430,12 +2430,12 @@ TEST_CASE("db(sql): dto_columns 由成员名/别名推导列清单并按操作�
     REQUIRE(derived_sel == std::vector<db::identifier_parts> { "id", "created_at", "name" });
 }
 
-TEST_CASE("db(sql): dto_column_name 与 order_by/group_by 成员指针重载按别名解析", "[db][sql][dto]")
+TEST_CASE("db(sql): col_name / col 成员指针重载按别名解析并可用于各列入口", "[db][sql][dto]")
 {
-    static_assert(db::dto_column_name<&order_dto::id>() == "doc_id"); // db 作用域别名优先
-    static_assert(db::dto_column_name<&order_dto::name>() == "display_name"); // 通用别名回退
-    static_assert(db::dto_column_name<&order_dto::created_at>() == "created_at"); // 成员名回退
-    REQUIRE(db::dto_column_name<&order_dto::name>() == std::string_view("display_name"));
+    static_assert(db::sql::col_name<&order_dto::id>() == "doc_id"); // db 作用域别名优先
+    static_assert(db::sql::col_name<&order_dto::name>() == "display_name"); // 通用别名回退
+    static_assert(db::sql::col_name<&order_dto::created_at>() == "created_at"); // 成员名回退
+    REQUIRE(db::sql::col_name<&order_dto::name>() == std::string_view("display_name"));
 
     auto fx = make_fixture();
     run(
@@ -2443,42 +2443,48 @@ TEST_CASE("db(sql): dto_column_name 与 order_by/group_by 成员指针重载按�
         {
             auto sess = co_await db::session::connect(ex, fx.name, "");
 
-            // 不带限定符：别名替换成员名；无参升序 / bool 指定方向。
+            // 不带限定符：col 返回 expr，column / group_by / order_by 通吃。
             co_await sess.query(db::sql::select()
-                                    .columns<order_dto>()
+                                    .column(db::sql::col<&order_dto::id>())
+                                    .column(db::sql::col<&order_dto::name>())
+                                    .column(db::sql::col<&order_dto::created_at>())
                                     .from("t")
-                                    .group_by<&order_dto::name>()
-                                    .order_by<&order_dto::id>()
-                                    .order_by<&order_dto::created_at>(true));
+                                    .group_by(db::sql::col<&order_dto::name>())
+                                    .order_by(db::sql::col<&order_dto::id>())
+                                    .order_by(db::sql::col<&order_dto::created_at>(), true));
             REQUIRE(fx.rec->raw[0]
                     == "SELECT \"doc_id\", \"display_name\", \"created_at\" FROM \"t\" GROUP BY "
                        "\"display_name\" ORDER BY \"doc_id\", \"created_at\" DESC");
 
             // 带限定符：作为前导标识符段，成员别名保持不变。
             co_await sess.query(db::sql::select()
-                                    .columns<order_dto>("u")
+                                    .column(db::sql::col<&order_dto::id>("u"))
+                                    .column(db::sql::col<&order_dto::name>("u"))
+                                    .column(db::sql::col<&order_dto::created_at>("u"))
                                     .from("t", "u")
-                                    .group_by<&order_dto::name>("u")
-                                    .order_by<&order_dto::id>("u", true));
-            REQUIRE(fx.rec->raw[1]
+                                    .where(db::sql::eq(db::sql::col<&order_dto::id>("u"), db::sql::val(1)))
+                                    .group_by(db::sql::col<&order_dto::name>("u"))
+                                    .order_by(db::sql::col<&order_dto::id>("u"), true));
+            REQUIRE(fx.rec->prepared[0]
                     == "SELECT \"u\".\"doc_id\", \"u\".\"display_name\", \"u\".\"created_at\" FROM \"t\" AS "
-                       "\"u\" GROUP BY \"u\".\"display_name\" ORDER BY \"u\".\"doc_id\" DESC");
+                       "\"u\" WHERE \"u\".\"doc_id\" = ? GROUP BY \"u\".\"display_name\" ORDER BY \"u\".\"doc_id\" DESC");
 
-            // 集合运算整体结果同样提供成员指针 order_by。
+            // 集合运算整体结果排序同样使用 col。
             auto first = db::sql::select().column("id").from("t1").build();
             auto second = db::sql::select().column("id").from("t2").build();
-            co_await sess.query(db::sql::compound(first).union_all(second).order_by<&order_dto::id>(true));
-            REQUIRE(fx.rec->raw[2]
+            co_await sess.query(
+                db::sql::compound(first).union_all(second).order_by(db::sql::col<&order_dto::id>(), true));
+            REQUIRE(fx.rec->raw[1]
                     == "SELECT \"id\" FROM \"t1\" UNION ALL SELECT \"id\" FROM \"t2\" ORDER BY \"doc_id\" DESC");
         });
 
-    // UPDATE / DELETE 同样提供成员指针 order_by；标准方言不支持 DML 排序，
+    // UPDATE / DELETE 同样复用 col / col_name；标准方言不支持 DML 排序，
     // 这里始终构造语句以覆盖模板实例化，实际渲染断言只在 MySQL 方言下进行。
     auto upd = db::sql::update("t", "u")
-                   .set("n", 1)
-                   .order_by<&order_dto::name>("u", true)
+                   .set(db::sql::col_name<&order_dto::name>(), 1)
+                   .order_by(db::sql::col<&order_dto::name>("u"), true)
                    .build();
-    auto del = db::sql::delete_from("t").order_by<&order_dto::created_at>().build();
+    auto del = db::sql::delete_from("t").order_by(db::sql::col<&order_dto::created_at>()).build();
 #if HTTPLIB_TEST_DATABASE_MYSQL
     auto dml_fx = make_fixture({}, &db::detail::mysql_sql_dialect());
     run(
@@ -2488,7 +2494,8 @@ TEST_CASE("db(sql): dto_column_name 与 order_by/group_by 成员指针重载按�
 
             co_await sess.query(upd);
             REQUIRE(dml_fx.rec->prepared[0]
-                    == "UPDATE \"t\" AS \"u\" SET \"n\" = ? ORDER BY \"u\".\"display_name\" DESC");
+                    == "UPDATE \"t\" AS \"u\" SET \"display_name\" = ? ORDER BY "
+                       "\"u\".\"display_name\" DESC");
 
             co_await sess.query(del);
             REQUIRE(dml_fx.rec->raw[0] == "DELETE FROM \"t\" ORDER BY \"created_at\"");

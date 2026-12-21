@@ -208,15 +208,6 @@ namespace httplib::db
         /// 追加 GROUP BY 表达式。
         select_builder& group_by(sql::expr e);
 
-        /// 按 DTO 成员指针追加 GROUP BY 列；列名走 \ref db::dto_column_name（别名优先）。
-        /// `qualifier` 非空时作为表限定前缀（如 `"u"` → `u.col`）。
-        template <auto Member>
-        select_builder&
-        group_by(std::string_view qualifier = {})
-        {
-            return group_by(sql::detail::dto_column_identifier<Member>(qualifier));
-        }
-
         /// 追加 HAVING 条件（非空片段按 AND 合并）。
         select_builder& having(fragment cond);
 
@@ -251,24 +242,6 @@ namespace httplib::db
 
         /// 追加表达式排序。
         select_builder& order_by(sql::expr e, bool desc = false);
-
-        /// 按 DTO 成员指针追加单列排序；列名走 \ref db::dto_column_name（别名优先）。
-        /// `qualifier` 可作表限定前缀（如 `"u"` → `u.col`），`desc` 为真降序。
-        template <auto Member>
-        select_builder&
-        order_by(std::string_view qualifier = {}, bool desc = false)
-        {
-            return order_by(sql::detail::dto_column_identifier<Member>(qualifier), desc);
-        }
-
-        /// 仅接受 `bool` 的方向形式（`order_by<&T::m>(true)`），避免字符串字面量被当作方向。
-        template <auto Member, typename Desc>
-            requires std::is_same_v<std::remove_cvref_t<Desc>, bool>
-        select_builder&
-        order_by(Desc desc)
-        {
-            return order_by(sql::detail::dto_column_identifier<Member>({}), static_cast<bool>(desc));
-        }
 
         /// 请求分页：执行时由后端方言决定语法（`LIMIT` / `OFFSET ... FETCH` 等）。
         select_builder& limit(std::int64_t count);
