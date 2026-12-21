@@ -24,7 +24,8 @@
 /// | \c options.hpp | `db::options` |
 /// | \c retry.hpp | `db::retry_policy` / `db::retry_event` |
 /// | \c config.hpp | `db::mysql_config` / `db::sqlite_config` / `db::odbc_config` |
-/// | \c conversion.hpp | DTO 转换原语：`db::dto_row`、数据库侧列名解析与成员展开（`row::to` / `db::into` / 各 builder 的 DTO 形态共用） |
+/// | \c conversion.hpp | DTO 转换原语：`db::dto_row`、数据库侧列名解析、成员展开与键展开（`row::to` / `db::into` / 各 builder 的 DTO 形态共用；含 \c column.hpp / \c key.hpp 的成员元数据） |
+/// | \c key.hpp | DTO 键元数据声明 `HTTPLIB_DTO_KEY`（`where_key` 与默认 upsert 冲突目标共用） |
 /// | \c value/temporal.hpp | `db::date` / `db::datetime` / `db::time` / `db::timestamp` |
 /// | \c value/field.hpp | `db::field` / `db::text` / `db::blob` / `db::column_type` |
 /// | \c value/mapping.hpp | 成员指针映射 `db::column_mapping` / `db::map_column` / `db::map_columns` |
@@ -39,7 +40,7 @@
 /// | \c sql/expr_node.hpp | `db::sql::expr` 句柄与表达式运算符枚举（节点结构已移入库内） |
 /// | \c sql/expr.hpp | 表达式构造聚合入口（声明拆在 \c sql/expr/ 子头：`core.hpp` / `functions.hpp` / `bitwise.hpp` / `condition.hpp` / `like.hpp`；`core.hpp` 含 DTO 成员指针 `col` / `col_name`） |
 /// | \c sql/builder.hpp | `db::select_builder` / `insert_builder` / `update_builder` / `delete_builder` / `compound_builder`（聚合入口，声明拆在 `sql/builder/` 子头） |
-/// | \c sql/reflect.hpp | DTO 反射条件 `db::sql::dto_eq`（含 `db::sql::dto_null_mode`） |
+/// | \c sql/reflect.hpp | DTO 反射条件 `db::sql::dto_eq`（含 `db::sql::dto_null_mode`）与键条件 `db::sql::dto_key_eq` |
 /// | \c sql/statement.hpp | `db::statement` / `db::cte_parts` / `db::insert_values`（不透明句柄；语句子句结构在库内隐藏） |
 /// | \c runtime/statement.hpp | `db::prepared_statement` |
 /// | \c runtime/session.hpp | `db::session` / `db::query_log_entry` |

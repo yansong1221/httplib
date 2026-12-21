@@ -110,6 +110,17 @@ namespace httplib::db
         /// 追加结构化 WHERE 条件。
         update_builder& where(sql::expr cond);
 
+        /// 按 \ref HTTPLIB_DTO_KEY 声明的键成员生成 WHERE 等值条件（多个键按声明顺序 AND 合并）；
+        /// 行里没有键声明、键成员类型不可绑定或可空键为 `nullopt` 时抛 `std::invalid_argument`。
+        /// 规则见 \ref db::sql::dto_key_eq。
+        template <typename T>
+            requires dto_row<T>
+        update_builder&
+        where_key(T const& dto)
+        {
+            return where(sql::dto_key_eq(dto));
+        }
+
         /// 按已登记 DTO 的成员生成 WHERE 等值条件；`mode` 必须显式传入：
         /// \ref db::sql::dto_null_mode::compare 把 `std::optional` 空值生成 `IS NULL`，
         /// \ref db::sql::dto_null_mode::skip 跳过空 optional 列（过滤式匹配）。

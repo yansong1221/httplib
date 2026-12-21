@@ -575,7 +575,7 @@ co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u)
 | 标志 | 跳过的入口 |
 | --- | --- |
 | `httplib::db::skip_insert` | `insert_builder::values(dto / rows)`、`insert_builder::columns<T>()`、`sql::dto_columns<T>(db::column_operation::insert)` / `make_values` |
-| `httplib::db::skip_update` | `update_builder::set(dto, mode)`、`insert_builder::on_conflict_update(dto, target...)` 推导出的更新列、`dto_columns<T>(db::column_operation::update)` |
+| `httplib::db::skip_update` | `update_builder::set(dto, mode)`、`insert_builder::on_conflict_update(dto[, target...])` 推导出的更新列、`dto_columns<T>(db::column_operation::update)` |
 | `httplib::db::skip_select` | `select_builder::columns<T>()`、三类 DML builder 的 `returning<T>()`、`row::to<T>()`、`db::into(...)` 整行读取、`dto_columns<T>(db::column_operation::select)` |
 
 - 三个标志都是 `httplib::db::column` 位值，可用 `|` 组合；未声明的成员三项都参与。
@@ -583,6 +583,40 @@ co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u)
 - 某操作下所有成员都被跳过时抛 `std::invalid_argument`（避免生成空的 INSERT / SET / SELECT 列清单）。
 - 宏靠 ADL 与成员指针绑定，**写错命名空间会由宏内 `static_assert` 直接拦下**；基类的声明对派生类型同样生效。同一成员写两次是重复定义。必须先用 `HTTPLIB_DTO` 登记。
 - 标志按适配器分作用域：数据库标志（`httplib::db::column`）只影响数据库侧，JSON / query 各有自己的 `httplib::json::column`（`skip_read` / `skip_write`）与 `httplib::query::column`（`skip_read` / `skip_write`），同一成员可分别声明；`where_eq(dto, mode, cols...)` / `sql::dto_eq(dto, mode, cols...)` 的列由调用方显式指定，不受数据库标志影响（仍可引用被 `skip_select` 的列）。
+
+### 键元数据（`HTTPLIB_DTO_KEY`）
+
+主键 / 唯一键列用独立宏 `HTTPLIB_DTO_KEY(TYPE, MEMBER)` 声明在成员上（与 `HTTPLIB_DTO_ALIAS` / `HTTPLIB_DTO_COLUMN` 一样写在类型所在命名空间，类型须先用 `HTTPLIB_DTO` 登记）。声明一次后，`where_key(dto)` 与默认 upsert 冲突目标共用同一份键元数据，不必在每个调用点重复抄键列名：
+
+```cpp
+struct user
+{
+    int64_t id = 0;
+    int64_t tenant_id = 0;
+    std::string name;
+};
+HTTPLIB_DTO(user, (), (id, tenant_id, name))
+HTTPLIB_DTO_ALIAS(user, id, "user_id", httplib::dto::db)
+HTTPLIB_DTO_KEY(user, id)          // 复合键按声明顺序
+HTTPLIB_DTO_KEY(user, tenant_id)
+
+// WHERE ("user_id" = ? AND "tenant_id" = ?)
+co_await sess.query(db::sql::select().columns<user>().from("users").where_key(u));
+
+// UPDATE ... WHERE ("user_id" = ? AND "tenant_id" = ?)
+co_await sess.query(db::sql::update("users").set("name", "bob").where_key(u));
+
+// DELETE ... WHERE ("user_id" = ? AND "tenant_id" = ?)
+co_await sess.query(db::sql::delete_from("users").where_key(u));
+
+// 冲突目标自动取键列 user_id, tenant_id；更新列只剩 name
+co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u));
+```
+
+- `select_builder` / `update_builder` / `delete_builder` 都提供 `where_key(dto)`；自由函数 `db::sql::dto_key_eq(dto)` 返回同样的 `sql::expr`（可用于 JOIN ON 等表达式位置），多个键按声明顺序以 AND 合并。键列名遵循整行映射的 `httplib::dto::db` 作用域别名规则，且不受 `HTTPLIB_DTO_COLUMN` skip 标志影响。
+- 没有声明任何键、键成员类型不可绑定，或键成员是 `std::optional` 且为 `nullopt` 时，`where_key` / `dto_key_eq` 抛 `std::invalid_argument`（键不能匹配 NULL，也不会静默放宽成无条件语句）。
+- `insert_builder::on_conflict_update(dto)` 无显式目标时直接取键成员作冲突目标；没有键声明时抛 `std::invalid_argument`。显式 `on_conflict_update(dto, target...)` 仍可用，用于覆盖目标或 DTO 没有键元数据的场景。
+- 宏靠 ADL 与成员指针绑定，写错命名空间由宏内 `static_assert` 拦下；基类的键声明对派生类型生效，同一成员写两次是重复定义。
 
 ### 语义与边界
 
@@ -683,7 +717,7 @@ co_await sess.query(db::sql::update("users")
 - 全部成员被 `skip_update` 跳过，或 `skip` 模式下剩余可赋值的 optional 成员全为 `nullopt` 时，抛 `std::invalid_argument`，不会生成空的 SET。
 - 只想更新部分列时，在类型上用 `HTTPLIB_DTO_COLUMN(..., httplib::db::skip_update)` 声明固定不更新的成员、用 `set(dto, db::sql::dto_null_mode::skip)` 跳过空 optional，或手写 `set("col", v)` / `set(sql::assign(...))`；**不提供调用点的列白名单重载**（原先的 `set(dto, cols...)` 已移除），避免把同一份列集合散落在各调用点。
 - `set(dto, mode)` 可与其它 `set` 重载任意混用，赋值顺序按调用顺序追加。
-- DTO 没有主键元数据，`where` 不会自动推导 WHERE；已知等值条件可用下文的 `where_eq(dto, mode, "id")`（精确匹配传 `db::sql::dto_null_mode::compare`，过滤式可选条件传 `db::sql::dto_null_mode::skip`），其余条件仍手写 `where`。
+- `where` 不会自动推导 WHERE；主键 / 唯一键上的等值条件可用下文的 `where_key(dto)`（先用 `HTTPLIB_DTO_KEY` 声明键），按显式列名匹配可用 `where_eq(dto, mode, cols...)`（精确匹配传 `db::sql::dto_null_mode::compare`，过滤式可选条件传 `db::sql::dto_null_mode::skip`），其余条件仍手写 `where`。
 
 ### 反射等值条件（`where_eq` / `sql::dto_eq`）
 
@@ -726,10 +760,11 @@ auto filtered = db::sql::select()
 - 可与手写 `where(...)` 混用，经同一 WHERE 合并规则按调用顺序以 AND 追加。
 - `where_eq` / `dto_eq` 的列由调用方显式指定，不受 `HTTPLIB_DTO_COLUMN` 的 skip 标志影响（例如仍可引用被 `skip_select` 的列作为查询条件）。
 - 自由函数 `db::sql::dto_eq(dto, mode, cols...)` 返回 `sql::expr`（同样的列匹配、空值策略与异常），供 JOIN ON / HAVING 等需要表达式的位置复用。
+- 只想按 `HTTPLIB_DTO_KEY` 声明的键列匹配时，用 `where_key(dto)`（或自由函数 `sql::dto_key_eq(dto)`），不需要重复列清单或空值策略。
 
-### 反射 UPSERT（`insert_builder::on_conflict_update(dto, target...)`）
+### 反射 UPSERT（`insert_builder::on_conflict_update(dto[, target...])`）
 
-`insert_into("t").values(dto).on_conflict_update(dto, "id")` 由 DTO 推导 upsert：
+`insert_into("t").values(dto).on_conflict_update(dto, "id")` 由 DTO 推导 upsert；若类型用 `HTTPLIB_DTO_KEY` 声明了键，省去 `target` 的 `on_conflict_update(dto)` 直接取键成员作冲突目标：
 
 ```cpp
 user u { 7, "alice", std::nullopt };
@@ -737,6 +772,7 @@ user u { 7, "alice", std::nullopt };
 co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u, "id"));
 ```
 
+- 无 `target` 的 `on_conflict_update(dto)` 取 `HTTPLIB_DTO_KEY` 声明的键成员（按声明顺序）；没有键声明时抛 `std::invalid_argument`。
 - `target` 是冲突键列（按标识符最后一段匹配 DTO 列名），支持变参、`initializer_list` 与 `std::span<identifier_parts const>`。
 - 更新列为参与 INSERT 的 DTO 列（即跳过 `skip_insert`）中**去掉冲突键**且未声明 `httplib::db::skip_update` 的成员（保持 DTO 声明顺序与别名）；由方言渲染成 `ON CONFLICT (...) DO UPDATE SET col = excluded.col` / `ON DUPLICATE KEY UPDATE col = new.col`。
 - 不在 DTO 中的冲突键列原样传给方言；空冲突键或所有 DTO 列都被排除时报 `std::invalid_argument`。

@@ -11,13 +11,15 @@
 ///
 /// 参与标志本身（`column`、`column_operation`、`httplib::db::skip_*` 与按操作的
 /// 跳过判定）定义在 `httplib/db/column.hpp`，通用的 ADL 声明机制在 `httplib/dto/column.hpp`；
-/// 本头只把数据库侧的成员名解析、登记/重名检查与过滤展开串起来。
+/// 键成员声明（`HTTPLIB_DTO_KEY`）在 `httplib/db/key.hpp`；本头只把数据库侧的成员名解析、
+/// 登记/重名检查、过滤展开与键成员展开串起来。
 ///
-/// 本头只依赖 `httplib/db/column.hpp`（Boost.Describe + 别名 + 数据库侧参与标志），不包含
-/// 行、结果集或标识符类型，所以 `value/` 与 `sql/` 两层都可以包含它，`sql/` 也不必反向依赖
-/// `value/`。
+/// 本头只依赖 `httplib/db/column.hpp` 与 `httplib/db/key.hpp`（Boost.Describe + 别名 +
+/// 数据库侧参与标志 + 键元数据），不包含行、结果集或标识符类型，所以 `value/` 与 `sql/`
+/// 两层都可以包含它，`sql/` 也不必反向依赖 `value/`。
 
 #include "httplib/db/column.hpp"
+#include "httplib/db/key.hpp"
 
 #include <boost/describe/members.hpp>
 #include <boost/mp11/algorithm.hpp>
@@ -96,6 +98,30 @@ namespace httplib::db
             {
                 throw std::invalid_argument(
                     "db: every DTO member is skipped for this operation (see HTTPLIB_DTO_COLUMN)");
+            }
+        }
+
+        /// 按声明顺序展开 DTO 的键成员（\ref HTTPLIB_DTO_KEY）：`fn(Md, name)`，`name` 是
+        /// 数据库侧列名。`HTTPLIB_DTO_COLUMN` 的 skip 标志不影响键成员。没有任何键声明时
+        /// 抛 `std::invalid_argument`（运行期错误：键是类型上的可选元数据）。
+        template <typename T, typename Fn>
+        void
+        for_each_key(Fn&& fn)
+        {
+            std::size_t visited = 0;
+            for_each_member<T>(
+                [&](auto Md, std::string_view name)
+                {
+                    if constexpr (::httplib::db::detail::dto_has_key<decltype(Md)::pointer>())
+                    {
+                        ++visited;
+                        fn(Md, name);
+                    }
+                });
+            if (visited == 0)
+            {
+                throw std::invalid_argument(
+                    "db: DTO has no key members (declare keys with HTTPLIB_DTO_KEY)");
             }
         }
     } // namespace detail

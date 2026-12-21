@@ -2402,6 +2402,27 @@ namespace
     HTTPLIB_DTO_ALIAS(order_dto, id, "generic_id")
     HTTPLIB_DTO_ALIAS(order_dto, id, "doc_id", httplib::dto::db)
     HTTPLIB_DTO_ALIAS(order_dto, name, "display_name")
+
+    // 复合键：id（带 db 作用域别名）+ tenant_id；name 非键。
+    struct key_dto
+    {
+        int64_t id = 0;
+        int64_t tenant_id = 0;
+        std::string name;
+    };
+    HTTPLIB_DTO(key_dto, (), (id, tenant_id, name))
+    HTTPLIB_DTO_ALIAS(key_dto, id, "doc_id", httplib::dto::db)
+    HTTPLIB_DTO_KEY(key_dto, id)
+    HTTPLIB_DTO_KEY(key_dto, tenant_id)
+
+    // 可空键：有值按等值匹配，nullopt 时 where_key / dto_key_eq 必须报错。
+    struct nullable_key_dto
+    {
+        std::optional<int64_t> id;
+        std::string name;
+    };
+    HTTPLIB_DTO(nullable_key_dto, (), (id, name))
+    HTTPLIB_DTO_KEY(nullable_key_dto, id)
 } // namespace
 
 TEST_CASE("db(sql): dto_columns 由成员名/别名推导列清单并按操作跳过", "[db][sql][dto]")
@@ -2988,6 +3009,93 @@ TEST_CASE("db(sql): insert_builder.values(dto) 与 columns<T>() / returning<T>()
             co_await sess.query(
                 db::sql::insert_into("t").columns<insert_dto>().values(db::fragment { "VALUES (1, 'a', NULL)" }));
             REQUIRE(fx.rec->raw[0] == "INSERT INTO \"t\" (\"id\", \"display_name\", \"parent\") VALUES (1, 'a', NULL)");
+        });
+}
+
+TEST_CASE("db(sql): where_key / dto_key_eq 按 HTTPLIB_DTO_KEY 键成员生成等值条件", "[db][sql][dto]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            key_dto k { 7, 3, "alice" };
+            // 复合键按声明顺序 AND 合并；db 作用域别名生效，非键成员不参与。
+            auto sel = db::sql::select()
+                           .columns<key_dto>()
+                           .from("t")
+                           .where_key(k)
+                           .build();
+            co_await sess.query(std::move(sel));
+            REQUIRE(fx.rec->prepared[0]
+                    == "SELECT \"doc_id\", \"tenant_id\", \"name\" FROM \"t\" WHERE (\"doc_id\" = ? AND "
+                       "\"tenant_id\" = ?)");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "3" });
+
+            // UPDATE / DELETE 复用同一份键元数据。
+            co_await sess.query(db::sql::update("t").set("n", 1).where_key(k));
+            REQUIRE(fx.rec->prepared[1]
+                    == "UPDATE \"t\" SET \"n\" = ? WHERE (\"doc_id\" = ? AND \"tenant_id\" = ?)");
+            REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "1", "7", "3" });
+
+            co_await sess.query(db::sql::delete_from("t").where_key(k));
+            REQUIRE(fx.rec->prepared[2] == "DELETE FROM \"t\" WHERE (\"doc_id\" = ? AND \"tenant_id\" = ?)");
+            REQUIRE(fmt_params(fx.rec->executed[2]) == std::vector<std::string> { "7", "3" });
+
+            // 自由函数 dto_key_eq 可用于 JOIN ON 等表达式位置。
+            auto joined = db::sql::select()
+                              .column("id")
+                              .from("t", "u")
+                              .join(db::join_type::inner, "o", "o", db::sql::dto_key_eq(k))
+                              .build();
+            co_await sess.query(std::move(joined));
+            REQUIRE(fx.rec->prepared[3]
+                    == "SELECT \"id\" FROM \"t\" AS \"u\" INNER JOIN \"o\" AS \"o\" ON (\"doc_id\" = ? AND "
+                       "\"tenant_id\" = ?)");
+            REQUIRE(fmt_params(fx.rec->executed[3]) == std::vector<std::string> { "7", "3" });
+
+            // 可空键有值正常匹配，nullopt 时抛 invalid_argument。
+            nullable_key_dto nk { int64_t { 9 }, "x" };
+            co_await sess.query(db::sql::select().column("id").from("t").where_key(nk));
+            REQUIRE(fx.rec->prepared[4] == "SELECT \"id\" FROM \"t\" WHERE \"id\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[4]) == std::vector<std::string> { "9" });
+
+            nullable_key_dto nk_null { std::nullopt, "x" };
+            REQUIRE_THROWS_AS(db::sql::select().column("id").from("t").where_key(nk_null),
+                              std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::update("t").set("n", 1).where_key(nk_null), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::delete_from("t").where_key(nk_null), std::invalid_argument);
+
+            // 没有键声明的 DTO 必须报错，不能生成无条件 (或全表) 语句。
+            insert_dto keyless { 1, "a", std::nullopt };
+            REQUIRE_THROWS_AS(db::sql::select().columns<insert_dto>().from("t").where_key(keyless),
+                              std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::update("t").set("n", 1).where_key(keyless), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::delete_from("t").where_key(keyless), std::invalid_argument);
+        });
+}
+
+TEST_CASE("db(sql): insert_builder.on_conflict_update(dto) 默认冲突键取 HTTPLIB_DTO_KEY", "[db][sql][dto]")
+{
+    static marker_dialect const d;
+    auto fx = make_fixture({}, &d);
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            key_dto k { 1, 2, "alice" };
+            // 冲突键为 doc_id + tenant_id（按声明顺序），更新列只剩 name。
+            co_await sess.query(db::sql::insert_into("t").values(k).on_conflict_update(k));
+            REQUIRE(fx.rec->prepared[0]
+                    == "INSERT INTO \"t\" (\"doc_id\", \"tenant_id\", \"name\") VALUES (?, ?, ?) "
+                       "/*upsert:2,1*/");
+
+            // 没有键声明时抛 invalid_argument。
+            insert_dto keyless { 1, "a", std::nullopt };
+            REQUIRE_THROWS_AS(db::sql::insert_into("t").values(keyless).on_conflict_update(keyless),
+                              std::invalid_argument);
         });
 }
 

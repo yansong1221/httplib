@@ -140,6 +140,19 @@ namespace httplib::db
         insert_builder& on_conflict_update(std::initializer_list<identifier_parts> target,
                                            std::initializer_list<identifier_parts> update);
 
+        /// 由已登记的 DTO 推导 upsert，冲突键取 \ref HTTPLIB_DTO_KEY 声明的键成员（按声明顺序）；
+        /// 更新列规则同下方显式 `target` 版本。没有声明键时抛 `std::invalid_argument`。
+        template <typename T>
+            requires dto_row<T>
+        insert_builder&
+        on_conflict_update(T const& dto)
+        {
+            std::vector<identifier_parts> target;
+            ::httplib::db::detail::for_each_key<T>(
+                [&target](auto, std::string_view name) { target.emplace_back(name); });
+            return on_conflict_update(dto, std::span<identifier_parts const>(target.data(), target.size()));
+        }
+
         /// 由已登记的 DTO 推导 upsert：`target` 是冲突键列（按最后一段匹配 DTO 成员），
         /// 更新列为 DTO 中参与 INSERT 的列去掉冲突键、且未声明 `httplib::db::skip_update`
         /// 的成员（顺序与别名同 values(rows)）。未出现在 DTO 里的冲突键原样传给方言；

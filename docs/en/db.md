@@ -389,7 +389,7 @@ co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u)
 | Flag | Entry points it skips |
 | --- | --- |
 | `httplib::db::skip_insert` | `insert_builder::values(dto / rows)`, `insert_builder::columns<T>()`, `sql::dto_columns<T>(db::column_operation::insert)` / `make_values` |
-| `httplib::db::skip_update` | `update_builder::set(dto, mode)`, update columns derived by `insert_builder::on_conflict_update(dto, target...)`, `dto_columns<T>(db::column_operation::update)` |
+| `httplib::db::skip_update` | `update_builder::set(dto, mode)`, update columns derived by `insert_builder::on_conflict_update(dto[, target...])`, `dto_columns<T>(db::column_operation::update)` |
 | `httplib::db::skip_select` | `select_builder::columns<T>()`, `returning<T>()` on all three DML builders, `row::to<T>()`, whole-row `db::into(...)`, `dto_columns<T>(db::column_operation::select)` |
 
 - All three flags are bit values of `httplib::db::column` and combine with `|`; members without a declaration participate in all three.
@@ -397,6 +397,40 @@ co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u)
 - When every member is skipped for an operation, `std::invalid_argument` is thrown (avoiding an empty INSERT / SET / SELECT column list).
 - The macro binds through ADL and the member pointer, so **writing it in the wrong namespace is rejected by a `static_assert` inside the macro**; base-class declarations also apply to derived types. Declaring the same member twice is a redefinition. The type must first be registered with `HTTPLIB_DTO`.
 - Flags are scoped per adapter: the database flags (`httplib::db::column`) affect only the database side; JSON and query have their own `httplib::json::column` (`skip_read` / `skip_write`) and `httplib::query::column` (`skip_read` / `skip_write`), and one member may declare each. `where_eq(dto, mode, cols...)` / `sql::dto_eq(dto, mode, cols...)` take explicitly listed columns and are unaffected by database flags (they can still reference a `skip_select` column).
+
+### Key metadata (`HTTPLIB_DTO_KEY`)
+
+Primary / unique key columns are declared on members with the separate `HTTPLIB_DTO_KEY(TYPE, MEMBER)` macro (in the namespace that declares the type, like `HTTPLIB_DTO_ALIAS` / `HTTPLIB_DTO_COLUMN`; the type must first be registered with `HTTPLIB_DTO`). Once declared, `where_key(dto)` and the default upsert conflict target share the same key metadata, so key columns are not repeated at every call site:
+
+```cpp
+struct user
+{
+    int64_t id = 0;
+    int64_t tenant_id = 0;
+    std::string name;
+};
+HTTPLIB_DTO(user, (), (id, tenant_id, name))
+HTTPLIB_DTO_ALIAS(user, id, "user_id", httplib::dto::db)
+HTTPLIB_DTO_KEY(user, id)          // composite keys follow declaration order
+HTTPLIB_DTO_KEY(user, tenant_id)
+
+// WHERE ("user_id" = ? AND "tenant_id" = ?)
+co_await sess.query(db::sql::select().columns<user>().from("users").where_key(u));
+
+// UPDATE ... WHERE ("user_id" = ? AND "tenant_id" = ?)
+co_await sess.query(db::sql::update("users").set("name", "bob").where_key(u));
+
+// DELETE ... WHERE ("user_id" = ? AND "tenant_id" = ?)
+co_await sess.query(db::sql::delete_from("users").where_key(u));
+
+// Conflict target defaults to the key columns user_id, tenant_id; the only update column is name
+co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u));
+```
+
+- `select_builder`, `update_builder`, and `delete_builder` all provide `where_key(dto)`; the free function `db::sql::dto_key_eq(dto)` returns the same `sql::expr` (usable in JOIN ON and other expression positions), AND-combining multiple keys in declaration order. Key column names follow the `httplib::dto::db`-scoped alias rule of whole-row mapping and are unaffected by `HTTPLIB_DTO_COLUMN` skip flags.
+- If no keys are declared, a key member type cannot be bound as a SQL value, or a key member is `std::optional` holding `nullopt`, `where_key` / `dto_key_eq` throws `std::invalid_argument` (a key never matches NULL, and the query is never silently weakened to an unconditional statement).
+- Without an explicit target, `insert_builder::on_conflict_update(dto)` uses the declared key members as the conflict target; if no keys are declared it throws `std::invalid_argument`. The explicit `on_conflict_update(dto, target...)` overloads remain available for overriding the target or for DTOs without key metadata.
+- The macro binds through ADL and the member pointer, so writing it in the wrong namespace is rejected by a `static_assert` inside the macro; base-class key declarations also apply to derived types, and declaring the same member twice is a redefinition.
 
 ### Semantics and edge cases
 
@@ -497,7 +531,7 @@ co_await sess.query(db::sql::update("users")
 - If every member is skipped by `skip_update`, or in `skip` mode every remaining assignable optional member is `nullopt`, `std::invalid_argument` is thrown; an empty SET is never generated.
 - To update only some columns, declare the permanently immutable members with `HTTPLIB_DTO_COLUMN(..., httplib::db::skip_update)` on the type, use `set(dto, db::sql::dto_null_mode::skip)` to skip empty optionals, or write hand-written `set("col", v)` / `set(sql::assign(...))`; there is **no call-site column whitelist overload** (the former `set(dto, cols...)` has been removed) so the same column set is not scattered across call sites.
 - `set(dto, mode)` mixes freely with the other `set` overloads, and assignments are appended in call order.
-- DTOs carry no primary-key metadata, so `where` is not derived automatically; for known equality conditions use `where_eq(dto, mode, "id")` below (pass `db::sql::dto_null_mode::compare` for exact matching or `db::sql::dto_null_mode::skip` for optional filter fields), and write any other condition with `where`.
+- `where` is not derived automatically; for equality on primary / unique keys use `where_key(dto)` below (declare keys with `HTTPLIB_DTO_KEY`), for explicitly listed columns use `where_eq(dto, mode, cols...)` (pass `db::sql::dto_null_mode::compare` for exact matching or `db::sql::dto_null_mode::skip` for optional filter fields), and write any other condition with `where`.
 
 ### Reflected equality conditions (`where_eq` / `sql::dto_eq`)
 
@@ -540,10 +574,11 @@ auto filtered = db::sql::select()
 - It mixes with hand-written `where(...)` and appends in call order under the same WHERE AND-combining rules.
 - `where_eq` / `dto_eq` take explicitly listed columns and are unaffected by `HTTPLIB_DTO_COLUMN` skip flags (for example, a `skip_select` column can still be used as a condition).
 - The free function `db::sql::dto_eq(dto, mode, cols...)` returns a `sql::expr` with the same matching/null-policy/error rules, for places that need an expression such as JOIN ON / HAVING.
+- To match only the columns declared with `HTTPLIB_DTO_KEY`, use `where_key(dto)` (or the free function `sql::dto_key_eq(dto)`); no column list or null policy needs to be repeated.
 
-### Reflected UPSERT (`insert_builder::on_conflict_update(dto, target...)`)
+### Reflected UPSERT (`insert_builder::on_conflict_update(dto[, target...])`)
 
-`insert_into("t").values(dto).on_conflict_update(dto, "id")` derives the upsert from a DTO:
+`insert_into("t").values(dto).on_conflict_update(dto, "id")` derives the upsert from a DTO; if the type declares keys with `HTTPLIB_DTO_KEY`, `on_conflict_update(dto)` without `target` uses those key members as the conflict target:
 
 ```cpp
 user u { 7, "alice", std::nullopt };
@@ -551,6 +586,7 @@ user u { 7, "alice", std::nullopt };
 co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u, "id"));
 ```
 
+- The target-less `on_conflict_update(dto)` uses the key members declared with `HTTPLIB_DTO_KEY` (in declaration order); if no keys are declared it throws `std::invalid_argument`.
 - `target` is the conflict key column(s), matched against DTO column names by last identifier segment; accepts variadic arguments, `initializer_list`, and `std::span<identifier_parts const>`.
 - The update columns are DTO columns participating in INSERT (i.e. not skipped by `skip_insert`) **minus the conflict keys** and members declaring `httplib::db::skip_update` (keeping DTO declaration order and aliases); the backend dialect renders them as `ON CONFLICT (...) DO UPDATE SET col = excluded.col` / `ON DUPLICATE KEY UPDATE col = new.col`.
 - Conflict key columns not present in the DTO are passed through to the dialect; an empty conflict key or excluding every DTO column throws `std::invalid_argument`.

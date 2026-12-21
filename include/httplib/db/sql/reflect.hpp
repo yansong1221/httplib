@@ -1,10 +1,12 @@
 #pragma once
 
 /// \file
-/// \brief DTO 反射条件 `db::sql::dto_eq`：按调用点显式传入的 \ref db::sql::dto_null_mode
-///        选择精确匹配（空 optional → `IS NULL`）或过滤式匹配（跳过空 optional）。
+/// \brief DTO 反射条件 `db::sql::dto_eq` 与键条件 `db::sql::dto_key_eq`：前者按调用点显式
+///        传入的 \ref db::sql::dto_null_mode 选择精确匹配（空 optional → `IS NULL`）或过滤式
+///        匹配（跳过空 optional），后者按 `HTTPLIB_DTO_KEY` 声明的键成员生成等值条件。
 /// \details 与其它 DTO 映射一样通过 `db/conversion.hpp` 的
-///          \ref httplib::db::detail::for_each_member 展开成员、取 `httplib::dto::db` 作用域的列名；
+///          \ref httplib::db::detail::for_each_member / \ref httplib::db::detail::for_each_key
+///          展开成员、取 `httplib::dto::db` 作用域的列名；
 ///          这里只负责把成员值变成 SQL 条件（\ref httplib::db::sql::expr），所以属于 `sql/` 层，
 ///          不进 `conversion.hpp`（后者不依赖表达式与标识符类型，`value/` 也要能用）。
 
@@ -115,6 +117,53 @@ namespace httplib::db
                 }
                 return emitted;
             }
+
+            /// 按 DTO 的键成员生成等值条件（AND 合并）；无键、键成员类型不可绑定、
+            /// 可空键为空（nullopt）时抛 `std::invalid_argument`。
+            template <dto_row T>
+            expr
+            dto_key_eq_impl(T const& dto)
+            {
+                std::vector<expr> parts;
+                ::httplib::db::detail::for_each_key<T>(
+                    [&](auto Md, std::string_view name)
+                    {
+                        using md_type = std::remove_cvref_t<decltype(Md)>;
+                        auto const& value = dto.*(md_type::pointer);
+                        using value_type = std::remove_cvref_t<decltype(value)>;
+                        identifier_parts column(name);
+                        if constexpr (::httplib::dto::detail::is_optional_v<value_type>)
+                        {
+                            using inner_type
+                                = typename ::httplib::dto::detail::is_optional<value_type>::value_type;
+                            if constexpr (requires(inner_type const& v) { to_param(v); })
+                            {
+                                if (!value.has_value())
+                                {
+                                    throw std::invalid_argument("db::sql::dto_key_eq: nullable key column '"
+                                                                + std::string(name) + "' is nullopt");
+                                }
+                                parts.emplace_back(sql::eq(*value, column));
+                            }
+                            else
+                            {
+                                throw std::invalid_argument("db::sql::dto_key_eq: DTO key member '"
+                                                            + std::string(name)
+                                                            + "' type cannot be bound as a SQL value");
+                            }
+                        }
+                        else if constexpr (requires(value_type const& v) { to_param(v); })
+                        {
+                            parts.emplace_back(sql::eq(value, column));
+                        }
+                        else
+                        {
+                            throw std::invalid_argument("db::sql::dto_key_eq: DTO key member '" + std::string(name)
+                                                        + "' type cannot be bound as a SQL value");
+                        }
+                    });
+                return and_(std::span<expr const>(parts.data(), parts.size()));
+            }
         } // namespace detail
 
         /// 由已登记 DTO 按指定列名生成等值条件（多个列按请求顺序以 AND 合并）。
@@ -159,6 +208,17 @@ namespace httplib::db
         {
             std::array<identifier_parts, sizeof...(Cols)> parts { identifier_parts(std::forward<Cols>(cols))... };
             return dto_eq(dto, mode, std::span<identifier_parts const>(parts.data(), parts.size()));
+        }
+
+        /// 由已登记 DTO 的键成员（\ref HTTPLIB_DTO_KEY）生成等值条件，多个键按声明顺序以 AND
+        /// 合并（复合键）。键列名取 `httplib::dto::db` 作用域的别名（无别名用成员名），不受
+        /// `HTTPLIB_DTO_COLUMN` skip 标志影响。没有声明键、键成员类型不可绑定，或可空键为
+        /// `std::nullopt` 时抛 `std::invalid_argument`（键不能匹配 NULL）。
+        template <dto_row T>
+        expr
+        dto_key_eq(T const& dto)
+        {
+            return detail::dto_key_eq_impl(dto);
         }
     } // namespace sql
 
