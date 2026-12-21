@@ -150,32 +150,35 @@ namespace httplib::db
         /// 追加一个结构化 WHERE 条件（如 \ref db::sql::eq 的 expr 重载 / 标量子查询）。
         select_builder& where(sql::expr cond);
 
-        /// 按已登记 DTO 的成员生成 WHERE 等值条件（列名匹配与空值规则见
-        /// \ref db::sql::dto_eq）；至少传一个列名，未命中/空列名抛 `std::invalid_argument`。
+        /// 按已登记 DTO 的成员生成 WHERE 等值条件；`mode` 必须显式传入：
+        /// \ref db::sql::dto_null_mode::compare 把 `std::optional` 空值生成 `IS NULL`，
+        /// \ref db::sql::dto_null_mode::skip 跳过空 optional 列（过滤式匹配）。
+        /// 其余规则见 \ref db::sql::dto_eq；至少传一个列名，未命中/空列名/空清单或 skip
+        /// 下全部被跳过抛 `std::invalid_argument`。
         template <typename T>
             requires dto_row<T>
         select_builder&
-        where_eq(T const& dto, std::span<identifier_parts const> cols)
+        where_eq(T const& dto, sql::dto_null_mode mode, std::span<identifier_parts const> cols)
         {
-            return where(sql::dto_eq(dto, cols));
+            return where(sql::dto_eq(dto, mode, cols));
         }
 
-        /// 同上，便于 `where_eq(dto, "id", "tenant_id")` 写法。
+        /// 同上，便于 `where_eq(dto, mode, "id", "tenant_id")` 写法。
         template <typename T, typename... Cols>
             requires(dto_row<T> && sizeof...(Cols) > 0 && (std::is_constructible_v<identifier_parts, Cols> && ...))
         select_builder&
-        where_eq(T const& dto, Cols&&... cols)
+        where_eq(T const& dto, sql::dto_null_mode mode, Cols&&... cols)
         {
-            return where(sql::dto_eq(dto, std::forward<Cols>(cols)...));
+            return where(sql::dto_eq(dto, mode, std::forward<Cols>(cols)...));
         }
 
-        /// 同上，便于 `where_eq(dto, { "id", "tenant_id" })` 写法。
+        /// 同上，便于 `where_eq(dto, mode, { "id", "tenant_id" })` 写法。
         template <typename T>
             requires dto_row<T>
         select_builder&
-        where_eq(T const& dto, std::initializer_list<identifier_parts> cols)
+        where_eq(T const& dto, sql::dto_null_mode mode, std::initializer_list<identifier_parts> cols)
         {
-            return where(sql::dto_eq(dto, cols));
+            return where(sql::dto_eq(dto, mode, cols));
         }
 
         /// 仅在 `enabled` 为真时追加 WHERE 条件（空片段始终跳过）。

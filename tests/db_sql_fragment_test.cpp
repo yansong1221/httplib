@@ -2277,6 +2277,17 @@ namespace
     HTTPLIB_DTO(insert_dto_renamed, (), (id, fk))
     HTTPLIB_DTO_ALIAS(insert_dto_renamed, fk, "parent_id")
 
+    // 过滤式匹配：可选成员为 nullopt 时跳过，非 optional 成员始终参与。
+    struct match_dto
+    {
+        std::optional<int64_t> id;
+        std::optional<std::string> name;
+        std::optional<int64_t> parent;
+        int64_t tenant_id = 0;
+    };
+    HTTPLIB_DTO(match_dto, (), (id, name, parent, tenant_id))
+    HTTPLIB_DTO_ALIAS(match_dto, name, "display_name")
+
     enum class bind_state : uint8_t
     {
         off = 0,
@@ -2457,7 +2468,7 @@ TEST_CASE("db(sql): 枚举成员按文本名绑定（插入/条件，支持别�
             auto sel = db::sql::select()
                            .columns<enum_io_dto>()
                            .from("t")
-                           .where_eq(u, "id", "state", "score")
+                           .where_eq(u, db::sql::dto_null_mode::compare, "id", "state", "score")
                            .build();
             co_await sess.query(std::move(sel));
             REQUIRE(fmt_params(fx.rec->executed[0])
@@ -2501,7 +2512,7 @@ TEST_CASE("db(sql): HTTPLIB_ENUM_NUMERIC 枚举按底层整数绑定", "[db][sql
             auto sel = db::sql::select()
                            .columns<enum_numeric_io_dto>()
                            .from("t")
-                           .where_eq(u, "id", "state", "rank")
+                           .where_eq(u, db::sql::dto_null_mode::compare, "id", "state", "rank")
                            .build();
             co_await sess.query(std::move(sel));
             REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "1", "3" });
@@ -2596,7 +2607,7 @@ TEST_CASE("db(sql): HTTPLIB_DTO_COLUMN skip 标志作用于 insert/upsert/select
             auto sel = db::sql::select()
                            .columns<skip_dto>()
                            .from("t")
-                           .where_eq(s, "api_secret", "created_at", "rev")
+                           .where_eq(s, db::sql::dto_null_mode::compare, "api_secret", "created_at", "rev")
                            .build();
             co_await sess.query(std::move(sel));
             REQUIRE(fx.rec->prepared[2]
@@ -2659,7 +2670,7 @@ TEST_CASE("db(sql): select columns/returning/where_eq 由 DTO 反射生成", "[d
             auto sel = db::sql::select()
                            .columns<insert_dto>()
                            .from("t")
-                           .where_eq(u, "id", "display_name", "parent")
+                           .where_eq(u, db::sql::dto_null_mode::compare, "id", "display_name", "parent")
                            .build();
             co_await sess.query(std::move(sel));
             REQUIRE(fx.rec->prepared[0]
@@ -2672,7 +2683,7 @@ TEST_CASE("db(sql): select columns/returning/where_eq 由 DTO 反射生成", "[d
             auto sel_q = db::sql::select()
                              .columns<insert_dto>("u")
                              .from("t", "u")
-                             .where_eq(u2, "u.id", "u.parent")
+                             .where_eq(u2, db::sql::dto_null_mode::compare, "u.id", "u.parent")
                              .build();
             co_await sess.query(std::move(sel_q));
             REQUIRE(fx.rec->prepared[1]
@@ -2688,9 +2699,11 @@ TEST_CASE("db(sql): select columns/returning/where_eq 由 DTO 反射生成", "[d
                               .join(db::join_type::inner,
                                     "o",
                                     "o",
-                                    db::sql::dto_eq(u2, { "o.id", "o.parent" }))
-                              .where_eq(u2, { "u.display_name" })
-                              .where_eq(u2, std::span<db::identifier_parts const>(keys))
+                                    db::sql::dto_eq(u2, db::sql::dto_null_mode::compare, { "o.id", "o.parent" }))
+                              .where_eq(u2, db::sql::dto_null_mode::compare, { "u.display_name" })
+                              .where_eq(u2,
+                                        db::sql::dto_null_mode::compare,
+                                        std::span<db::identifier_parts const>(keys))
                               .build();
             co_await sess.query(std::move(joined));
             REQUIRE(fx.rec->prepared[2]
@@ -2703,26 +2716,107 @@ TEST_CASE("db(sql): select columns/returning/where_eq 由 DTO 反射生成", "[d
             // UPDATE / DELETE 复用同一套 where_eq，returning<T>() 推导返回列清单。
             co_await sess.query(db::sql::update("t")
                                     .set("n", 1)
-                                    .where_eq(u, "id", "parent")
+                                    .where_eq(u, db::sql::dto_null_mode::compare, "id", "parent")
                                     .returning<insert_dto>());
             REQUIRE(fx.rec->prepared[3]
                     == "UPDATE \"t\" SET \"n\" = ? WHERE (\"id\" = ? AND \"parent\" IS NULL) RETURNING "
                        "\"id\", \"display_name\", \"parent\"");
             REQUIRE(fmt_params(fx.rec->executed[3]) == std::vector<std::string> { "1", "7" });
 
-            co_await sess.query(db::sql::delete_from("t").where_eq(u, "id").returning<insert_dto>());
+            co_await sess.query(db::sql::delete_from("t")
+                                    .where_eq(u, db::sql::dto_null_mode::compare, "id")
+                                    .returning<insert_dto>());
             REQUIRE(fx.rec->prepared[4]
                     == "DELETE FROM \"t\" WHERE \"id\" = ? RETURNING \"id\", \"display_name\", \"parent\"");
             REQUIRE(fmt_params(fx.rec->executed[4]) == std::vector<std::string> { "7" });
 
             // 未知列（含被别名覆盖的成员原名）、空列清单、空标识符都必须抛错，不能静默放宽。
             auto base = [] { return db::sql::select().columns<insert_dto>().from("t"); };
-            REQUIRE_THROWS_AS(base().where_eq(u, "nope").build(), std::invalid_argument);
-            REQUIRE_THROWS_AS(base().where_eq(u, "name").build(), std::invalid_argument);
+            auto const compare = db::sql::dto_null_mode::compare;
+            REQUIRE_THROWS_AS(base().where_eq(u, compare, "nope").build(), std::invalid_argument);
+            REQUIRE_THROWS_AS(base().where_eq(u, compare, "name").build(), std::invalid_argument);
             std::vector<db::identifier_parts> empty;
-            REQUIRE_THROWS_AS(base().where_eq(u, empty).build(), std::invalid_argument);
+            REQUIRE_THROWS_AS(base().where_eq(u, compare, empty).build(), std::invalid_argument);
             std::vector<db::identifier_parts> blank { db::identifier_parts {} };
-            REQUIRE_THROWS_AS(base().where_eq(u, blank).build(), std::invalid_argument);
+            REQUIRE_THROWS_AS(base().where_eq(u, compare, blank).build(), std::invalid_argument);
+        });
+}
+
+TEST_CASE("db(sql): where_eq + dto_null_mode::skip 跳过空 optional，只保留有值条件", "[db][sql][dto]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            match_dto filter { 7, std::nullopt, std::nullopt, 3 };
+            auto const skip = db::sql::dto_null_mode::skip;
+            // id 有值；display_name / parent 为 nullopt 被跳过；tenant_id 非 optional 始终参与。
+            auto sel = db::sql::select()
+                           .columns<match_dto>()
+                           .from("t")
+                           .where_eq(filter, skip, "id", "display_name", "parent", "tenant_id")
+                           .build();
+            co_await sess.query(std::move(sel));
+            REQUIRE(fx.rec->prepared[0]
+                    == "SELECT \"id\", \"display_name\", \"parent\", \"tenant_id\" FROM \"t\" WHERE "
+                       "(\"id\" = ? AND \"tenant_id\" = ?)");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "3" });
+
+            // 只有空 optional 列参与时全部跳过，抛 invalid_argument（不放宽成无 WHERE）。
+            auto base = [] { return db::sql::select().columns<match_dto>().from("t"); };
+            REQUIRE_THROWS_AS(base().where_eq(filter, skip, "display_name").build(), std::invalid_argument);
+            REQUIRE_THROWS_AS(base().where_eq(filter, skip, "parent", "display_name").build(), std::invalid_argument);
+            REQUIRE_THROWS_AS(base().where_eq(filter, skip, "missing").build(), std::invalid_argument);
+            std::vector<db::identifier_parts> empty;
+            REQUIRE_THROWS_AS(base().where_eq(filter, skip, empty).build(), std::invalid_argument);
+            std::vector<db::identifier_parts> blank { db::identifier_parts {} };
+            REQUIRE_THROWS_AS(base().where_eq(filter, skip, blank).build(), std::invalid_argument);
+
+            // UPDATE / DELETE 复用同一语义，支持 initializer_list 写法。
+            match_dto present { std::nullopt, std::string("alice"), int64_t { 9 }, 3 };
+            co_await sess.query(
+                db::sql::update("t").set("n", 1).where_eq(present, skip, "id", "display_name"));
+            REQUIRE(fx.rec->prepared[1] == "UPDATE \"t\" SET \"n\" = ? WHERE \"display_name\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "1", "'alice'" });
+
+            co_await sess.query(
+                db::sql::delete_from("t").where_eq(present, skip, { "display_name", "parent", "tenant_id" }));
+            REQUIRE(fx.rec->prepared[2]
+                    == "DELETE FROM \"t\" WHERE (\"display_name\" = ? AND \"parent\" = ? AND \"tenant_id\" = ?)");
+            REQUIRE(fmt_params(fx.rec->executed[2]) == std::vector<std::string> { "'alice'", "9", "3" });
+
+            // 自由函数 dto_eq + skip 可用于 JOIN ON；限定列保留前缀，空 optional 同样跳过。
+            auto joined = db::sql::select()
+                              .column("id")
+                              .from("t", "u")
+                              .join(db::join_type::inner,
+                                    "o",
+                                    "o",
+                                    db::sql::dto_eq(present, skip, "o.id", "o.display_name"))
+                              .build();
+            co_await sess.query(std::move(joined));
+            REQUIRE(fx.rec->prepared[3]
+                    == "SELECT \"id\" FROM \"t\" AS \"u\" INNER JOIN \"o\" AS \"o\" ON "
+                       "(\"o\".\"display_name\" = ?)");
+            REQUIRE(fmt_params(fx.rec->executed[3]) == std::vector<std::string> { "'alice'" });
+
+            // 同一个 filter 改用 compare 时空 optional 仍生成 IS NULL（精确等值语义不受影响）。
+            auto exact = db::sql::select()
+                             .columns<match_dto>()
+                             .from("t")
+                             .where_eq(filter,
+                                       db::sql::dto_null_mode::compare,
+                                       "id",
+                                       "display_name",
+                                       "parent")
+                             .build();
+            co_await sess.query(std::move(exact));
+            REQUIRE(fx.rec->prepared[4]
+                    == "SELECT \"id\", \"display_name\", \"parent\", \"tenant_id\" FROM \"t\" WHERE "
+                       "(\"id\" = ? AND \"display_name\" IS NULL AND \"parent\" IS NULL)");
+            REQUIRE(fmt_params(fx.rec->executed[4]) == std::vector<std::string> { "7" });
         });
 }
 

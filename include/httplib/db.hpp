@@ -39,7 +39,7 @@
 /// | \c sql/expr_node.hpp | `db::sql::expr` 句柄与表达式运算符枚举（节点结构已移入库内） |
 /// | \c sql/expr.hpp | 表达式构造聚合入口（声明拆在 \c sql/expr/ 子头：`core.hpp` / `functions.hpp` / `bitwise.hpp` / `condition.hpp` / `like.hpp`） |
 /// | \c sql/builder.hpp | `db::select_builder` / `insert_builder` / `update_builder` / `delete_builder` / `compound_builder`（聚合入口，声明拆在 `sql/builder/` 子头） |
-/// | \c sql/reflect.hpp | DTO 反射等值条件 `db::sql::dto_eq` |
+/// | \c sql/reflect.hpp | DTO 反射条件 `db::sql::dto_eq`（含 `db::sql::dto_null_mode`） |
 /// | \c sql/statement.hpp | `db::statement` / `db::cte_parts` / `db::insert_values`（不透明句柄；语句子句结构在库内隐藏） |
 /// | \c runtime/statement.hpp | `db::prepared_statement` |
 /// | \c runtime/session.hpp | `db::session` / `db::query_log_entry` |

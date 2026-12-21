@@ -130,7 +130,8 @@ auto ins = "INSERT INTO t"_sql + values;
 //   insert_into("t").values(dto_rows)             // 行是登记过的 DTO 时列名由成员推导
 //   insert_into("t").values(dto)                  // 单条 DTO 直接插入
 //   select().columns<user>("u")                   // DTO 推导列清单（可带表限定前缀）
-//   select().where_eq(dto, "id", "tenant_id")     // DTO 成员反射成 AND 等值条件（nullopt -> IS NULL）
+//   select().where_eq(dto, db::sql::dto_null_mode::compare, "id", "tenant_id") // 精确等值（nullopt -> IS NULL）
+//   select().where_eq(filter, db::sql::dto_null_mode::skip, "id", "tenant_id")    // 过滤式等值（跳过空 optional）
 //   insert_into("t").values(dto).on_conflict_update(dto, "id") // 更新列 = 除冲突键外的 DTO 列
 //   update("t").set(dto).where(...)               // DTO 成员反射成 SET（跳过声明 skip_update 的成员）
 std::optional<std::string> filter_name;
@@ -580,7 +581,7 @@ co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u)
 - 读侧（`row::to<T>()` / `db::into(...)`）跳过 `skip_select` 成员：结果集**无需**包含该列，对应成员保留 `T{}` 的默认值。
 - 某操作下所有成员都被跳过时抛 `std::invalid_argument`（避免生成空的 INSERT / SET / SELECT 列清单）。
 - 宏靠 ADL 与成员指针绑定，**写错命名空间会由宏内 `static_assert` 直接拦下**；基类的声明对派生类型同样生效。同一成员写两次是重复定义。必须先用 `HTTPLIB_DTO` 登记。
-- 标志按适配器分作用域：数据库标志（`httplib::db::column`）只影响数据库侧，JSON / query 各有自己的 `httplib::json::column`（`skip_read` / `skip_write`）与 `httplib::query::column`（`skip_read` / `skip_write`），同一成员可分别声明；`where_eq(dto, cols...)` / `sql::dto_eq(dto, cols...)` 的列由调用方显式指定，不受数据库标志影响（仍可引用被 `skip_select` 的列）。
+- 标志按适配器分作用域：数据库标志（`httplib::db::column`）只影响数据库侧，JSON / query 各有自己的 `httplib::json::column`（`skip_read` / `skip_write`）与 `httplib::query::column`（`skip_read` / `skip_write`），同一成员可分别声明；`where_eq(dto, mode, cols...)` / `sql::dto_eq(dto, mode, cols...)` 的列由调用方显式指定，不受数据库标志影响（仍可引用被 `skip_select` 的列）。
 
 ### 语义与边界
 
@@ -660,29 +661,49 @@ co_await sess.query(db::sql::update("users").set(u).where(db::sql::eq(7, "id")))
 - `std::optional<U>` 的 `nullopt` → SQL NULL（与 insert 的 `values(rows)` 一致），即整行写回语义。
 - 只想更新部分列时，在类型上用 `HTTPLIB_DTO_COLUMN(..., httplib::db::skip_update)` 声明固定不更新的成员，或手写 `set("col", v)` / `set(sql::assign(...))`；**不提供调用点的列白名单重载**（原先的 `set(dto, cols...)` 已移除），避免把同一份列集合散落在各调用点。全部成员都被 `skip_update` 跳过时抛 `std::invalid_argument`。
 - `set(dto)` 可与其它 `set` 重载任意混用，赋值顺序按调用顺序追加。
-- DTO 没有主键元数据，`where` 不会自动推导 WHERE；已知等值条件可用下文的 `where_eq(dto, "id")`，其余条件仍手写 `where`。
+- DTO 没有主键元数据，`where` 不会自动推导 WHERE；已知等值条件可用下文的 `where_eq(dto, mode, "id")`（精确匹配传 `db::sql::dto_null_mode::compare`，过滤式可选条件传 `db::sql::dto_null_mode::skip`），其余条件仍手写 `where`。
 
 ### 反射等值条件（`where_eq` / `sql::dto_eq`）
 
-`select_builder` / `update_builder` / `delete_builder` 都提供 `where_eq(dto, cols...)`：只为列出的列生成等值条件（多个列按传入顺序用 AND 合并），其余成员不参与。列名按 **DTO 列名**（`httplib::dto::db` 作用域的别名优先）匹配，比较标识符的**最后一段**（`"id"` 与 `"t.id"` 都匹配列 `id`），条件里使用传入的原始标识符（限定名保留限定前缀）。
+`select_builder` / `update_builder` / `delete_builder` 都提供 `where_eq(dto, mode, cols...)`：只为列出的列生成等值条件（多个列按传入顺序用 AND 合并），其余成员不参与。`mode` 必须显式传入 `db::sql::dto_null_mode`：
+
+- `compare`：精确匹配，`std::optional<U>` 有值生成 `{col} = ?`，`nullopt` 生成 `{col} IS NULL`；
+- `skip`：过滤式匹配，`nullopt` 直接跳过该列（不生成条件），有值仍生成 `{col} = ?`。
+
+非 optional 成员在两种模式下都始终参与。列名按 **DTO 列名**（`httplib::dto::db` 作用域的别名优先）匹配，比较标识符的**最后一段**（`"id"` 与 `"t.id"` 都匹配列 `id`），条件里使用传入的原始标识符（限定名保留限定前缀）。
 
 ```cpp
 user u { 7, "alice", std::nullopt };
 // columns<user>() 推导列清单；where_eq 只取列出的列：
 // WHERE ("id" = ? AND "nick" = ? AND "age" IS NULL)
-auto sel = db::sql::select()
-               .columns<user>()
-               .from("users")
-               .where_eq(u, "id", "nick", "age")
-               .build();
+auto exact = db::sql::select()
+                 .columns<user>()
+                 .from("users")
+                 .where_eq(u, db::sql::dto_null_mode::compare, "id", "nick", "age")
+                 .build();
+
+struct user_filter
+{
+    std::optional<int64_t> id;
+    std::optional<std::string> name;
+    std::optional<int64_t> tenant_id;
+};
+HTTPLIB_DTO(user_filter, (), (id, name, tenant_id))
+
+user_filter filter { std::nullopt, "ali", std::nullopt };
+// WHERE "name" = ?（id / tenant_id 因 nullopt 被跳过）
+auto filtered = db::sql::select()
+                    .columns<user>()
+                    .from("users")
+                    .where_eq(filter, db::sql::dto_null_mode::skip, "id", "name", "tenant_id")
+                    .build();
 ```
 
-- `std::optional<U>`：有值时生成 `{col} = ?` 并按参数绑定；`nullopt` 生成 `{col} IS NULL`（不跳过，保证精确匹配语义）。
-- 支持变参 `where_eq(dto, "id", "tenant_id")`、`initializer_list` `where_eq(dto, { "id", "tenant_id" })` 和 `std::span<identifier_parts const>`（动态列列表）。
-- 未知列名（包括被数据库作用域别名覆盖的成员原名）、空列清单、空标识符或成员类型不能作为 SQL 值绑定，均抛 `std::invalid_argument`，不会静默忽略（否则会放宽为缺条件的查询）。
+- 支持变参 `where_eq(dto, mode, "id", "tenant_id")`、`initializer_list` `where_eq(dto, mode, { "id", "tenant_id" })` 和 `std::span<identifier_parts const>`（动态列列表）。
+- 未知列名（包括被数据库作用域别名覆盖的成员原名）、空列清单、空标识符或成员类型不能作为 SQL 值绑定，均抛 `std::invalid_argument`，不会静默忽略（否则会放宽为缺条件的查询）；`skip` 模式下请求的列全部被跳过（例如全部为 `nullopt`）同样抛 `std::invalid_argument`，不会静默放宽成无 WHERE。
 - 可与手写 `where(...)` 混用，经同一 WHERE 合并规则按调用顺序以 AND 追加。
 - `where_eq` / `dto_eq` 的列由调用方显式指定，不受 `HTTPLIB_DTO_COLUMN` 的 skip 标志影响（例如仍可引用被 `skip_select` 的列作为查询条件）。
-- 自由函数 `db::sql::dto_eq(dto, cols...)` 返回 `sql::expr`（同样的列匹配、空值规则与异常），供 JOIN ON / HAVING 等需要表达式的位置复用。
+- 自由函数 `db::sql::dto_eq(dto, mode, cols...)` 返回 `sql::expr`（同样的列匹配、空值策略与异常），供 JOIN ON / HAVING 等需要表达式的位置复用。
 
 ### 反射 UPSERT（`insert_builder::on_conflict_update(dto, target...)`）
 

@@ -396,7 +396,7 @@ co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u)
 - On the read side (`row::to<T>()` / `db::into(...)`) a `skip_select` member is not read: the result set does **not** need that column, and the member keeps its `T{}` default value.
 - When every member is skipped for an operation, `std::invalid_argument` is thrown (avoiding an empty INSERT / SET / SELECT column list).
 - The macro binds through ADL and the member pointer, so **writing it in the wrong namespace is rejected by a `static_assert` inside the macro**; base-class declarations also apply to derived types. Declaring the same member twice is a redefinition. The type must first be registered with `HTTPLIB_DTO`.
-- Flags are scoped per adapter: the database flags (`httplib::db::column`) affect only the database side; JSON and query have their own `httplib::json::column` (`skip_read` / `skip_write`) and `httplib::query::column` (`skip_read` / `skip_write`), and one member may declare each. `where_eq(dto, cols...)` / `sql::dto_eq(dto, cols...)` take explicitly listed columns and are unaffected by database flags (they can still reference a `skip_select` column).
+- Flags are scoped per adapter: the database flags (`httplib::db::column`) affect only the database side; JSON and query have their own `httplib::json::column` (`skip_read` / `skip_write`) and `httplib::query::column` (`skip_read` / `skip_write`), and one member may declare each. `where_eq(dto, mode, cols...)` / `sql::dto_eq(dto, mode, cols...)` take explicitly listed columns and are unaffected by database flags (they can still reference a `skip_select` column).
 
 ### Semantics and edge cases
 
@@ -476,29 +476,49 @@ co_await sess.query(db::sql::update("users").set(u).where(db::sql::eq(7, "id")))
 - `std::optional<U>` with `nullopt` -> SQL NULL (consistent with insert's `values(rows)`), i.e. full-row write semantics.
 - To update only some columns, declare the permanently immutable members with `HTTPLIB_DTO_COLUMN(..., httplib::db::skip_update)` on the type, or write hand-written `set("col", v)` / `set(sql::assign(...))`; there is **no call-site column whitelist overload** (the former `set(dto, cols...)` has been removed) so the same column set is not scattered across call sites. If every member is skipped by `skip_update`, `std::invalid_argument` is thrown.
 - `set(dto)` mixes freely with the other `set` overloads, and assignments are appended in call order.
-- DTOs carry no primary-key metadata, so `where` is not derived automatically; for known equality conditions use `where_eq(dto, "id")` below, and write any other condition with `where`.
+- DTOs carry no primary-key metadata, so `where` is not derived automatically; for known equality conditions use `where_eq(dto, mode, "id")` below (pass `db::sql::dto_null_mode::compare` for exact matching or `db::sql::dto_null_mode::skip` for optional filter fields), and write any other condition with `where`.
 
 ### Reflected equality conditions (`where_eq` / `sql::dto_eq`)
 
-`select_builder`, `update_builder`, and `delete_builder` all provide `where_eq(dto, cols...)`: it generates equality conditions only for the listed columns (multiple columns are ANDed in the request order) and ignores the other members. Columns are matched by **DTO column name** (the `httplib::dto::db` alias takes precedence), comparing the **last segment** of an identifier (`"id"` and `"t.id"` both match column `id`), while the condition keeps the identifier exactly as passed (including any table qualifier).
+`select_builder`, `update_builder`, and `delete_builder` all provide `where_eq(dto, mode, cols...)`: it generates equality conditions only for the listed columns (multiple columns are ANDed in the request order) and ignores the other members. `mode` is a mandatory `db::sql::dto_null_mode`:
+
+- `compare`: exact-match semantics; a present `std::optional<U>` produces `{col} = ?`, and `nullopt` produces `{col} IS NULL`.
+- `skip`: filter semantics; `nullopt` skips the column entirely (no condition is emitted), while a present value still produces `{col} = ?`.
+
+Non-optional members always participate in both modes. Columns are matched by **DTO column name** (the `httplib::dto::db` alias takes precedence), comparing the **last segment** of an identifier (`"id"` and `"t.id"` both match column `id`), while the condition keeps the identifier exactly as passed (including any table qualifier).
 
 ```cpp
 user u { 7, "alice", std::nullopt };
 // columns<user>() derives the column list; where_eq uses only the listed columns:
 // WHERE ("id" = ? AND "nick" = ? AND "age" IS NULL)
-auto sel = db::sql::select()
-               .columns<user>()
-               .from("users")
-               .where_eq(u, "id", "nick", "age")
-               .build();
+auto exact = db::sql::select()
+                 .columns<user>()
+                 .from("users")
+                 .where_eq(u, db::sql::dto_null_mode::compare, "id", "nick", "age")
+                 .build();
+
+struct user_filter
+{
+    std::optional<int64_t> id;
+    std::optional<std::string> name;
+    std::optional<int64_t> tenant_id;
+};
+HTTPLIB_DTO(user_filter, (), (id, name, tenant_id))
+
+user_filter filter { std::nullopt, "ali", std::nullopt };
+// WHERE "name" = ? (id / tenant_id skipped because they are nullopt)
+auto filtered = db::sql::select()
+                    .columns<user>()
+                    .from("users")
+                    .where_eq(filter, db::sql::dto_null_mode::skip, "id", "name", "tenant_id")
+                    .build();
 ```
 
-- `std::optional<U>`: a value produces `{col} = ?` with a bound parameter; `nullopt` produces `{col} IS NULL` (never skipped, preserving exact-match semantics).
-- Accepts variadic `where_eq(dto, "id", "tenant_id")`, `initializer_list` `where_eq(dto, { "id", "tenant_id" })`, and `std::span<identifier_parts const>` (dynamic lists).
-- Unknown column names (including the original member name when a `httplib::dto::db` alias overrides it), an empty column list, empty identifiers, or a member type that cannot be bound as a SQL value all throw `std::invalid_argument`; nothing is silently ignored, since that would weaken the query by dropping a condition.
+- Accepts variadic `where_eq(dto, mode, "id", "tenant_id")`, `initializer_list` `where_eq(dto, mode, { "id", "tenant_id" })`, and `std::span<identifier_parts const>` (dynamic lists).
+- Unknown column names (including the original member name when a `httplib::dto::db` alias overrides it), an empty column list, empty identifiers, or a member type that cannot be bound as a SQL value all throw `std::invalid_argument`; nothing is silently ignored, since that would weaken the query by dropping a condition. In `skip` mode, if every requested column is skipped (for example all are `nullopt`), `std::invalid_argument` is thrown as well; the query is never silently weakened to an unconditional WHERE.
 - It mixes with hand-written `where(...)` and appends in call order under the same WHERE AND-combining rules.
 - `where_eq` / `dto_eq` take explicitly listed columns and are unaffected by `HTTPLIB_DTO_COLUMN` skip flags (for example, a `skip_select` column can still be used as a condition).
-- The free function `db::sql::dto_eq(dto, cols...)` returns a `sql::expr` with the same matching/null/error rules, for places that need an expression such as JOIN ON / HAVING.
+- The free function `db::sql::dto_eq(dto, mode, cols...)` returns a `sql::expr` with the same matching/null-policy/error rules, for places that need an expression such as JOIN ON / HAVING.
 
 ### Reflected UPSERT (`insert_builder::on_conflict_update(dto, target...)`)
 
