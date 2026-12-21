@@ -9,6 +9,7 @@
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/statement.hpp"
 #include "httplib/export.hpp"
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <initializer_list>
@@ -53,20 +54,42 @@ namespace httplib::db
             return set(sql::assign(std::move(column), std::forward<T>(value)));
         }
 
-        /// 由已登记的 DTO 推导 SET：每个参与 UPDATE 的描述成员生成 `{col} = :param`，列名取
+        /// 由已登记的 DTO 推导 SET；`mode` 必须显式传入：
+        /// \ref db::sql::dto_null_mode::compare 将 `std::optional` 空值写 NULL（整行写回），
+        /// \ref db::sql::dto_null_mode::skip 跳过空 optional 成员（PATCH 式更新）；非 optional
+        /// 成员在两种模式下都参与。每个成员生成 `{col} = :param`，列名取
         /// \ref HTTPLIB_DTO_ALIAS 别名（无别名用成员名），跳过声明了
         /// `httplib::db::skip_update` 的成员（见 \ref HTTPLIB_DTO_COLUMN），与
-        /// `insert_builder::values(rows)` 共用同一份登记；`std::optional` 空值写 NULL。
-        /// 可与其它 `set` 重载混用；没有可用成员时抛 `std::invalid_argument`。
+        /// `insert_builder::values(rows)` 共用同一份登记。可与其它 `set` 重载混用；
+        /// 全部成员被 `skip_update` 跳过，或 skip 模式下可赋值的 optional 全为 `nullopt` 时
+        /// 抛 `std::invalid_argument`。
         template <typename T>
             requires dto_row<T>
         update_builder&
-        set(T const& dto)
+        set(T const& dto, sql::dto_null_mode mode)
         {
+            std::size_t emitted = 0;
             ::httplib::db::detail::for_each_member<T>(
                 column_operation::update,
-                [this, &dto](auto Md, std::string_view name)
-                { set(name, dto.*(std::remove_cvref_t<decltype(Md)>::pointer)); });
+                [this, &dto, &emitted, mode](auto Md, std::string_view name)
+                {
+                    auto const& value = dto.*(std::remove_cvref_t<decltype(Md)>::pointer);
+                    using value_type = std::remove_cvref_t<decltype(value)>;
+                    if constexpr (sql::detail::dto_is_optional_v<value_type>)
+                    {
+                        if (!value.has_value() && mode == sql::dto_null_mode::skip)
+                        {
+                            return;
+                        }
+                    }
+                    set(name, value);
+                    ++emitted;
+                });
+            if (emitted == 0)
+            {
+                throw std::invalid_argument(
+                    "db::sql::update_builder::set: every DTO member is nullopt or skipped");
+            }
             return *this;
         }
 

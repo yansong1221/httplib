@@ -380,7 +380,7 @@ co_await sess.query(db::sql::insert_into("users").values(u).returning<user>());
 // RETURNING columns: id, created_at, rev (secret skipped by skip_select)
 
 // UPDATE SET columns: id, secret (created_at / rev skipped by skip_update)
-co_await sess.query(db::sql::update("users").set(u));
+co_await sess.query(db::sql::update("users").set(u, db::sql::dto_null_mode::compare));
 
 // SELECT columns and whole-row reads only handle id, created_at, rev; secret keeps its default value
 co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u));
@@ -389,7 +389,7 @@ co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u)
 | Flag | Entry points it skips |
 | --- | --- |
 | `httplib::db::skip_insert` | `insert_builder::values(dto / rows)`, `insert_builder::columns<T>()`, `sql::dto_columns<T>(db::column_operation::insert)` / `make_values` |
-| `httplib::db::skip_update` | `update_builder::set(dto)`, update columns derived by `insert_builder::on_conflict_update(dto, target...)`, `dto_columns<T>(db::column_operation::update)` |
+| `httplib::db::skip_update` | `update_builder::set(dto, mode)`, update columns derived by `insert_builder::on_conflict_update(dto, target...)`, `dto_columns<T>(db::column_operation::update)` |
 | `httplib::db::skip_select` | `select_builder::columns<T>()`, `returning<T>()` on all three DML builders, `row::to<T>()`, whole-row `db::into(...)`, `dto_columns<T>(db::column_operation::select)` |
 
 - All three flags are bit values of `httplib::db::column` and combine with `|`; members without a declaration participate in all three.
@@ -451,9 +451,14 @@ auto one_ins = db::sql::insert_into("annotation_roi").values(one).returning<item
 - It composes with `from_select` / `on_conflict_*`; `on_conflict_update(dto, target...)` derives the conflict target and update columns from a DTO (see below), while computed conflict assignments are still written as expressions with `on_conflict_set({...})`, e.g. `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`. In conflict update expressions of dialects that expose both old and new row scopes (MySQL `ON DUPLICATE KEY UPDATE` with `AS new`, SQL Server `MERGE`), a single-part `sql::col("c")` is automatically qualified with the target table (`t.c` / `target.c`), while `sql::incoming("c")` refers to the inserted row (`new.c` / `source.c`); already-qualified columns, scalar-subquery interiors, and `raw` / `wrap(fragment)` are left untouched.
 - When you need explicit column names (join aliases, partial columns, or the same member named differently across queries), keep using the tuple overload `values(rows, cols...)` or explicit `columns(...)` + `values(fragment)`; `columns("a", "b")` is equivalent to `columns({ "a", "b" })`, and the DTO overload does not replace them.
 
-### Writing back: reflected update (`update_builder::set(dto)`)
+### Writing back: reflected update (`update_builder::set(dto, mode)`)
 
-The same `HTTPLIB_DTO` registration also serves UPDATE: passing a registered struct to `update_builder::set(dto)` turns each described member that participates in UPDATE (members declaring `httplib::db::skip_update` are skipped) into a `{col} = :param` assignment, with the column name taken from the `httplib::dto::db` alias (falling back to the member name). This avoids writing a `set("col", v)` call per column by hand.
+The same `HTTPLIB_DTO` registration also serves UPDATE: passing a registered struct to `update_builder::set(dto, mode)` turns each described member that participates in UPDATE (members declaring `httplib::db::skip_update` are skipped) into a `{col} = :param` assignment, with the column name taken from the `httplib::dto::db` alias (falling back to the member name). This avoids writing a `set("col", v)` call per column by hand. `mode` is a mandatory `db::sql::dto_null_mode`:
+
+- `compare`: full-row write semantics; a present `std::optional<U>` produces `{col} = ?`, and `nullopt` writes SQL NULL (consistent with insert's `values(rows)`).
+- `skip`: PATCH semantics; a `std::optional<U>` holding `nullopt` skips the column (no NULL is written), while a present value produces `{col} = ?`.
+
+Non-optional members always participate in both modes.
 
 ```cpp
 struct user
@@ -468,14 +473,30 @@ HTTPLIB_DTO_ALIAS(user, name, "nick")
 HTTPLIB_DTO_COLUMN(user, created_at, httplib::db::skip_update)
 
 user u { 7, "alice", std::nullopt, "2026-01-01" };
-// SET {id} = ?, {nick} = ?, {age} = ? (created_at skipped; nullopt -> SQL NULL)
-co_await sess.query(db::sql::update("users").set(u).where(db::sql::eq(7, "id")));
+// compare: SET {id} = ?, {nick} = ?, {age} = ? (created_at skipped; nullopt -> SQL NULL)
+co_await sess.query(db::sql::update("users")
+                        .set(u, db::sql::dto_null_mode::compare)
+                        .where(db::sql::eq(7, "id")));
+
+struct user_patch
+{
+    std::optional<int64_t> id;
+    std::optional<std::string> name;
+};
+HTTPLIB_DTO(user_patch, (), (id, name))
+HTTPLIB_DTO_ALIAS(user_patch, name, "nick")
+
+user_patch patch { std::nullopt, "alice" };
+// skip: SET {nick} = ? (id skipped because it is nullopt; non-optional members still participate)
+co_await sess.query(db::sql::update("users")
+                        .set(patch, db::sql::dto_null_mode::skip)
+                        .where(db::sql::eq(7, "id")));
 ```
 
 - The type must be registered with `HTTPLIB_DTO` (or `HTTPLIB_DTO_REGISTER`) and have described members; this is the same ODR guard as the read and insert sides. Member names/aliases must be unique (the database side only looks at the `httplib::dto::db` scope), and collisions fail at compile time.
-- `std::optional<U>` with `nullopt` -> SQL NULL (consistent with insert's `values(rows)`), i.e. full-row write semantics.
-- To update only some columns, declare the permanently immutable members with `HTTPLIB_DTO_COLUMN(..., httplib::db::skip_update)` on the type, or write hand-written `set("col", v)` / `set(sql::assign(...))`; there is **no call-site column whitelist overload** (the former `set(dto, cols...)` has been removed) so the same column set is not scattered across call sites. If every member is skipped by `skip_update`, `std::invalid_argument` is thrown.
-- `set(dto)` mixes freely with the other `set` overloads, and assignments are appended in call order.
+- If every member is skipped by `skip_update`, or in `skip` mode every remaining assignable optional member is `nullopt`, `std::invalid_argument` is thrown; an empty SET is never generated.
+- To update only some columns, declare the permanently immutable members with `HTTPLIB_DTO_COLUMN(..., httplib::db::skip_update)` on the type, use `set(dto, db::sql::dto_null_mode::skip)` to skip empty optionals, or write hand-written `set("col", v)` / `set(sql::assign(...))`; there is **no call-site column whitelist overload** (the former `set(dto, cols...)` has been removed) so the same column set is not scattered across call sites.
+- `set(dto, mode)` mixes freely with the other `set` overloads, and assignments are appended in call order.
 - DTOs carry no primary-key metadata, so `where` is not derived automatically; for known equality conditions use `where_eq(dto, mode, "id")` below (pass `db::sql::dto_null_mode::compare` for exact matching or `db::sql::dto_null_mode::skip` for optional filter fields), and write any other condition with `where`.
 
 ### Reflected equality conditions (`where_eq` / `sql::dto_eq`)

@@ -133,7 +133,8 @@ auto ins = "INSERT INTO t"_sql + values;
 //   select().where_eq(dto, db::sql::dto_null_mode::compare, "id", "tenant_id") // 精确等值（nullopt -> IS NULL）
 //   select().where_eq(filter, db::sql::dto_null_mode::skip, "id", "tenant_id")    // 过滤式等值（跳过空 optional）
 //   insert_into("t").values(dto).on_conflict_update(dto, "id") // 更新列 = 除冲突键外的 DTO 列
-//   update("t").set(dto).where(...)               // DTO 成员反射成 SET（跳过声明 skip_update 的成员）
+//   update("t").set(dto, db::sql::dto_null_mode::compare).where(...) // DTO 成员反射成 SET（nullopt -> NULL）
+//   update("t").set(patch, db::sql::dto_null_mode::skip).where(...)  // PATCH：跳过空 optional 成员
 std::optional<std::string> filter_name;
 std::optional<int64_t> filter_min_id;
 auto sel = db::sql::select()
@@ -565,7 +566,7 @@ co_await sess.query(db::sql::insert_into("users").values(u).returning<user>());
 // RETURNING 列：id, created_at, rev（secret 被 skip_select 跳过）
 
 // UPDATE SET 列：id, secret（created_at / rev 被 skip_update 跳过）
-co_await sess.query(db::sql::update("users").set(u));
+co_await sess.query(db::sql::update("users").set(u, db::sql::dto_null_mode::compare));
 
 // SELECT 列与整行读入只处理 id, created_at, rev；secret 保留默认值
 co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u));
@@ -574,7 +575,7 @@ co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u)
 | 标志 | 跳过的入口 |
 | --- | --- |
 | `httplib::db::skip_insert` | `insert_builder::values(dto / rows)`、`insert_builder::columns<T>()`、`sql::dto_columns<T>(db::column_operation::insert)` / `make_values` |
-| `httplib::db::skip_update` | `update_builder::set(dto)`、`insert_builder::on_conflict_update(dto, target...)` 推导出的更新列、`dto_columns<T>(db::column_operation::update)` |
+| `httplib::db::skip_update` | `update_builder::set(dto, mode)`、`insert_builder::on_conflict_update(dto, target...)` 推导出的更新列、`dto_columns<T>(db::column_operation::update)` |
 | `httplib::db::skip_select` | `select_builder::columns<T>()`、三类 DML builder 的 `returning<T>()`、`row::to<T>()`、`db::into(...)` 整行读取、`dto_columns<T>(db::column_operation::select)` |
 
 - 三个标志都是 `httplib::db::column` 位值，可用 `|` 组合；未声明的成员三项都参与。
@@ -636,9 +637,14 @@ auto one_ins = db::sql::insert_into("annotation_roi").values(one).returning<item
 - 与 `from_select` / `on_conflict_*` 可以组合；`on_conflict_update(dto, target...)` 可直接按 DTO 推导冲突键与更新列（见下），需要计算赋值时仍用 `on_conflict_set({...})` 手写表达式，例如 `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`。
 - 仍要手写列名的场景（联表别名、部分列、同一成员在不同查询里叫不同名字）继续用 tuple 版 `values(rows, cols...)` 或显式 `columns(...)` + `values(fragment)`；`columns("a", "b")` 与 `columns({ "a", "b" })` 等价，DTO 版不取代它们。
 
-### 写回：反射更新（`update_builder::set(dto)`）
+### 写回：反射更新（`update_builder::set(dto, mode)`）
 
-同一份 `HTTPLIB_DTO` 登记也用于 UPDATE：把登记过的结构体传给 `update_builder::set(dto)`，每个参与 UPDATE 的描述成员（跳过声明了 `httplib::db::skip_update` 的成员）生成一个 `{col} = :param` 赋值，列名取 `httplib::dto::db` 作用域的别名（无别名用成员名），避免手写逐列 `set("col", v)`。
+同一份 `HTTPLIB_DTO` 登记也用于 UPDATE：把登记过的结构体传给 `update_builder::set(dto, mode)`，每个参与 UPDATE 的描述成员（跳过声明了 `httplib::db::skip_update` 的成员）生成一个 `{col} = :param` 赋值，列名取 `httplib::dto::db` 作用域的别名（无别名用成员名），避免手写逐列 `set("col", v)`。`mode` 必须显式传入 `db::sql::dto_null_mode`：
+
+- `compare`：整行写回语义；`std::optional<U>` 有值生成 `{col} = ?`，`nullopt` 写 SQL NULL（与 insert 的 `values(rows)` 一致）。
+- `skip`：PATCH 语义；`std::optional<U>` 为 `nullopt` 时跳过该列（不写 NULL），有值才生成 `{col} = ?`。
+
+非 optional 成员在两种模式下都始终参与。
 
 ```cpp
 struct user
@@ -653,14 +659,30 @@ HTTPLIB_DTO_ALIAS(user, name, "nick")
 HTTPLIB_DTO_COLUMN(user, created_at, httplib::db::skip_update)
 
 user u { 7, "alice", std::nullopt, "2026-01-01" };
-// SET {id} = ?, {nick} = ?, {age} = ?（created_at 跳过；nullopt 落 SQL NULL）
-co_await sess.query(db::sql::update("users").set(u).where(db::sql::eq(7, "id")));
+// compare：SET {id} = ?, {nick} = ?, {age} = ?（created_at 跳过；nullopt 落 SQL NULL）
+co_await sess.query(db::sql::update("users")
+                        .set(u, db::sql::dto_null_mode::compare)
+                        .where(db::sql::eq(7, "id")));
+
+struct user_patch
+{
+    std::optional<int64_t> id;
+    std::optional<std::string> name;
+};
+HTTPLIB_DTO(user_patch, (), (id, name))
+HTTPLIB_DTO_ALIAS(user_patch, name, "nick")
+
+user_patch patch { std::nullopt, "alice" };
+// skip：SET {nick} = ?（id 为 nullopt 被跳过；非 optional 成员照常参与）
+co_await sess.query(db::sql::update("users")
+                        .set(patch, db::sql::dto_null_mode::skip)
+                        .where(db::sql::eq(7, "id")));
 ```
 
 - 只接受已用 `HTTPLIB_DTO`（或 `HTTPLIB_DTO_REGISTER`）登记且描述过成员的类型；与读侧、插入侧是同一条 ODR 保护。成员名/别名须唯一（数据库侧只看 `httplib::dto::db` 作用域），冲突时编译期报错。
-- `std::optional<U>` 的 `nullopt` → SQL NULL（与 insert 的 `values(rows)` 一致），即整行写回语义。
-- 只想更新部分列时，在类型上用 `HTTPLIB_DTO_COLUMN(..., httplib::db::skip_update)` 声明固定不更新的成员，或手写 `set("col", v)` / `set(sql::assign(...))`；**不提供调用点的列白名单重载**（原先的 `set(dto, cols...)` 已移除），避免把同一份列集合散落在各调用点。全部成员都被 `skip_update` 跳过时抛 `std::invalid_argument`。
-- `set(dto)` 可与其它 `set` 重载任意混用，赋值顺序按调用顺序追加。
+- 全部成员被 `skip_update` 跳过，或 `skip` 模式下剩余可赋值的 optional 成员全为 `nullopt` 时，抛 `std::invalid_argument`，不会生成空的 SET。
+- 只想更新部分列时，在类型上用 `HTTPLIB_DTO_COLUMN(..., httplib::db::skip_update)` 声明固定不更新的成员、用 `set(dto, db::sql::dto_null_mode::skip)` 跳过空 optional，或手写 `set("col", v)` / `set(sql::assign(...))`；**不提供调用点的列白名单重载**（原先的 `set(dto, cols...)` 已移除），避免把同一份列集合散落在各调用点。
+- `set(dto, mode)` 可与其它 `set` 重载任意混用，赋值顺序按调用顺序追加。
 - DTO 没有主键元数据，`where` 不会自动推导 WHERE；已知等值条件可用下文的 `where_eq(dto, mode, "id")`（精确匹配传 `db::sql::dto_null_mode::compare`，过滤式可选条件传 `db::sql::dto_null_mode::skip`），其余条件仍手写 `where`。
 
 ### 反射等值条件（`where_eq` / `sql::dto_eq`）

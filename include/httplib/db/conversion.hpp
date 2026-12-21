@@ -3,7 +3,7 @@
 /// \brief DTO ↔ 数据库的转换原语：成员展开、列名解析、列参与标志过滤与编译期校验。
 ///
 /// 数据库侧所有按 DTO 推导的入口（`row::to`、`db::into`、`dto_columns`、`make_values`、
-/// `insert_builder::values(dto)`、`update_builder::set(dto)`、`dto_eq` …）都通过这里完成，
+/// `insert_builder::values(dto)`、`update_builder::set(dto, mode)`、`dto_eq` …）都通过这里完成，
 /// 因此有两件事只有一份实现：
 /// - 「数据库列名怎么取」：先看 `httplib::dto::db` 作用域的别名，再回退通用别名，最后回退成员名；
 /// - 「哪些成员参与哪类操作」：由类型所在命名空间里的 \ref HTTPLIB_DTO_COLUMN 声明，

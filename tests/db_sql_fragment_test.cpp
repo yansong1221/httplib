@@ -2288,6 +2288,17 @@ namespace
     HTTPLIB_DTO(match_dto, (), (id, name, parent, tenant_id))
     HTTPLIB_DTO_ALIAS(match_dto, name, "display_name")
 
+    // PATCH 式更新：可选成员为空时跳过；updated_at 固定跳过 UPDATE。
+    struct patch_dto
+    {
+        std::optional<int64_t> id;
+        std::optional<std::string> name;
+        std::optional<int64_t> updated_at;
+    };
+    HTTPLIB_DTO(patch_dto, (), (id, name, updated_at))
+    HTTPLIB_DTO_ALIAS(patch_dto, name, "display_name")
+    HTTPLIB_DTO_COLUMN(patch_dto, updated_at, httplib::db::skip_update)
+
     enum class bind_state : uint8_t
     {
         off = 0,
@@ -2537,7 +2548,8 @@ TEST_CASE("db(sql): insert_builder.values(rows) 走反射并按别名渲染", "[
         });
 }
 
-TEST_CASE("db(sql): update_builder.set(dto) 走反射并按别名绑定，跳过 skip_update 成员", "[db][sql][dto]")
+TEST_CASE("db(sql): update_builder.set(dto, compare) 走反射并按别名绑定，跳过 skip_update 成员",
+          "[db][sql][dto]")
 {
     auto fx = make_fixture();
     run(
@@ -2545,15 +2557,16 @@ TEST_CASE("db(sql): update_builder.set(dto) 走反射并按别名绑定，跳过
         {
             auto sess = co_await db::session::connect(ex, fx.name, "");
 
+            auto const compare = db::sql::dto_null_mode::compare;
             insert_dto u { 7, "alice", std::nullopt };
-            co_await sess.query(db::sql::update("t").set(u).where(db::sql::eq(7, "id")));
+            co_await sess.query(db::sql::update("t").set(u, compare).where(db::sql::eq(7, "id")));
             REQUIRE(fx.rec->prepared[0]
                     == "UPDATE \"t\" SET \"id\" = ?, \"display_name\" = ?, \"parent\" = ? WHERE \"id\" = ?");
             REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "'alice'", "NULL", "7" });
 
             // skip_update 成员不进 SET；与手写 set 混用时按调用顺序追加。
             skip_dto s { 7, "s3cret", "2026-01-01", int64_t { 3 } };
-            co_await sess.query(db::sql::update("t").set(s).set("updated", 1));
+            co_await sess.query(db::sql::update("t").set(s, compare).set("updated", 1));
             REQUIRE(fx.rec->prepared[1] == "UPDATE \"t\" SET \"id\" = ?, \"api_secret\" = ?, \"updated\" = ?");
             REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "7", "'s3cret'", "1" });
 
@@ -2562,9 +2575,51 @@ TEST_CASE("db(sql): update_builder.set(dto) 走反射并按别名绑定，跳过
             d.id = 9;
             d.created_at = "ignored";
             d.name = "bob";
-            co_await sess.query(db::sql::update("t").set(d));
+            co_await sess.query(db::sql::update("t").set(d, compare));
             REQUIRE(fx.rec->prepared[2] == "UPDATE \"t\" SET \"id\" = ?, \"name\" = ?");
             REQUIRE(fmt_params(fx.rec->executed[2]) == std::vector<std::string> { "9", "'bob'" });
+        });
+}
+
+TEST_CASE("db(sql): update_builder.set(dto, mode) 用 skip 跳过空 optional，用 compare 整行写回",
+          "[db][sql][dto]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+            auto const skip = db::sql::dto_null_mode::skip;
+            auto const compare = db::sql::dto_null_mode::compare;
+
+            // 非 optional 成员始终参与；optional 为 nullopt 时 skip 跳过（不写 NULL）。
+            insert_dto full { 7, "alice", std::nullopt };
+            co_await sess.query(db::sql::update("t").set(full, skip).where(db::sql::eq(7, "id")));
+            REQUIRE(fx.rec->prepared[0]
+                    == "UPDATE \"t\" SET \"id\" = ?, \"display_name\" = ? WHERE \"id\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "'alice'", "7" });
+
+            // optional 有值则参与，并叠加 skip_update 标志；可与其它 set 混用。
+            patch_dto patch { int64_t { 7 }, std::string("alice"), int64_t { 99 } };
+            co_await sess.query(db::sql::update("t").set("n", 1).set(patch, skip));
+            REQUIRE(fx.rec->prepared[1] == "UPDATE \"t\" SET \"n\" = ?, \"id\" = ?, \"display_name\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "1", "7", "'alice'" });
+
+            // 只有部分 optional 有值时其余跳过。
+            patch_dto partial { std::nullopt, std::string("bob"), std::nullopt };
+            co_await sess.query(db::sql::update("t").set(partial, skip));
+            REQUIRE(fx.rec->prepared[2] == "UPDATE \"t\" SET \"display_name\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[2]) == std::vector<std::string> { "'bob'" });
+
+            // 所有可赋值的 optional 都为空（skip_update 的 updated_at 即使有值也不参与）时抛错。
+            patch_dto empty { std::nullopt, std::nullopt, int64_t { 99 } };
+            REQUIRE_THROWS_AS(db::sql::update("t").set(empty, skip), std::invalid_argument);
+
+            // 同样输入改用 compare 仍是整行写回语义：nullopt 生成 NULL。
+            patch_dto full_write { std::nullopt, std::string("alice"), int64_t { 99 } };
+            co_await sess.query(db::sql::update("t").set(full_write, compare));
+            REQUIRE(fx.rec->prepared[3] == "UPDATE \"t\" SET \"id\" = ?, \"display_name\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[3]) == std::vector<std::string> { "NULL", "'alice'" });
         });
 }
 
@@ -2650,7 +2705,8 @@ TEST_CASE("db(sql): 某操作全部成员被 skip 时抛 invalid_argument", "[db
             REQUIRE_THROWS_AS(db::sql::insert_into("t").values(u), std::invalid_argument);
             REQUIRE_THROWS_AS(db::sql::insert_into("t").values(rows), std::invalid_argument);
             REQUIRE_THROWS_AS(db::sql::select().columns<all_skipped_dto>(), std::invalid_argument);
-            REQUIRE_THROWS_AS(db::sql::update("t").set(u), std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::update("t").set(u, db::sql::dto_null_mode::compare),
+                              std::invalid_argument);
             REQUIRE_THROWS_AS(db::sql::insert_into("t").returning<all_skipped_dto>(), std::invalid_argument);
             REQUIRE_THROWS_AS(db::sql::update("t").returning<all_skipped_dto>(), std::invalid_argument);
             REQUIRE_THROWS_AS(db::sql::delete_from("t").returning<all_skipped_dto>(), std::invalid_argument);
