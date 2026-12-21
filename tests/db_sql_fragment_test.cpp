@@ -185,6 +185,9 @@ namespace
         return out;
     }
 
+    template <typename Range>
+    concept render_params_range = requires(Range const& values) { db::sql::render_params(values); };
+
     /// 测试用方言：分页 / upsert 返回可辨识的标记，便于验证 session 在执行时把这两处交给方言。
     /// upsert 标记同时带上「冲突键数 / 更新列数」，用于验证 target 意图被完整传进方言。
     struct marker_dialect : db::dialect
@@ -266,6 +269,63 @@ TEST_CASE("db(sql): compose text and named params", "[db][sql]")
     // 同一片段内命名/位置混用：bind 时立即抛错，片段保持不变。
     REQUIRE_THROWS_AS(q.bind(9), db::db_exception);
     REQUIRE(q.binds().size() == 1);
+}
+
+TEST_CASE("db(sql): render_params builds a comma-separated bind fragment", "[db][sql]")
+{
+    auto empty = db::sql::render_params(std::vector<int64_t> {});
+    REQUIRE(empty.empty());
+    REQUIRE(empty.text().empty());
+    REQUIRE(empty.binds().empty());
+    REQUIRE(empty.identifiers().empty());
+
+    auto ids = db::sql::render_params(std::vector<int64_t> { 4, 8, 15 });
+    REQUIRE(ids.binds().size() == 3);
+    REQUIRE(ids.text().find('(') == std::string::npos);
+    REQUIRE(ids.text().find(')') == std::string::npos);
+
+    std::string expected;
+    std::vector<std::string> values;
+    for (auto const& b : ids.binds())
+    {
+        REQUIRE(b.name.rfind("v_", 0) == 0);
+        if (!expected.empty())
+        {
+            expected += ", ";
+        }
+        expected += ":" + b.name;
+        values.push_back(fmt_param(b.value));
+    }
+    REQUIRE(ids.text() == expected);
+    REQUIRE(values == std::vector<std::string> { "4", "8", "15" });
+    for (std::size_t i = 0; i < ids.binds().size(); ++i)
+    {
+        for (std::size_t j = i + 1; j < ids.binds().size(); ++j)
+        {
+            REQUIRE(ids.binds()[i].name != ids.binds()[j].name);
+        }
+    }
+
+    // 任意值范围都可绑定，字符串元素按值绑定而不是逐字符拆分。
+    std::array<std::string, 2> names { "a", "b" };
+    auto quoted = db::sql::render_params(names);
+    REQUIRE(quoted.binds().size() == 2);
+    REQUIRE(fmt_param(quoted.binds()[0].value) == "'a'");
+    REQUIRE(fmt_param(quoted.binds()[1].value) == "'b'");
+
+    // 外层括号与关键字由调用方提供；多个片段合并时参数名不会冲突。
+    auto filtered = db::fragment { "WHERE id IN (" } + ids + ")";
+    REQUIRE(filtered.text().rfind("WHERE id IN (:", 0) == 0);
+    REQUIRE(filtered.text().back() == ')');
+    REQUIRE(filtered.binds().size() == 3);
+
+    auto again = db::sql::render_params(std::vector<int64_t> { 1, 2 });
+    auto merged = db::fragment { "a IN (" } + ids + ") AND b IN (" + again + ")";
+    REQUIRE(merged.binds().size() == 5);
+
+    STATIC_REQUIRE(render_params_range<std::vector<int64_t>>);
+    STATIC_REQUIRE_FALSE(render_params_range<std::string>);
+    STATIC_REQUIRE_FALSE(render_params_range<std::string_view>);
 }
 
 TEST_CASE("db(sql): operator+ and _sql literal", "[db][sql]")

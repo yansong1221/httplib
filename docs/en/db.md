@@ -86,6 +86,11 @@ auto tail = " AND name = :name"_sql;
 tail.bind("name", "alice");
 auto q = "SELECT * FROM t WHERE "_sql + db::sql::join(" AND ", { cond, tail });
 
+// render_params: bind a range as comma-separated placeholders (no outer parens; empty -> empty fragment)
+// #include <httplib/db/sql/dsl.hpp>
+auto id_params = db::sql::render_params(std::vector<int64_t> { 1, 2, 3 });
+auto filtered = "SELECT * FROM t WHERE id IN ("_sql + id_params + ")";
+
 // Conditions have exactly one type: eq / in_ / is_null / like / and_ all take and return
 // db::sql::expr; placeholder names are generated at render time, so they plug straight
 // into where(expr) / having(expr)

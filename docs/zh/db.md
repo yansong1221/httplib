@@ -82,6 +82,11 @@ auto tail = " AND name = :name"_sql;
 tail.bind("name", "alice");
 auto q = "SELECT * FROM t WHERE "_sql + db::sql::join(" AND ", { cond, tail });
 
+// render_params：把值集合渲染成逗号分隔的绑定片段（不含外层括号）；空集合返回空片段
+// #include <httplib/db/sql/dsl.hpp>
+auto id_params = db::sql::render_params(std::vector<int64_t> { 1, 2, 3 });
+auto filtered = "SELECT * FROM t WHERE id IN ("_sql + id_params + ")";
+
 // 条件只有 expr 一种类型：eq / in_ / is_null / like / and_ 都收、返回 db::sql::expr，
 // 占位名在渲染期生成，可直接交给 where(expr) / having(expr)
 auto c1 = db::sql::eq(std::string("NG"), db::identifier_parts{"state"});

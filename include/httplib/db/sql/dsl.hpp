@@ -22,7 +22,7 @@
 /// `between` / `is_null` / `like` / `and_` / `or_` / `&&` / `||`）以及比较运算符、LIKE 转义
 /// 一律属于 \ref expr 表达式模型，见 \c expr.hpp。这里保留的是「拼 SQL 文本」这件独立的事：
 /// 排序子句、批量插入 VALUES、CTE，以及手工拼装时生成唯一占位符片段的 `make_ident` /
-/// `make_param`。
+/// `make_param` / `render_params`。
 /// \n
 /// 只拼原始 SQL 的调用方包含本头即可，不必付表达式模板的实例化成本。
 
@@ -52,6 +52,26 @@ namespace httplib::db
         make_param(T&& value)
         {
             return make_param(::httplib::db::to_param(std::forward<T>(value)));
+        }
+
+        /// 把值集合渲染成逗号分隔的绑定参数片段：每个值经 \ref make_param 生成唯一的
+        /// `:v_N` 占位符并完成绑定，文本形如 `:v_1, :v_2`，**不含**外层括号、
+        /// `IN` / `VALUES` 等关键字。空集合返回空片段（不生成 `()`，空集合短路由调用方
+        /// 自行保证）。`Range` 不能是字符串或字符串视图，避免被逐字符绑定。
+        template <typename Range>
+            requires(!std::is_convertible_v<Range const&, std::string_view>) && requires(Range const& values) {
+                std::begin(values);
+                std::end(values);
+            }
+        fragment
+        render_params(Range const& values)
+        {
+            std::vector<fragment> parts;
+            for (auto const& value : values)
+            {
+                parts.push_back(make_param(value));
+            }
+            return join(", ", std::span<fragment const>(parts));
         }
 
         // ---- 排序 ----
