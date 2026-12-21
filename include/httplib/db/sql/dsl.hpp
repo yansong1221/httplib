@@ -1,6 +1,5 @@
 #pragma once
 
-#include "httplib/db/conversion.hpp"
 #include "httplib/db/sql/fragment.hpp"
 #include "httplib/db/sql/statement.hpp"
 #include "httplib/export.hpp"
@@ -152,44 +151,6 @@ namespace httplib::db
                         (append(values), ...);
                     },
                     row);
-                out.append_row(std::move(cells));
-            }
-            return out;
-        }
-
-        /// 由 DTO 成员推导列清单：顺序与 describe_members 一致，按 `op` 跳过声明了对应
-        /// `HTTPLIB_DTO_COLUMN` 标志的成员；列名取 `httplib::dto::db` 作用域别名，没绑就回退
-        /// 通用别名，再回退成员名（解析在 \ref detail::member_name）。该操作下没有可用成员时抛
-        /// `std::invalid_argument`。
-        template <dto_row T>
-        std::vector<identifier_parts>
-        dto_columns(column_operation op)
-        {
-            std::vector<identifier_parts> cols;
-            ::httplib::db::detail::for_each_member<T>(op, [&cols](auto, std::string_view name)
-                                                      { cols.emplace_back(name); });
-            return cols;
-        }
-
-        /// DTO 行集合 → 结构化 VALUES：绑定值按成员声明顺序，与
-        /// \ref dto_columns \c (column_operation::insert) 的列顺序一致（跳过 `skip_insert` 成员）；
-        /// optional 空值落 NULL。列清单由调用方（insert_builder::values）用 dto_columns 设置。
-        template <typename Rows>
-            requires dto_row<std::decay_t<decltype(*std::begin(std::declval<Rows const&>()))>>
-        insert_values
-        make_values(Rows const& rows)
-        {
-            using row_type = std::decay_t<decltype(*std::begin(rows))>;
-            insert_values out;
-            for (auto const& row : rows)
-            {
-                std::vector<fragment> cells;
-                ::httplib::db::detail::for_each_member<row_type>(
-                    column_operation::insert,
-                    [&](auto Md, std::string_view)
-                    {
-                        cells.push_back(make_param(row.*(std::remove_cvref_t<decltype(Md)>::pointer)));
-                    });
                 out.append_row(std::move(cells));
             }
             return out;

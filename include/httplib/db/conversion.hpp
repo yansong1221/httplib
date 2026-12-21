@@ -11,15 +11,17 @@
 ///
 /// 参与标志本身（`column`、`column_operation`、`httplib::db::skip_*` 与按操作的
 /// 跳过判定）定义在 `httplib/db/column.hpp`，通用的 ADL 声明机制在 `httplib/dto/column.hpp`；
-/// 键成员声明（`HTTPLIB_DTO_KEY`）在 `httplib/db/key.hpp`；本头只把数据库侧的成员名解析、
+/// 键成员声明（`HTTPLIB_DTO_KEY`）与表名声明（`HTTPLIB_DTO_TABLE`）分别在
+/// `httplib/db/key.hpp` / `httplib/db/table.hpp`；本头只把数据库侧的成员名解析、
 /// 登记/重名检查、过滤展开与键成员展开串起来。
 ///
-/// 本头只依赖 `httplib/db/column.hpp` 与 `httplib/db/key.hpp`（Boost.Describe + 别名 +
-/// 数据库侧参与标志 + 键元数据），不包含行、结果集或标识符类型，所以 `value/` 与 `sql/`
-/// 两层都可以包含它，`sql/` 也不必反向依赖 `value/`。
+/// 本头只依赖 `httplib/db/column.hpp`、`httplib/db/key.hpp` 与 `httplib/db/table.hpp`
+/// （Boost.Describe + 别名 + 数据库侧参与标志 + 键元数据 + 表名元数据），不包含行、结果集
+/// 或标识符类型，所以 `value/` 与 `sql/` 两层都可以包含它，`sql/` 也不必反向依赖 `value/`。
 
 #include "httplib/db/column.hpp"
 #include "httplib/db/key.hpp"
+#include "httplib/db/table.hpp"
 
 #include <boost/describe/members.hpp>
 #include <boost/mp11/algorithm.hpp>
@@ -60,6 +62,15 @@ namespace httplib::db
                               "httplib: duplicate database column name: an HTTPLIB_DTO_ALIAS alias collides "
                               "with another member name/alias of the same type");
             }
+        }
+
+        /// T 的表名：默认是登记时记录的类名（去掉命名空间），\ref HTTPLIB_DTO_TABLE 别名优先。
+        /// 登记与空值校验由公共入口（如 `sql::table_name<T>()`）负责，读元数据统一走这里。
+        template <typename T>
+        constexpr std::string_view
+        table_name_of() noexcept
+        {
+            return dto_table_name<T>();
         }
 
         /// 按声明顺序展开全部公共描述成员：`fn(Md, name)`，`name` 是数据库侧列名。

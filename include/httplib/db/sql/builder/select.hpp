@@ -79,29 +79,21 @@ namespace httplib::db
             auto cols = sql::dto_columns<T>(column_operation::select);
             for (auto& col : cols)
             {
-                if (qualifier.empty())
-                {
-                    column(std::move(col));
-                    continue;
-                }
-                identifier_parts prefix(qualifier);
-                identifier_parts qualified;
-                qualified.reserve(prefix.size() + col.size());
-                for (auto const& seg : prefix)
-                {
-                    qualified.push_back(seg);
-                }
-                for (auto const& seg : col)
-                {
-                    qualified.push_back(seg);
-                }
-                column(std::move(qualified));
+                column(::httplib::db::detail::qualify_identifier(std::move(col), qualifier));
             }
             return *this;
         }
 
         /// 设置 FROM 表；`alias` 非空时生成 `{table} AS {alias}`。
         select_builder& from(identifier_parts table, std::string_view alias = {});
+
+        /// 由 \ref HTTPLIB_DTO_TABLE 声明的表名设置 FROM；`alias` 非空时生成 `{table} AS {alias}`。
+        template <dto_row T>
+        select_builder&
+        from(std::string_view alias = {})
+        {
+            return from(identifier_parts(sql::table_name<T>()), alias);
+        }
 
         /// 设置 FROM 为派生表（子查询），生成 `(subquery) AS {alias}`；`alias` 必填。
         select_builder& from(statement query, std::string_view alias);

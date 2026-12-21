@@ -11,6 +11,7 @@
 #include "httplib/db/sql/builder.hpp"
 #include "httplib/db/sql/dsl.hpp"
 #include "httplib/db/sql/expr.hpp"
+#include "httplib/db/sql/reflect.hpp"
 #include "httplib/db/value/result.hpp"
 #include "httplib/forward.hpp"
 #if HTTPLIB_TEST_DATABASE_MYSQL
@@ -42,6 +43,15 @@
 
 namespace db = httplib::db;
 namespace net = httplib::net;
+
+namespace tbl_ns
+{
+    struct record
+    {
+        int64_t id = 0;
+    };
+    HTTPLIB_DTO(record, (), (id))
+} // namespace tbl_ns
 
 namespace
 {
@@ -2423,6 +2433,23 @@ namespace
     };
     HTTPLIB_DTO(nullable_key_dto, (), (id, name))
     HTTPLIB_DTO_KEY(nullable_key_dto, id)
+
+    // 表名映射：schema 限定名按点号拆段；成员别名照常生效。
+    struct table_dto
+    {
+        int64_t id = 0;
+        std::string name;
+    };
+    HTTPLIB_DTO(table_dto, (), (id, name))
+    HTTPLIB_DTO_ALIAS(table_dto, name, "display_name", httplib::dto::db)
+    HTTPLIB_DTO_TABLE(table_dto, "app.users")
+
+    // 未写 HTTPLIB_DTO_TABLE：表名直接取类名。
+    struct plain_table_dto
+    {
+        int64_t id = 0;
+    };
+    HTTPLIB_DTO(plain_table_dto, (), (id))
 } // namespace
 
 TEST_CASE("db(sql): dto_columns 由成员名/别名推导列清单并按操作跳过", "[db][sql][dto]")
@@ -2451,11 +2478,77 @@ TEST_CASE("db(sql): dto_columns 由成员名/别名推导列清单并按操作�
     REQUIRE(derived_sel == std::vector<db::identifier_parts> { "id", "created_at", "name" });
 }
 
+TEST_CASE("db(sql): HTTPLIB_DTO_TABLE 映射表名并驱动各 builder 类型入口", "[db][sql][dto]")
+{
+    static_assert(db::sql::table_name<table_dto>() == "app.users");         // 显式别名优先
+    static_assert(db::sql::table_name<plain_table_dto>() == "plain_table_dto"); // 默认取类名
+    static_assert(db::sql::table_name<tbl_ns::record>() == "record");       // 去掉命名空间前缀
+
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+            table_dto row { 1, "alice" };
+
+            // 无绑定参数走 backend::execute（raw）；有参数走 prepare（prepared）。
+            co_await sess.query(db::sql::select().columns<table_dto>().from<table_dto>());
+            REQUIRE(fx.rec->raw[0] == "SELECT \"id\", \"display_name\" FROM \"app\".\"users\"");
+
+            co_await sess.query(db::sql::select().columns<table_dto>().from<table_dto>("u"));
+            REQUIRE(fx.rec->raw[1]
+                    == "SELECT \"id\", \"display_name\" FROM \"app\".\"users\" AS \"u\"");
+
+            co_await sess.query(db::sql::insert_into<table_dto>().values(row));
+            REQUIRE(fx.rec->prepared[0]
+                    == "INSERT INTO \"app\".\"users\" (\"id\", \"display_name\") VALUES (?, ?)");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "1", "'alice'" });
+
+            co_await sess.query(db::sql::update<table_dto>().set("display_name", "bob"));
+            REQUIRE(fx.rec->prepared[1]
+                    == "UPDATE \"app\".\"users\" SET \"display_name\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[1]) == std::vector<std::string> { "'bob'" });
+
+            co_await sess.query(db::sql::update<table_dto>("u").set("display_name", "bob").where(
+                db::sql::eq(7, "id")));
+            REQUIRE(fx.rec->prepared[2]
+                    == "UPDATE \"app\".\"users\" AS \"u\" SET \"display_name\" = ? WHERE \"id\" = ?");
+
+            co_await sess.query(db::sql::delete_from<table_dto>().where(db::sql::eq(7, "id")));
+            REQUIRE(fx.rec->prepared[3] == "DELETE FROM \"app\".\"users\" WHERE \"id\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[3]) == std::vector<std::string> { "7" });
+
+            co_await sess.query(db::sql::delete_from<table_dto>("u").where(db::sql::eq(7, "id")));
+            REQUIRE(fx.rec->prepared[4]
+                    == "DELETE FROM \"app\".\"users\" AS \"u\" WHERE \"id\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[4]) == std::vector<std::string> { "7" });
+        });
+}
+
+TEST_CASE("db(sql): 默认表名取类名并驱动 from<T>", "[db][sql][dto]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+            co_await sess.query(db::sql::select().column("id").from<plain_table_dto>());
+            REQUIRE(fx.rec->raw[0] == "SELECT \"id\" FROM \"plain_table_dto\"");
+
+            co_await sess.query(db::sql::select().column("id").from<tbl_ns::record>("r"));
+            REQUIRE(fx.rec->raw[1] == "SELECT \"id\" FROM \"record\" AS \"r\"");
+        });
+}
+
 TEST_CASE("db(sql): col_name / col 成员指针重载按别名解析并可用于各列入口", "[db][sql][dto]")
 {
     static_assert(db::sql::col_name<&order_dto::id>() == "doc_id"); // db 作用域别名优先
     static_assert(db::sql::col_name<&order_dto::name>() == "display_name"); // 通用别名回退
     static_assert(db::sql::col_name<&order_dto::created_at>() == "created_at"); // 成员名回退
+    static_assert(std::is_same_v<decltype(db::sql::col_name<&order_dto::id>()), std::string_view>);
+    static_assert(std::is_same_v<decltype(db::sql::table_name<table_dto>()), std::string_view>);
+    static_assert(noexcept(db::sql::col_name<&order_dto::id>()));
+    static_assert(noexcept(db::sql::table_name<table_dto>()));
     REQUIRE(db::sql::col_name<&order_dto::name>() == std::string_view("display_name"));
 
     auto fx = make_fixture();
@@ -2550,6 +2643,47 @@ TEST_CASE("db(sql): make_values 反射绑定 DTO 行，optional 空值落 NULL",
     };
     REQUIRE(fmt_params(row_params(get_impl(vals)->rows[0])) == std::vector<std::string> { "1", "'a'", "NULL" });
     REQUIRE(fmt_params(row_params(get_impl(vals)->rows[1])) == std::vector<std::string> { "2", "'b'", "9" });
+}
+
+TEST_CASE("db(sql): values_clause DTO 重载推导列清单与绑定值", "[db][sql][dto]")
+{
+    std::vector<insert_dto> rows {
+        { 1, "a", std::nullopt },
+        { 2, "b", int64_t { 9 } },
+    };
+    auto frag = db::sql::values_clause(rows);
+    REQUIRE(frag.text().rfind("({col_", 0) == 0);
+    REQUIRE(frag.identifiers().size() == 3);
+    REQUIRE(frag.identifiers()[0].parts == db::identifier_parts { "id" });
+    REQUIRE(frag.identifiers()[1].parts == db::identifier_parts { "display_name" });
+    REQUIRE(frag.identifiers()[2].parts == db::identifier_parts { "parent" });
+    REQUIRE(frag.binds().size() == 6);
+    std::vector<std::string> values;
+    for (auto const& b : frag.binds())
+    {
+        values.push_back(fmt_param(b.value));
+    }
+    REQUIRE(values == std::vector<std::string> { "1", "'a'", "NULL", "2", "'b'", "9" });
+
+    // 空集合返回空片段。
+    auto empty = db::sql::values_clause(std::vector<insert_dto> {});
+    REQUIRE(empty.empty());
+    REQUIRE(empty.text().empty());
+    REQUIRE(empty.binds().empty());
+    REQUIRE(empty.identifiers().empty());
+
+    // 可直接接 insert_builder::values(fragment)（列清单已在片段内）。
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+            co_await sess.query(db::sql::insert_into("t").values(db::sql::values_clause(rows)));
+            REQUIRE(fx.rec->prepared[0]
+                    == "INSERT INTO \"t\" (\"id\", \"display_name\", \"parent\") VALUES (?, ?, ?), (?, ?, ?)");
+            REQUIRE(fmt_params(fx.rec->executed[0])
+                    == std::vector<std::string> { "1", "'a'", "NULL", "2", "'b'", "9" });
+        });
 }
 
 TEST_CASE("db(sql): 枚举成员按文本名绑定（插入/条件，支持别名与作用域）", "[db][sql][dto]")

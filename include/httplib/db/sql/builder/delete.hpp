@@ -171,6 +171,15 @@ namespace httplib::db
     {
         /// \param alias 非空时生成 `DELETE FROM t AS x ...`（目标表别名；方言支持时使用）。
         HTTPLIB_API delete_builder delete_from(identifier_parts table, std::string_view alias = {});
+
+        /// 由 \ref HTTPLIB_DTO_TABLE 声明的表名构造 DELETE 组装器。
+        /// \param alias 非空时生成 `DELETE FROM t AS x ...`（目标表别名；方言支持时使用）。
+        template <dto_row T>
+        delete_builder
+        delete_from(std::string_view alias = {})
+        {
+            return delete_from(identifier_parts(table_name<T>()), alias);
+        }
     } // namespace sql
 
 } // namespace httplib::db

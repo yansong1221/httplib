@@ -19,6 +19,7 @@
 #include "httplib/dto/enum.hpp"
 #include <boost/describe/class.hpp>
 #include <boost/describe/members.hpp>
+#include <string_view>
 #include <type_traits>
 
 namespace httplib::dto
@@ -41,6 +42,24 @@ namespace httplib::dto
         constexpr bool has_registration() noexcept
         {
             return requires { httplib_dto_register(static_cast<register_tag<T>*>(nullptr)); };
+        }
+
+        /// 兜底：登记宏同时声明类型名重载；未登记时返回空（调用方先做登记检查）。
+        template <typename T>
+        constexpr std::string_view
+        httplib_dto_type_name(register_tag<T>) noexcept
+        {
+            return {};
+        }
+
+        /// 登记时写下的类型名（宏参数原样字符串化，如 `"user"` / `"app::user"`）。
+        /// 与登记一样靠 ADL 找到 \ref HTTPLIB_DTO / \ref HTTPLIB_DTO_REGISTER 生成的重载，
+        /// 保证所有翻译单元看到同一份名字；数据库侧把它去掉命名空间后作为默认表名。
+        template <typename T>
+        constexpr std::string_view
+        dto_type_name() noexcept
+        {
+            return httplib_dto_type_name(register_tag<std::remove_cvref_t<T>> {});
         }
     } // namespace detail
 
@@ -105,6 +124,11 @@ namespace httplib::dto
                   " (describe the type before registering it)");                                    \
     [[maybe_unused]] inline void httplib_dto_register(::httplib::dto::detail::register_tag<TYPE>*)  \
     {                                                                                               \
+    }                                                                                               \
+    [[maybe_unused]] inline constexpr ::std::string_view                                            \
+        httplib_dto_type_name(::httplib::dto::detail::register_tag<TYPE>) noexcept                  \
+    {                                                                                               \
+        return #TYPE;                                                                               \
     }
 
 /**

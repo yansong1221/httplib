@@ -122,8 +122,10 @@ std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
 auto values = db::sql::values_clause(
     rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
 auto ins = "INSERT INTO t"_sql + values;
-// When rows are a registered DTO, insert_into("t").values(dto_rows) derives column
-// names from members instead -- see "Writing back: reflected insert" below.
+// When rows are a registered DTO, values_clause(dto_rows) derives both the column list
+// and the bound values from the members (aliases, skip_insert, nullopt -> NULL, same as
+// insert_builder::values(dto_rows)); insert_into("t").values(dto_rows) also works directly
+// -- see "Writing back: reflected insert" below.
 
 // placeholders are resolved with the backend's lexical rules before execution:
 // a missing bind throws, unused named binds are ignored (no DB access)
@@ -358,6 +360,22 @@ Rules and edge cases:
 - The duplicate-name check runs **per scope**: within one scope an alias must not collide with another member's name or alias (two members would resolve to the same column/key) - that is a **compile-time error whose diagnostic names the colliding member**. An alias that only collides in the JSON scope does not affect the database or query mapping.
 - An alias is keyed by the **class that declares the member plus the member pointer and the scope**: a base-class alias applies to derived types, but a derived type **cannot** give an inherited member a different alias in the same scope (it is the same key, so writing it again is a redefinition); it may add a scope the base did not bind.
 
+### DTO reflection SQL entry points (`sql/reflect.hpp`)
+
+All public SQL entry points derived from DTO metadata are declared in `httplib/db/sql/reflect.hpp`: including it exposes everything in the table below (`httplib/db.hpp` and the builder headers pull it in as well). Metadata declarations live in `httplib/dto/*.hpp` and `httplib/db/{column,key,table}.hpp`, and metadata reads go through `httplib/db/conversion.hpp`; the generic `sql/expr/*` headers and `sql/dsl.hpp` do not depend on DTO metadata (including them alone gives only the tuple / hand-written entry points, with no DTO overloads).
+
+| Category | Entry points |
+| --- | --- |
+| Name resolution (compile-time, returns `std::string_view`) | `sql::col_name<&T::m>()`, `sql::table_name<T>()` |
+| Member-pointer column reference | `sql::col<&T::m>([qualifier])` -> `sql::expr` |
+| Column / value derivation | `sql::dto_columns<T>(op)`, `sql::make_values(dto_rows)`, `sql::values_clause(dto_rows)` |
+| Conditions | `sql::dto_eq(dto, mode, cols...)`, `sql::dto_key_eq(dto)`, `sql::dto_null_mode` |
+| Builder columns / values | `select_builder::columns<T>()`, `returning<T>()`, `insert_builder::values(dto / rows)`, `update_builder::set(dto, mode)` |
+| Builder conditions / conflict keys | `where_eq(...)`, `where_key(...)`, `on_conflict_update(dto[, target...])` |
+| Table entry points | `select_builder::from<T>(alias)`, `sql::insert_into<T>()`, `sql::update<T>(alias)`, `sql::delete_from<T>(alias)` |
+
+Naming rules: name resolution is always `xxx_name<...>()` (compile-time, `noexcept`, missing or misplaced metadata fails through `static_assert`); free-function reflection constructors carry the `dto_` prefix; builder methods follow SQL clause / verb names without a `dto_` prefix.
+
 ### Column participation flags (`HTTPLIB_DTO_COLUMN`)
 
 Some columns do not belong to every operation: auto-increment keys or columns with database defaults should not enter INSERT, immutable columns should not enter UPDATE, and sensitive or large columns should not be read back by SELECT. `HTTPLIB_DTO_COLUMN` declares these preferences **on the member** (like `HTTPLIB_DTO_ALIAS`, in the namespace that declares the type), and every DTO-derived entry point honors them automatically -- no per-call-site column whitelist to repeat.
@@ -397,6 +415,32 @@ co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u)
 - When every member is skipped for an operation, `std::invalid_argument` is thrown (avoiding an empty INSERT / SET / SELECT column list).
 - The macro binds through ADL and the member pointer, so **writing it in the wrong namespace is rejected by a `static_assert` inside the macro**; base-class declarations also apply to derived types. Declaring the same member twice is a redefinition. The type must first be registered with `HTTPLIB_DTO`.
 - Flags are scoped per adapter: the database flags (`httplib::db::column`) affect only the database side; JSON and query have their own `httplib::json::column` (`skip_read` / `skip_write`) and `httplib::query::column` (`skip_read` / `skip_write`), and one member may declare each. `where_eq(dto, mode, cols...)` / `sql::dto_eq(dto, mode, cols...)` take explicitly listed columns and are unaffected by database flags (they can still reference a `skip_select` column).
+
+### Table name resolution and optional alias (`HTTPLIB_DTO_TABLE`)
+
+The default table name of a DTO type is simply its **class name** (recorded by `HTTPLIB_DTO` / `HTTPLIB_DTO_REGISTER` at registration time with the namespace prefix stripped, e.g. `app::user` -> `user`); no extra declaration is needed. Only when the class name is not the desired table name (plural table names, schema-qualified names, etc.) do you override it with the optional `HTTPLIB_DTO_TABLE(TYPE, "table")` alias (in the namespace that declares the type, like member aliases / column flags / keys; the type must first be registered with `HTTPLIB_DTO`). `db::sql::table_name<T>()` returns the resolved name (a dot separates a schema qualifier), and the builders offer type-based entry points so the table name is not repeated at every call site:
+
+```cpp
+struct user
+{
+    int64_t id = 0;
+    std::string name;
+};
+HTTPLIB_DTO(user, (), (id, name))
+
+static_assert(db::sql::table_name<user>() == "user");           // default: class name
+
+// Optional: override when the class name is not the table name (may include a schema)
+// HTTPLIB_DTO_TABLE(user, "app.users")
+
+co_await sess.query(db::sql::select().columns<user>().from<user>());       // SELECT ... FROM "user"
+co_await sess.query(db::sql::insert_into<user>().values(u));              // INSERT INTO "user" ...
+co_await sess.query(db::sql::update<user>().set("name", "bob"));          // UPDATE "user" SET ...
+co_await sess.query(db::sql::delete_from<user>().where_key(u));           // DELETE FROM "user" ...
+```
+
+- `select_builder::from<T>(alias)` / `sql::insert_into<T>()` / `sql::update<T>(alias)` / `sql::delete_from<T>(alias)` take `table_name<T>()` (the class name by default, or the alias when declared); a non-empty `alias` renders `AS alias`. The same-named overloads taking an explicit table remain available for temporarily targeting another table.
+- `sql::table_name<T>()` fails with a compile-time `static_assert` for unregistered types (no statement with an empty table name is generated); dotted table names split into schema segments just like the non-type `identifier_parts` entry points.
 
 ### Key metadata (`HTTPLIB_DTO_KEY`)
 
@@ -481,6 +525,7 @@ auto one_ins = db::sql::insert_into("annotation_roi").values(one).returning<item
 - Members declaring `httplib::db::skip_insert` (see `HTTPLIB_DTO_COLUMN`) are excluded from the INSERT column list and VALUES (`values(dto / rows)` and `columns<T>()` agree); if every member is skipped, `std::invalid_argument` is thrown.
 - `std::optional<U>` with `nullopt` -> SQL NULL; `boost::json::value` -> serialized text, matching the read side's JSON columns.
 - `values(dto)` inserts a single DTO and is equivalent to a one-row collection; both the column list and the values are derived from the members.
+- Without a builder, `sql::values_clause(dto_rows)` (in `sql/reflect.hpp`) likewise derives a `({col}, ...) VALUES (...)` fragment from the members (same column list, aliases, `skip_insert`, and null rules), ready to concatenate or pass to `insert_builder::values(fragment)`.
 - `insert_builder::columns<T>()` uses the `skip_insert` subset, while `returning<T>()` on all three DML builders and `select_builder::columns<T>()` use the `skip_select` subset; they reuse the same DTO column order / aliases (`select_builder::columns<T>("u")` also emits qualified `u.col` columns).
 - It composes with `from_select` / `on_conflict_*`; `on_conflict_update(dto, target...)` derives the conflict target and update columns from a DTO (see below), while computed conflict assignments are still written as expressions with `on_conflict_set({...})`, e.g. `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`. In conflict update expressions of dialects that expose both old and new row scopes (MySQL `ON DUPLICATE KEY UPDATE` with `AS new`, SQL Server `MERGE`), a single-part `sql::col("c")` is automatically qualified with the target table (`t.c` / `target.c`), while `sql::incoming("c")` refers to the inserted row (`new.c` / `source.c`); already-qualified columns, scalar-subquery interiors, and `raw` / `wrap(fragment)` are left untouched.
 - When you need explicit column names (join aliases, partial columns, or the same member named differently across queries), keep using the tuple overload `values(rows, cols...)` or explicit `columns(...)` + `values(fragment)`; `columns("a", "b")` is equivalent to `columns({ "a", "b" })`, and the DTO overload does not replace them.
@@ -594,9 +639,9 @@ co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u
 
 Column and returning lists can also be derived directly from a DTO: `select_builder::columns<T>()` (`columns<T>("u")` emits qualified `u.col` columns, skipping `skip_select`), `insert_builder::columns<T>()` (skipping `skip_insert`), and `returning<T>()` on `insert_builder` / `update_builder` / `delete_builder` (skipping `skip_select`); they share the member-name / alias order and filtering rules of `dto_columns<T>(db::column_operation)`.
 
-### Single-member column names and member-pointer column references
+### Name resolution and member-pointer column references (`sql/reflect.hpp`)
 
-`db::sql::col_name<&T::member>()` returns the database column name of one member as `std::string_view`, resolving names the same way as whole-row mapping: `httplib::dto::db`-scoped alias > generic alias > member name. The type declaring the member must be registered with `HTTPLIB_DTO` first.
+`db::sql::col_name<&T::member>()` returns the database column name of one member as `std::string_view`, resolving names the same way as whole-row mapping: `httplib::dto::db`-scoped alias > generic alias > member name. The type declaring the member must be registered with `HTTPLIB_DTO` first. Together with `db::sql::table_name<T>()` it forms the name-resolution pair: both are `constexpr` / `noexcept` and return a `std::string_view` backed by static storage, and an unregistered or unresolvable type fails through a `static_assert` inside the function body (diagnostics start with `httplib: col_name:` / `httplib: table_name:`); `table_name<T>()` defaults to the class name, with `HTTPLIB_DTO_TABLE` only as an optional alias override.
 
 `db::sql::col<&T::member>([qualifier])` mirrors hand-written `sql::col(identifier_parts)` and returns a column reference `sql::expr`; when non-empty, `qualifier` becomes leading identifier segments and may contain dots (e.g. `"u"` / `"s.u"`). It can be used directly in `select_builder::column`, `group_by`, `order_by`, `where` / `having` conditions, `set(expr)`, and other expression positions. Entry points that take `identifier_parts` or a column name (`update_builder::set(column, value)`, `where_eq` / `dto_eq`, `where_in`) can take `col_name<&T::member>()` (implicitly converted to an identifier).
 

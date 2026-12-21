@@ -116,6 +116,9 @@ std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
 auto values = db::sql::values_clause(
     rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
 auto ins = "INSERT INTO t"_sql + values;
+// 行是登记过的 DTO 时可直接 values_clause(dto_rows)：列清单与绑定值由成员推导
+// （别名、跳过 skip_insert、optional 空值落 NULL，与 insert_builder::values(dto_rows) 一致）
+// auto dto_values = db::sql::values_clause(dto_rows);
 
 // 语句组装器（SELECT / INSERT / UPDATE / DELETE）：build() 返回 statement，交给 session 执行
 // #include <httplib/db/sql/builder.hpp>
@@ -544,6 +547,22 @@ auto q = httplib::query::from<user>(params);    // id 读 uid，name 读 nick
 - 重名检查**按作用域分开**：别名不能与同层其它成员在同一作用域下的名字（别名或成员名）重名（两个成员会解析到同一列/同一键），否则**编译期报错，诊断里会带出冲突的成员**。只在 JSON 作用域撞名的别名不会影响数据库与 query。
 - 别名以「声明该成员的类 + 成员指针 + 作用域」为键：基类的别名自动作用于派生类型；派生类型**不能**在同一个作用域里给继承来的成员换别名（同一个键，再写一次是重复定义），但可以补一个基类没绑过的作用域别名。
 
+### DTO 反射 SQL 入口总览（`sql/reflect.hpp`）
+
+按 DTO 推导的 SQL 公共入口统一声明在 `httplib/db/sql/reflect.hpp`：包含它即可使用下表全部能力（`httplib/db.hpp` 与各 builder 头也会带出）。元数据声明在 `httplib/dto/*.hpp` 与 `httplib/db/{column,key,table}.hpp`，读取统一经 `httplib/db/conversion.hpp`；通用 `sql/expr/*` 与 `sql/dsl.hpp` 不依赖 DTO 元数据（只含它们时只有 tuple / 手写入口，不出现 DTO 重载）。
+
+| 类别 | 入口 |
+| --- | --- |
+| 名称解析（编译期，返回 `std::string_view`） | `sql::col_name<&T::m>()`、`sql::table_name<T>()` |
+| 成员指针列引用 | `sql::col<&T::m>([qualifier])` → `sql::expr` |
+| 列 / 值推导 | `sql::dto_columns<T>(op)`、`sql::make_values(dto_rows)`、`sql::values_clause(dto_rows)` |
+| 条件 | `sql::dto_eq(dto, mode, cols...)`、`sql::dto_key_eq(dto)`、`sql::dto_null_mode` |
+| Builder 列 / 值 | `select_builder::columns<T>()`、`returning<T>()`、`insert_builder::values(dto / rows)`、`update_builder::set(dto, mode)` |
+| Builder 条件 / 冲突键 | `where_eq(...)`、`where_key(...)`、`on_conflict_update(dto[, target...])` |
+| 表名入口 | `select_builder::from<T>(alias)`、`sql::insert_into<T>()`、`sql::update<T>(alias)`、`sql::delete_from<T>(alias)` |
+
+命名约定：名称解析统一为 `xxx_name<...>()`（编译期、`noexcept`，缺失 / 写错由 `static_assert` 报错）；自由函数形式的 DTO 反射构造带 `dto_` 前缀；builder 方法按 SQL 子句 / 动词命名，不加 `dto_` 前缀。
+
 ### 列参与标志（`HTTPLIB_DTO_COLUMN`）
 
 有些列并不属于所有操作：自增主键 / 有数据库默认值的列不该进 INSERT，不可变列不该进 UPDATE，敏感列或大列不该被 SELECT 读回。`HTTPLIB_DTO_COLUMN` 把这些偏好**声明在成员上**（与 `HTTPLIB_DTO_ALIAS` 一样写在类型所在命名空间），之后按 DTO 推导的入口自动遵守，不需要在每个调用点重复列白名单。
@@ -583,6 +602,32 @@ co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u)
 - 某操作下所有成员都被跳过时抛 `std::invalid_argument`（避免生成空的 INSERT / SET / SELECT 列清单）。
 - 宏靠 ADL 与成员指针绑定，**写错命名空间会由宏内 `static_assert` 直接拦下**；基类的声明对派生类型同样生效。同一成员写两次是重复定义。必须先用 `HTTPLIB_DTO` 登记。
 - 标志按适配器分作用域：数据库标志（`httplib::db::column`）只影响数据库侧，JSON / query 各有自己的 `httplib::json::column`（`skip_read` / `skip_write`）与 `httplib::query::column`（`skip_read` / `skip_write`），同一成员可分别声明；`where_eq(dto, mode, cols...)` / `sql::dto_eq(dto, mode, cols...)` 的列由调用方显式指定，不受数据库标志影响（仍可引用被 `skip_select` 的列）。
+
+### 表名解析与可选别名（`HTTPLIB_DTO_TABLE`）
+
+DTO 类型的默认表名就是**类名**（由 `HTTPLIB_DTO` / `HTTPLIB_DTO_REGISTER` 在登记时记录，去掉命名空间前缀，例如 `app::user` → `user`），不需要额外声明。只有类名不是想要的表名时（复数表名、schema 限定名等）才用可选的 `HTTPLIB_DTO_TABLE(TYPE, "table")` 覆盖别名（与成员别名 / 列参与标志 / 键一样写在类型所在命名空间，类型须先用 `HTTPLIB_DTO` 登记）。`db::sql::table_name<T>()` 返回解析后的表名（可含点号表示 schema 限定名），各 builder 也提供按类型的入口，省去在调用点重复表名字符串：
+
+```cpp
+struct user
+{
+    int64_t id = 0;
+    std::string name;
+};
+HTTPLIB_DTO(user, (), (id, name))
+
+static_assert(db::sql::table_name<user>() == "user");           // 默认：类名
+
+// 可选：类名不是想要的表名时覆盖（可含 schema）
+// HTTPLIB_DTO_TABLE(user, "app.users")
+
+co_await sess.query(db::sql::select().columns<user>().from<user>());       // SELECT ... FROM "user"
+co_await sess.query(db::sql::insert_into<user>().values(u));              // INSERT INTO "user" ...
+co_await sess.query(db::sql::update<user>().set("name", "bob"));          // UPDATE "user" SET ...
+co_await sess.query(db::sql::delete_from<user>().where_key(u));           // DELETE FROM "user" ...
+```
+
+- `select_builder::from<T>(alias)` / `sql::insert_into<T>()` / `sql::update<T>(alias)` / `sql::delete_from<T>(alias)` 直接取 `table_name<T>()`（默认类名，写了别名则用别名）；带 `alias` 时生成 `AS alias`。显式传表名的同名重载保持不变，可用于临时指定其他表名。
+- `sql::table_name<T>()` 对未登记类型是编译期 `static_assert` 报错（不会生成空表名语句）；点分表名按 schema 段拆分，与非类型入口的 `identifier_parts` 规则一致。
 
 ### 键元数据（`HTTPLIB_DTO_KEY`）
 
@@ -667,6 +712,7 @@ auto one_ins = db::sql::insert_into("annotation_roi").values(one).returning<item
 - 声明了 `httplib::db::skip_insert` 的成员（见 `HTTPLIB_DTO_COLUMN`）不进入 INSERT 列清单与 VALUES（`values(dto / rows)` 与 `columns<T>()` 一致）；全部成员都被跳过时抛 `std::invalid_argument`。
 - `std::optional<U>` 的 `nullopt` → SQL NULL；`boost::json::value` → 序列化为文本，与读侧 JSON 列一致。
 - 单条 `values(dto)` 等价于只含这一行的集合，列清单与值均按成员推导。
+- 不经过 builder 时，`sql::values_clause(dto_rows)`（在 `sql/reflect.hpp`）同样由成员推导 `({col}, ...) VALUES (...)` 片段（列清单、别名、`skip_insert` 与空值规则同上），可直接拼接或传给 `insert_builder::values(fragment)`。
 - `insert_builder::columns<T>()` 走 `skip_insert` 子集，三类 DML builder 的 `returning<T>()` 与 `select_builder::columns<T>()` 走 `skip_select` 子集；它们复用同一份 DTO 列顺序 / 别名（`select_builder::columns<T>("u")` 还可生成 `u.col` 限定列）。
 - 与 `from_select` / `on_conflict_*` 可以组合；`on_conflict_update(dto, target...)` 可直接按 DTO 推导冲突键与更新列（见下），需要计算赋值时仍用 `on_conflict_set({...})` 手写表达式，例如 `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`。
 - 仍要手写列名的场景（联表别名、部分列、同一成员在不同查询里叫不同名字）继续用 tuple 版 `values(rows, cols...)` 或显式 `columns(...)` + `values(fragment)`；`columns("a", "b")` 与 `columns({ "a", "b" })` 等价，DTO 版不取代它们。
@@ -780,9 +826,9 @@ co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u
 
 列清单与返回列也可以直接由 DTO 推导：`select_builder::columns<T>()`（`columns<T>("u")` 生成 `u.col` 限定名，跳过 `skip_select`）、`insert_builder::columns<T>()`（跳过 `skip_insert`），以及 `insert_builder` / `update_builder` / `delete_builder` 的 `returning<T>()`（跳过 `skip_select`）；它们与 `dto_columns<T>(db::column_operation)` 共用同一套成员名 / 别名顺序与过滤规则。
 
-### 单成员列名与成员指针列引用
+### 名称解析与成员指针列引用（`sql/reflect.hpp`）
 
-`db::sql::col_name<&T::member>()` 返回单个成员的数据库列名（`std::string_view`），解析顺序与整行映射一致：`httplib::dto::db` 作用域别名 > 通用别名 > 成员名；成员所在类型须先用 `HTTPLIB_DTO` 登记。
+`db::sql::col_name<&T::member>()` 返回单个成员的数据库列名（`std::string_view`），解析顺序与整行映射一致：`httplib::dto::db` 作用域别名 > 通用别名 > 成员名；成员所在类型须先用 `HTTPLIB_DTO` 登记。它与 `db::sql::table_name<T>()` 同属名称解析入口：两者都是 `constexpr` / `noexcept`、返回指向静态存储的 `std::string_view`，未登记或无法解析时均由函数体内的 `static_assert` 报错（诊断以 `httplib: col_name:` / `httplib: table_name:` 开头）；`table_name<T>()` 默认取类名，`HTTPLIB_DTO_TABLE` 仅作可选别名覆盖。
 
 `db::sql::col<&T::member>([qualifier])` 与手写 `sql::col(identifier_parts)` 同构，返回列引用 `sql::expr`；`qualifier` 非空时作为前导标识符段（可含点号，如 `"u"` / `"s.u"`）。可直接用于 `select_builder::column`、`group_by`、`order_by`、`where` / `having` 条件与 `set(expr)` 等表达式入口。需要 `identifier_parts` 或列名的入口（如 `update_builder::set(column, value)`、`where_eq` / `dto_eq`、`where_in`）可传 `col_name<&T::member>()`（隐式转成标识符）。
 

@@ -24,8 +24,9 @@
 /// | \c options.hpp | `db::options` |
 /// | \c retry.hpp | `db::retry_policy` / `db::retry_event` |
 /// | \c config.hpp | `db::mysql_config` / `db::sqlite_config` / `db::odbc_config` |
-/// | \c conversion.hpp | DTO 转换原语：`db::dto_row`、数据库侧列名解析、成员展开与键展开（`row::to` / `db::into` / 各 builder 的 DTO 形态共用；含 \c column.hpp / \c key.hpp 的成员元数据） |
+/// | \c conversion.hpp | DTO 元数据读取层：`db::dto_row`、数据库侧列名解析、成员 / 键展开与表名读取（`row::to` / `db::into` / `sql/reflect.hpp` 共用；含 \c column.hpp / \c key.hpp / \c table.hpp 的元数据声明） |
 /// | \c key.hpp | DTO 键元数据声明 `HTTPLIB_DTO_KEY`（`where_key` 与默认 upsert 冲突目标共用） |
+/// | \c table.hpp | DTO 表名解析（默认取类名；可选 `HTTPLIB_DTO_TABLE` 别名覆盖）与 `sql::table_name<T>()` / 各 builder 的类型入口 |
 /// | \c value/temporal.hpp | `db::date` / `db::datetime` / `db::time` / `db::timestamp` |
 /// | \c value/field.hpp | `db::field` / `db::text` / `db::blob` / `db::column_type` |
 /// | \c value/mapping.hpp | 成员指针映射 `db::column_mapping` / `db::map_column` / `db::map_columns` |
@@ -36,11 +37,11 @@
 /// | \c sql/param.hpp | `db::param` / `db::param_arg` / `db::to_param` |
 /// | \c sql/bind.hpp | `db::bind()` / `db::bind_ident()` |
 /// | \c sql/fragment.hpp | `db::fragment` / `db::literals` / `db::sql::join` |
-/// | \c sql/dsl.hpp | 片段拼装工具（`order_by` / `values_clause` / `make_values` 含 DTO 反射 / 占位符 / CTE） |
+/// | \c sql/dsl.hpp | 通用片段拼装工具（`order_by` / tuple 版 `values_clause` / `make_values` / 占位符 / CTE；不含 DTO 反射） |
 /// | \c sql/expr_node.hpp | `db::sql::expr` 句柄与表达式运算符枚举（节点结构已移入库内） |
-/// | \c sql/expr.hpp | 表达式构造聚合入口（声明拆在 \c sql/expr/ 子头：`core.hpp` / `functions.hpp` / `bitwise.hpp` / `condition.hpp` / `like.hpp`；`core.hpp` 含 DTO 成员指针 `col` / `col_name`） |
+/// | \c sql/expr.hpp | 表达式构造聚合入口（声明拆在 \c sql/expr/ 子头：`core.hpp` / `functions.hpp` / `bitwise.hpp` / `condition.hpp` / `like.hpp`；不含 DTO 反射） |
 /// | \c sql/builder.hpp | `db::select_builder` / `insert_builder` / `update_builder` / `delete_builder` / `compound_builder`（聚合入口，声明拆在 `sql/builder/` 子头） |
-/// | \c sql/reflect.hpp | DTO 反射条件 `db::sql::dto_eq`（含 `db::sql::dto_null_mode`）与键条件 `db::sql::dto_key_eq` |
+/// | \c sql/reflect.hpp | DTO 反射唯一公共入口：名称解析 `col_name` / `table_name`、成员指针 `col`、列 / 值推导 `dto_columns` / `make_values(dto_rows)` / `values_clause(dto_rows)`、条件 `dto_eq` / `dto_key_eq` / `dto_null_mode` |
 /// | \c sql/statement.hpp | `db::statement` / `db::cte_parts` / `db::insert_values`（不透明句柄；语句子句结构在库内隐藏） |
 /// | \c runtime/statement.hpp | `db::prepared_statement` |
 /// | \c runtime/session.hpp | `db::session` / `db::query_log_entry` |
@@ -75,6 +76,7 @@
 #include "httplib/db/sql/param.hpp"
 #include "httplib/db/sql/reflect.hpp"
 #include "httplib/db/sql/statement.hpp"
+#include "httplib/db/table.hpp"
 #include "httplib/db/value/field.hpp"
 #include "httplib/db/value/into.hpp"
 #include "httplib/db/value/mapping.hpp"

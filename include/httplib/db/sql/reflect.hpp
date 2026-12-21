@@ -1,22 +1,24 @@
 #pragma once
 
 /// \file
-/// \brief DTO 反射条件 `db::sql::dto_eq` 与键条件 `db::sql::dto_key_eq`：前者按调用点显式
-///        传入的 \ref db::sql::dto_null_mode 选择精确匹配（空 optional → `IS NULL`）或过滤式
-///        匹配（跳过空 optional），后者按 `HTTPLIB_DTO_KEY` 声明的键成员生成等值条件。
-/// \details 与其它 DTO 映射一样通过 `db/conversion.hpp` 的
-///          \ref httplib::db::detail::for_each_member / \ref httplib::db::detail::for_each_key
-///          展开成员、取 `httplib::dto::db` 作用域的列名；
-///          这里只负责把成员值变成 SQL 条件（\ref httplib::db::sql::expr），所以属于 `sql/` 层，
-///          不进 `conversion.hpp`（后者不依赖表达式与标识符类型，`value/` 也要能用）。
+/// \brief DTO 反射 SQL 的唯一公共入口：名称解析（`col_name` / `table_name`）、成员指针
+///        列引用（`col<&T::member>`）、列与值推导（`dto_columns` / `make_values` /
+///        `values_clause` 的 DTO 形式）以及反射条件（`dto_eq` / `dto_key_eq` /
+///        `dto_null_mode`）。
+/// \details 元数据声明在 `httplib/dto/*.hpp` 与 `httplib/db/{column,key,table}.hpp`，
+///          读取统一经 `httplib/db/conversion.hpp`；本头只把元数据变成 SQL 层对象。
+///          通用的表达式构造在 `sql/expr/`，通用的片段拼装在 `sql/dsl.hpp`，它们都不依赖
+///          DTO 元数据；需要 DTO 反射时包含本头即可。
 
 #include "httplib/db/conversion.hpp"
+#include "httplib/db/sql/dsl.hpp"
 #include "httplib/db/sql/expr/condition.hpp"
+#include "httplib/db/sql/expr/core.hpp"
 #include "httplib/db/sql/identifier.hpp"
 #include <array>
 #include <cstddef>
 #include <initializer_list>
-#include <optional>
+#include <iterator>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -30,6 +32,118 @@ namespace httplib::db
 
     namespace sql
     {
+
+        // ---- 名称解析 ----
+
+        /// 单个 DTO 成员在数据库侧的列名：`&T::member` 的解析结果（`std::string_view`）。
+        /// 解析顺序与整表映射一致：`httplib::dto::db` 作用域别名 > 通用别名 > 成员名。
+        /// 成员所在类型须先用 `HTTPLIB_DTO` 登记；传非既有公有数据成员指针时编译期报错。
+        /// 结果指向静态存储，可直接用于手写 SQL 片段或收 `identifier_parts` 的入口。
+        template <auto Member>
+        constexpr std::string_view
+        col_name() noexcept
+        {
+            if constexpr (!std::is_member_object_pointer_v<decltype(Member)>)
+            {
+                static_assert(std::is_member_object_pointer_v<decltype(Member)>,
+                              "httplib: col_name: requires a member object pointer like &T::member");
+                return {};
+            }
+            else
+            {
+                using owner = typename ::httplib::dto::detail::member_owner<decltype(Member)>::type;
+                ::httplib::db::detail::require_dto<owner>();
+                constexpr std::string_view name
+                    = ::httplib::dto::detail::field_name_of_member<Member, ::httplib::dto::alias_scope::db>();
+                static_assert(!name.empty(),
+                              "httplib: col_name: member pointer does not name a described public member "
+                              "of a registered DTO");
+                return name;
+            }
+        }
+
+        /// DTO 类型的数据库表名：默认是登记时的类名（去掉命名空间），写了可选的
+        /// `HTTPLIB_DTO_TABLE` 时用其别名（可含点号表示 schema 限定名）。类型须先用
+        /// `HTTPLIB_DTO` 登记，否则编译期报错；结果指向静态存储。
+        template <typename T>
+        constexpr std::string_view
+        table_name() noexcept
+        {
+            ::httplib::db::detail::require_dto<T>();
+            constexpr std::string_view name = ::httplib::db::detail::table_name_of<T>();
+            static_assert(!name.empty(),
+                          "httplib: table_name: cannot derive a table name from T "
+                          "(type name metadata is empty); override it with "
+                          "HTTPLIB_DTO_TABLE(T, \"table\") in the namespace that declares T");
+            return name;
+        }
+
+        // ---- 列 / 表达式 ----
+
+        /// 按 DTO 成员指针生成列引用，等价于 `col(identifier_parts(col_name<Member>()))`；
+        /// `qualifier` 非空时作为前导标识符段（可含点号，如 `"u"` / `"s.u"`）。
+        template <auto Member>
+        expr
+        col(std::string_view qualifier = {})
+        {
+            return col(::httplib::db::detail::qualify_identifier(identifier_parts(col_name<Member>()), qualifier));
+        }
+
+        /// 由 DTO 成员推导列清单：顺序与 describe_members 一致，按 `op` 跳过声明了对应
+        /// `HTTPLIB_DTO_COLUMN` 标志的成员；列名取 `httplib::dto::db` 作用域别名，没绑就回退
+        /// 通用别名，再回退成员名（解析在 \ref detail::member_name）。该操作下没有可用成员时抛
+        /// `std::invalid_argument`。
+        template <dto_row T>
+        std::vector<identifier_parts>
+        dto_columns(column_operation op)
+        {
+            std::vector<identifier_parts> cols;
+            ::httplib::db::detail::for_each_member<T>(op, [&cols](auto, std::string_view name)
+                                                      { cols.emplace_back(name); });
+            return cols;
+        }
+
+        // ---- 值 ----
+
+        /// DTO 行集合 → 结构化 VALUES：绑定值按成员声明顺序，与
+        /// \ref dto_columns \c (column_operation::insert) 的列顺序一致（跳过 `skip_insert` 成员）；
+        /// optional 空值落 NULL。列清单由调用方（insert_builder::values）用 dto_columns 设置。
+        template <typename Rows>
+            requires dto_row<std::decay_t<decltype(*std::begin(std::declval<Rows const&>()))>>
+        insert_values
+        make_values(Rows const& rows)
+        {
+            using row_type = std::decay_t<decltype(*std::begin(rows))>;
+            insert_values out;
+            for (auto const& row : rows)
+            {
+                std::vector<fragment> cells;
+                ::httplib::db::detail::for_each_member<row_type>(
+                    column_operation::insert,
+                    [&](auto Md, std::string_view)
+                    {
+                        cells.push_back(make_param(row.*(std::remove_cvref_t<decltype(Md)>::pointer)));
+                    });
+                out.append_row(std::move(cells));
+            }
+            return out;
+        }
+
+        /// 由 DTO 行集合生成 `({col}, ...) VALUES (:v, ...), (...)` 片段：列清单与绑定值同
+        /// `insert_builder::values(dto / rows)`（成员顺序、`httplib::dto::db` 别名、跳过
+        /// `skip_insert` 成员、optional 空值落 NULL）；空集合返回空片段。
+        template <typename Rows>
+            requires dto_row<std::decay_t<decltype(*std::begin(std::declval<Rows const&>()))>>
+        fragment
+        values_clause(Rows const& rows)
+        {
+            using row_type = std::decay_t<decltype(*std::begin(rows))>;
+            auto const cols = dto_columns<row_type>(column_operation::insert);
+            return render_values(make_values(rows), cols);
+        }
+
+        // ---- 条件 ----
+
         /// `dto_eq` 遇到 `std::optional` 成员为 `nullopt` 时的处理方式；调用点必须显式传入。
         enum class dto_null_mode
         {
@@ -39,6 +153,76 @@ namespace httplib::db
 
         namespace detail
         {
+            /// 把一个 DTO 成员值转换成等值条件并追加；返回是否生成了条件。
+            /// `mode` 决定空 optional 的行为：`compare` 生成 `IS NULL`，`skip` 跳过。
+            /// `null_key_error` 为真时（键条件），空 optional 直接抛错而不是按 `mode` 处理。
+            /// 类型不可绑定时抛 `std::invalid_argument`。
+            template <typename Value, typename Append>
+            bool
+            append_member_eq(std::string_view fn,
+                             std::string_view member_label,
+                             std::string_view member_name,
+                             Value const& value,
+                             identifier_parts const& column,
+                             dto_null_mode mode,
+                             bool null_key_error,
+                             Append&& append)
+            {
+                using value_type = std::remove_cvref_t<Value>;
+                if constexpr (::httplib::dto::detail::is_optional_v<value_type>)
+                {
+                    using inner_type
+                        = typename ::httplib::dto::detail::is_optional<value_type>::value_type;
+                    if constexpr (requires(inner_type const& v) { to_param(v); })
+                    {
+                        if (value.has_value())
+                        {
+                            append(sql::eq(*value, column));
+                            return true;
+                        }
+                        if (null_key_error)
+                        {
+                            throw std::invalid_argument(std::string(fn) + ": nullable key column '"
+                                                        + std::string(member_name) + "' is nullopt");
+                        }
+                        if (mode == dto_null_mode::compare)
+                        {
+                            append(sql::is_null(column));
+                            return true;
+                        }
+                        return false;
+                    }
+                    else
+                    {
+                        throw std::invalid_argument(std::string(fn) + ": " + std::string(member_label) + " '"
+                                                    + std::string(member_name)
+                                                    + "' type cannot be bound as a SQL value");
+                    }
+                }
+                else if constexpr (requires(value_type const& v) { to_param(v); })
+                {
+                    append(sql::eq(value, column));
+                    return true;
+                }
+                else
+                {
+                    throw std::invalid_argument(std::string(fn) + ": " + std::string(member_label) + " '"
+                                                + std::string(member_name)
+                                                + "' type cannot be bound as a SQL value");
+                }
+            }
+
+            /// 收集 DTO 的键列（按声明顺序）；无键声明时抛 `std::invalid_argument`。
+            template <dto_row T>
+            std::vector<identifier_parts>
+            dto_key_columns()
+            {
+                std::vector<identifier_parts> cols;
+                ::httplib::db::detail::for_each_key<T>(
+                    [&cols](auto, std::string_view name) { cols.emplace_back(name); });
+                return cols;
+            }
+
             /// 对每个请求列名，在 DTO 描述成员中查找并生成等值条件；保留请求列顺序。
             /// 返回实际生成的条件数量（skip 策略下空 optional 成员不计入）。
             /// 空列清单、空标识符、未知列名或成员类型不可绑定时抛 std::invalid_argument。
@@ -72,41 +256,19 @@ namespace httplib::db
                                 return;
                             }
                             auto const& value = dto.*(member_type::pointer);
-                            using value_type = std::remove_cvref_t<decltype(value)>;
-                            if constexpr (::httplib::dto::detail::is_optional_v<value_type>)
+                            bool const emitted_one
+                                = append_member_eq("db::sql::dto_eq",
+                                                   "DTO member",
+                                                   name,
+                                                   value,
+                                                   column,
+                                                   mode,
+                                                   false,
+                                                   append);
+                            matched = true;
+                            if (emitted_one)
                             {
-                                using inner_type
-                                    = typename ::httplib::dto::detail::is_optional<value_type>::value_type;
-                                if constexpr (requires(inner_type const& v) { to_param(v); })
-                                {
-                                    matched = true;
-                                    if (value.has_value())
-                                    {
-                                        append(sql::eq(*value, column));
-                                        ++emitted;
-                                    }
-                                    else if (mode == dto_null_mode::compare)
-                                    {
-                                        append(sql::is_null(column));
-                                        ++emitted;
-                                    }
-                                }
-                                else
-                                {
-                                    throw std::invalid_argument("db::sql::dto_eq: DTO member '" + wanted
-                                                                + "' type cannot be bound as a SQL value");
-                                }
-                            }
-                            else if constexpr (requires(value_type const& v) { to_param(v); })
-                            {
-                                matched = true;
-                                append(sql::eq(value, column));
                                 ++emitted;
-                            }
-                            else
-                            {
-                                throw std::invalid_argument("db::sql::dto_eq: DTO member '" + wanted
-                                                            + "' type cannot be bound as a SQL value");
                             }
                         });
                     if (!matched)
@@ -130,37 +292,15 @@ namespace httplib::db
                     {
                         using md_type = std::remove_cvref_t<decltype(Md)>;
                         auto const& value = dto.*(md_type::pointer);
-                        using value_type = std::remove_cvref_t<decltype(value)>;
                         identifier_parts column(name);
-                        if constexpr (::httplib::dto::detail::is_optional_v<value_type>)
-                        {
-                            using inner_type
-                                = typename ::httplib::dto::detail::is_optional<value_type>::value_type;
-                            if constexpr (requires(inner_type const& v) { to_param(v); })
-                            {
-                                if (!value.has_value())
-                                {
-                                    throw std::invalid_argument("db::sql::dto_key_eq: nullable key column '"
-                                                                + std::string(name) + "' is nullopt");
-                                }
-                                parts.emplace_back(sql::eq(*value, column));
-                            }
-                            else
-                            {
-                                throw std::invalid_argument("db::sql::dto_key_eq: DTO key member '"
-                                                            + std::string(name)
-                                                            + "' type cannot be bound as a SQL value");
-                            }
-                        }
-                        else if constexpr (requires(value_type const& v) { to_param(v); })
-                        {
-                            parts.emplace_back(sql::eq(value, column));
-                        }
-                        else
-                        {
-                            throw std::invalid_argument("db::sql::dto_key_eq: DTO key member '" + std::string(name)
-                                                        + "' type cannot be bound as a SQL value");
-                        }
+                        append_member_eq("db::sql::dto_key_eq",
+                                         "DTO key member",
+                                         name,
+                                         value,
+                                         column,
+                                         dto_null_mode::skip,
+                                         true,
+                                         [&parts](expr e) { parts.emplace_back(std::move(e)); });
                     });
                 return and_(std::span<expr const>(parts.data(), parts.size()));
             }

@@ -6,7 +6,6 @@
 ///          条件、位运算、函数与 LIKE 分别在 \c condition.hpp / \c bitwise.hpp /
 ///          \c functions.hpp / \c like.hpp。
 
-#include "httplib/db/conversion.hpp"
 #include "httplib/db/sql/expr_node.hpp"
 #include "httplib/export.hpp"
 #include <concepts>
@@ -30,60 +29,9 @@ namespace httplib::db::sql
                                 && requires(T&& value) { to_param(std::forward<T>(value)); };
     } // namespace detail
 
-    /// 单个 DTO 成员在数据库侧的列名：`&T::member` 的解析结果（`std::string_view`）。
-    /// 解析顺序与整表映射一致：`httplib::dto::db` 作用域别名 > 通用别名 > 成员名。
-    /// 成员所在类型须先用 `HTTPLIB_DTO` 登记；传非既有公有数据成员指针时编译期报错。
-    /// 结果指向静态存储，可直接用于手写 SQL 片段或收 `identifier_parts` 的入口。
-    template <auto Member>
-    constexpr std::string_view
-    col_name() noexcept
-    {
-        if constexpr (!std::is_member_object_pointer_v<decltype(Member)>)
-        {
-            static_assert(std::is_member_object_pointer_v<decltype(Member)>,
-                          "httplib: col_name requires a member object pointer like &T::member");
-            return {};
-        }
-        else
-        {
-            using owner = typename ::httplib::dto::detail::member_owner<decltype(Member)>::type;
-            ::httplib::db::detail::require_dto<owner>();
-            constexpr std::string_view name
-                = ::httplib::dto::detail::field_name_of_member<Member, ::httplib::dto::alias_scope::db>();
-            static_assert(!name.empty(),
-                          "httplib: col_name: member pointer does not name a described public member "
-                          "of a registered DTO");
-            return name;
-        }
-    }
-
-    /// 列引用：`{col}`（渲染时按方言引用）。
+    /// 列引用：`identifier_parts` 形式（表达式构造核心）；DTO 成员指针的
+    /// `col<&T::member>([qualifier])` 重载在 `sql/reflect.hpp`。
     HTTPLIB_API expr col(identifier_parts parts);
-
-    /// 按 DTO 成员指针生成列引用，等价于 `col(identifier_parts(col_name<Member>()))`；
-    /// `qualifier` 非空时作为前导标识符段（可含点号，如 `"u"` / `"s.u"`）。
-    template <auto Member>
-    expr
-    col(std::string_view qualifier = {})
-    {
-        identifier_parts parts(col_name<Member>());
-        if (!qualifier.empty())
-        {
-            identifier_parts prefix(qualifier);
-            identifier_parts qualified;
-            qualified.reserve(prefix.size() + parts.size());
-            for (auto const& seg : prefix)
-            {
-                qualified.push_back(seg);
-            }
-            for (auto const& seg : parts)
-            {
-                qualified.push_back(seg);
-            }
-            parts = std::move(qualified);
-        }
-        return col(std::move(parts));
-    }
 
     /// 列星号 `*`：`SELECT *` 的列（`.column(star())`），也可作聚合参数。
     HTTPLIB_API expr star();

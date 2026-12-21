@@ -178,6 +178,32 @@ namespace httplib::db
         std::vector<std::string> parts_;
     };
 
+    namespace detail
+    {
+        /// 给标识符加前导限定符（可含点号，拆成多个前导段）；`qualifier` 为空时原样返回。
+        /// `col<&T::m>(qualifier)` 与 `select_builder::columns<T>(qualifier)` 共用这一处规则。
+        inline identifier_parts
+        qualify_identifier(identifier_parts parts, std::string_view qualifier)
+        {
+            if (qualifier.empty())
+            {
+                return parts;
+            }
+            identifier_parts prefix(qualifier);
+            identifier_parts qualified;
+            qualified.reserve(prefix.size() + parts.size());
+            for (auto const& seg : prefix)
+            {
+                qualified.push_back(seg);
+            }
+            for (auto const& seg : parts)
+            {
+                qualified.push_back(seg);
+            }
+            return qualified;
+        }
+    } // namespace detail
+
     /// 标识符绑定声明：name 为空表示位置绑定，否则为命名绑定；parts 是限定名的各段
     /// （`users` + `name` → `"users"."name"`），渲染时按方言引用后内联进 SQL。
     struct identifier_arg

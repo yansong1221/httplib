@@ -24,10 +24,8 @@
 /// 具体声明按能力拆在 \c httplib/db/sql/builder/ 子目录：
 /// - \c select.hpp / \c insert.hpp / \c update.hpp / \c delete.hpp：四类 DML 组装器；
 /// - \c compound.hpp：集合运算组装器。
-/// DTO 反射条件 `db::sql::dto_eq`（按显式传入的 `db::sql::dto_null_mode` 选择精确或过滤式等值）
-/// 与键条件 `db::sql::dto_key_eq`（按 `HTTPLIB_DTO_KEY` 声明的键成员）是自由函数，声明在
-/// \c sql/reflect.hpp；本头不转出它们（`where_eq` / `where_key` 需要的那份声明由各 builder
-/// 头自己包含）。
+/// DTO 反射的全部 SQL 入口（名称解析、成员指针列引用、列 / 值推导与反射条件）统一声明在
+/// \c sql/reflect.hpp；本头不转出它们（各 builder 头按需包含 \c sql/reflect.hpp）。
 /// 本头是聚合入口，一次拿全；只用到某类语句时可直接包含对应子头。
 
 #include "httplib/db/sql/builder/compound.hpp"

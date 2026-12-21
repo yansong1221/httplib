@@ -6,6 +6,7 @@
 #include "httplib/db/sql/dsl.hpp"
 #include "httplib/db/sql/expr/core.hpp"
 #include "httplib/db/sql/fragment.hpp"
+#include "httplib/db/sql/reflect.hpp"
 #include "httplib/db/sql/statement.hpp"
 #include "httplib/export.hpp"
 #include <algorithm>
@@ -59,7 +60,8 @@ namespace httplib::db
             return columns(std::span<identifier_parts const>(cols.data(), cols.size()));
         }
 
-        /// 追加原始 VALUES 片段（通常传 \ref db::sql::values_clause 的产物）。
+        /// 追加原始 VALUES 片段（通常传 \ref db::sql::values_clause 的产物；其 DTO 重载
+        /// `values_clause(dto_rows)` 可直接生成带列清单的完整片段）。
         insert_builder& values(fragment values);
 
         /// 结构化行值（通常是 \ref db::sql::make_values 的产物）；列清单用 \ref columns。
@@ -147,9 +149,7 @@ namespace httplib::db
         insert_builder&
         on_conflict_update(T const& dto)
         {
-            std::vector<identifier_parts> target;
-            ::httplib::db::detail::for_each_key<T>(
-                [&target](auto, std::string_view name) { target.emplace_back(name); });
+            auto const target = sql::detail::dto_key_columns<T>();
             return on_conflict_update(dto, std::span<identifier_parts const>(target.data(), target.size()));
         }
 
@@ -268,6 +268,14 @@ namespace httplib::db
     namespace sql
     {
         HTTPLIB_API insert_builder insert_into(identifier_parts table);
+
+        /// 由 \ref HTTPLIB_DTO_TABLE 声明的表名构造 INSERT 组装器。
+        template <dto_row T>
+        insert_builder
+        insert_into()
+        {
+            return insert_builder(identifier_parts(table_name<T>()));
+        }
     } // namespace sql
 
 } // namespace httplib::db
