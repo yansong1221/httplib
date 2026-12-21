@@ -76,30 +76,45 @@ namespace httplib::db
             return values(std::move(vals));
         }
 
-        /// 由已登记的 DTO 行集合构造结构化 VALUES：列名按成员顺序 / 别名推导，
-        /// 跳过 `httplib::db::skip_insert` 成员，省去手写 tuple 类型、列清单和
-        /// emplace_back 顺序三份重复。
-        template <typename Rows>
-            requires(dto_row<std::decay_t<decltype(*std::begin(std::declval<Rows const&>()))>>)
-        insert_builder&
-        values(Rows const& rows)
-        {
-            using row_type = std::decay_t<decltype(*std::begin(rows))>;
-            auto cols = sql::dto_columns<row_type>(column_operation::insert);
-            columns(std::span<identifier_parts const>(cols.data(), cols.size()));
-            return values(sql::make_values(rows));
-        }
-
-        /// 插入单条已登记 DTO：等价于传只含这一行的集合（列清单与值均按成员推导）。
+        /// 按已登记的 DTO 推断列清单和结构化 VALUES：单条 DTO 与 DTO 行集合共用。
+        /// 列名按成员顺序 / 别名推导，跳过 `httplib::db::skip_insert` 成员，省去手写 tuple
+        /// 类型、列清单和 emplace_back 顺序三份重复。
+        ///
+        /// 单模板 + `if constexpr` 分派，避免 VS IntelliSense 在重载决议阶段求值
+        /// `dto_row` 时误报“没有匹配的重载”。
         template <typename T>
-            requires dto_row<T>
         insert_builder&
-        values(T const& dto)
+        values(T const& value)
         {
-            std::span<T const> rows(&dto, 1);
-            auto cols = sql::dto_columns<T>(column_operation::insert);
-            columns(std::span<identifier_parts const>(cols.data(), cols.size()));
-            return values(sql::make_values(rows));
+            using value_type = std::remove_cvref_t<T>;
+            if constexpr (dto_row<value_type>)
+            {
+                // 单条 DTO 等价于只含这一行的集合，递归复用行集合分支。
+                std::span<value_type const> rows(&value, 1);
+                return values(rows);
+            }
+            else if constexpr (requires { std::begin(value); })
+            {
+                using row_type = std::decay_t<decltype(*std::begin(value))>;
+                if constexpr (dto_row<row_type>)
+                {
+                    auto cols = sql::dto_columns<row_type>(column_operation::insert);
+                    columns(std::span<identifier_parts const>(cols.data(), cols.size()));
+                    return values(sql::make_values(value));
+                }
+                else
+                {
+                    static_assert(dto_row<row_type>,
+                                  "insert_builder::values: row type must be a registered DTO (see HTTPLIB_DTO)");
+                    return *this;
+                }
+            }
+            else
+            {
+                static_assert(dto_row<value_type>,
+                              "insert_builder::values: expected a registered DTO or a range of registered DTOs");
+                return *this;
+            }
         }
 
         /// `INSERT INTO t (cols) <select>`；与 \ref values 二选一（同时设置会在 `build()` 抛错）。
