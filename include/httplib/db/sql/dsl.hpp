@@ -15,13 +15,14 @@
 #include <utility>
 #include <vector>
 
-/// \brief SQL 片段拼装工具：占位符生成、ORDER BY、批量 VALUES 与 CTE。
+/// \brief SQL 片段拼装工具：占位符生成、ORDER BY 与批量 VALUES。
 /// \details
 /// 本头只产出 \ref fragment（文本 + 绑定），不做条件构造：条件（`eq` / `cmp` / `in_` /
 /// `between` / `is_null` / `like` / `and_` / `or_` / `&&` / `||`）以及比较运算符、LIKE 转义
 /// 一律属于 \ref expr 表达式模型，见 \c expr.hpp。这里保留的是「拼 SQL 文本」这件独立的事：
-/// 排序子句、批量插入 VALUES、CTE，以及手工拼装时生成唯一占位符片段的 `make_ident` /
-/// `make_param` / `render_params`。
+/// 排序子句、批量插入 VALUES，以及手工拼装时生成唯一占位符片段的 `make_ident` /
+/// `make_param` / `render_params`。语句级 CTE 工厂 \c sql::cte(...) 在其结果类型
+/// \ref cte_parts 所在的 \c statement.hpp。
 /// \n
 /// 只拼原始 SQL 的调用方包含本头即可，不必付表达式模板的实例化成本。
 
@@ -176,15 +177,6 @@ namespace httplib::db
             std::array<identifier_parts, sizeof...(Cols)> cols { columns... };
             return render_values(make_values(rows, columns...), cols);
         }
-
-        // ---- CTE ----
-        /// 构造一条 CTE：`name [(columns)] AS (query)`。
-        HTTPLIB_API cte_parts cte(identifier_parts name, statement query);
-
-        /// 同上，带列别名。
-        HTTPLIB_API cte_parts cte(identifier_parts name,
-                                  std::initializer_list<identifier_parts> columns,
-                                  statement query);
 
     } // namespace sql
 

@@ -102,6 +102,32 @@ namespace httplib::db
 
     cte_parts::~cte_parts() = default;
 
+    namespace sql
+    {
+
+        cte_parts
+        cte(identifier_parts name, statement query)
+        {
+            cte_parts out;
+            auto& impl = *get_impl(out);
+            impl.name = std::move(name);
+            impl.query = std::make_shared<statement const>(std::move(query));
+            return out;
+        }
+
+        cte_parts
+        cte(identifier_parts name, std::initializer_list<identifier_parts> columns, statement query)
+        {
+            cte_parts out;
+            auto& impl = *get_impl(out);
+            impl.name = std::move(name);
+            impl.columns.assign(columns.begin(), columns.end());
+            impl.query = std::make_shared<statement const>(std::move(query));
+            return out;
+        }
+
+    } // namespace sql
+
     insert_values::insert_values() : impl_(std::make_unique<impl>()) {}
 
     insert_values::insert_values(insert_values const& other)

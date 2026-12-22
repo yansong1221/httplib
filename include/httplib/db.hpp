@@ -37,12 +37,12 @@
 /// | \c sql/param.hpp | `db::param` / `db::param_arg` / `db::to_param` |
 /// | \c sql/bind.hpp | `db::bind()` / `db::bind_ident()` |
 /// | \c sql/fragment.hpp | `db::fragment` / `db::literals` / `db::sql::join` |
-/// | \c sql/dsl.hpp | 通用片段拼装工具（`order_by` / tuple 版 `values_clause` / `make_values` / 占位符 / CTE；不含 DTO 反射） |
+/// | \c sql/dsl.hpp | 通用片段拼装工具（`order_by` / tuple 版 `values_clause` / `make_values` / 占位符；不含 DTO 反射） |
 /// | \c sql/expr_node.hpp | `db::sql::expr` 句柄与表达式运算符枚举（节点结构已移入库内） |
 /// | \c sql/expr.hpp | 表达式构造聚合入口（声明拆在 \c sql/expr/ 子头：`core.hpp` / `functions.hpp` / `bitwise.hpp` / `condition.hpp` / `like.hpp`；不含 DTO 反射） |
 /// | \c sql/builder.hpp | `db::select_builder` / `insert_builder` / `update_builder` / `delete_builder` / `compound_builder`（聚合入口，声明拆在 `sql/builder/` 子头） |
 /// | \c sql/reflect.hpp | DTO 反射唯一公共入口：名称解析 `col_name` / `table_name`、成员指针 `col`、列 / 值推导 `dto_columns` / `make_values(dto_rows)` / `values_clause(dto_rows)`、条件 `dto_eq` / `dto_key_eq` / `dto_null_mode` |
-/// | \c sql/statement.hpp | `db::statement` / `db::cte_parts` / `db::insert_values`（不透明句柄；语句子句结构在库内隐藏） |
+/// | \c sql/statement.hpp | `db::statement` / `db::cte_parts` / `db::insert_values`（不透明句柄；语句子句结构在库内隐藏）与 `sql::cte(...)` 工厂 |
 /// | \c runtime/statement.hpp | `db::prepared_statement` |
 /// | \c runtime/session.hpp | `db::session` / `db::query_log_entry` |
 /// | \c runtime/pool.hpp | `db::connection_pool` / `db::pool_params` |

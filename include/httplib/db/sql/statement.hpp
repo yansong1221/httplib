@@ -1,17 +1,21 @@
 #pragma once
 
 #include "httplib/db/sql/fragment.hpp"
+#include "httplib/db/sql/identifier.hpp"
 #include "httplib/export.hpp"
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <vector>
 
-/// \brief 不透明的结构化语句与被 builder / DSL 共用的值对象。
+/// \brief 不透明的结构化语句与被 builder / DSL 共用的值对象（含 `sql::cte` 工厂）。
 /// \details
 /// `statement` 由 \ref select_builder / \ref insert_builder / \ref update_builder /
 /// \ref delete_builder / \ref compound_builder 的 `build()` 产生，内部子句结构全部隐藏在
 /// 库内，后续增删子句字段不改变公共头布局。调用方只通过 `kind()` 识别语句种类，
 /// 把它交给 `session::query` / `session::stmt` / `session::render` 即可。
+/// \n
+/// `cte_parts` 由 `sql::cte(...)` 构造，交给各类语句 builder 的 `with` / `with_recursive`。
 /// \n
 /// 同一条 statement 可嵌入子查询 / 派生表 / CTE，也可在不同查询中重复使用；但**同一条实例
 /// （以及同一个 \ref cte_parts / \ref fragment）在一次编译中只能出现一次**：占位符按进程内
@@ -127,5 +131,17 @@ namespace httplib::db
 
         std::shared_ptr<impl const> impl_;
     };
+
+    namespace sql
+    {
+        /// 构造一条 CTE：`name [(columns)] AS (query)`，交给各类语句 builder 的
+        /// `with` / `with_recursive`。
+        HTTPLIB_API cte_parts cte(identifier_parts name, statement query);
+
+        /// 同上，带列别名。
+        HTTPLIB_API cte_parts cte(identifier_parts name,
+                                  std::initializer_list<identifier_parts> columns,
+                                  statement query);
+    } // namespace sql
 
 } // namespace httplib::db

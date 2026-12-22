@@ -209,27 +209,6 @@ namespace httplib::db
             return q;
         }
 
-        cte_parts
-        cte(identifier_parts name, statement query)
-        {
-            cte_parts out;
-            auto& impl = *get_impl(out);
-            impl.name = std::move(name);
-            impl.query = std::make_shared<statement const>(std::move(query));
-            return out;
-        }
-
-        cte_parts
-        cte(identifier_parts name, std::initializer_list<identifier_parts> columns, statement query)
-        {
-            cte_parts out;
-            auto& impl = *get_impl(out);
-            impl.name = std::move(name);
-            impl.columns.assign(columns.begin(), columns.end());
-            impl.query = std::make_shared<statement const>(std::move(query));
-            return out;
-        }
-
     } // namespace sql
 
 } // namespace httplib::db
