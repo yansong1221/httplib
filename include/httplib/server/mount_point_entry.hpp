@@ -3,6 +3,8 @@
 #include "httplib/fs.hpp"
 #include "httplib/server/fwd.hpp"
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace httplib::server
 {

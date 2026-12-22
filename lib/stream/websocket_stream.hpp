@@ -46,6 +46,16 @@ namespace httplib::detail
         {
             return std::visit([](auto& t) mutable { return t.is_open(); }, stream_);
         }
+        auto&
+        socket() &
+        {
+            return std::visit([](auto& t) mutable -> auto& { return beast::get_lowest_layer(t).socket(); }, stream_);
+        }
+        auto const&
+        socket() const& noexcept
+        {
+            return std::visit([&](auto& t) -> auto const& { return beast::get_lowest_layer(t).socket(); }, stream_);
+        }
         /**
          * \brief 立即硬关闭底层 socket：先 shutdown 双向，再 close。
          * \details 不发送 WebSocket close 帧；close 的错误仅在 shutdown 成功时回写。
@@ -60,16 +70,6 @@ namespace httplib::detail
             {
                 ec = close_ec;
             }
-        }
-        auto&
-        socket() &
-        {
-            return std::visit([](auto& t) mutable -> auto& { return beast::get_lowest_layer(t).socket(); }, stream_);
-        }
-        auto const&
-        socket() const& noexcept
-        {
-            return std::visit([&](auto& t) -> auto const& { return beast::get_lowest_layer(t).socket(); }, stream_);
         }
 
         template <class Header, class AcceptHandler>
