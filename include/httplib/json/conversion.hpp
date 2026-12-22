@@ -2,9 +2,10 @@
 /// \brief JSON 适配器：按 \ref HTTPLIB_DTO_ALIAS 别名与 \ref HTTPLIB_DTO_COLUMN 参与标志
 ///        在 DTO 与 `boost::json::value` 之间转换。
 ///
-/// `value_from(obj)` 先交给 `boost::json::value_from`，再把带别名成员的键改成别名并省略
-/// 声明了 `httplib::json::skip_write` 的成员（递归到嵌套类型）；`value_to<T>(jv)` 反向还原、
-/// 忽略声明了 `httplib::json::skip_read` 的字段并补上默认值后再交给 `boost::json::value_to`。
+/// `value_from(obj)` 直接按成员组装 JSON：跳过声明了 `httplib::json::skip_write` 的成员，
+/// 并直接把带别名成员的键写成别名（递归到嵌套类型，被跳过的成员不会先被序列化再丢弃）；
+/// `value_to<T>(jv)` 先还原别名、忽略声明了 `httplib::json::skip_read` 的字段并补上默认值，
+/// 再交给 `boost::json::value_to`。
 /// 这里只看 `httplib::dto::json` 作用域的别名（该成员没绑就回退通用别名，再没有就用成员名），
 /// 别名在 `httplib/dto/alias.hpp`，参与标志的声明机制在 `httplib/dto/column.hpp`，
 /// JSON 侧标志与跳过判定在 `httplib/json/column.hpp`，与数据库整行映射共用同一套元数据。
@@ -457,7 +458,7 @@ namespace httplib::json
         template <typename U, std::size_t... I>
         constexpr bool mappable_tuple(std::index_sequence<I...>) noexcept
         {
-            return sizeof...(I) > 0 && (mappable_deep<std::tuple_element_t<I, U>>() && ...);
+            return sizeof...(I) > 0 && (mappable_deep<std::tuple_element_t<I, U>>() || ...);
         }
 
         /// 递归判定 T 是否可映射：described 类型或已描述枚举本身，或包裹它们的 optional / 容器 / map / tuple。
@@ -519,7 +520,7 @@ namespace httplib::json
         template <bool ForWrite, typename U, typename Seen, std::size_t... I>
         constexpr bool needs_rewrite_tuple(std::index_sequence<I...>) noexcept
         {
-            return sizeof...(I) > 0 && (needs_rewrite_v<ForWrite, std::tuple_element_t<I, U>, Seen> && ...);
+            return sizeof...(I) > 0 && (needs_rewrite_v<ForWrite, std::tuple_element_t<I, U>, Seen> || ...);
         }
 
         template <bool ForWrite, typename T, typename Seen>
@@ -592,15 +593,130 @@ namespace httplib::json
                 return false;
             }
         }
+
+        // ---- 写出侧直写：按结构化成员组装 JSON，跳过的成员不参与序列化 ----
+
+        template <typename U>
+        boost::json::value write_value(U const& value);
+
+        template <typename T>
+        boost::json::value write_object(T const& obj)
+        {
+            HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
+            static_assert(require_unique_names_v<T>,
+                          "httplib: HTTPLIB_DTO_ALIAS alias collides with another member name/alias of the same type");
+            boost::json::object out;
+            boost::mp11::mp_for_each<boost::describe::describe_members<T, ::httplib::dto::detail::member_mods>>(
+                [&obj, &out](auto Md)
+                {
+                    using M = decltype(Md);
+                    using MT = std::remove_cvref_t<decltype(std::declval<T const&>().*M::pointer)>;
+                    if constexpr (::httplib::json::detail::dto_json_skips_write<M::pointer>())
+                    {
+                        return;
+                    }
+                    else
+                    {
+                        constexpr std::string_view alias = member_alias<M::pointer>();
+                        std::string_view key = alias.empty() ? std::string_view(M::name) : alias;
+                        out.emplace(key, write_value<MT>(obj.*M::pointer));
+                    }
+                });
+            return out;
+        }
+
+        template <typename U>
+        boost::json::value write_optional(U const& value)
+        {
+            if (!value)
+            {
+                return nullptr;
+            }
+            return write_value<optional_value_t<U>>(value.value());
+        }
+
+        template <typename U>
+        boost::json::value write_sequence(U const& value)
+        {
+            boost::json::array arr;
+            for (auto const& e : value)
+            {
+                arr.push_back(write_value<range_value_t<U>>(e));
+            }
+            return arr;
+        }
+
+        template <typename U>
+        boost::json::value write_map(U const& value)
+        {
+            boost::json::object out;
+            for (auto const& kv : value)
+            {
+                boost::json::value key = boost::json::value_from(kv.first);
+                auto const& str = key.as_string();
+                out.emplace(std::string_view(str.data(), str.size()), write_value<mapped_value_t<U>>(kv.second));
+            }
+            return out;
+        }
+
+        template <typename U, std::size_t... I>
+        boost::json::value write_tuple(U const& value, std::index_sequence<I...>)
+        {
+            boost::json::array arr;
+            (arr.push_back(write_value<std::tuple_element_t<I, U>>(std::get<I>(value))), ...);
+            return arr;
+        }
+
+        template <typename U>
+        boost::json::value write_value(U const& value)
+        {
+            using V = std::remove_cvref_t<U>;
+            if constexpr (!needs_rewrite_v<true, V>)
+            {
+                return boost::json::value_from(value);
+            }
+            else if constexpr (shape_of_v<V> == shape::described)
+            {
+                return write_object<V>(value);
+            }
+            else if constexpr (shape_of_v<V> == shape::optional)
+            {
+                return write_optional<V>(value);
+            }
+            else if constexpr (shape_of_v<V> == shape::sequence)
+            {
+                return write_sequence<V>(value);
+            }
+            else if constexpr (shape_of_v<V> == shape::map)
+            {
+                return write_map<V>(value);
+            }
+            else if constexpr (shape_of_v<V> == shape::tuple)
+            {
+                return write_tuple<V>(value, std::make_index_sequence<std::tuple_size<V>::value> {});
+            }
+            else if constexpr (shape_of_v<V> == shape::enumeration)
+            {
+                auto jv = boost::json::value_from(value);
+                rename_member<true, V>(jv);
+                return jv;
+            }
+            else
+            {
+                // variant 与自定义 tag_invoke 类型透传，保持 Boost.JSON 原行为。
+                return boost::json::value_from(value);
+            }
+        }
     } // namespace detail
 
     /**
      * \brief 按 \ref HTTPLIB_DTO_ALIAS 别名与 `httplib::json::column` 参与标志把 DTO 转成 JSON。
-     * \details 内部先调用 `boost::json::value_from`，再把有别名成员的键改写为别名并省略
-     *          `httplib::json::skip_write` 成员（递归到嵌套类型）。
+     * \details 需要改写时直接按成员组装 JSON：`httplib::json::skip_write` 成员在转换前跳过，
+     *          带别名成员的键直接写成别名（递归到嵌套类型），不会先完整序列化再删键。
      *          T 可以是 described 类型或已描述枚举，也可以是包裹它们的 `std::optional`、序列容器、
      *          字符串键 map 或 pair / tuple（含任意嵌套组合）。没有别名的成员保持成员名，
-     *          行为与直接 `value_from` 一致；整棵类型树都没有别名与 `skip_write` 时不做改写遍历。
+     *          行为与直接 `value_from` 一致；整棵类型树都没有别名与 `skip_write` 时直接交由
+     *          `boost::json::value_from` 透传。
      * \note 参与映射的每个 described 类型都必须在其头文件里用 \ref HTTPLIB_DTO 登记，
      *       否则编译期 `static_assert` 失败（防止别名只在部分翻译单元可见）。
      */
@@ -612,12 +728,14 @@ namespace httplib::json
                       "json: value_from<T> requires BOOST_DESCRIBE_STRUCT/CLASS with public data members "
                       "or an enum described with HTTPLIB_ENUM / HTTPLIB_NESTED_ENUM "
                       "(optionally wrapped in optional / sequence / map / tuple)");
-        auto jv = boost::json::value_from(obj);
         if constexpr (detail::needs_rewrite_v<true, T>)
         {
-            detail::rename_member<true, T>(jv);
+            return detail::write_value<T>(obj);
         }
-        return jv;
+        else
+        {
+            return boost::json::value_from(obj);
+        }
     }
 
     /**

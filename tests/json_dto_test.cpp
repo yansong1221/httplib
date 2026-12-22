@@ -140,6 +140,29 @@ namespace json_dto
     };
     HTTPLIB_DTO(skip_all, (), (name))
 
+    /// skip_write 成员在写出前就被跳过：即使带自定义 tag_invoke 也不会被序列化。
+    struct write_probe
+    {
+        int value = 0;
+    };
+    inline int write_probe_calls = 0;
+    inline void
+    tag_invoke(boost::json::value_from_tag, boost::json::value& jv, write_probe const& probe)
+    {
+        ++write_probe_calls;
+        jv = probe.value;
+    }
+
+    struct skip_probe_holder
+    {
+        int64_t id = 0;
+        write_probe probe;
+        std::vector<write_probe> probes;
+    };
+    HTTPLIB_DTO(skip_probe_holder, (), (id, probe, probes))
+    HTTPLIB_DTO_COLUMN(skip_probe_holder, probe, httplib::json::skip_write)
+    HTTPLIB_DTO_COLUMN(skip_probe_holder, probes, httplib::json::skip_write)
+
     /// 通过 HTTPLIB_ENUM 描述的枚举（它同时生成 Boost.Describe 描述与 httplib 登记）：成员按枚举名读写。
     enum class color
     {
@@ -827,4 +850,19 @@ TEST_CASE("json(dto): HTTPLIB_DTO_COLUMN 嵌套与全部跳过", "[json][dto]")
     REQUIRE(empty.as_object().empty());
     auto back_all = hjson::value_to<json_dto::skip_all>(empty);
     REQUIRE(back_all.name == "fallback");
+}
+
+TEST_CASE("json(dto): skip_write 成员不参与序列化", "[json][dto]")
+{
+    json_dto::write_probe_calls = 0;
+    json_dto::skip_probe_holder h;
+    h.id = 3;
+    h.probe.value = 1;
+    h.probes.push_back(json_dto::write_probe {2});
+
+    auto jv = hjson::value_from(h);
+    REQUIRE(json_dto::write_probe_calls == 0);
+    REQUIRE(jv.as_object().at("id") == 3);
+    REQUIRE_FALSE(has_key(jv, "probe"));
+    REQUIRE_FALSE(has_key(jv, "probes"));
 }
