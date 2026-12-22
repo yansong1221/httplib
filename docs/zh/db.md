@@ -116,9 +116,10 @@ std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
 auto values = db::sql::values_clause(
     rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
 auto ins = "INSERT INTO t"_sql + values;
-// 行是登记过的 DTO 时可直接 values_clause(dto_rows)：列清单与绑定值由成员推导
-// （别名、跳过 skip_insert、optional 空值落 NULL，与 insert_builder::values(dto_rows) 一致）
+// 行是登记过的 DTO 时可直接 values_clause(dto_rows / dto)：列清单与绑定值由成员推导
+// （别名、跳过 skip_insert、optional 空值落 NULL，与 insert_builder::values(dto / rows) 一致）
 // auto dto_values = db::sql::values_clause(dto_rows);
+// auto one_values = db::sql::values_clause(dto);   // 单条 DTO 等价于只含这一行的集合
 
 // 语句组装器（SELECT / INSERT / UPDATE / DELETE）：build() 返回 statement，交给 session 执行
 // #include <httplib/db/sql/builder.hpp>
@@ -555,11 +556,11 @@ auto q = httplib::query::from<user>(params);    // id 读 uid，name 读 nick
 | --- | --- |
 | 名称解析（编译期，返回 `std::string_view`） | `sql::col_name<&T::m>()`、`sql::table_name<T>()` |
 | 成员指针列引用 | `sql::col<&T::m>([qualifier])` → `sql::expr` |
-| 列 / 值推导 | `sql::dto_columns<T>(op)`、`sql::make_values(dto_rows)`、`sql::values_clause(dto_rows)` |
-| 条件 | `sql::dto_eq(dto, mode, cols...)`、`sql::dto_key_eq(dto)`、`sql::dto_null_mode` |
+| 列 / 值推导 | `sql::dto_columns<T>(op)`、`sql::dto_key_columns<T>()`、`sql::make_values(dto / dto_rows)`、`sql::values_clause(dto / dto_rows)` |
+| 赋值 / 条件 | `sql::dto_assign(dto, mode)`、`sql::dto_eq(dto, mode, cols...)`、`sql::dto_key_eq(dto)`、`sql::dto_null_mode` |
 | Builder 列 / 值 | `select_builder::columns<T>()`、`returning<T>()`、`insert_builder::values(dto / rows)`、`update_builder::set(dto, mode)` |
-| Builder 条件 / 冲突键 | `where_eq(...)`、`where_key(...)`、`on_conflict_update(dto[, target...])` |
-| 表名入口 | `select_builder::from<T>(alias)`、`sql::insert_into<T>()`、`sql::update<T>(alias)`、`sql::delete_from<T>(alias)` |
+| Builder 条件 / 冲突键 | `where_eq(...)`、`where_key(...)`、`on_conflict_update(dto[, target...])`、`on_conflict_do_nothing(dto)`、`on_conflict_set(span<expr const>)` |
+| 表名入口 | `select_builder::from<T>(alias)`、`select_builder::join<T>(type, alias, on)`、`select_builder::join_using<T>(type, alias, cols)`、`sql::insert_into<T>()`、`sql::update<T>(alias)`、`sql::delete_from<T>(alias)`、`delete_builder::using_<T>(alias)` |
 
 命名约定：名称解析统一为 `xxx_name<...>()`（编译期、`noexcept`，缺失 / 写错由 `static_assert` 报错）；自由函数形式的 DTO 反射构造带 `dto_` 前缀；builder 方法按 SQL 子句 / 动词命名，不加 `dto_` 前缀。
 
@@ -594,7 +595,7 @@ co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u)
 | 标志 | 跳过的入口 |
 | --- | --- |
 | `httplib::db::skip_insert` | `insert_builder::values(dto / rows)`、`insert_builder::columns<T>()`、`sql::dto_columns<T>(db::column_operation::insert)` / `make_values` |
-| `httplib::db::skip_update` | `update_builder::set(dto, mode)`、`insert_builder::on_conflict_update(dto[, target...])` 推导出的更新列、`dto_columns<T>(db::column_operation::update)` |
+| `httplib::db::skip_update` | `update_builder::set(dto, mode)`、`sql::dto_assign(dto, mode)`、`insert_builder::on_conflict_update(dto[, target...])` 推导出的更新列、`dto_columns<T>(db::column_operation::update)` |
 | `httplib::db::skip_select` | `select_builder::columns<T>()`、三类 DML builder 的 `returning<T>()`、`row::to<T>()`、`db::into(...)` 整行读取、`dto_columns<T>(db::column_operation::select)` |
 
 - 三个标志都是 `httplib::db::column` 位值，可用 `|` 组合；未声明的成员三项都参与。
@@ -627,6 +628,7 @@ co_await sess.query(db::sql::delete_from<user>().where_key(u));           // DEL
 ```
 
 - `select_builder::from<T>(alias)` / `sql::insert_into<T>()` / `sql::update<T>(alias)` / `sql::delete_from<T>(alias)` 直接取 `table_name<T>()`（默认类名，写了别名则用别名）；带 `alias` 时生成 `AS alias`。显式传表名的同名重载保持不变，可用于临时指定其他表名。
+- JOIN / USING 同样提供 DTO 表名重载：`select_builder::join<T>(join_type, alias, on)`（`on` 可为 `fragment` 或 `sql::expr`）、`select_builder::join_using<T>(join_type, alias, columns)`，以及 `delete_builder::using_<T>(alias)`；生成规则与显式表名重载一致。
 - `sql::table_name<T>()` 对未登记类型是编译期 `static_assert` 报错（不会生成空表名语句）；点分表名按 schema 段拆分，与非类型入口的 `identifier_parts` 规则一致。
 
 ### 键元数据（`HTTPLIB_DTO_KEY`）
@@ -659,8 +661,10 @@ co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u
 ```
 
 - `select_builder` / `update_builder` / `delete_builder` 都提供 `where_key(dto)`；自由函数 `db::sql::dto_key_eq(dto)` 返回同样的 `sql::expr`（可用于 JOIN ON 等表达式位置），多个键按声明顺序以 AND 合并。键列名遵循整行映射的 `httplib::dto::db` 作用域别名规则，且不受 `HTTPLIB_DTO_COLUMN` skip 标志影响。
-- 没有声明任何键、键成员类型不可绑定，或键成员是 `std::optional` 且为 `nullopt` 时，`where_key` / `dto_key_eq` 抛 `std::invalid_argument`（键不能匹配 NULL，也不会静默放宽成无条件语句）。
+- 公开键列清单 `db::sql::dto_key_columns<T>()` 返回 `std::vector<identifier_parts>`（按声明顺序、db 作用域别名解析）；供需要自行拼装冲突目标或排序键列的场景复用同一份元数据。
+- 没有声明任何键、键成员类型不可绑定，或键成员是 `std::optional` 且为 `nullopt` 时，`where_key` / `dto_key_eq` 抛 `std::invalid_argument`（键不能匹配 NULL，也不会静默放宽成无条件语句）；`dto_key_columns<T>()` 在无键声明时同样抛 `std::invalid_argument`。
 - `insert_builder::on_conflict_update(dto)` 无显式目标时直接取键成员作冲突目标；没有键声明时抛 `std::invalid_argument`。显式 `on_conflict_update(dto, target...)` 仍可用，用于覆盖目标或 DTO 没有键元数据的场景。
+- `insert_builder::on_conflict_do_nothing(dto)` 同样由 `HTTPLIB_DTO_KEY` 推导冲突键；没有键声明时抛 `std::invalid_argument`。
 - 宏靠 ADL 与成员指针绑定，写错命名空间由宏内 `static_assert` 拦下；基类的键声明对派生类型生效，同一成员写两次是重复定义。
 
 ### 语义与边界
@@ -712,9 +716,9 @@ auto one_ins = db::sql::insert_into("annotation_roi").values(one).returning<item
 - 声明了 `httplib::db::skip_insert` 的成员（见 `HTTPLIB_DTO_COLUMN`）不进入 INSERT 列清单与 VALUES（`values(dto / rows)` 与 `columns<T>()` 一致）；全部成员都被跳过时抛 `std::invalid_argument`。
 - `std::optional<U>` 的 `nullopt` → SQL NULL；`boost::json::value` → 序列化为文本，与读侧 JSON 列一致。
 - 单条 `values(dto)` 等价于只含这一行的集合，列清单与值均按成员推导。
-- 不经过 builder 时，`sql::values_clause(dto_rows)`（在 `sql/reflect.hpp`）同样由成员推导 `({col}, ...) VALUES (...)` 片段（列清单、别名、`skip_insert` 与空值规则同上），可直接拼接或传给 `insert_builder::values(fragment)`。
+- 不经过 builder 时，`sql::values_clause(dto / dto_rows)` 与 `sql::make_values(dto / dto_rows)`（在 `sql/reflect.hpp`）同样由成员推导（列清单、别名、`skip_insert` 与空值规则同上），可直接拼接或传给 `insert_builder::values(fragment)`；单条 DTO 等价于只含这一行的集合。
 - `insert_builder::columns<T>()` 走 `skip_insert` 子集，三类 DML builder 的 `returning<T>()` 与 `select_builder::columns<T>()` 走 `skip_select` 子集；它们复用同一份 DTO 列顺序 / 别名（`select_builder::columns<T>("u")` 还可生成 `u.col` 限定列）。
-- 与 `from_select` / `on_conflict_*` 可以组合；`on_conflict_update(dto, target...)` 可直接按 DTO 推导冲突键与更新列（见下），需要计算赋值时仍用 `on_conflict_set({...})` 手写表达式，例如 `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`。
+- 与 `from_select` / `on_conflict_*` 可以组合；`on_conflict_update(dto, target...)` / `on_conflict_do_nothing(dto)` 可直接按 DTO 推导冲突键与更新列（见下），需要计算赋值时可用 `on_conflict_set({...})` 手写表达式（例如 `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`），或直接把 `sql::dto_assign(dto, mode)` 的动态赋值列表传给 `on_conflict_set(span)`。
 - 仍要手写列名的场景（联表别名、部分列、同一成员在不同查询里叫不同名字）继续用 tuple 版 `values(rows, cols...)` 或显式 `columns(...)` + `values(fragment)`；`columns("a", "b")` 与 `columns({ "a", "b" })` 等价，DTO 版不取代它们。
 
 ### 写回：反射更新（`update_builder::set(dto, mode)`）
@@ -763,6 +767,7 @@ co_await sess.query(db::sql::update("users")
 - 全部成员被 `skip_update` 跳过，或 `skip` 模式下剩余可赋值的 optional 成员全为 `nullopt` 时，抛 `std::invalid_argument`，不会生成空的 SET。
 - 只想更新部分列时，在类型上用 `HTTPLIB_DTO_COLUMN(..., httplib::db::skip_update)` 声明固定不更新的成员、用 `set(dto, db::sql::dto_null_mode::skip)` 跳过空 optional，或手写 `set("col", v)` / `set(sql::assign(...))`；**不提供调用点的列白名单重载**（原先的 `set(dto, cols...)` 已移除），避免把同一份列集合散落在各调用点。
 - `set(dto, mode)` 可与其它 `set` 重载任意混用，赋值顺序按调用顺序追加。
+- 需要自行组合赋值时，自由函数 `db::sql::dto_assign(dto, mode)` 返回 `std::vector<sql::expr>`（同样的列推导、空值策略与异常），可逐个喂给 `update_builder::set(expr)`，也可直接传给 `insert_builder::on_conflict_set(span)`。
 - `where` 不会自动推导 WHERE；主键 / 唯一键上的等值条件可用下文的 `where_key(dto)`（先用 `HTTPLIB_DTO_KEY` 声明键），按显式列名匹配可用 `where_eq(dto, mode, cols...)`（精确匹配传 `db::sql::dto_null_mode::compare`，过滤式可选条件传 `db::sql::dto_null_mode::skip`），其余条件仍手写 `where`。
 
 ### 反射等值条件（`where_eq` / `sql::dto_eq`）
@@ -818,11 +823,11 @@ user u { 7, "alice", std::nullopt };
 co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u, "id"));
 ```
 
-- 无 `target` 的 `on_conflict_update(dto)` 取 `HTTPLIB_DTO_KEY` 声明的键成员（按声明顺序）；没有键声明时抛 `std::invalid_argument`。
-- `target` 是冲突键列（按标识符最后一段匹配 DTO 列名），支持变参、`initializer_list` 与 `std::span<identifier_parts const>`。
+- 无 `target` 的 `on_conflict_update(dto)` 取 `HTTPLIB_DTO_KEY` 声明的键成员（按声明顺序）；没有键声明时抛 `std::invalid_argument`。`on_conflict_do_nothing(dto)` 使用同一份键元数据作为冲突目标。
+- `target` 是冲突键列（按标识符最后一段匹配 DTO 列名），支持变参、`initializer_list` 与 `std::span<identifier_parts const>`；键列清单本身也可用 `sql::dto_key_columns<T>()` 取得。
 - 更新列为参与 INSERT 的 DTO 列（即跳过 `skip_insert`）中**去掉冲突键**且未声明 `httplib::db::skip_update` 的成员（保持 DTO 声明顺序与别名）；由方言渲染成 `ON CONFLICT (...) DO UPDATE SET col = excluded.col` / `ON DUPLICATE KEY UPDATE col = new.col`。
 - 不在 DTO 中的冲突键列原样传给方言；空冲突键或所有 DTO 列都被排除时报 `std::invalid_argument`。
-- 需要在冲突时执行计算赋值（而非用本次插入值覆盖）时，仍用 `on_conflict_set({...})` 手写表达式。
+- 需要在冲突时执行计算赋值（而非用本次插入值覆盖）时，用 `on_conflict_set({...})` 手写表达式，或把 `sql::dto_assign(dto, mode)` 的结果直接传给 `on_conflict_set(span)`。
 
 列清单与返回列也可以直接由 DTO 推导：`select_builder::columns<T>()`（`columns<T>("u")` 生成 `u.col` 限定名，跳过 `skip_select`）、`insert_builder::columns<T>()`（跳过 `skip_insert`），以及 `insert_builder` / `update_builder` / `delete_builder` 的 `returning<T>()`（跳过 `skip_select`）；它们与 `dto_columns<T>(db::column_operation)` 共用同一套成员名 / 别名顺序与过滤规则。
 

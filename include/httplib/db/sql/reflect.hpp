@@ -2,9 +2,9 @@
 
 /// \file
 /// \brief DTO 反射 SQL 的唯一公共入口：名称解析（`col_name` / `table_name`）、成员指针
-///        列引用（`col<&T::member>`）、列与值推导（`dto_columns` / `make_values` /
-///        `values_clause` 的 DTO 形式）以及反射条件（`dto_eq` / `dto_key_eq` /
-///        `dto_null_mode`）。
+///        列引用（`col<&T::member>`）、列与值推导（`dto_columns` / `dto_key_columns` /
+///        `make_values` / `values_clause` 的 DTO 形式）、反射赋值（`dto_assign`）以及
+///        反射条件（`dto_eq` / `dto_key_eq` / `dto_null_mode`）。
 /// \details 元数据声明在 `httplib/dto/*.hpp` 与 `httplib/db/{column,key,table}.hpp`，
 ///          读取统一经 `httplib/db/conversion.hpp`；本头只把元数据变成 SQL 层对象。
 ///          通用的表达式构造在 `sql/expr/`，通用的片段拼装在 `sql/dsl.hpp`，它们都不依赖
@@ -78,6 +78,16 @@ namespace httplib::db
             return name;
         }
 
+        // ---- 空值策略 ----
+
+        /// `dto_eq` / `dto_assign` 等遇到 `std::optional` 成员为 `nullopt` 时的处理方式；
+        /// 调用点必须显式传入。
+        enum class dto_null_mode
+        {
+            compare, ///< 生成 `{col} IS NULL`（精确等值）/ 赋值 NULL（整行写回）
+            skip     ///< 跳过该列（过滤式等值 / PATCH 式更新）
+        };
+
         // ---- 列 / 表达式 ----
 
         /// 按 DTO 成员指针生成列引用，等价于 `col(identifier_parts(col_name<Member>()))`；
@@ -103,53 +113,157 @@ namespace httplib::db
             return cols;
         }
 
+        /// 由 DTO 的键元数据（\ref HTTPLIB_DTO_KEY）推导键列清单：按成员声明顺序、db 作用域
+        /// 别名解析，不受 `HTTPLIB_DTO_COLUMN` skip 标志影响；没有键声明时抛 `std::invalid_argument`。
+        template <dto_row T>
+        std::vector<identifier_parts>
+        dto_key_columns()
+        {
+            std::vector<identifier_parts> cols;
+            ::httplib::db::detail::for_each_key<T>(
+                [&cols](auto, std::string_view name) { cols.emplace_back(name); });
+            return cols;
+        }
+
         // ---- 值 ----
 
-        /// DTO 行集合 → 结构化 VALUES：绑定值按成员声明顺序，与
+        /// DTO（单条或行集合）→ 结构化 VALUES：绑定值按成员声明顺序，与
         /// \ref dto_columns \c (column_operation::insert) 的列顺序一致（跳过 `skip_insert` 成员）；
         /// optional 空值落 NULL。列清单由调用方（insert_builder::values）用 dto_columns 设置。
         template <typename Rows>
-            requires dto_row<std::decay_t<decltype(*std::begin(std::declval<Rows const&>()))>>
         insert_values
         make_values(Rows const& rows)
         {
-            using row_type = std::decay_t<decltype(*std::begin(rows))>;
-            insert_values out;
-            for (auto const& row : rows)
+            using rows_type = std::remove_cvref_t<Rows>;
+            if constexpr (dto_row<rows_type>)
             {
-                std::vector<fragment> cells;
-                ::httplib::db::detail::for_each_member<row_type>(
-                    column_operation::insert,
-                    [&](auto Md, std::string_view)
-                    {
-                        cells.push_back(make_param(row.*(std::remove_cvref_t<decltype(Md)>::pointer)));
-                    });
-                out.append_row(std::move(cells));
+                std::span<rows_type const> one(&rows, 1);
+                return make_values(one);
             }
-            return out;
+            else if constexpr (requires { std::begin(rows); })
+            {
+                using row_type = std::decay_t<decltype(*std::begin(rows))>;
+                if constexpr (dto_row<row_type>)
+                {
+                    insert_values out;
+                    for (auto const& row : rows)
+                    {
+                        std::vector<fragment> cells;
+                        ::httplib::db::detail::for_each_member<row_type>(
+                            column_operation::insert,
+                            [&](auto Md, std::string_view)
+                            {
+                                cells.push_back(make_param(row.*(std::remove_cvref_t<decltype(Md)>::pointer)));
+                            });
+                        out.append_row(std::move(cells));
+                    }
+                    return out;
+                }
+                else
+                {
+                    static_assert(dto_row<row_type>,
+                                  "db::sql::make_values: row type must be a registered DTO (see HTTPLIB_DTO)");
+                    return {};
+                }
+            }
+            else
+            {
+                static_assert(dto_row<rows_type>,
+                              "db::sql::make_values: expected a registered DTO or a range of registered DTOs");
+                return {};
+            }
         }
 
-        /// 由 DTO 行集合生成 `({col}, ...) VALUES (:v, ...), (...)` 片段：列清单与绑定值同
-        /// `insert_builder::values(dto / rows)`（成员顺序、`httplib::dto::db` 别名、跳过
+        /// 由 DTO（单条或行集合）生成 `({col}, ...) VALUES (:v, ...), (...)` 片段：列清单与绑定值
+        /// 同 `insert_builder::values(dto / rows)`（成员顺序、`httplib::dto::db` 别名、跳过
         /// `skip_insert` 成员、optional 空值落 NULL）；空集合返回空片段。
         template <typename Rows>
-            requires dto_row<std::decay_t<decltype(*std::begin(std::declval<Rows const&>()))>>
         fragment
         values_clause(Rows const& rows)
         {
-            using row_type = std::decay_t<decltype(*std::begin(rows))>;
-            auto const cols = dto_columns<row_type>(column_operation::insert);
-            return render_values(make_values(rows), cols);
+            using rows_type = std::remove_cvref_t<Rows>;
+            if constexpr (dto_row<rows_type>)
+            {
+                std::span<rows_type const> one(&rows, 1);
+                return values_clause(one);
+            }
+            else if constexpr (requires { std::begin(rows); })
+            {
+                using row_type = std::decay_t<decltype(*std::begin(rows))>;
+                if constexpr (dto_row<row_type>)
+                {
+                    auto const cols = dto_columns<row_type>(column_operation::insert);
+                    return render_values(make_values(rows), cols);
+                }
+                else
+                {
+                    static_assert(dto_row<row_type>,
+                                  "db::sql::values_clause: row type must be a registered DTO (see HTTPLIB_DTO)");
+                    return {};
+                }
+            }
+            else
+            {
+                static_assert(dto_row<rows_type>,
+                              "db::sql::values_clause: expected a registered DTO or a range of registered DTOs");
+                return {};
+            }
+        }
+
+        // ---- 赋值 ----
+
+        namespace detail
+        {
+            /// 依次对参与 UPDATE 的 DTO 成员调用 `fn(name, value)`（按成员声明顺序，跳过
+            /// `skip_update` 成员；`mode == skip` 时再跳过空 optional 成员）。没有任何成员
+            /// 被调用时抛 `std::invalid_argument`。
+            template <dto_row T, typename Fn>
+            void
+            for_each_update_member(T const& dto, dto_null_mode mode, Fn&& fn)
+            {
+                std::size_t emitted = 0;
+                ::httplib::db::detail::for_each_member<T>(
+                    column_operation::update,
+                    [&dto, &emitted, mode, &fn](auto Md, std::string_view name)
+                    {
+                        auto const& value = dto.*(std::remove_cvref_t<decltype(Md)>::pointer);
+                        using value_type = std::remove_cvref_t<decltype(value)>;
+                        if constexpr (::httplib::dto::detail::is_optional_v<value_type>)
+                        {
+                            if (!value.has_value() && mode == dto_null_mode::skip)
+                            {
+                                return;
+                            }
+                        }
+                        fn(name, value);
+                        ++emitted;
+                    });
+                if (emitted == 0)
+                {
+                    throw std::invalid_argument(
+                        "db: reflected update has no columns left (all DTO members are nullopt or skipped)");
+                }
+            }
+        } // namespace detail
+
+        /// 由已登记 DTO 推导 SET 赋值表达式列表：每个参与 UPDATE 的成员（跳过
+        /// `httplib::db::skip_update`）生成 `{col} = :param`，列名按 db 作用域别名解析。
+        /// `mode` 语义同 `update_builder::set(dto, mode)`：`compare` 把空 optional 写 NULL，
+        /// `skip` 跳过空 optional；没有任何可赋值成员时抛 `std::invalid_argument`。
+        template <dto_row T>
+        std::vector<expr>
+        dto_assign(T const& dto, dto_null_mode mode)
+        {
+            std::vector<expr> out;
+            detail::for_each_update_member<T>(
+                dto,
+                mode,
+                [&out](std::string_view name, auto const& value)
+                { out.push_back(assign(identifier_parts(name), value)); });
+            return out;
         }
 
         // ---- 条件 ----
-
-        /// `dto_eq` 遇到 `std::optional` 成员为 `nullopt` 时的处理方式；调用点必须显式传入。
-        enum class dto_null_mode
-        {
-            compare, ///< 生成 `{col} IS NULL`（精确等值）
-            skip     ///< 跳过该列（过滤式等值）
-        };
 
         namespace detail
         {
@@ -212,17 +326,6 @@ namespace httplib::db
                 }
             }
 
-            /// 收集 DTO 的键列（按声明顺序）；无键声明时抛 `std::invalid_argument`。
-            template <dto_row T>
-            std::vector<identifier_parts>
-            dto_key_columns()
-            {
-                std::vector<identifier_parts> cols;
-                ::httplib::db::detail::for_each_key<T>(
-                    [&cols](auto, std::string_view name) { cols.emplace_back(name); });
-                return cols;
-            }
-
             /// 由 DTO 推导 upsert 的更新列：取参与 INSERT 的列（顺序与列名同
             /// \ref dto_columns \c (column_operation::insert)，跳过 `skip_insert` 成员），
             /// 去掉与冲突键按最后一段匹配的列，再只保留参与 UPDATE 的列（跳过
@@ -266,37 +369,6 @@ namespace httplib::db
                         "db: reflected upsert has no update columns left after excluding the conflict target");
                 }
                 return updates;
-            }
-
-            /// 依次对参与 UPDATE 的 DTO 成员调用 `fn(name, value)`（按成员声明顺序，跳过
-            /// `skip_update` 成员；`mode == skip` 时再跳过空 optional 成员）。没有任何成员
-            /// 被调用时抛 `std::invalid_argument`。
-            template <dto_row T, typename Fn>
-            void
-            for_each_update_member(T const& dto, dto_null_mode mode, Fn&& fn)
-            {
-                std::size_t emitted = 0;
-                ::httplib::db::detail::for_each_member<T>(
-                    column_operation::update,
-                    [&dto, &emitted, mode, &fn](auto Md, std::string_view name)
-                    {
-                        auto const& value = dto.*(std::remove_cvref_t<decltype(Md)>::pointer);
-                        using value_type = std::remove_cvref_t<decltype(value)>;
-                        if constexpr (::httplib::dto::detail::is_optional_v<value_type>)
-                        {
-                            if (!value.has_value() && mode == dto_null_mode::skip)
-                            {
-                                return;
-                            }
-                        }
-                        fn(name, value);
-                        ++emitted;
-                    });
-                if (emitted == 0)
-                {
-                    throw std::invalid_argument(
-                        "db: reflected update has no columns left (all DTO members are nullopt or skipped)");
-                }
             }
 
             /// 对每个请求列名，在 DTO 描述成员中查找并生成等值条件；保留请求列顺序。

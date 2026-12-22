@@ -199,7 +199,7 @@ namespace
     concept render_params_range = requires(Range const& values) { db::sql::render_params(values); };
 
     /// 测试用方言：分页 / upsert 返回可辨识的标记，便于验证 session 在执行时把这两处交给方言。
-    /// upsert 标记同时带上「冲突键数 / 更新列数」，用于验证 target 意图被完整传进方言。
+    /// upsert 标记同时带上「冲突键数 / 更新赋值表达式数」，用于验证 target 与更新意图被完整传进方言。
     struct marker_dialect : db::dialect
     {
         db::fragment
@@ -213,7 +213,7 @@ namespace
         {
             auto const& intent = *parts.upsert;
             return db::fragment { " /*upsert:" + std::to_string(intent.target.size()) + ","
-                                  + std::to_string(intent.update.size()) + "*/" };
+                                  + std::to_string(intent.updates.size()) + "*/" };
         }
     };
 
@@ -2540,6 +2540,36 @@ TEST_CASE("db(sql): 默认表名取类名并驱动 from<T>", "[db][sql][dto]")
         });
 }
 
+TEST_CASE("db(sql): DTO 表名驱动 join / join_using / delete using_", "[db][sql][dto]")
+{
+    auto fx = make_fixture();
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            co_await sess.query(
+                db::sql::select()
+                    .column("id")
+                    .from("t")
+                    .join<table_dto>(db::join_type::inner,
+                                     "u",
+                                     db::sql::eq(db::sql::col("t.id"), db::sql::col("u.id")))
+                    .join<plain_table_dto>(db::join_type::left, "p", db::fragment { "1 = 1" })
+                    .join_using<table_dto>(db::join_type::inner, "v", { "id" }));
+            REQUIRE(fx.rec->raw[0]
+                    == "SELECT \"id\" FROM \"t\" INNER JOIN \"app\".\"users\" AS \"u\" "
+                       "ON (\"t\".\"id\" = \"u\".\"id\") LEFT JOIN \"plain_table_dto\" AS \"p\" "
+                       "ON 1 = 1 INNER JOIN \"app\".\"users\" AS \"v\" USING (\"id\")");
+
+            co_await sess.query(db::sql::delete_from("t")
+                                    .using_<table_dto>("u")
+                                    .where(db::sql::eq(db::sql::col("t.id"), db::sql::col("u.id"))));
+            REQUIRE(fx.rec->raw[1]
+                    == "DELETE FROM \"t\" USING \"app\".\"users\" AS \"u\" WHERE \"t\".\"id\" = \"u\".\"id\"");
+        });
+}
+
 TEST_CASE("db(sql): col_name / col 成员指针重载按别名解析并可用于各列入口", "[db][sql][dto]")
 {
     static_assert(db::sql::col_name<&order_dto::id>() == "doc_id"); // db 作用域别名优先
@@ -2643,6 +2673,13 @@ TEST_CASE("db(sql): make_values 反射绑定 DTO 行，optional 空值落 NULL",
     };
     REQUIRE(fmt_params(row_params(get_impl(vals)->rows[0])) == std::vector<std::string> { "1", "'a'", "NULL" });
     REQUIRE(fmt_params(row_params(get_impl(vals)->rows[1])) == std::vector<std::string> { "2", "'b'", "9" });
+
+    // 单条 DTO 与只含一行的集合等价。
+    insert_dto const single { 3, "c", int64_t { 4 } };
+    auto one = db::sql::make_values(single);
+    REQUIRE(get_impl(one)->rows.size() == 1);
+    REQUIRE(get_impl(one)->rows[0].size() == 3);
+    REQUIRE(fmt_params(row_params(get_impl(one)->rows[0])) == std::vector<std::string> { "3", "'c'", "4" });
 }
 
 TEST_CASE("db(sql): values_clause DTO 重载推导列清单与绑定值", "[db][sql][dto]")
@@ -2664,6 +2701,19 @@ TEST_CASE("db(sql): values_clause DTO 重载推导列清单与绑定值", "[db][
         values.push_back(fmt_param(b.value));
     }
     REQUIRE(values == std::vector<std::string> { "1", "'a'", "NULL", "2", "'b'", "9" });
+
+    // 单条 DTO 重载生成同样带列清单的单行片段。
+    insert_dto const single { 3, "c", int64_t { 4 } };
+    auto one = db::sql::values_clause(single);
+    REQUIRE(one.identifiers().size() == 3);
+    REQUIRE(one.identifiers()[0].parts == db::identifier_parts { "id" });
+    REQUIRE(one.binds().size() == 3);
+    std::vector<std::string> one_values;
+    for (auto const& b : one.binds())
+    {
+        one_values.push_back(fmt_param(b.value));
+    }
+    REQUIRE(one_values == std::vector<std::string> { "3", "'c'", "4" });
 
     // 空集合返回空片段。
     auto empty = db::sql::values_clause(std::vector<insert_dto> {});
@@ -2863,6 +2913,52 @@ TEST_CASE("db(sql): update_builder.set(dto, mode) 用 skip 跳过空 optional，
             co_await sess.query(db::sql::update("t").set(full_write, compare));
             REQUIRE(fx.rec->prepared[3] == "UPDATE \"t\" SET \"id\" = ?, \"display_name\" = ?");
             REQUIRE(fmt_params(fx.rec->executed[3]) == std::vector<std::string> { "NULL", "'alice'" });
+        });
+}
+
+TEST_CASE("db(sql): sql::dto_assign 推导 SET 赋值表达式并可交给 on_conflict_set", "[db][sql][dto]")
+{
+    auto const skip = db::sql::dto_null_mode::skip;
+    auto const compare = db::sql::dto_null_mode::compare;
+
+    insert_dto u { 7, "alice", std::nullopt };
+    auto assignments = db::sql::dto_assign(u, compare);
+    REQUIRE(assignments.size() == 3);
+    REQUIRE(db::sql::dto_assign(u, skip).size() == 2);
+
+    patch_dto partial { std::nullopt, std::string("bob"), std::nullopt };
+    REQUIRE(db::sql::dto_assign(partial, skip).size() == 1);
+    patch_dto empty { std::nullopt, std::nullopt, int64_t { 99 } };
+    REQUIRE_THROWS_AS(db::sql::dto_assign(empty, skip), std::invalid_argument);
+
+    static marker_dialect const d;
+    auto fx = make_fixture({}, &d);
+    run(
+        [&](net::any_io_executor ex) -> net::awaitable<void>
+        {
+            auto sess = co_await db::session::connect(ex, fx.name, "");
+
+            auto upd = db::sql::update("t");
+            for (auto& assignment : assignments)
+            {
+                upd.set(std::move(assignment));
+            }
+            upd.where(db::sql::eq(7, "id"));
+            co_await sess.query(std::move(upd));
+            REQUIRE(fx.rec->prepared[0]
+                    == "UPDATE \"t\" SET \"id\" = ?, \"display_name\" = ?, \"parent\" = ? WHERE \"id\" = ?");
+            REQUIRE(fmt_params(fx.rec->executed[0]) == std::vector<std::string> { "7", "'alice'", "NULL", "7" });
+
+            // on_conflict_set 的 span 重载可直接接收 dto_assign 的动态列表。
+            auto upsert_assignments = db::sql::dto_assign(u, compare);
+            REQUIRE(upsert_assignments.size() == 3);
+            auto upsert = db::sql::insert_into("t")
+                              .values(db::fragment { "VALUES (1, 'a', NULL)" })
+                              .on_conflict_set(upsert_assignments)
+                              .build();
+            REQUIRE(sess.render(upsert) == "INSERT INTO \"t\" VALUES (1, 'a', NULL) /*upsert:0,3*/");
+            co_await sess.query(std::move(upsert));
+            REQUIRE(fx.rec->raw[0] == "INSERT INTO \"t\" VALUES (1, 'a', NULL) /*upsert:0,3*/");
         });
 }
 
@@ -3155,6 +3251,13 @@ TEST_CASE("db(sql): where_key / dto_key_eq 按 HTTPLIB_DTO_KEY 键成员生成�
             auto sess = co_await db::session::connect(ex, fx.name, "");
 
             key_dto k { 7, 3, "alice" };
+            // 公开键列清单：按成员声明顺序、db 作用域别名解析。
+            REQUIRE(db::sql::dto_key_columns<key_dto>()
+                    == std::vector<db::identifier_parts> { "doc_id", "tenant_id" });
+            REQUIRE(db::sql::dto_key_columns<nullable_key_dto>()
+                    == std::vector<db::identifier_parts> { "id" });
+            REQUIRE_THROWS_AS(db::sql::dto_key_columns<insert_dto>(), std::invalid_argument);
+
             // 复合键按声明顺序 AND 合并；db 作用域别名生效，非键成员不参与。
             auto sel = db::sql::select()
                            .columns<key_dto>()
@@ -3226,9 +3329,17 @@ TEST_CASE("db(sql): insert_builder.on_conflict_update(dto) 默认冲突键取 HT
                     == "INSERT INTO \"t\" (\"doc_id\", \"tenant_id\", \"name\") VALUES (?, ?, ?) "
                        "/*upsert:2,1*/");
 
+            // DO NOTHING 同样由 HTTPLIB_DTO_KEY 推导冲突键。
+            co_await sess.query(db::sql::insert_into("t").values(k).on_conflict_do_nothing(k));
+            REQUIRE(fx.rec->prepared[1]
+                    == "INSERT INTO \"t\" (\"doc_id\", \"tenant_id\", \"name\") VALUES (?, ?, ?) "
+                       "/*upsert:2,0*/");
+
             // 没有键声明时抛 invalid_argument。
             insert_dto keyless { 1, "a", std::nullopt };
             REQUIRE_THROWS_AS(db::sql::insert_into("t").values(keyless).on_conflict_update(keyless),
+                              std::invalid_argument);
+            REQUIRE_THROWS_AS(db::sql::insert_into("t").values(keyless).on_conflict_do_nothing(keyless),
                               std::invalid_argument);
         });
 }

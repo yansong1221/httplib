@@ -135,7 +135,7 @@ namespace httplib::db
     }
 
     insert_builder&
-    insert_builder::on_conflict_set(std::initializer_list<sql::expr> updates)
+    insert_builder::on_conflict_set(std::span<sql::expr const> updates)
     {
         if (!get_impl(*this)->parts.upsert)
         {
@@ -144,6 +144,12 @@ namespace httplib::db
         get_impl(*this)->parts.upsert->action = upsert_action::update;
         get_impl(*this)->parts.upsert->updates.assign(updates.begin(), updates.end());
         return *this;
+    }
+
+    insert_builder&
+    insert_builder::on_conflict_set(std::initializer_list<sql::expr> updates)
+    {
+        return on_conflict_set(std::span<sql::expr const>(updates.begin(), updates.size()));
     }
 
     insert_builder&

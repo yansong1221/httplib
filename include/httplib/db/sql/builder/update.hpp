@@ -64,10 +64,10 @@ namespace httplib::db
         update_builder&
         set(T const& dto, sql::dto_null_mode mode)
         {
-            sql::detail::for_each_update_member<T>(dto,
-                                                   mode,
-                                                   [this](std::string_view name, auto const& value)
-                                                   { set(name, value); });
+            for (auto& assignment : sql::dto_assign(dto, mode))
+            {
+                set(std::move(assignment));
+            }
             return *this;
         }
 

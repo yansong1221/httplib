@@ -145,7 +145,7 @@ namespace httplib::db
         insert_builder&
         on_conflict_update(T const& dto)
         {
-            auto const target = sql::detail::dto_key_columns<T>();
+            auto const target = sql::dto_key_columns<T>();
             return on_conflict_update(dto, std::span<identifier_parts const>(target.data(), target.size()));
         }
 
@@ -183,6 +183,8 @@ namespace httplib::db
 
         /// 冲突时执行赋值表达式（覆盖冲突更新表达式），可引用
         /// \ref db::sql::incoming(col) 表示“本次插入提出的值”。
+        /// 支持 `std::span` 以直接接收 `sql::dto_assign(dto, mode)` 等动态列表。
+        insert_builder& on_conflict_set(std::span<sql::expr const> updates);
         insert_builder& on_conflict_set(std::initializer_list<sql::expr> updates);
 
         /// 冲突时什么都不做（`DO NOTHING`；MySQL 用 `INSERT IGNORE` 模拟）。
@@ -190,6 +192,17 @@ namespace httplib::db
         insert_builder& on_conflict_do_nothing();
         insert_builder& on_conflict_do_nothing(std::span<identifier_parts const> target);
         insert_builder& on_conflict_do_nothing(std::initializer_list<identifier_parts> target);
+
+        /// 由已登记的 DTO 推导冲突键（\ref HTTPLIB_DTO_KEY 声明的键成员，按声明顺序）；
+        /// 没有声明键时抛 `std::invalid_argument`。
+        template <typename T>
+            requires dto_row<T>
+        insert_builder&
+        on_conflict_do_nothing(T const&)
+        {
+            auto const target = sql::dto_key_columns<T>();
+            return on_conflict_do_nothing(std::span<identifier_parts const>(target.data(), target.size()));
+        }
 
         /// 追加 `RETURNING` / `OUTPUT` 列（语法与位置由方言决定；MySQL 不支持，执行时抛错）。
         insert_builder& returning(std::span<identifier_parts const> columns);

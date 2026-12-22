@@ -117,6 +117,22 @@ namespace httplib::db
         /// 同上，`ON` 用结构化表达式。
         select_builder& join(join_type type, statement query, std::string_view alias, sql::expr on);
 
+        /// 由 \ref HTTPLIB_DTO_TABLE 声明的表名追加 JOIN；其余参数同显式表名重载。
+        template <dto_row T>
+        select_builder&
+        join(join_type type, std::string_view alias, fragment on)
+        {
+            return join(type, identifier_parts(sql::table_name<T>()), alias, std::move(on));
+        }
+
+        /// 同上，`ON` 用结构化表达式。
+        template <dto_row T>
+        select_builder&
+        join(join_type type, std::string_view alias, sql::expr on)
+        {
+            return join(type, identifier_parts(sql::table_name<T>()), alias, std::move(on));
+        }
+
         /// 追加 JOIN 原始 SQL 表来源；`alias` 非空时生成 `AS {alias}`，`on` 为空时不输出 ON。
         /// 若 `source` 含 MySQL 索引提示，别名同样须写在 `source` 内且位于提示之前，不要依赖 `alias`。
         select_builder& join_raw(join_type type, fragment source, std::string_view alias, fragment on);
@@ -135,6 +151,14 @@ namespace httplib::db
                                    statement query,
                                    std::string_view alias,
                                    std::initializer_list<identifier_parts> columns);
+
+        /// 由 \ref HTTPLIB_DTO_TABLE 声明的表名追加 `JOIN ... USING (...)`。
+        template <dto_row T>
+        select_builder&
+        join_using(join_type type, std::string_view alias, std::initializer_list<identifier_parts> columns)
+        {
+            return join_using(type, identifier_parts(sql::table_name<T>()), alias, columns);
+        }
 
         /// 追加一个 WHERE 条件（非空片段按 AND 合并）。
         select_builder& where(fragment cond);

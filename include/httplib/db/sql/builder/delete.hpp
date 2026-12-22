@@ -46,6 +46,14 @@ namespace httplib::db
         /// 若 `source` 含 MySQL 索引提示，别名须写在 `source` 内且位于提示之前，不要依赖 `alias`。
         delete_builder& using_raw(fragment source, std::string_view alias = {});
 
+        /// 由 \ref HTTPLIB_DTO_TABLE 声明的表名追加多表 DELETE 来源；规则同显式表名重载。
+        template <dto_row T>
+        delete_builder&
+        using_(std::string_view alias = {})
+        {
+            return using_(identifier_parts(sql::table_name<T>()), alias);
+        }
+
         /// 追加 WHERE 条件。
         delete_builder& where(fragment cond);
 

@@ -122,9 +122,10 @@ std::vector<std::tuple<int64_t, std::string>> rows { { 1, "a" }, { 2, "b" } };
 auto values = db::sql::values_clause(
     rows, db::identifier_parts{"id"}, db::identifier_parts{"name"});
 auto ins = "INSERT INTO t"_sql + values;
-// When rows are a registered DTO, values_clause(dto_rows) derives both the column list
+// When rows are a registered DTO, values_clause(dto_rows / dto) derives both the column list
 // and the bound values from the members (aliases, skip_insert, nullopt -> NULL, same as
-// insert_builder::values(dto_rows)); insert_into("t").values(dto_rows) also works directly
+// insert_builder::values(dto / rows)); insert_into("t").values(dto_rows) also works directly.
+// A single DTO is equivalent to a one-row collection.
 // -- see "Writing back: reflected insert" below.
 
 // placeholders are resolved with the backend's lexical rules before execution:
@@ -368,11 +369,11 @@ All public SQL entry points derived from DTO metadata are declared in `httplib/d
 | --- | --- |
 | Name resolution (compile-time, returns `std::string_view`) | `sql::col_name<&T::m>()`, `sql::table_name<T>()` |
 | Member-pointer column reference | `sql::col<&T::m>([qualifier])` -> `sql::expr` |
-| Column / value derivation | `sql::dto_columns<T>(op)`, `sql::make_values(dto_rows)`, `sql::values_clause(dto_rows)` |
-| Conditions | `sql::dto_eq(dto, mode, cols...)`, `sql::dto_key_eq(dto)`, `sql::dto_null_mode` |
+| Column / value derivation | `sql::dto_columns<T>(op)`, `sql::dto_key_columns<T>()`, `sql::make_values(dto / dto_rows)`, `sql::values_clause(dto / dto_rows)` |
+| Assignment / conditions | `sql::dto_assign(dto, mode)`, `sql::dto_eq(dto, mode, cols...)`, `sql::dto_key_eq(dto)`, `sql::dto_null_mode` |
 | Builder columns / values | `select_builder::columns<T>()`, `returning<T>()`, `insert_builder::values(dto / rows)`, `update_builder::set(dto, mode)` |
-| Builder conditions / conflict keys | `where_eq(...)`, `where_key(...)`, `on_conflict_update(dto[, target...])` |
-| Table entry points | `select_builder::from<T>(alias)`, `sql::insert_into<T>()`, `sql::update<T>(alias)`, `sql::delete_from<T>(alias)` |
+| Builder conditions / conflict keys | `where_eq(...)`, `where_key(...)`, `on_conflict_update(dto[, target...])`, `on_conflict_do_nothing(dto)`, `on_conflict_set(span<expr const>)` |
+| Table entry points | `select_builder::from<T>(alias)`, `select_builder::join<T>(type, alias, on)`, `select_builder::join_using<T>(type, alias, cols)`, `sql::insert_into<T>()`, `sql::update<T>(alias)`, `sql::delete_from<T>(alias)`, `delete_builder::using_<T>(alias)` |
 
 Naming rules: name resolution is always `xxx_name<...>()` (compile-time, `noexcept`, missing or misplaced metadata fails through `static_assert`); free-function reflection constructors carry the `dto_` prefix; builder methods follow SQL clause / verb names without a `dto_` prefix.
 
@@ -407,7 +408,7 @@ co_await sess.query(db::sql::select().columns<user>().from("users"), db::into(u)
 | Flag | Entry points it skips |
 | --- | --- |
 | `httplib::db::skip_insert` | `insert_builder::values(dto / rows)`, `insert_builder::columns<T>()`, `sql::dto_columns<T>(db::column_operation::insert)` / `make_values` |
-| `httplib::db::skip_update` | `update_builder::set(dto, mode)`, update columns derived by `insert_builder::on_conflict_update(dto[, target...])`, `dto_columns<T>(db::column_operation::update)` |
+| `httplib::db::skip_update` | `update_builder::set(dto, mode)`, `sql::dto_assign(dto, mode)`, update columns derived by `insert_builder::on_conflict_update(dto[, target...])`, `dto_columns<T>(db::column_operation::update)` |
 | `httplib::db::skip_select` | `select_builder::columns<T>()`, `returning<T>()` on all three DML builders, `row::to<T>()`, whole-row `db::into(...)`, `dto_columns<T>(db::column_operation::select)` |
 
 - All three flags are bit values of `httplib::db::column` and combine with `|`; members without a declaration participate in all three.
@@ -440,6 +441,7 @@ co_await sess.query(db::sql::delete_from<user>().where_key(u));           // DEL
 ```
 
 - `select_builder::from<T>(alias)` / `sql::insert_into<T>()` / `sql::update<T>(alias)` / `sql::delete_from<T>(alias)` take `table_name<T>()` (the class name by default, or the alias when declared); a non-empty `alias` renders `AS alias`. The same-named overloads taking an explicit table remain available for temporarily targeting another table.
+- JOIN / USING get DTO table-name overloads too: `select_builder::join<T>(join_type, alias, on)` (`on` may be a `fragment` or `sql::expr`), `select_builder::join_using<T>(join_type, alias, columns)`, and `delete_builder::using_<T>(alias)`; they render exactly like the explicit-table overloads.
 - `sql::table_name<T>()` fails with a compile-time `static_assert` for unregistered types (no statement with an empty table name is generated); dotted table names split into schema segments just like the non-type `identifier_parts` entry points.
 
 ### Key metadata (`HTTPLIB_DTO_KEY`)
@@ -472,8 +474,10 @@ co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u
 ```
 
 - `select_builder`, `update_builder`, and `delete_builder` all provide `where_key(dto)`; the free function `db::sql::dto_key_eq(dto)` returns the same `sql::expr` (usable in JOIN ON and other expression positions), AND-combining multiple keys in declaration order. Key column names follow the `httplib::dto::db`-scoped alias rule of whole-row mapping and are unaffected by `HTTPLIB_DTO_COLUMN` skip flags.
-- If no keys are declared, a key member type cannot be bound as a SQL value, or a key member is `std::optional` holding `nullopt`, `where_key` / `dto_key_eq` throws `std::invalid_argument` (a key never matches NULL, and the query is never silently weakened to an unconditional statement).
+- The public key column list `db::sql::dto_key_columns<T>()` returns `std::vector<identifier_parts>` (declaration order, db-scoped aliases resolved), sharing the same metadata for code that needs to assemble a conflict target or key ordering itself.
+- If no keys are declared, a key member type cannot be bound as a SQL value, or a key member is `std::optional` holding `nullopt`, `where_key` / `dto_key_eq` throws `std::invalid_argument` (a key never matches NULL, and the query is never silently weakened to an unconditional statement); `dto_key_columns<T>()` likewise throws `std::invalid_argument` when no keys are declared.
 - Without an explicit target, `insert_builder::on_conflict_update(dto)` uses the declared key members as the conflict target; if no keys are declared it throws `std::invalid_argument`. The explicit `on_conflict_update(dto, target...)` overloads remain available for overriding the target or for DTOs without key metadata.
+- `insert_builder::on_conflict_do_nothing(dto)` derives its conflict target from `HTTPLIB_DTO_KEY` in the same way; if no keys are declared it throws `std::invalid_argument`.
 - The macro binds through ADL and the member pointer, so writing it in the wrong namespace is rejected by a `static_assert` inside the macro; base-class key declarations also apply to derived types, and declaring the same member twice is a redefinition.
 
 ### Semantics and edge cases
@@ -525,9 +529,9 @@ auto one_ins = db::sql::insert_into("annotation_roi").values(one).returning<item
 - Members declaring `httplib::db::skip_insert` (see `HTTPLIB_DTO_COLUMN`) are excluded from the INSERT column list and VALUES (`values(dto / rows)` and `columns<T>()` agree); if every member is skipped, `std::invalid_argument` is thrown.
 - `std::optional<U>` with `nullopt` -> SQL NULL; `boost::json::value` -> serialized text, matching the read side's JSON columns.
 - `values(dto)` inserts a single DTO and is equivalent to a one-row collection; both the column list and the values are derived from the members.
-- Without a builder, `sql::values_clause(dto_rows)` (in `sql/reflect.hpp`) likewise derives a `({col}, ...) VALUES (...)` fragment from the members (same column list, aliases, `skip_insert`, and null rules), ready to concatenate or pass to `insert_builder::values(fragment)`.
+- Without a builder, `sql::values_clause(dto / dto_rows)` and `sql::make_values(dto / dto_rows)` (in `sql/reflect.hpp`) likewise derive from the members (same column list, aliases, `skip_insert`, and null rules), ready to concatenate or pass to `insert_builder::values(fragment)`; a single DTO is equivalent to a one-row collection.
 - `insert_builder::columns<T>()` uses the `skip_insert` subset, while `returning<T>()` on all three DML builders and `select_builder::columns<T>()` use the `skip_select` subset; they reuse the same DTO column order / aliases (`select_builder::columns<T>("u")` also emits qualified `u.col` columns).
-- It composes with `from_select` / `on_conflict_*`; `on_conflict_update(dto, target...)` derives the conflict target and update columns from a DTO (see below), while computed conflict assignments are still written as expressions with `on_conflict_set({...})`, e.g. `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`. In conflict update expressions of dialects that expose both old and new row scopes (MySQL `ON DUPLICATE KEY UPDATE` with `AS new`, SQL Server `MERGE`), a single-part `sql::col("c")` is automatically qualified with the target table (`t.c` / `target.c`), while `sql::incoming("c")` refers to the inserted row (`new.c` / `source.c`); already-qualified columns, scalar-subquery interiors, and `raw` / `wrap(fragment)` are left untouched.
+- It composes with `from_select` / `on_conflict_*`; `on_conflict_update(dto, target...)` / `on_conflict_do_nothing(dto)` derive conflict targets and update columns from a DTO (see below). Computed conflict assignments can be written with `on_conflict_set({...})` (e.g. `on_conflict_set({ sql::assign("id", sql::func("LAST_INSERT_ID", sql::col("id"))) })`) or by passing the dynamic list from `sql::dto_assign(dto, mode)` to `on_conflict_set(span)`. In conflict update expressions of dialects that expose both old and new row scopes (MySQL `ON DUPLICATE KEY UPDATE` with `AS new`, SQL Server `MERGE`), a single-part `sql::col("c")` is automatically qualified with the target table (`t.c` / `target.c`), while `sql::incoming("c")` refers to the inserted row (`new.c` / `source.c`); already-qualified columns, scalar-subquery interiors, and `raw` / `wrap(fragment)` are left untouched.
 - When you need explicit column names (join aliases, partial columns, or the same member named differently across queries), keep using the tuple overload `values(rows, cols...)` or explicit `columns(...)` + `values(fragment)`; `columns("a", "b")` is equivalent to `columns({ "a", "b" })`, and the DTO overload does not replace them.
 
 ### Writing back: reflected update (`update_builder::set(dto, mode)`)
@@ -576,6 +580,7 @@ co_await sess.query(db::sql::update("users")
 - If every member is skipped by `skip_update`, or in `skip` mode every remaining assignable optional member is `nullopt`, `std::invalid_argument` is thrown; an empty SET is never generated.
 - To update only some columns, declare the permanently immutable members with `HTTPLIB_DTO_COLUMN(..., httplib::db::skip_update)` on the type, use `set(dto, db::sql::dto_null_mode::skip)` to skip empty optionals, or write hand-written `set("col", v)` / `set(sql::assign(...))`; there is **no call-site column whitelist overload** (the former `set(dto, cols...)` has been removed) so the same column set is not scattered across call sites.
 - `set(dto, mode)` mixes freely with the other `set` overloads, and assignments are appended in call order.
+- To compose assignments yourself, the free function `db::sql::dto_assign(dto, mode)` returns `std::vector<sql::expr>` (same column derivation, null policy, and errors); feed them to `update_builder::set(expr)` one by one, or pass the list directly to `insert_builder::on_conflict_set(span)`.
 - `where` is not derived automatically; for equality on primary / unique keys use `where_key(dto)` below (declare keys with `HTTPLIB_DTO_KEY`), for explicitly listed columns use `where_eq(dto, mode, cols...)` (pass `db::sql::dto_null_mode::compare` for exact matching or `db::sql::dto_null_mode::skip` for optional filter fields), and write any other condition with `where`.
 
 ### Reflected equality conditions (`where_eq` / `sql::dto_eq`)
@@ -631,11 +636,11 @@ user u { 7, "alice", std::nullopt };
 co_await sess.query(db::sql::insert_into("users").values(u).on_conflict_update(u, "id"));
 ```
 
-- The target-less `on_conflict_update(dto)` uses the key members declared with `HTTPLIB_DTO_KEY` (in declaration order); if no keys are declared it throws `std::invalid_argument`.
-- `target` is the conflict key column(s), matched against DTO column names by last identifier segment; accepts variadic arguments, `initializer_list`, and `std::span<identifier_parts const>`.
+- The target-less `on_conflict_update(dto)` uses the key members declared with `HTTPLIB_DTO_KEY` (in declaration order); if no keys are declared it throws `std::invalid_argument`. `on_conflict_do_nothing(dto)` uses the same key metadata as its conflict target.
+- `target` is the conflict key column(s), matched against DTO column names by last identifier segment; accepts variadic arguments, `initializer_list`, and `std::span<identifier_parts const>`; the key list itself is available from `sql::dto_key_columns<T>()`.
 - The update columns are DTO columns participating in INSERT (i.e. not skipped by `skip_insert`) **minus the conflict keys** and members declaring `httplib::db::skip_update` (keeping DTO declaration order and aliases); the backend dialect renders them as `ON CONFLICT (...) DO UPDATE SET col = excluded.col` / `ON DUPLICATE KEY UPDATE col = new.col`.
 - Conflict key columns not present in the DTO are passed through to the dialect; an empty conflict key or excluding every DTO column throws `std::invalid_argument`.
-- When the conflict needs computed assignments instead of overwriting with the inserted value, keep using `on_conflict_set({...})` with explicit expressions. Use `sql::col("c")` for the existing row value and `sql::incoming("c")` for the inserted row value; the dialect qualifies the former where needed to avoid ambiguity.
+- When the conflict needs computed assignments instead of overwriting with the inserted value, use `on_conflict_set({...})` with explicit expressions, or pass the result of `sql::dto_assign(dto, mode)` directly to `on_conflict_set(span)`. Use `sql::col("c")` for the existing row value and `sql::incoming("c")` for the inserted row value; the dialect qualifies the former where needed to avoid ambiguity.
 
 Column and returning lists can also be derived directly from a DTO: `select_builder::columns<T>()` (`columns<T>("u")` emits qualified `u.col` columns, skipping `skip_select`), `insert_builder::columns<T>()` (skipping `skip_insert`), and `returning<T>()` on `insert_builder` / `update_builder` / `delete_builder` (skipping `skip_select`); they share the member-name / alias order and filtering rules of `dto_columns<T>(db::column_operation)`.
 
