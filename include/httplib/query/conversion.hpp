@@ -65,6 +65,58 @@ namespace httplib::query
 {
     namespace detail
     {
+        // ---- query 作用域辅助（本头唯一读取 `httplib::dto::alias_scope::query` 的位置） ----
+
+        /// 成员在 query 侧的键名：`dto::query` 别名 > 通用别名 > 成员名。
+        template <typename Md>
+        constexpr std::string_view
+        member_name() noexcept
+        {
+            return ::httplib::dto::detail::field_name_of<Md, ::httplib::dto::alias_scope::query>();
+        }
+
+        /// 同层成员的 query 键名是否两两不冲突（诊断详见 `httplib::dto::detail::require_unique_names_v`）。
+        template <typename T>
+        inline constexpr bool require_unique_names_v
+            = ::httplib::dto::detail::require_unique_names_v<T, ::httplib::dto::alias_scope::query>;
+
+        /// 枚举在 query 作用域下是否按底层整数读写（数字模式）。
+        template <typename E>
+        inline constexpr bool enum_numeric_v
+            = ::httplib::dto::detail::enum_numeric_v<E, ::httplib::dto::alias_scope::query>;
+
+        /// 枚举值 → query 作用域下的文本名（别名优先）；未匹配返回空。
+        template <typename E>
+        constexpr std::string_view
+        enum_name_of(E v) noexcept
+        {
+            return ::httplib::dto::detail::enum_name_of<E, ::httplib::dto::alias_scope::query>(v);
+        }
+
+        /// query 作用域下的文本名 → 枚举值（接受别名与原枚举名）。
+        template <typename E>
+        bool
+        enum_from_text(std::string_view name, E& out) noexcept
+        {
+            return ::httplib::dto::detail::enum_from_text<E, ::httplib::dto::alias_scope::query>(name, out);
+        }
+
+        /// 数字 → 枚举值（有符号底层类型）；只接受已描述的枚举值。
+        template <typename E>
+        bool
+        enum_from_int64(int64_t raw, E& out) noexcept
+        {
+            return ::httplib::dto::detail::enum_from_int64<E, ::httplib::dto::alias_scope::query>(raw, out);
+        }
+
+        /// 数字 → 枚举值（无符号底层类型）；只接受已描述的枚举值。
+        template <typename E>
+        bool
+        enum_from_uint64(uint64_t raw, E& out) noexcept
+        {
+            return ::httplib::dto::detail::enum_from_uint64<E, ::httplib::dto::alias_scope::query>(raw, out);
+        }
+
         template <typename>
         inline constexpr bool is_list_v = false;
 
@@ -177,7 +229,7 @@ namespace httplib::query
                 {
                     return false;
                 }
-                return ::httplib::dto::detail::enum_from_uint64<U, ::httplib::dto::alias_scope::query>(raw, out);
+                return enum_from_uint64<U>(raw, out);
             }
             else
             {
@@ -187,7 +239,7 @@ namespace httplib::query
                 {
                     return false;
                 }
-                return ::httplib::dto::detail::enum_from_int64<U, ::httplib::dto::alias_scope::query>(raw, out);
+                return enum_from_int64<U>(raw, out);
             }
         }
 
@@ -204,7 +256,7 @@ namespace httplib::query
                     return sv.error();
                 }
                 U val {};
-                if constexpr (::httplib::dto::detail::enum_numeric_v<U, ::httplib::dto::alias_scope::query>)
+                if constexpr (enum_numeric_v<U>)
                 {
                     if (!parse_enum_number<U>(*sv, val))
                     {
@@ -213,7 +265,7 @@ namespace httplib::query
                 }
                 else
                 {
-                    if (!::httplib::dto::detail::enum_from_text<U, ::httplib::dto::alias_scope::query>(*sv, val))
+                    if (!enum_from_text<U>(*sv, val))
                     {
                         return make_error_code(error::invalid_value);
                     }
@@ -243,7 +295,7 @@ namespace httplib::query
                 for (auto sv : *raws)
                 {
                     U val {};
-                    if constexpr (::httplib::dto::detail::enum_numeric_v<U, ::httplib::dto::alias_scope::query>)
+                    if constexpr (enum_numeric_v<U>)
                     {
                         if (!parse_enum_number<U>(sv, val))
                         {
@@ -252,7 +304,7 @@ namespace httplib::query
                     }
                     else
                     {
-                        if (!::httplib::dto::detail::enum_from_text<U, ::httplib::dto::alias_scope::query>(sv, val))
+                        if (!enum_from_text<U>(sv, val))
                         {
                             return make_error_code(error::invalid_value);
                         }
@@ -388,7 +440,7 @@ namespace httplib::query
         {
             if constexpr (::httplib::dto::detail::described_enum_v<U>)
             {
-                if constexpr (::httplib::dto::detail::enum_numeric_v<U, ::httplib::dto::alias_scope::query>)
+                if constexpr (enum_numeric_v<U>)
                 {
                     using underlying = std::underlying_type_t<U>;
                     if constexpr (std::is_same_v<underlying, bool>)
@@ -400,9 +452,7 @@ namespace httplib::query
                         out.add(key, std::to_string(static_cast<underlying>(value)));
                     }
                 }
-                else if (auto name
-                         = ::httplib::dto::detail::enum_name_of<U, ::httplib::dto::alias_scope::query>(value);
-                         !name.empty())
+                else if (auto name = enum_name_of<U>(value); !name.empty())
                 {
                     out.add(key, name);
                 }
@@ -496,7 +546,7 @@ namespace httplib::query
         static_assert(::httplib::dto::detail::has_described_members_v<T>,
                       "httplib: query::from<T>() requires BOOST_DESCRIBE_STRUCT/CLASS with public data members");
         HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
-        static_assert(::httplib::dto::detail::require_unique_names_v<T, ::httplib::dto::alias_scope::query>,
+        static_assert(detail::require_unique_names_v<T>,
                       "httplib: an HTTPLIB_DTO_ALIAS alias collides with another member name/alias of the same type");
 
         T obj {};
@@ -513,7 +563,7 @@ namespace httplib::query
                 {
                     return;
                 }
-                std::string const key(::httplib::dto::detail::field_name_of<M, ::httplib::dto::alias_scope::query>());
+                std::string const key(detail::member_name<M>());
                 ec = detail::read_member(obj.*M::pointer, in, key);
             });
         if (ec)
@@ -556,7 +606,7 @@ namespace httplib::query
         static_assert(::httplib::dto::detail::has_described_members_v<T>,
                       "httplib: query::to(obj) requires BOOST_DESCRIBE_STRUCT/CLASS with public data members");
         HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
-        static_assert(::httplib::dto::detail::require_unique_names_v<T, ::httplib::dto::alias_scope::query>,
+        static_assert(detail::require_unique_names_v<T>,
                       "httplib: an HTTPLIB_DTO_ALIAS alias collides with another member name/alias of the same type");
 
         params out;
@@ -568,7 +618,7 @@ namespace httplib::query
                 {
                     return;
                 }
-                std::string const key(::httplib::dto::detail::field_name_of<M, ::httplib::dto::alias_scope::query>());
+                std::string const key(detail::member_name<M>());
                 detail::write_member(out, key, obj.*M::pointer);
             });
         return out;

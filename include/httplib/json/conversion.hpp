@@ -34,6 +34,68 @@ namespace httplib::json
 {
     namespace detail
     {
+        // ---- json 作用域辅助（本头唯一读取 `httplib::dto::alias_scope::json` 的位置） ----
+
+        /// 成员在 JSON 侧的别名（`dto::json` 别名 > 通用别名；都没有时为空）。
+        template <auto Member>
+        constexpr std::string_view
+        member_alias() noexcept
+        {
+            return ::httplib::dto::detail::alias_of<Member, ::httplib::dto::alias_scope::json>();
+        }
+
+        /// 同层成员的 JSON 键名是否两两不冲突（诊断详见 `httplib::dto::detail::require_unique_names_v`）。
+        template <typename T>
+        inline constexpr bool require_unique_names_v
+            = ::httplib::dto::detail::require_unique_names_v<T, ::httplib::dto::alias_scope::json>;
+
+        /// 枚举在 JSON 作用域下是否按底层整数读写（数字模式）。
+        template <typename E>
+        inline constexpr bool enum_numeric_v
+            = ::httplib::dto::detail::enum_numeric_v<E, ::httplib::dto::alias_scope::json>;
+
+        /// 枚举在 JSON 作用域下是否有文本别名。
+        template <typename E>
+        inline constexpr bool enum_has_alias_v
+            = ::httplib::dto::detail::enum_has_alias_v<E, ::httplib::dto::alias_scope::json>;
+
+        /// 枚举在 JSON 作用域下是否同时声明了数字模式与文本别名（编译期检查用）。
+        template <typename E>
+        inline constexpr bool enum_numeric_conflict_v
+            = ::httplib::dto::detail::enum_numeric_conflict_v<E, ::httplib::dto::alias_scope::json>;
+
+        /// 数字 → 枚举值（有符号底层类型）；只接受已描述的枚举值。
+        template <typename E>
+        bool
+        enum_from_int64(int64_t raw, E& out) noexcept
+        {
+            return ::httplib::dto::detail::enum_from_int64<E, ::httplib::dto::alias_scope::json>(raw, out);
+        }
+
+        /// 数字 → 枚举值（无符号底层类型）；只接受已描述的枚举值。
+        template <typename E>
+        bool
+        enum_from_uint64(uint64_t raw, E& out) noexcept
+        {
+            return ::httplib::dto::detail::enum_from_uint64<E, ::httplib::dto::alias_scope::json>(raw, out);
+        }
+
+        /// 原枚举名 → JSON 作用域下的别名；没有别名（或不是枚举名）返回空。
+        template <typename E>
+        std::string_view
+        enum_alias_from_canonical(std::string_view canonical) noexcept
+        {
+            return ::httplib::dto::detail::enum_alias_from_canonical<E, ::httplib::dto::alias_scope::json>(canonical);
+        }
+
+        /// JSON 作用域下的别名 → 原枚举名；不是别名时返回空。
+        template <typename E>
+        std::string_view
+        enum_canonical_from_alias(std::string_view text) noexcept
+        {
+            return ::httplib::dto::detail::enum_canonical_from_alias<E, ::httplib::dto::alias_scope::json>(text);
+        }
+
         /// optional-like 的值类型（与 Boost.JSON 的 is_optional_like 同一判据：`.value()` / `.reset()`）。
         template <typename U>
         using optional_value_t = std::decay_t<decltype(std::declval<U&>().value())>;
@@ -133,7 +195,7 @@ namespace httplib::json
         void rename_object(boost::json::value& jv)
         {
             HTTPLIB_DTO_DETAIL_REQUIRE_REGISTERED(T);
-            static_assert(::httplib::dto::detail::require_unique_names_v<T, ::httplib::dto::alias_scope::json>,
+            static_assert(require_unique_names_v<T>,
                           "httplib: HTTPLIB_DTO_ALIAS alias collides with another member name/alias of the same type");
             if (!jv.is_object())
             {
@@ -149,8 +211,7 @@ namespace httplib::json
                 {
                     using M = decltype(Md);
                     using MT = std::remove_cvref_t<decltype(std::declval<T&>().*M::pointer)>;
-                    constexpr std::string_view alias
-                        = ::httplib::dto::detail::alias_of<M::pointer, ::httplib::dto::alias_scope::json>();
+                    constexpr std::string_view alias = member_alias<M::pointer>();
                     if constexpr (ToAlias)
                     {
                         if constexpr (::httplib::json::detail::dto_json_skips_write<M::pointer>())
@@ -280,10 +341,9 @@ namespace httplib::json
             }
             else if constexpr (shape_of_v<U> == shape::enumeration)
             {
-                constexpr auto scope = ::httplib::dto::alias_scope::json;
-                if constexpr (::httplib::dto::detail::enum_numeric_v<U, scope>)
+                if constexpr (enum_numeric_v<U>)
                 {
-                    static_assert(!::httplib::dto::detail::enum_numeric_conflict_v<U, scope>,
+                    static_assert(!enum_numeric_conflict_v<U>,
                                   "httplib: HTTPLIB_ENUM_NUMERIC conflicts with HTTPLIB_ENUM_ALIAS in the same scope");
                     if constexpr (ToAlias)
                     {
@@ -320,28 +380,26 @@ namespace httplib::json
                                 auto raw = jv.as_int64();
                                 if (raw >= 0)
                                 {
-                                    ok = ::httplib::dto::detail::enum_from_uint64<U, scope>(
-                                        static_cast<uint64_t>(raw), val);
+                                    ok = enum_from_uint64<U>(static_cast<uint64_t>(raw), val);
                                 }
                             }
                             else if (jv.is_uint64())
                             {
-                                ok = ::httplib::dto::detail::enum_from_uint64<U, scope>(jv.as_uint64(), val);
+                                ok = enum_from_uint64<U>(jv.as_uint64(), val);
                             }
                         }
                         else
                         {
                             if (jv.is_int64())
                             {
-                                ok = ::httplib::dto::detail::enum_from_int64<U, scope>(jv.as_int64(), val);
+                                ok = enum_from_int64<U>(jv.as_int64(), val);
                             }
                             else if (jv.is_uint64())
                             {
                                 auto raw = jv.as_uint64();
                                 if (raw <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()))
                                 {
-                                    ok = ::httplib::dto::detail::enum_from_int64<U, scope>(
-                                        static_cast<int64_t>(raw), val);
+                                    ok = enum_from_int64<U>(static_cast<int64_t>(raw), val);
                                 }
                             }
                         }
@@ -371,16 +429,14 @@ namespace httplib::json
                         std::string_view text(str.data(), str.size());
                         if constexpr (ToAlias)
                         {
-                            if (auto alias = ::httplib::dto::detail::enum_alias_from_canonical<U, scope>(text);
-                                !alias.empty())
+                            if (auto alias = enum_alias_from_canonical<U>(text); !alias.empty())
                             {
                                 jv.as_string().assign(alias.data(), alias.size());
                             }
                         }
                         else
                         {
-                            if (auto canonical = ::httplib::dto::detail::enum_canonical_from_alias<U, scope>(text);
-                                !canonical.empty())
+                            if (auto canonical = enum_canonical_from_alias<U>(text); !canonical.empty())
                             {
                                 jv.as_string().assign(canonical.data(), canonical.size());
                             }
@@ -495,8 +551,7 @@ namespace httplib::json
                         constexpr bool skipped
                             = ForWrite ? ::httplib::json::detail::dto_json_skips_write<M::pointer>()
                                        : ::httplib::json::detail::dto_json_skips_read<M::pointer>();
-                        if constexpr (!::httplib::dto::detail::alias_of<M::pointer, ::httplib::dto::alias_scope::json>().empty()
-                                      || skipped)
+                        if constexpr (!member_alias<M::pointer>().empty() || skipped)
                         {
                             any = true;
                         }
@@ -530,8 +585,7 @@ namespace httplib::json
             }
             else if constexpr (shape_of_v<V> == shape::enumeration)
             {
-                return ::httplib::dto::detail::enum_has_alias_v<V, ::httplib::dto::alias_scope::json>
-                       || ::httplib::dto::detail::enum_numeric_v<V, ::httplib::dto::alias_scope::json>;
+                return enum_has_alias_v<V> || enum_numeric_v<V>;
             }
             else
             {

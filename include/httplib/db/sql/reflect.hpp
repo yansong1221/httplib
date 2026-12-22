@@ -295,7 +295,7 @@ namespace httplib::db
                 if (emitted == 0)
                 {
                     throw std::invalid_argument(
-                        "db::sql::update_builder::set: every DTO member is nullopt or skipped");
+                        "db: reflected update has no columns left (all DTO members are nullopt or skipped)");
                 }
             }
 

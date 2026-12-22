@@ -9,17 +9,13 @@
 #include "httplib/db/sql/reflect.hpp"
 #include "httplib/db/sql/statement.hpp"
 #include "httplib/export.hpp"
-#include <algorithm>
 #include <array>
 #include <initializer_list>
 #include <iterator>
 #include <memory>
-#include <optional>
 #include <span>
-#include <stdexcept>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 namespace httplib::db
 {
@@ -163,8 +159,7 @@ namespace httplib::db
         on_conflict_update(T const&, std::span<identifier_parts const> target)
         {
             auto const updates = sql::detail::dto_conflict_update_columns<T>(target);
-            return on_conflict_update(target,
-                                      std::span<identifier_parts const>(updates.data(), updates.size()));
+            return on_conflict_update(target, std::span<identifier_parts const>(updates.data(), updates.size()));
         }
 
         /// 同上，便于 `on_conflict_update(dto, "id")` 写法。
