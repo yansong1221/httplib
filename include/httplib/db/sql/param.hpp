@@ -1,5 +1,6 @@
 #pragma once
 
+#include "httplib/db/conversion.hpp"
 #include "httplib/db/value/field.hpp"
 #include "httplib/db/value/temporal.hpp"
 #include "httplib/dto/enum.hpp"
@@ -175,7 +176,7 @@ namespace httplib::db
     {
         using enum_type = std::remove_cvref_t<E>;
         using underlying = std::underlying_type_t<enum_type>;
-        if constexpr (::httplib::dto::detail::enum_numeric_v<E, ::httplib::dto::alias_scope::db>)
+        if constexpr (detail::enum_numeric_db_v<E>)
         {
             if constexpr (::httplib::dto::detail::enum_underlying_unsigned_v<E>)
             {
@@ -188,8 +189,7 @@ namespace httplib::db
         }
         else
         {
-            if (auto name = ::httplib::dto::detail::enum_name_of<E, ::httplib::dto::alias_scope::db>(v);
-                !name.empty())
+            if (auto name = detail::enum_name_of_db<E>(v); !name.empty())
             {
                 return text(std::string(name));
             }

@@ -1,5 +1,6 @@
 #pragma once
-/// \brief 数据库侧 DTO 类型 → 表名解析与可选别名 `HTTPLIB_DTO_TABLE(TYPE, NAME)`。
+/// \brief 数据库侧 DTO 表名元数据声明：ADL 查找 `httplib_dto_table` 与可选别名
+///        `HTTPLIB_DTO_TABLE(TYPE, NAME)`。
 ///
 /// 默认表名就是 DTO 的类名（由 \ref HTTPLIB_DTO / \ref HTTPLIB_DTO_REGISTER 在登记时记录，
 /// 去掉命名空间前缀；登记是 ADL 可见性保护，跨翻译单元一致）。只有类名不是想要的表名时
@@ -8,7 +9,9 @@
 /// `httplib_dto_table(...)` 重载，靠 ADL 与类型绑定，**写在 TYPE 所在命名空间、紧跟类型定义**；
 /// 写错位置由宏里的 `static_assert` 拦下。
 ///
-/// 解析结果供 `sql::table_name<T>()` 与 `select_builder::from<T>()` /
+/// 本头只声明元数据与 ADL 查找；表名解析（别名优先，否则取登记时记录的类名）在
+/// \c httplib/db/conversion.hpp 的 \ref httplib::db::detail::table_name_of，
+/// 公共入口是 `sql::table_name<T>()`，供 `select_builder::from<T>()` /
 /// `sql::insert_into<T>()` / `sql::update<T>()` / `sql::delete_from<T>()` 共用。
 ///
 /// \code
@@ -51,53 +54,6 @@ namespace httplib::db
         table_alias_of() noexcept
         {
             return httplib_dto_table(table_tag<std::remove_cvref_t<T>> {});
-        }
-
-        /// 把登记宏参数里的类型名规范成简单类名：去掉首尾空白、模板实参与命名空间前缀，
-        /// 例如 `"app::user"` → `"user"`、`"app::box<user>"` → `"box"`。返回值指向原字符串。
-        constexpr std::string_view
-        simple_type_name(std::string_view raw) noexcept
-        {
-            auto trim = [](std::string_view s) noexcept
-            {
-                while (!s.empty() && (s.front() == ' ' || s.front() == '\t'))
-                {
-                    s.remove_prefix(1);
-                }
-                while (!s.empty() && (s.back() == ' ' || s.back() == '\t'))
-                {
-                    s.remove_suffix(1);
-                }
-                return s;
-            };
-            raw = trim(raw);
-            if (auto const open = raw.find('<'); open != std::string_view::npos)
-            {
-                raw = raw.substr(0, open);
-            }
-            if (auto const sep = raw.rfind("::"); sep != std::string_view::npos)
-            {
-                raw = raw.substr(sep + 2);
-            }
-            return trim(raw);
-        }
-
-        /// 类型 → 表名：显式别名优先，否则用登记时记录的类名（去掉命名空间）。
-        /// 未登记的 T 没有类名元数据，这里返回空，由公共入口先做登记检查。
-        template <class T>
-        constexpr std::string_view
-        dto_table_name() noexcept
-        {
-            using type = std::remove_cvref_t<T>;
-            constexpr std::string_view alias = table_alias_of<type>();
-            if constexpr (!alias.empty())
-            {
-                return alias;
-            }
-            else
-            {
-                return simple_type_name(::httplib::dto::detail::dto_type_name<type>());
-            }
         }
 
         /// 自检：\ref HTTPLIB_DTO_TABLE 写错位置时对 ADL 不可见，宏里的 `static_assert` 用它拦下。

@@ -68,28 +68,10 @@ namespace httplib::db
         update_builder&
         set(T const& dto, sql::dto_null_mode mode)
         {
-            std::size_t emitted = 0;
-            ::httplib::db::detail::for_each_member<T>(
-                column_operation::update,
-                [this, &dto, &emitted, mode](auto Md, std::string_view name)
-                {
-                    auto const& value = dto.*(std::remove_cvref_t<decltype(Md)>::pointer);
-                    using value_type = std::remove_cvref_t<decltype(value)>;
-                    if constexpr (::httplib::dto::detail::is_optional_v<value_type>)
-                    {
-                        if (!value.has_value() && mode == sql::dto_null_mode::skip)
-                        {
-                            return;
-                        }
-                    }
-                    set(name, value);
-                    ++emitted;
-                });
-            if (emitted == 0)
-            {
-                throw std::invalid_argument(
-                    "db::sql::update_builder::set: every DTO member is nullopt or skipped");
-            }
+            sql::detail::for_each_update_member<T>(dto,
+                                                   mode,
+                                                   [this](std::string_view name, auto const& value)
+                                                   { set(name, value); });
             return *this;
         }
 

@@ -162,40 +162,8 @@ namespace httplib::db
         insert_builder&
         on_conflict_update(T const&, std::span<identifier_parts const> target)
         {
-            if (target.empty())
-            {
-                throw std::invalid_argument("db: reflected upsert requires at least one conflict target column");
-            }
-            auto const cols = sql::dto_columns<T>(column_operation::insert);
-            auto const updatable = sql::dto_columns<T>(column_operation::update);
-            std::vector<identifier_parts> updates;
-            updates.reserve(cols.size());
-            for (auto& col : cols)
-            {
-                auto const& name = col[col.size() - 1];
-                auto const conflict_key
-                    = std::any_of(target.begin(),
-                                  target.end(),
-                                  [&name](identifier_parts const& t) { return !t.empty() && t[t.size() - 1] == name; });
-                if (conflict_key)
-                {
-                    continue;
-                }
-                auto const can_update = std::any_of(updatable.begin(),
-                                                    updatable.end(),
-                                                    [&name](identifier_parts const& u)
-                                                    { return !u.empty() && u[u.size() - 1] == name; });
-                if (can_update)
-                {
-                    updates.push_back(col);
-                }
-            }
-            if (updates.empty())
-            {
-                throw std::invalid_argument(
-                    "db: reflected upsert has no update columns left after excluding the conflict target");
-            }
-            return on_conflict_update(std::span<identifier_parts const>(target.begin(), target.size()),
+            auto const updates = sql::detail::dto_conflict_update_columns<T>(target);
+            return on_conflict_update(target,
                                       std::span<identifier_parts const>(updates.data(), updates.size()));
         }
 

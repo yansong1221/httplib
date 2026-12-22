@@ -15,6 +15,7 @@
 #include "httplib/db/sql/expr/condition.hpp"
 #include "httplib/db/sql/expr/core.hpp"
 #include "httplib/db/sql/identifier.hpp"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <initializer_list>
@@ -53,8 +54,7 @@ namespace httplib::db
             {
                 using owner = typename ::httplib::dto::detail::member_owner<decltype(Member)>::type;
                 ::httplib::db::detail::require_dto<owner>();
-                constexpr std::string_view name
-                    = ::httplib::dto::detail::field_name_of_member<Member, ::httplib::dto::alias_scope::db>();
+                constexpr std::string_view name = ::httplib::db::detail::col_name_of<Member>();
                 static_assert(!name.empty(),
                               "httplib: col_name: member pointer does not name a described public member "
                               "of a registered DTO");
@@ -91,7 +91,7 @@ namespace httplib::db
 
         /// 由 DTO 成员推导列清单：顺序与 describe_members 一致，按 `op` 跳过声明了对应
         /// `HTTPLIB_DTO_COLUMN` 标志的成员；列名取 `httplib::dto::db` 作用域别名，没绑就回退
-        /// 通用别名，再回退成员名（解析在 \ref detail::member_name）。该操作下没有可用成员时抛
+        /// 通用别名，再回退成员名（解析在 \ref db::detail::member_name）。该操作下没有可用成员时抛
         /// `std::invalid_argument`。
         template <dto_row T>
         std::vector<identifier_parts>
@@ -221,6 +221,82 @@ namespace httplib::db
                 ::httplib::db::detail::for_each_key<T>(
                     [&cols](auto, std::string_view name) { cols.emplace_back(name); });
                 return cols;
+            }
+
+            /// 由 DTO 推导 upsert 的更新列：取参与 INSERT 的列（顺序与列名同
+            /// \ref dto_columns \c (column_operation::insert)，跳过 `skip_insert` 成员），
+            /// 去掉与冲突键按最后一段匹配的列，再只保留参与 UPDATE 的列（跳过
+            /// `skip_update` 成员）。冲突键为空或过滤后没有更新列时抛 `std::invalid_argument`。
+            template <dto_row T>
+            std::vector<identifier_parts>
+            dto_conflict_update_columns(std::span<identifier_parts const> target)
+            {
+                if (target.empty())
+                {
+                    throw std::invalid_argument("db: reflected upsert requires at least one conflict target column");
+                }
+                auto const cols = dto_columns<T>(column_operation::insert);
+                auto const updatable = dto_columns<T>(column_operation::update);
+                std::vector<identifier_parts> updates;
+                updates.reserve(cols.size());
+                for (auto const& col : cols)
+                {
+                    auto const& name = col[col.size() - 1];
+                    auto const conflict_key
+                        = std::any_of(target.begin(),
+                                      target.end(),
+                                      [&name](identifier_parts const& t)
+                                      { return !t.empty() && t[t.size() - 1] == name; });
+                    if (conflict_key)
+                    {
+                        continue;
+                    }
+                    auto const can_update = std::any_of(updatable.begin(),
+                                                        updatable.end(),
+                                                        [&name](identifier_parts const& u)
+                                                        { return !u.empty() && u[u.size() - 1] == name; });
+                    if (can_update)
+                    {
+                        updates.push_back(col);
+                    }
+                }
+                if (updates.empty())
+                {
+                    throw std::invalid_argument(
+                        "db: reflected upsert has no update columns left after excluding the conflict target");
+                }
+                return updates;
+            }
+
+            /// 依次对参与 UPDATE 的 DTO 成员调用 `fn(name, value)`（按成员声明顺序，跳过
+            /// `skip_update` 成员；`mode == skip` 时再跳过空 optional 成员）。没有任何成员
+            /// 被调用时抛 `std::invalid_argument`。
+            template <dto_row T, typename Fn>
+            void
+            for_each_update_member(T const& dto, dto_null_mode mode, Fn&& fn)
+            {
+                std::size_t emitted = 0;
+                ::httplib::db::detail::for_each_member<T>(
+                    column_operation::update,
+                    [&dto, &emitted, mode, &fn](auto Md, std::string_view name)
+                    {
+                        auto const& value = dto.*(std::remove_cvref_t<decltype(Md)>::pointer);
+                        using value_type = std::remove_cvref_t<decltype(value)>;
+                        if constexpr (::httplib::dto::detail::is_optional_v<value_type>)
+                        {
+                            if (!value.has_value() && mode == dto_null_mode::skip)
+                            {
+                                return;
+                            }
+                        }
+                        fn(name, value);
+                        ++emitted;
+                    });
+                if (emitted == 0)
+                {
+                    throw std::invalid_argument(
+                        "db::sql::update_builder::set: every DTO member is nullopt or skipped");
+                }
             }
 
             /// 对每个请求列名，在 DTO 描述成员中查找并生成等值条件；保留请求列顺序。

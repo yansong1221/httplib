@@ -281,7 +281,7 @@ namespace httplib::db
             if constexpr (::httplib::dto::detail::described_enum_v<T>)
             {
                 T out {};
-                if constexpr (::httplib::dto::detail::enum_numeric_v<T, ::httplib::dto::alias_scope::db>)
+                if constexpr (detail::enum_numeric_db_v<T>)
                 {
                     if constexpr (::httplib::dto::detail::enum_underlying_unsigned_v<T>)
                     {
@@ -290,8 +290,7 @@ namespace httplib::db
                         {
                             return std::nullopt;
                         }
-                        if (!::httplib::dto::detail::enum_from_uint64<T, ::httplib::dto::alias_scope::db>(*raw,
-                                                                                                             out))
+                        if (!detail::enum_from_uint64_db<T>(*raw, out))
                         {
                             throw db_exception(make_error_code(error::type_mismatch),
                                                "db: unknown enum value: " + std::to_string(*raw));
@@ -304,8 +303,7 @@ namespace httplib::db
                         {
                             return std::nullopt;
                         }
-                        if (!::httplib::dto::detail::enum_from_int64<T, ::httplib::dto::alias_scope::db>(*raw,
-                                                                                                            out))
+                        if (!detail::enum_from_int64_db<T>(*raw, out))
                         {
                             throw db_exception(make_error_code(error::type_mismatch),
                                                "db: unknown enum value: " + std::to_string(*raw));
@@ -320,7 +318,7 @@ namespace httplib::db
                     {
                         return std::nullopt;
                     }
-                    if (!::httplib::dto::detail::enum_from_text<T, ::httplib::dto::alias_scope::db>(*sv, out))
+                    if (!detail::enum_from_text_db<T>(*sv, out))
                     {
                         throw db_exception(make_error_code(error::type_mismatch),
                                            "db: unknown enum value: " + std::string(*sv));
