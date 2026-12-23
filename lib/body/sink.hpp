@@ -424,12 +424,13 @@ namespace httplib::detail
     /// 按 Content-Type 选择默认 sink（读方向的类型分发）。
     inline sink_ptr
     make_sink_for(std::string_view content_type,
-                  httplib::form_data::param params = {},
+                  httplib::form_data::param const* params = nullptr,
                   std::pmr::memory_resource* resource = nullptr)
     {
         if (content_type.starts_with("multipart/form-data"))
         {
-            return make_sink<form_data_sink>(resource, std::string(content_type), std::move(params));
+            return make_sink<form_data_sink>(
+                resource, std::string(content_type), params ? *params : httplib::form_data::param {});
         }
         if (content_type.starts_with("application/json"))
         {

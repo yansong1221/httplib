@@ -203,8 +203,9 @@ This library is built on Boost.Asio coroutines. The constraints most easily trip
   runtime; violating it interleaves reads and writes on the same socket, which is undefined.
 - **Routes are configuration-time only.** `httplib::server::router` has no internal locking;
   registering routes while serving is undefined behavior.
-- **Scalar configuration is changeable at runtime**: always via `std::atomic`; pointer-shaped
-  configuration via `std::atomic<std::shared_ptr<T>>` snapshots.
+- **Runtime-mutable configuration**: scalars always use `std::atomic`; pointer/structured
+  configuration is grouped into an immutable `runtime_config` snapshot captured once per request,
+  with the write side replacing it and retaining old versions.
 
 For the full picture (per-component strand topology, `sessions_` ownership, the shutdown
 sequence that makes `router_.reset()` lock-free, and the list of APIs that require an idle

@@ -57,6 +57,25 @@ namespace httplib::server
             return params;
         }
 
+        static bool
+        default_compress_content_type(std::string_view content_type)
+        {
+            return content_type.starts_with("text/") || content_type.starts_with("application/json")
+                   || content_type.starts_with("application/javascript") || content_type.starts_with("application/xml")
+                   || content_type.starts_with("application/xhtml+xml") || content_type.starts_with("image/svg+xml")
+                   || content_type.starts_with("application/ld+json");
+        }
+
+        static runtime_config
+        make_initial_config(std::shared_ptr<spdlog::logger> logger)
+        {
+            runtime_config cfg;
+            cfg.logger = std::move(logger);
+            cfg.compress = &default_compress_content_type;
+            cfg.form_data = { .max_file_size = 10 * 1024 * 1024, .remove_uploaded_files = true };
+            return cfg;
+        }
+
         static std::string
         read_file_fast(fs::path const& path)
         {
@@ -80,7 +99,8 @@ namespace httplib::server
     } // namespace detail
 
     http_server::impl::impl(net::any_io_executor const& ex)
-        : httplib::detail::logger("httplib.server")
+        : default_logger_(httplib::detail::make_console_logger("httplib.server"))
+        , config_(detail::make_initial_config(default_logger_))
         , strand_(net::make_strand(ex))
         , router_backend_(std::make_shared<router_impl>())
         , router_(sub_router::impl::make_root(router_backend_))
@@ -376,26 +396,25 @@ namespace httplib::server
     void
     http_server::impl::set_compress_content_types(http_server::compress_predicate predicate)
     {
-        compress_predicate_.store(std::make_shared<http_server::compress_predicate>(std::move(predicate)));
+        config_.update([&](runtime_config& cfg) {
+            cfg.compress = predicate ? std::move(predicate) : &detail::default_compress_content_type;
+        });
     }
 
-    static bool
-    default_compress_content_type(std::string_view content_type)
+    void
+    http_server::impl::set_form_data_params(httplib::form_data::param const& params)
     {
-        return content_type.starts_with("text/") || content_type.starts_with("application/json")
-               || content_type.starts_with("application/javascript") || content_type.starts_with("application/xml")
-               || content_type.starts_with("application/xhtml+xml") || content_type.starts_with("image/svg+xml")
-               || content_type.starts_with("application/ld+json");
+        config_.update([&](runtime_config& cfg) { cfg.form_data = params; });
     }
 
-    bool
-    http_server::impl::should_compress_content_type(std::string_view content_type) const
+    void
+    http_server::impl::set_logger(std::shared_ptr<spdlog::logger> logger)
     {
-        if (auto predicate = compress_predicate_.load())
+        if (!logger)
         {
-            return (*predicate)(content_type);
+            logger = default_logger_;
         }
-        return default_compress_content_type(content_type);
+        config_.update([&](runtime_config& cfg) { cfg.logger = std::move(logger); });
     }
 
     void
@@ -425,7 +444,7 @@ namespace httplib::server
         ssl_ctx->use_certificate(cert_file, ssl::context_base::pem);
         ssl_ctx->use_rsa_private_key(key_file, ssl::context::pem);
 
-        ssl_context_.store(std::move(ssl_ctx));
+        ssl_context_ = std::move(ssl_ctx);
 #else
         throw boost::system::system_error(
             boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
@@ -448,7 +467,7 @@ namespace httplib::server
                                          upstream_locator locator,
                                          http_server::proxy_interceptor_factory factory)
     {
-        auto group = std::make_shared<upstream_group>(make_backends(backends), locator, get_logger());
+        auto group = std::make_shared<upstream_group>(make_backends(backends), locator, shared_logger());
         set_reverse_proxy(location, group, std::move(factory));
     }
 
@@ -477,7 +496,7 @@ namespace httplib::server
              provider = std::move(provider),
              factory = std::move(factory)](request& req, response& resp) -> net::awaitable<void>
             {
-                detail::reverse_proxy_context ctx(proxy_pool, prefix, provider, factory, get_logger());
+                detail::reverse_proxy_context ctx(proxy_pool, prefix, provider, factory, shared_logger());
                 co_await ctx.run(req, resp);
             });
     }
@@ -498,7 +517,7 @@ namespace httplib::server
                                       upstream_locator locator,
                                       http_server::ws_interceptor_factory factory)
     {
-        auto group = std::make_shared<upstream_group>(make_backends(backends), locator, get_logger());
+        auto group = std::make_shared<upstream_group>(make_backends(backends), locator, shared_logger());
         set_ws_forward(location, group, std::move(factory));
     }
 
@@ -627,12 +646,12 @@ namespace httplib::server
     std::shared_ptr<spdlog::logger>
     http_server::logger() const
     {
-        return impl_->get_logger();
+        return impl_->shared_logger();
     }
     void
     http_server::set_logger(std::shared_ptr<spdlog::logger> logger)
     {
-        impl_->set_logger(logger);
+        impl_->set_logger(std::move(logger));
     }
 
     void
@@ -670,9 +689,14 @@ namespace httplib::server
     {
         // 空列表归一化成空指针：get_client_ip() 用它表示「不采信任何 XFF」，
         // 避免每个请求都带着一个空的可信集合到处传。
-        trusted_proxies_.store(
-            cidrs.empty() ? nullptr
-                          : std::static_pointer_cast<trusted_proxies const>(std::make_shared<trusted_proxies>(cidrs)));
+        if (cidrs.empty())
+        {
+            trusted_proxies_.reset();
+        }
+        else
+        {
+            trusted_proxies_ = std::make_shared<trusted_proxies>(cidrs);
+        }
     }
 
     void

@@ -350,7 +350,7 @@ namespace httplib::server
     std::shared_ptr<spdlog::logger>
     websocket_conn_impl::get_logger() const
     {
-        return server_impl_->get_logger();
+        return server_impl_->shared_logger();
     }
 
 } // namespace httplib::server

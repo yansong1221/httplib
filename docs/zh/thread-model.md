@@ -35,9 +35,14 @@ strand；服务端 `session` 的读写入口要求调用方已经在连接 stran
 
 - **配置期**（`run()` 之前，单线程）：路由注册等无锁结构。见 `httplib::server::router` 的
   线程安全说明——router 内部**没有**任何同步，运行期注册路由是未定义行为。
-- **运行期可改**：标量配置一律用 `std::atomic`，指针型配置用
-  `std::atomic<std::shared_ptr<T>>` 快照（如 `compress_predicate`、`trusted_proxies`、
-  `ssl_context`、`logger`）。请求期读到的是某个一致快照，不会撕裂。
+- **运行期可改**：标量配置一律用 `std::atomic`；`compress_predicate`、`form_data_config`、
+  `logger` 收拢在不可变的 `server::runtime_config` 快照中，由 `runtime_config_store`
+  发布。setter 在互斥锁下复制当前快照、修改字段，并把新快照放入只增不减的 `deque` 后
+  原子发布裸指针（旧版本保留直到 server 析构）；请求开始时取一次快照指针，整个请求复用，
+  读侧只做一次无锁裸指针原子读取，不会撕裂，也不产生 `std::atomic<std::shared_ptr<T>>`
+  在 libstdc++ 上的自旋锁与引用计数竞争。
+- **仅配置期**：`trusted_proxies`、`ssl_context` 只在 `run()` 前替换，请求/连接期直接读
+  裸指针或 shared_ptr 引用，不参与运行期同步。
 
 ---
 

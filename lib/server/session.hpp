@@ -32,6 +32,8 @@ namespace httplib::server
 {
 
     class websocket_conn_impl;
+    class trusted_proxies;
+    struct runtime_config;
 
     class session : public std::enable_shared_from_this<session>
     {
@@ -161,7 +163,7 @@ namespace httplib::server
 
         // 读取/写入配置由本连接统一提供（request 的 reader_ / response 的 session_ 均经此取值）。
         std::uint64_t body_limit() const;
-        httplib::form_data::param form_data_params() const;
+        trusted_proxies const* get_trusted_proxies() const;
 
       private:
         // 每个阶段的 "then"：返回下一个 state，不分配任务对象。
@@ -174,7 +176,7 @@ namespace httplib::server
         static net::awaitable<state_t> step(session& self, proxy_state& st);
         static net::awaitable<state_t> step(session& self, closed_state& st);
 
-        net::awaitable<bool> async_write(request const& req, response& resp);
+        net::awaitable<bool> async_write(request const& req, response& resp, runtime_config const* config);
 
         // 超时配置仅供以上模板内部使用（server_impl_->xxx 定义见 session.cpp）。
         std::chrono::steady_clock::duration read_timeout() const;

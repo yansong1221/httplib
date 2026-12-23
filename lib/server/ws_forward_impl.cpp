@@ -221,7 +221,7 @@ namespace httplib::server::detail
     std::shared_ptr<spdlog::logger>
     ws_forward_context::get_logger() const
     {
-        return ser_->get_logger();
+        return ser_->shared_logger();
     }
 
 } // namespace httplib::server::detail

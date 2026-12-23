@@ -4,9 +4,9 @@
 #include "httplib/server/server.hpp"
 #include "httplib/util/async_event.hpp"
 #include "router_impl.h"
+#include "runtime_config.hpp"
 #include "session.hpp"
 #include "trusted_proxies.hpp"
-#include "util/logging.hpp"
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
@@ -24,9 +24,7 @@
 
 namespace httplib::server
 {
-    class http_server::impl
-        : public httplib::detail::logger
-        , public std::enable_shared_from_this<http_server::impl>
+    class http_server::impl : public std::enable_shared_from_this<http_server::impl>
     {
       public:
         explicit impl(net::any_io_executor const& ex);
@@ -56,18 +54,27 @@ namespace httplib::server
         tcp::endpoint const& local_endpoint() const;
 
         void set_compress_content_types(http_server::compress_predicate predicate);
-        bool should_compress_content_type(std::string_view content_type) const;
+        void set_form_data_params(httplib::form_data::param const& params);
 
-        void
-        set_form_data_params(httplib::form_data::param const& params)
+        runtime_config const*
+        config() const noexcept
         {
-            form_data_params_.store(std::make_shared<httplib::form_data::param>(params));
+            return config_.load();
         }
-        httplib::form_data::param
-        form_data_params() const
+
+        spdlog::logger*
+        get_logger() const noexcept
         {
-            return *form_data_params_.load();
+            return config()->logger.get();
         }
+
+        std::shared_ptr<spdlog::logger>
+        shared_logger() const
+        {
+            return config()->logger;
+        }
+
+        void set_logger(std::shared_ptr<spdlog::logger> logger);
 
         void
         set_header_limit(std::uint32_t limit)
@@ -93,10 +100,10 @@ namespace httplib::server
 
         /// 整体替换可信代理集合。空列表表示不采信任何 X-Forwarded-For（默认）。
         void set_trusted_proxies(std::vector<std::string> const& cidrs);
-        std::shared_ptr<trusted_proxies const>
-        get_trusted_proxies() const
+        trusted_proxies const*
+        get_trusted_proxies() const noexcept
         {
-            return trusted_proxies_.load();
+            return trusted_proxies_.get();
         }
 
         void set_reverse_proxy(std::string_view location,
@@ -123,16 +130,19 @@ namespace httplib::server
 
         void use_ssl(net::const_buffer const& cert_file, net::const_buffer const& key_file, std::string passwd = {});
 #ifdef HTTPLIB_ENABLED_SSL
-        std::shared_ptr<ssl::context>
-        ssl_context() const
+        std::shared_ptr<ssl::context> const&
+        ssl_context() const noexcept
         {
-            return ssl_context_.load();
+            return ssl_context_;
         }
 #endif
       private:
         net::awaitable<boost::system::error_code> co_accept();
 
       private:
+        std::shared_ptr<spdlog::logger> default_logger_;
+        runtime_config_store config_;
+
         net::strand<net::any_io_executor> strand_;
         static constexpr auto acceptor_count_ = 32;
 
@@ -154,26 +164,21 @@ namespace httplib::server
             std::chrono::steady_clock::duration::zero()
         };
 
-        std::atomic<std::shared_ptr<http_server::compress_predicate>> compress_predicate_;
-
-        std::atomic<std::shared_ptr<httplib::form_data::param>> form_data_params_ {
-            std::make_shared<httplib::form_data::param>(
-                httplib::form_data::param { .max_file_size = 10 * 1024 * 1024, .remove_uploaded_files = true })
-        };
-
         std::atomic<std::uint32_t> header_limit_ = 65536;
         std::atomic<std::uint64_t> body_limit_ = 1024ULL * 1024 * 1024;
         std::atomic<bool> running_ = false;
 
         /// 可信代理来源。默认空指针 = 不信任任何代理，请求只按 TCP 对端地址识别
-        /// 客户端。原子换指针而非改内容：读方拿到的是一份不可变快照。
-        std::atomic<std::shared_ptr<trusted_proxies const>> trusted_proxies_;
+        /// 客户端。仅配置期可替换（见 set_trusted_proxies 的线程安全说明），请求期
+        /// 直接读取裸指针，不产生引用计数流量。
+        std::shared_ptr<trusted_proxies const> trusted_proxies_;
 
         /// Closed by `async_run()` when it exits; awaited by `async_stop()`.
         util::async_event stop_event_;
 
 #ifdef HTTPLIB_ENABLED_SSL
-        std::atomic<std::shared_ptr<ssl::context>> ssl_context_;
+        /// 仅配置期写（set_ssl / use_ssl），连接期只读。
+        std::shared_ptr<ssl::context> ssl_context_;
 #endif
 
         friend class websocket_conn_impl;

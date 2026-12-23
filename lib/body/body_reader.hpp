@@ -94,10 +94,12 @@ namespace httplib::detail
         }
 
         /// 预设自动分发时 form_data sink 的解析参数（服务端由 router 配置注入）。
+        /// 只保存指针：配置由 server 的不可变快照持有至 server 析构，避免每个请求
+        /// 都复制一份含 fs::path 的配置。
         void
-        set_form_data_params(httplib::form_data::param params)
+        set_form_data_params(httplib::form_data::param const* params)
         {
-            form_params_ = std::move(params);
+            form_params_ = params;
         }
 
         /// 物化后的 body（方向无关的访问器）。
@@ -308,7 +310,7 @@ namespace httplib::detail
             if (!sink)
             {
                 auto content_type = raw_parser_.get()[http::field::content_type];
-                sink = httplib::detail::make_sink_for(content_type, std::move(form_params_), arena_);
+                sink = httplib::detail::make_sink_for(content_type, form_params_, arena_);
             }
 
             boost::system::error_code ec;
@@ -560,7 +562,7 @@ namespace httplib::detail
         std::uint64_t body_limit_ = 0;
         std::function<void()> on_stored_;
         std::pmr::memory_resource* arena_ = nullptr;
-        httplib::form_data::param form_params_;
+        httplib::form_data::param const* form_params_ = nullptr;
         state_t state_;
     };
 } // namespace httplib::detail

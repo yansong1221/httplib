@@ -196,7 +196,7 @@ net::co_spawn(ex, [&]() -> net::awaitable<void> {
   `close()` 只会让在途操作以错误码返回。
 - **同一 client 同时最多一个请求在途**（single-flight）。此约束无运行时防护，违反是未定义行为。
 - **路由仅配置期可写**：`httplib::server::router` 内部没有锁，运行期注册路由是 UB。
-- **标量配置运行期可改**：一律 `std::atomic`；指针型配置用 `std::atomic<std::shared_ptr<T>>` 快照。
+- **标量配置运行期可改**：一律 `std::atomic`；指针/结构化配置收拢为不可变 `runtime_config` 快照，请求开始时取一次，写侧替换并保留旧版本。
 
 完整说明（各组件 strand 拓扑、`sessions_` 归属、停机时序、必须空闲时调用的接口清单）见
 [docs/zh/thread-model.md](docs/zh/thread-model.md)。

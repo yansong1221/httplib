@@ -2,6 +2,7 @@
 #include "beast_alias.hpp"
 #include "body/body_reader.hpp"
 #include "body/sink.hpp"
+#include "httplib/http/form_data.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
@@ -37,7 +38,7 @@ namespace httplib::server
              std::shared_ptr<session> conn,
              bool is_ssl,
              std::pmr::memory_resource* arena,
-             std::shared_ptr<trusted_proxies const> trusted_proxies = {})
+             httplib::form_data::param const* form_data_params)
             : body_reader_t(
                   conn->executor(), conn.get(), std::move(header_parser), conn->body_limit(), {}, arena, conn)
             , conn_(std::move(conn))
@@ -45,7 +46,6 @@ namespace httplib::server
             , local_endpoint_(local_endpoint)
             , remote_endpoint_(remote_endpoint)
             , is_ssl_(is_ssl)
-            , trusted_proxies_(std::move(trusted_proxies))
             , arena_(arena)
             , path_params_(httplib::detail::make_pmr_string_map<std::pmr::string>(arena))
         {
@@ -59,7 +59,7 @@ namespace httplib::server
             {
                 query_view_ = target.substr(pos + 1);
             }
-            set_form_data_params(conn_->form_data_params());
+            set_form_data_params(form_data_params);
         }
 
         impl& operator=(impl&& other) noexcept = default;
@@ -103,10 +103,11 @@ namespace httplib::server
         get_client_ip() const
         {
             auto const peer = remote_endpoint_.address();
+            auto const* trusted = conn_->get_trusted_proxies();
 
             // 直连对端不在可信集合里：X-Forwarded-For 完全由客户端填写，
             // 采信它等于让任何人自己声明 IP（限流、日志、审计全部可伪造）。
-            if (!trusted_proxies_ || !trusted_proxies_->contains(peer))
+            if (!trusted || !trusted->contains(peer))
             {
                 return peer;
             }
@@ -136,7 +137,7 @@ namespace httplib::server
                                       // 无法解析的项直接跳过；全都不合法则退回对端地址。
                                       return true;
                                   }
-                                  if (!trusted_proxies_->contains(addr))
+                                  if (!trusted->contains(addr))
                                   {
                                       candidate = addr;
                                       found = true;
@@ -211,7 +212,7 @@ namespace httplib::server
                      httplib::detail::request_parser<http::empty_body>&& header_parser,
                      bool is_ssl,
                      std::pmr::memory_resource* arena,
-                     std::shared_ptr<trusted_proxies const> trusted_proxies = {})
+                     httplib::form_data::param const* form_data_params)
         {
             auto _impl = std::make_unique<request::impl>(local_endpoint,
                                                          remote_endpoint,
@@ -219,7 +220,7 @@ namespace httplib::server
                                                          std::move(conn),
                                                          is_ssl,
                                                          arena,
-                                                         std::move(trusted_proxies));
+                                                         form_data_params);
             return request(std::move(_impl));
         }
 
@@ -242,10 +243,6 @@ namespace httplib::server
         tcp::endpoint local_endpoint_;
         tcp::endpoint remote_endpoint_;
         bool is_ssl_ = false;
-
-        /// server 的可信代理配置快照（默认空 = 不采信任何 XFF）。不可变，跨线程
-        /// 只读，无需加锁。
-        std::shared_ptr<trusted_proxies const> trusted_proxies_;
 
         /// 请求级 arena：仅本请求生命周期内有效，由 session 持有。
         std::pmr::memory_resource* arena_ = nullptr;
