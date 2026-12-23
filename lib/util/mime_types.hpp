@@ -149,7 +149,7 @@ namespace httplib::util
         {          ".jpeg",                                                              "image/jpeg" },
         {           ".jpg",                                                              "image/jpeg" },
         {           ".jpz",                                                              "image/jpeg" },
-        {            ".js",                                                "application/x-javascript" },
+        {            ".js",                                                  "application/javascript" },
         {           ".jwc",                                                         "application/jwc" },
         {           ".kjx",                                                       "application/x-kjx" },
         {           ".lak",                                                             "x-lml/x-lak" },
