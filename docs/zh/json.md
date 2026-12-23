@@ -31,6 +31,8 @@ user u2 = httplib::json::value_to<user>(jv);     // 按别名与参与标志读�
 规则与边界：
 
 - 只作用于 `httplib::json::value_from` / `value_to`；直接调用 `boost::json::value_from` / `value_to` 仍按成员名。
+- 非抛异常版本 `httplib::json::try_value_to<T>(jv)` 与 `boost::json::try_value_to` 对齐，返回 `boost::system::result<T>`；`value_to` 是它的抛异常薄包装（失败抛 `boost::system::system_error`）。
+- 服务端 / 客户端反射快捷方式：`resp.set_json_content(dto)` 与 `client::request::set_json_body(dto)` 直接按 `value_from` 序列化；读取侧 `req.as_json<T>()` / `req.try_as_json<T>()`、`co_await req.read_json<T>()`（带 `error_code&` 重载）以及 `client::response` 的 `as_json<T>()` / `try_as_json<T>()` / `read_json<T>()` 使用同一套别名与参与标志。`try_*` 只把转换失败放进 `result`，读取已物化 body 自身失败仍按 `as_*` 约定抛 `body_error`。
 - 只认 `httplib::dto::json` 作用域的别名（没绑就回退通用别名，再没有就用成员名），所以数据库列名与 query key 可以另叫别的名字。没有绑定的成员回退成员名，可只给少数成员起别名；只作用于公有数据成员。
 - 顶层 T 可以是 described 类型或已描述枚举本身，也可以是叶子为 described 类型或已描述枚举的 optional-like（`std::optional` / `boost::optional` 等）、序列容器 / 原始数组、字符串键 map、`pair` / `tuple` 或 variant-like（如 `value_from(users)` 直接序列化 `vector<user>`，`value_from(color::green)` 直接序列化独立枚举）。
 - `HTTPLIB_DTO(类型, 基类列表, 成员列表)` 展开为 `BOOST_DESCRIBE_STRUCT` + 登记，**必须写在该类型所在的命名空间里**（全局类型就写在全局作用域）；类里只能用 `BOOST_DESCRIBE_CLASS` 时，改用 `HTTPLIB_DTO_REGISTER(类型)` 单独登记。这份登记与数据库整行映射**共用**。

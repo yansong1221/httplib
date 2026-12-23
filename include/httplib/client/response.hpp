@@ -6,11 +6,14 @@
 #include "httplib/http/body.hpp"
 #include "httplib/http/form_data.hpp"
 #include "httplib/http/headers.hpp"
+#include "httplib/json/conversion.hpp"
+#include "httplib/query/conversion.hpp"
 #include "httplib/query/params.hpp"
 #include "httplib/util/throw.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/buffer.hpp>
 #include <boost/json/value.hpp>
+#include <boost/system/result.hpp>
 #include <boost/system/system_error.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -90,6 +93,41 @@ namespace httplib::client
         httplib::query::params const& as_form_urlencoded() const;
         /// @}
 
+        /// \name DTO 反射
+        /// 把已物化的 JSON / \c application/x-www-form-urlencoded body 读成 DTO：
+        /// 字段名 / 键名遵循 \ref HTTPLIB_DTO_ALIAS 别名，成员参与标志遵循
+        /// \ref HTTPLIB_DTO_COLUMN，类型须先用 \ref HTTPLIB_DTO 登记。
+        /// 转换失败时：无 \c try_ 的重载抛 \c boost::system::system_error，\c try_ 重载返回
+        /// \c boost::system::result<T>；读取已物化 body 自身失败（未读取 / 类型不符）仍按
+        /// \c as_* 约定抛 \ref body_error。
+        /// @{
+        template <typename T>
+        T
+        as_json() const
+        {
+            return httplib::json::value_to<T>(as_json());
+        }
+        template <typename T>
+        boost::system::result<T>
+        try_as_json() const
+        {
+            return httplib::json::try_value_to<T>(as_json());
+        }
+
+        template <typename T>
+        T
+        as_form_urlencoded() const
+        {
+            return httplib::query::from<T>(as_form_urlencoded());
+        }
+        template <typename T>
+        boost::system::result<T>
+        try_as_form_urlencoded() const
+        {
+            return httplib::query::try_from<T>(as_form_urlencoded());
+        }
+        /// @}
+
         /// \brief 已物化 body 的类型（未读取时为 \c body_type::none）。
         body_type type() const;
 
@@ -119,6 +157,40 @@ namespace httplib::client
         }
         net::awaitable<boost::json::value> read_json(boost::system::error_code& ec);
 
+        /// \name 惰性 body 的 DTO 反射
+        /// 读取剩余 body 后直接转换成 DTO；带 \p ec 的重载失败时写入错误码
+        /// （body 错误、\c error::not_initialized 或转换错误）并返回默认构造的 \c T，
+        /// 无 \p ec 重载抛 \c system_error。
+        /// @{
+        template <typename T>
+        net::awaitable<T>
+        read_json()
+        {
+            boost::system::error_code ec;
+            auto body = co_await read_json<T>(ec);
+            util::throw_if_error(ec);
+            co_return body;
+        }
+        template <typename T>
+        net::awaitable<T>
+        read_json(boost::system::error_code& ec)
+        {
+            auto body = co_await this->read_json(ec);
+            if (ec)
+            {
+                co_return T {};
+            }
+            auto converted = httplib::json::try_value_to<T>(std::move(body));
+            if (!converted)
+            {
+                ec = converted.error();
+                co_return T {};
+            }
+            ec.clear();
+            co_return *std::move(converted);
+        }
+        /// @}
+
         net::awaitable<httplib::form_data>
         read_form_data()
         {
@@ -138,6 +210,34 @@ namespace httplib::client
             co_return body;
         }
         net::awaitable<httplib::query::params> read_form_urlencoded(boost::system::error_code& ec);
+
+        template <typename T>
+        net::awaitable<T>
+        read_form_urlencoded()
+        {
+            boost::system::error_code ec;
+            auto body = co_await read_form_urlencoded<T>(ec);
+            util::throw_if_error(ec);
+            co_return body;
+        }
+        template <typename T>
+        net::awaitable<T>
+        read_form_urlencoded(boost::system::error_code& ec)
+        {
+            auto body = co_await this->read_form_urlencoded(ec);
+            if (ec)
+            {
+                co_return T {};
+            }
+            auto converted = httplib::query::try_from<T>(body);
+            if (!converted)
+            {
+                ec = converted.error();
+                co_return T {};
+            }
+            ec.clear();
+            co_return *std::move(converted);
+        }
         /// @}
 
         /// \brief 读取剩余 body 并物化到本响应（eager），之后用 as_* 取引用。

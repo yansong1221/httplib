@@ -3,6 +3,7 @@
 #include "httplib/fs.hpp"
 #include "httplib/http/form_data.hpp"
 #include "httplib/http/headers.hpp"
+#include "httplib/json/conversion.hpp"
 #include "httplib/server/fwd.hpp"
 #include <cstddef>
 #include <memory>
@@ -134,6 +135,18 @@ namespace httplib::server
         /// \param status 状态码，默认 \c 200。
         void set_json_content(boost::json::value const& data, httplib::status status = httplib::status::ok);
         void set_json_content(boost::json::value&& data, httplib::status status = httplib::status::ok);
+
+        /// \brief 按 \ref httplib::json::value_from 把 DTO 序列化为 JSON 响应体。
+        /// \details 字段名遵循 \ref HTTPLIB_DTO_ALIAS 别名，\c httplib::json::skip_write
+        ///          成员写出时省略，类型须先用 \ref HTTPLIB_DTO 登记。
+        ///          只对可映射类型启用，不会抢占 \c boost::json::value 或标量的既有重载。
+        template <typename T>
+            requires httplib::json::detail::is_mappable_v<T>
+        void
+        set_json_content(T const& data, httplib::status status = httplib::status::ok)
+        {
+            set_json_content(httplib::json::value_from(data), status);
+        }
 
         /// \brief 以文件内容作为响应体，自动处理 \c Range、\c ETag 与 \c Last-Modified。
         /// \param path 文件路径。

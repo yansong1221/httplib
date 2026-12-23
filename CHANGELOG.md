@@ -7,6 +7,20 @@
 
 ## [未发布]
 
+### 新增
+
+- **request / response 的 DTO 反射接口**：服务端 `request` 增加 `query_as<T>()` /
+  `try_query_as<T>()`、`as_form_urlencoded<T>()` / `try_as_form_urlencoded<T>()`、
+  `as_json<T>()` / `try_as_json<T>()` 与惰性 `read_json<T>()` / `read_form_urlencoded<T>()`
+  （带 `error_code&` 重载）；`server::response` 增加 `set_json_content(dto)`；
+  `client::request` 增加 query DTO 构造函数与 `set_json_body(dto)` /
+  `set_form_urlencoded_body(dto)`；`client::response` 增加同样的 `as_json<T>()` /
+  `try_as_json<T>()` / `as_form_urlencoded<T>()` / `try_as_form_urlencoded<T>()` 与惰性
+  `read_json<T>()` / `read_form_urlencoded<T>()`。所有接口复用 `HTTPLIB_DTO` 登记、别名与
+  参与标志。
+- **`httplib::json::try_value_to<T>(jv)`**：与 `boost::json::try_value_to` 对齐的非抛异常
+  版本，返回 `boost::system::result<T>`；`value_to` 改为调用它的抛异常薄包装。
+
 ### 行为
 
 - `session::query(...)` 的所有重载共用渲染/占位符校验路径，但**不进入语句缓存**：参数化查询每次

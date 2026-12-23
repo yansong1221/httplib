@@ -53,4 +53,5 @@ httplib::query::params p = httplib::query::to(q);                // 反向：客
 - 只读公开数据成员（`BOOST_DESCRIBE` 的范围）；继承来的成员同样适用，基类别名照常作用于派生类型（别名规则见上一节）。重名检查按 query 作用域独立进行：只在数据库或 JSON 作用域撞名的别名不影响这里。
 - 键名大小写敏感、不做 `kebab-case` 归一化：`?Page=1` 与 `?page=1` 是两个键。要换名字就绑别名（只想改 query key 时用 `httplib::dto::query` 作用域，数据库列名与 JSON 字段名不受影响）。
 - 表单体是同一个类型，所以同一套映射直接可用：`auto form = co_await req.read_form_urlencoded(); auto q = httplib::query::from<page_query>(form);`
+- 服务端 / 客户端有现成的反射快捷方式：`req.query_as<T>()` / `req.try_query_as<T>()`；表单体 `req.as_form_urlencoded<T>()` / `req.try_as_form_urlencoded<T>()` 以及惰性 `co_await req.read_form_urlencoded<T>()`（带 `error_code&` 重载）；客户端 `client::request(method, path, dto)` 直接按 `query::to` 拼查询串，`set_form_urlencoded_body(dto)` 设表单体，`client::response` 提供同样的 `as_form_urlencoded<T>()` / `try_as_form_urlencoded<T>()` / `read_form_urlencoded<T>()`。`try_*` 只把转换失败放进 `result`，读取已物化 body 自身失败（未读取 / 类型不符）仍按 `as_*` 约定抛 `body_error`。
 - `#include <httplib/query.hpp>` 一次拿全 `params` 与 `httplib::query`；只做 DTO 映射可以只包含 `httplib/query/conversion.hpp`（会拉进 Boost.Describe），只用 `params` 则包含 `httplib/query/params.hpp`。

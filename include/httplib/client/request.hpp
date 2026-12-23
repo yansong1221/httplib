@@ -3,6 +3,8 @@
 #include "httplib/fs.hpp"
 #include "httplib/http/form_data.hpp"
 #include "httplib/http/headers.hpp"
+#include "httplib/json/conversion.hpp"
+#include "httplib/query/conversion.hpp"
 #include "httplib/query/params.hpp"
 #include <boost/json/value.hpp>
 #include <cstddef>
@@ -34,6 +36,16 @@ namespace httplib::client
                 std::string_view path,
                 httplib::query::params const& params,
                 httplib::headers const& headers = {});
+        /// \brief 用路径 + query DTO 构造请求；按 \ref httplib::query::to 编码查询参数。
+        template <typename T>
+            requires ::httplib::dto::detail::has_described_members_v<T>
+        request(httplib::method method,
+                std::string_view path,
+                T const& query,
+                httplib::headers const& headers = {})
+            : request(method, path, httplib::query::to(query), headers)
+        {
+        }
 
         request(request&&) noexcept;
         request& operator=(request&&) noexcept;
@@ -104,6 +116,22 @@ namespace httplib::client
         void set_body(boost::json::value&& data);
         void set_body(httplib::form_data&& data);
         void set_body(httplib::query::params&& data);
+        /// \brief 把 DTO 序列化为 JSON 请求体（按 \ref httplib::json::value_from）。
+        template <typename T>
+            requires httplib::json::detail::is_mappable_v<T>
+        void
+        set_json_body(T const& data)
+        {
+            set_body(httplib::json::value_from(data));
+        }
+        /// \brief 把 DTO 编码为 \c application/x-www-form-urlencoded 请求体（按 \ref httplib::query::to）。
+        template <typename T>
+            requires ::httplib::dto::detail::has_described_members_v<T>
+        void
+        set_form_urlencoded_body(T const& data)
+        {
+            set_body(httplib::query::to(data));
+        }
         void set_file_body(fs::path const& path, boost::system::error_code& ec);
         /// @}
 

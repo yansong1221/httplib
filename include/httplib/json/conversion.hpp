@@ -14,6 +14,7 @@
 
 #include "httplib/dto/enum.hpp"
 #include "httplib/json/column.hpp"
+#include "httplib/util/throw.hpp"
 
 #include <boost/describe/class.hpp>
 #include <boost/describe/members.hpp>
@@ -22,6 +23,9 @@
 #include <boost/json/value_from.hpp>
 #include <boost/json/value_to.hpp>
 #include <boost/mp11/algorithm.hpp>
+#include <boost/system/error_code.hpp>
+#include <boost/system/result.hpp>
+#include <boost/system/system_error.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
@@ -739,56 +743,87 @@ namespace httplib::json
     }
 
     /**
-     * \brief 按 \ref HTTPLIB_DTO_ALIAS 别名与 `httplib::json::column` 参与标志把 JSON 转成 DTO。
+     * \brief 与 `boost::json::try_value_to` 对齐的非抛异常版本，按 \ref HTTPLIB_DTO_ALIAS
+     *        别名与 `httplib::json::column` 参与标志把 JSON 转成 DTO，返回
+     *        `boost::system::result<T>`。
      * \details 先把有别名成员的键递归改回成员名，忽略 `httplib::json::skip_read` 字段并补上 `T{}`
-     *          默认值，再交给 `boost::json::value_to`。
+     *          默认值，再交给 `boost::json::try_value_to`。
      *          T 可以是 described 类型或已描述枚举，也可以是包裹它们的 `std::optional`、序列容器、
      *          字符串键 map 或 pair / tuple。输入里同时出现别名与成员名时**别名优先**；
      *          两者都没有的字段按 Boost.JSON 的规则处理（非 optional 成员缺失会报错，但
      *          `skip_read` 成员不要求字段存在）。
-     * \note 类型树里在该方向没有别名也没有 `skip_read` 时直接转交 `boost::json::value_to`，
+     *          失败时不抛异常，而是把错误码存进 `result`；异常到错误码的映射与
+     *          `boost::json::try_value_to` 一致（`std::bad_alloc` 仍向外传播）。
+     * \note 类型树里在该方向没有别名也没有 `skip_read` 时直接转交 `boost::json::try_value_to`，
      *       不做整树深拷贝。
      * \note 与 \ref value_from 一样，参与映射的每个 described 类型都必须用 \ref HTTPLIB_DTO 登记。
      */
     template <typename T>
-    T
-    value_to(boost::json::value const& jv)
+    boost::system::result<T>
+    try_value_to(boost::json::value const& jv)
     {
         static_assert(detail::is_mappable_v<T>,
-                      "json: value_to<T> requires BOOST_DESCRIBE_STRUCT/CLASS with public data members "
+                      "json: try_value_to<T> requires BOOST_DESCRIBE_STRUCT/CLASS with public data members "
                       "or an enum described with HTTPLIB_ENUM / HTTPLIB_NESTED_ENUM "
                       "(optionally wrapped in optional / sequence / map / tuple)");
         if constexpr (!detail::needs_rewrite_v<false, T>)
         {
-            return boost::json::value_to<T>(jv);
+            return boost::json::try_value_to<T>(jv);
         }
         else
         {
             boost::json::value copy = jv;
             detail::rename_member<false, T>(copy);
-            return boost::json::value_to<T>(copy);
+            return boost::json::try_value_to<T>(copy);
         }
     }
 
     /**
-     * \brief 与 `value_to(value const&)` 等价，但直接就地改写传入的 value。
-     * \details 查询由调用方持有、之后不再需要时用 `value_to<T>(std::move(jv))`，可省掉一次
-     *          整棵 JSON 树的深拷贝（别名 / `skip_read` 改写需要可写副本）。该方向无需改写时
-     *          同样直接透传。
+     * \brief 与 `try_value_to(value const&)` 等价，但直接就地改写传入的 value。
+     * \details 查询由调用方持有、之后不再需要时用 `try_value_to<T>(std::move(jv))`，可省掉一次
+     *          整棵 JSON 树的深拷贝（别名 / `skip_read` 改写需要可写副本）。
      */
     template <typename T>
-    T
-    value_to(boost::json::value&& jv)
+    boost::system::result<T>
+    try_value_to(boost::json::value&& jv)
     {
         static_assert(detail::is_mappable_v<T>,
-                      "json: value_to<T> requires BOOST_DESCRIBE_STRUCT/CLASS with public data members "
+                      "json: try_value_to<T> requires BOOST_DESCRIBE_STRUCT/CLASS with public data members "
                       "or an enum described with HTTPLIB_ENUM / HTTPLIB_NESTED_ENUM "
                       "(optionally wrapped in optional / sequence / map / tuple)");
         if constexpr (detail::needs_rewrite_v<false, T>)
         {
             detail::rename_member<false, T>(jv);
         }
-        return boost::json::value_to<T>(jv);
+        return boost::json::try_value_to<T>(jv);
+    }
+
+    /**
+     * \brief 抛异常版本：直接调用 \ref try_value_to，失败时抛
+     *        `boost::system::system_error`。
+     */
+    template <typename T>
+    T
+    value_to(boost::json::value const& jv)
+    {
+        auto r = httplib::json::try_value_to<T>(jv);
+        util::throw_if_error(r.error());
+        return *std::move(r);
+    }
+
+    /**
+     * \brief 与 `value_to(value const&)` 等价，但直接就地改写传入的 value。
+     * \details 查询由调用方持有、之后不再需要时用 `value_to<T>(std::move(jv))`，可省掉一次
+     *          整棵 JSON 树的深拷贝（别名 / `skip_read` 改写需要可写副本）。该方向无需改写时
+     *          同样直接透传。抛异常版本，失败时抛 `boost::system::system_error`。
+     */
+    template <typename T>
+    T
+    value_to(boost::json::value&& jv)
+    {
+        auto r = httplib::json::try_value_to<T>(std::move(jv));
+        util::throw_if_error(r.error());
+        return *std::move(r);
     }
 
 } // namespace httplib::json

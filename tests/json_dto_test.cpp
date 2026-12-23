@@ -5,6 +5,7 @@
 #include <boost/json/parse.hpp>
 #include <boost/json/value_from.hpp>
 #include <boost/json/value_to.hpp>
+#include <boost/system/error_code.hpp>
 #include <boost/system/system_error.hpp>
 #include <array>
 #include <cstdint>
@@ -865,4 +866,29 @@ TEST_CASE("json(dto): skip_write 成员不参与序列化", "[json][dto]")
     REQUIRE(jv.as_object().at("id") == 3);
     REQUIRE_FALSE(has_key(jv, "probe"));
     REQUIRE_FALSE(has_key(jv, "probes"));
+}
+
+TEST_CASE("json(dto): try_value_to 与 value_to 对齐 boost", "[json][dto]")
+{
+    json_dto::renamed input;
+    input.id = 11;
+    input.name = "alice";
+    input.score = 3.5;
+    auto jv = hjson::value_from(input);
+
+    auto tried = hjson::try_value_to<json_dto::renamed>(jv);
+    REQUIRE(tried.has_value());
+    REQUIRE(tried->id == 11);
+    REQUIRE(tried->name == "alice");
+    REQUIRE(tried->score == 3.5);
+
+    auto moved = hjson::try_value_to<json_dto::renamed>(std::move(jv));
+    REQUIRE(moved.has_value());
+    REQUIRE(moved->name == "alice");
+
+    boost::json::value bad = { { "id", 1 } };
+    auto failed = hjson::try_value_to<json_dto::renamed>(bad);
+    REQUIRE_FALSE(failed.has_value());
+    REQUIRE(failed.error());
+    REQUIRE_THROWS_AS((hjson::value_to<json_dto::renamed>(bad)), boost::system::system_error);
 }
