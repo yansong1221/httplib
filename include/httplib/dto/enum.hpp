@@ -26,6 +26,8 @@
 #include <boost/describe/enum_to_string.hpp>
 #include <boost/describe/enumerators.hpp>
 #include <boost/mp11/algorithm.hpp>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <type_traits>
@@ -634,4 +636,39 @@ namespace httplib::dto
             return ::boost::describe::enum_from_string(name, out);
         }
     } // namespace detail
+
+    /**
+     * \brief 已登记枚举的一项：枚举值和指定作用域下的文本名（别名优先）。
+     */
+    template <typename E>
+    struct enum_entry
+    {
+        E value;               ///< 枚举值
+        std::string_view name; ///< 文本名：该作用域别名优先，没有别名用枚举名
+    };
+
+    /**
+     * \brief 列出用 `HTTPLIB_ENUM` / `HTTPLIB_NESTED_ENUM` 登记过的枚举值和文本名。
+     * \param Scope 文本名使用的作用域别名，默认通用别名 `all`。
+     * \note 返回数组按枚举值的描述顺序排列；未登记枚举会在编译期报错。
+     */
+    template <typename E, alias_scope Scope = alias_scope::all>
+    constexpr auto
+    enum_entries() noexcept
+    {
+        static_assert(detail::described_enum_v<E>,
+                      "httplib: enum_entries requires an enum described with "
+                      "HTTPLIB_ENUM / HTTPLIB_NESTED_ENUM");
+        constexpr auto count = ::boost::mp11::mp_size<::boost::describe::describe_enumerators<E>>::value;
+        std::array<enum_entry<E>, count> entries {};
+        std::size_t index = 0;
+        ::boost::mp11::mp_for_each<::boost::describe::describe_enumerators<E>>(
+            [&entries, &index](auto D)
+            {
+                using descriptor = decltype(D);
+                entries[index++] = enum_entry<E> { descriptor::value,
+                                                   detail::enum_name_of<E, Scope>(descriptor::value) };
+            });
+        return entries;
+    }
 } // namespace httplib::dto

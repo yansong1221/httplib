@@ -598,6 +598,38 @@ TEST_CASE("json(dto): HTTPLIB_ENUM 枚举成员按文本名读写（支持别名
     REQUIRE(hjson::value_from(e).as_object().at("favColor") == 99);
 }
 
+TEST_CASE("json(dto): enum_entries 列出枚举值及作用域文本名", "[json][dto]")
+{
+    auto const entries = httplib::dto::enum_entries<json_dto::color>();
+    REQUIRE(entries.size() == 3);
+    REQUIRE(entries[0].value == json_dto::color::red);
+    REQUIRE(entries[0].name == "R");
+    REQUIRE(entries[1].value == json_dto::color::green);
+    REQUIRE(entries[1].name == "green");
+    REQUIRE(entries[2].value == json_dto::color::blue);
+    REQUIRE(entries[2].name == "blue");
+
+    auto const jsonEntries
+        = httplib::dto::enum_entries<json_dto::color, httplib::dto::alias_scope::json>();
+    REQUIRE(jsonEntries[0].name == "R");
+    REQUIRE(jsonEntries[1].name == "G");
+    REQUIRE(jsonEntries[2].name == "blue");
+
+    auto const dbEntries = httplib::dto::enum_entries<json_dto::color, httplib::dto::alias_scope::db>();
+    REQUIRE(dbEntries[0].name == "R");
+    REQUIRE(dbEntries[1].name == "green");
+    REQUIRE(dbEntries[2].name == "blue");
+
+    // 嵌套枚举同样适用。
+    using mode = json_dto::with_nested_enum::mode;
+    auto const modeEntries = httplib::dto::enum_entries<mode, httplib::dto::alias_scope::json>();
+    REQUIRE(modeEntries.size() == 2);
+    REQUIRE(modeEntries[0].value == mode::fast);
+    REQUIRE(modeEntries[0].name == "F");
+    REQUIRE(modeEntries[1].value == mode::slow);
+    REQUIRE(modeEntries[1].name == "slow");
+}
+
 TEST_CASE("json(dto): HTTPLIB_NESTED_ENUM 类内嵌套枚举可映射", "[json][dto]")
 {
     json_dto::with_nested_enum e;
