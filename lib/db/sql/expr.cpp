@@ -143,7 +143,7 @@ namespace httplib::db::sql
     expr
     raw(std::string_view text)
     {
-        return make(expr_raw { std::string(text) });
+        return wrap(fragment(text));
     }
 
     expr
@@ -624,10 +624,6 @@ namespace httplib::db::detail
                 else if constexpr (std::is_same_v<T, sql::expr_fragment>)
                 {
                     return n.frag;
-                }
-                else if constexpr (std::is_same_v<T, sql::expr_raw>)
-                {
-                    return fragment { n.text };
                 }
                 else if constexpr (std::is_same_v<T, sql::expr_function>)
                 {

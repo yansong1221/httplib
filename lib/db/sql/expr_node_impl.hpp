@@ -29,16 +29,10 @@ namespace httplib::db::sql
         param value;
     };
 
-    /// 预渲染片段：原样拼接。用于手写 SQL 逃生口（`wrap(fragment)`）与内部已渲染片段。
+    /// 预渲染片段：原样拼接。用于手写 SQL 逃生口（`wrap(fragment)` / `raw()`）与内部已渲染片段。
     struct expr_fragment
     {
         fragment frag;
-    };
-
-    /// 原样可信文本（常量、方言函数等）。
-    struct expr_raw
-    {
-        std::string text;
     };
 
     /// 函数调用：`NAME(args...)`。
@@ -159,7 +153,6 @@ namespace httplib::db::sql
     using expr_variant = std::variant<expr_column,
                                       expr_value,
                                       expr_fragment,
-                                      expr_raw,
                                       expr_function,
                                       expr_binary,
                                       expr_unary,
