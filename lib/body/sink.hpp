@@ -9,6 +9,7 @@
 #include <boost/core/ignore_unused.hpp>
 #include <boost/json/error.hpp>
 #include <boost/json/monotonic_resource.hpp>
+#include <boost/json/parse_options.hpp>
 #include <boost/json/stream_parser.hpp>
 #include <boost/json/value.hpp>
 #include <cstdint>
@@ -203,6 +204,11 @@ namespace httplib::detail
     class json_sink : public sink
     {
       public:
+        json_sink()
+            : parser_(json::storage_ptr{}, make_parse_options())
+        {
+        }
+
         void
         init(std::optional<std::uint64_t> const& content_length, boost::system::error_code& ec) override
         {
@@ -219,13 +225,21 @@ namespace httplib::detail
         put(net::const_buffer const& chunk, boost::system::error_code& ec) override
         {
             ec = {};
-            parser_.write_some(static_cast<char const*>(chunk.data()), chunk.size(), ec);
+            parser_.write(static_cast<char const*>(chunk.data()), chunk.size(), ec);
         }
 
         void
         finish(boost::system::error_code& ec) override
         {
             ec = {};
+            if (!parser_.done())
+            {
+                parser_.finish(ec);
+            }
+            if (ec)
+            {
+                return;
+            }
             if (parser_.done())
             {
                 value_ = parser_.release();
@@ -243,6 +257,14 @@ namespace httplib::detail
         }
 
       private:
+        static json::parse_options
+        make_parse_options()
+        {
+            json::parse_options options;
+            options.numbers = json::number_precision::precise;
+            return options;
+        }
+
         json::stream_parser parser_;
         boost::json::value value_;
     };

@@ -339,6 +339,25 @@ TEST_CASE("sink: json_sink parses chunked", "[body_pipeline]")
     REQUIRE(p.as<boost::json::value>().at("b").as_array().size() == 2);
 }
 
+TEST_CASE("sink: json_sink rejects trailing data", "[body_pipeline]")
+{
+    body::json_sink s;
+    boost::system::error_code ec;
+    s.init(std::nullopt, ec);
+    REQUIRE_FALSE(ec);
+
+    std::string_view const data = R"({"a":1} trailing)";
+    s.put(net::buffer(data.data(), data.size()), ec);
+    REQUIRE(ec);
+}
+
+TEST_CASE("sink: json_sink preserves precise numbers", "[body_pipeline]")
+{
+    body::json_sink s;
+    auto p = push(s, R"({"x":0.30000000000000004})", 3);
+    REQUIRE(p.as<boost::json::value>().at("x").as_double() == 0.30000000000000004);
+}
+
 TEST_CASE("sink: form_urlencoded_sink decodes", "[body_pipeline]")
 {
     body::form_urlencoded_sink s;
