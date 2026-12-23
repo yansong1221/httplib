@@ -553,7 +553,7 @@ namespace httplib::detail
         transforms_encoding() const
         {
             auto encoding = msg_[http::field::content_encoding];
-            return !encoding.empty() && compress::compressor_factory::instance().is_transform_encoding(encoding);
+            return !encoding.empty() && compress::compressor_factory::instance().is_supported_encoding(encoding);
         }
 
         // ---- body 写原语（所有 body 字节最终由这两个函数落到序列化器）----
@@ -595,7 +595,7 @@ namespace httplib::detail
             boost::system::error_code ec;
             if (!encoder_)
             {
-                encoder_ = std::make_unique<httplib::detail::stream_encoder>();
+                encoder_.emplace();
                 encoder_->reset(msg_[http::field::content_encoding], ec);
                 if (ec)
                 {
@@ -603,9 +603,11 @@ namespace httplib::detail
                     co_return ec;
                 }
             }
-
-            // 上一轮产物已被写尽（write_raw_locked 驱动到消费完），可安全清理后喂入新明文。
-            encoder_->consume_all();
+            else
+            {
+                // 上一轮产物已被写尽（write_raw_locked 驱动到消费完），可安全清理后喂入新明文。
+                encoder_->consume_all();
+            }
             encoder_->feed(data, more, ec);
             if (ec)
             {
@@ -662,6 +664,6 @@ namespace httplib::detail
         // const 成员函数里返回非 const 指针的语义保持一致。
         mutable std::optional<serializer_t> sr_;
         /// Content-Encoding 编码器，按需懒初始化（仅在需要压缩时存在）。
-        std::unique_ptr<httplib::detail::stream_encoder> encoder_;
+        std::optional<httplib::detail::stream_encoder> encoder_;
     };
 } // namespace httplib::detail

@@ -426,7 +426,7 @@ namespace httplib::server
 
         return node->ws_handler;
     }
-    net::awaitable<router_impl::route_match>
+    router_impl::route_match
     router_impl::pre_routing(request& req) const
     {
         route_match result(get_impl(req).arena_resource());
@@ -454,9 +454,7 @@ namespace httplib::server
                                   },
                                   ctx);
 
-        // 显式 move：避免协程按拷贝构造返回值，导致 pmr 容器按
-        // polymorphic_allocator 的 SOCCC 退回默认堆资源。
-        co_return std::move(result);
+        return result;
     }
 
     router_impl::Node const*

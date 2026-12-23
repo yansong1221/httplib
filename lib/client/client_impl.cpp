@@ -1,5 +1,6 @@
 #include "client_impl.h"
 #include "beast_alias.hpp"
+#include "body/codec.hpp"
 #include "compress/compressor.hpp"
 #include "headers_impl.hpp"
 #include "httplib/client/error.hpp"
@@ -417,9 +418,9 @@ namespace httplib::client
             msg.set(http::field::host, host_value_);
         }
         // 声明了不支持的 Content-Encoding：不会被真正压缩，头却留在线上会让对端误判，
-        // 这里删掉头并告警。
+        // 这里删掉头并告警。identity 表示不转换，保留头即可。
         auto content_encoding = msg[http::field::content_encoding];
-        if (!content_encoding.empty()
+        if (!httplib::detail::is_identity_encoding(content_encoding)
             && !compress::compressor_factory::instance().is_supported_encoding(content_encoding))
         {
             get_logger()->warn("unsupported request content-encoding '{}', remove the header",

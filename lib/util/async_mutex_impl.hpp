@@ -103,6 +103,13 @@ namespace httplib::util
         net::awaitable<async_mutex::guard>
         async_lock()
         {
+            // 无竞争路径直接复用 try_lock()，不触碰 this_coro::executor；
+            // 只有确实需要排队时才去取当前协程的 executor。
+            if (auto guard = try_lock(); guard.status() != lock_status::would_block)
+            {
+                co_return guard;
+            }
+
             auto executor = co_await net::this_coro::executor;
 
             std::shared_ptr<waiter> w;

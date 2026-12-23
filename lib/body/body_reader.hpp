@@ -9,6 +9,7 @@
 #include "httplib/util/async_mutex.hpp"
 #include <array>
 #include <boost/asio/error.hpp>
+#include <boost/beast/core/string.hpp>
 #include <boost/beast/http/buffer_body.hpp>
 #include <boost/beast/http/empty_body.hpp>
 #include <boost/beast/http/error.hpp>
@@ -171,7 +172,7 @@ namespace httplib::detail
         net::awaitable<boost::system::result<std::string>>
         read_string()
         {
-            auto ec = co_await read_body(httplib::detail::make_sink<httplib::detail::string_sink>(arena_));
+            auto ec = co_await read_body_impl(httplib::detail::make_sink<httplib::detail::string_sink>(arena_));
             if (ec)
             {
                 co_return ec;
@@ -182,7 +183,7 @@ namespace httplib::detail
         net::awaitable<boost::system::result<boost::json::value>>
         read_json()
         {
-            auto ec = co_await read_body(httplib::detail::make_sink<httplib::detail::json_sink>(arena_));
+            auto ec = co_await read_body_impl(httplib::detail::make_sink<httplib::detail::json_sink>(arena_));
             if (ec)
             {
                 co_return ec;
@@ -193,7 +194,8 @@ namespace httplib::detail
         net::awaitable<boost::system::result<httplib::query::params>>
         read_form_urlencoded()
         {
-            auto ec = co_await read_body(httplib::detail::make_sink<httplib::detail::form_urlencoded_sink>(arena_));
+            auto ec
+                = co_await read_body_impl(httplib::detail::make_sink<httplib::detail::form_urlencoded_sink>(arena_));
             if (ec)
             {
                 co_return ec;
@@ -205,7 +207,7 @@ namespace httplib::detail
         read_form_data(httplib::form_data::param params = {})
         {
             std::string content_type = raw_parser_.get()[http::field::content_type];
-            auto ec = co_await read_body(httplib::detail::make_sink<httplib::detail::form_data_sink>(
+            auto ec = co_await read_body_impl(httplib::detail::make_sink<httplib::detail::form_data_sink>(
                 arena_, std::move(content_type), std::move(params)));
             if (ec)
             {
@@ -217,7 +219,8 @@ namespace httplib::detail
         net::awaitable<boost::system::error_code>
         read_to_file(fs::path path)
         {
-            co_return co_await read_body(httplib::detail::make_sink<httplib::detail::file_sink>(arena_, std::move(path)));
+            co_return co_await read_body_impl(
+                httplib::detail::make_sink<httplib::detail::file_sink>(arena_, std::move(path)));
         }
 
       private:
@@ -315,10 +318,70 @@ namespace httplib::detail
                 co_return ec;
             }
 
-            // 复用流式解压读取（其内部 raw 读走协程局部缓冲，不与本输出的 out_buf 冲突）：
-            // 逐块取解压结果喂给 sink，读到 0（body 已读尽）后收尾。out_buf 在协程帧内，
-            // 可安全跨 co_await。
-            std::array<char, staging_size> out_buf {};
+            auto const encoding = raw_parser_.get()[http::field::content_encoding];
+            auto direct = is_identity_encoding(encoding) ? sink->direct_buffer(content_length)
+                                                         : net::mutable_buffer {};
+            if (direct.size() > 0)
+            {
+                // 明文且已知长度：直接写入 sink 提供的缓冲，省掉 staging 拷贝与 64KB 协程帧。
+                auto const n = co_await read_direct_locked(direct, ec);
+                sink->commit_direct(n);
+            }
+            else
+            {
+                ec = co_await read_to_sink_locked(*sink);
+            }
+            if (ec)
+            {
+                co_return ec;
+            }
+            co_return finish_materialized_locked(*sink);
+        }
+
+        boost::system::error_code
+        finish_materialized_locked(sink& target)
+        {
+            boost::system::error_code ec;
+            target.finish(ec);
+            if (ec)
+            {
+                return ec;
+            }
+            httplib::detail::body_state out;
+            target.commit(out);
+            state_ = std::move(out);
+            if (on_stored_)
+            {
+                on_stored_();
+            }
+            return {};
+        }
+
+        // 直接写入 sink 提供的缓冲，返回实际写入字节数。
+        net::awaitable<std::size_t>
+        read_direct_locked(net::mutable_buffer const& buf, boost::system::error_code& ec)
+        {
+            std::size_t offset = 0;
+            while (!raw_parser_.is_done() && offset < buf.size())
+            {
+                auto const n = co_await read_some_raw_locked(
+                    net::buffer(static_cast<char*>(buf.data()) + offset, buf.size() - offset), ec);
+                if (ec || n == 0)
+                {
+                    break;
+                }
+                offset += n;
+            }
+            co_return offset;
+        }
+
+        // 通用路径：逐块取解压结果喂给 sink。64KB 暂存数组放在独立协程帧里，
+        // 只有真正走 staging 的 body 才承担这份栈帧分配。
+        net::awaitable<boost::system::error_code>
+        read_to_sink_locked(sink& target)
+        {
+            boost::system::error_code ec;
+            std::array<char, staging_size> out_buf;
             for (;;)
             {
                 auto const n = co_await read_some_decoded_locked(net::buffer(out_buf), ec);
@@ -330,25 +393,11 @@ namespace httplib::detail
                 {
                     break;
                 }
-                sink->put(net::buffer(out_buf.data(), n), ec);
+                target.put(net::buffer(out_buf.data(), n), ec);
                 if (ec)
                 {
                     co_return ec;
                 }
-            }
-
-            sink->finish(ec);
-            if (ec)
-            {
-                co_return ec;
-            }
-
-            httplib::detail::body_state out;
-            sink->commit(out);
-            state_ = std::move(out);
-            if (on_stored_)
-            {
-                on_stored_();
             }
             co_return boost::system::error_code {};
         }
@@ -409,16 +458,27 @@ namespace httplib::detail
                 co_return 0;
             }
             stream_started_ = true;
+            if (!decoder_checked_)
+            {
+                decoder_checked_ = true;
+                auto const encoding = raw_parser_.get()[http::field::content_encoding];
+                if (!is_identity_encoding(encoding))
+                {
+                    stream_decoder_ = std::make_unique<httplib::detail::stream_decoder>();
+                    // 线上压缩字节的额度由 raw_parser_ 自己管（它带同一个 body_limit），这里只管
+                    // 解压产出，所以不必也不该再把 Content-Length 传进去复查一遍。
+                    stream_decoder_->reset(encoding, body_limit_, ec);
+                    if (ec)
+                    {
+                        co_return 0;
+                    }
+                }
+            }
+            // 无 Content-Encoding：线上字节就是 body，直接读进调用方缓冲，
+            // 省掉 stream_decoder 的 append + drain 两次拷贝。
             if (!stream_decoder_)
             {
-                stream_decoder_ = std::make_unique<httplib::detail::stream_decoder>();
-                // 线上压缩字节的额度由 raw_parser_ 自己管（它带同一个 body_limit），这里只管
-                // 解压产出，所以不必也不该再把 Content-Length 传进去复查一遍。
-                stream_decoder_->reset(raw_parser_.get()[http::field::content_encoding], body_limit_, ec);
-                if (ec)
-                {
-                    co_return 0;
-                }
+                co_return co_await read_some_raw_locked(buf, ec);
             }
 
             for (;;)
@@ -494,6 +554,7 @@ namespace httplib::detail
         mutable util::async_mutex read_mutex_;
         raw_parser_t raw_parser_;
         bool stream_started_ = false;
+        bool decoder_checked_ = false;
 
         std::unique_ptr<httplib::detail::stream_decoder> stream_decoder_;
         std::uint64_t body_limit_ = 0;

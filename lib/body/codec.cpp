@@ -12,7 +12,7 @@ namespace httplib::detail
         make_compressor(std::string_view encoding, compress::compressor::mode mode, boost::system::error_code& ec)
         {
             ec = {};
-            auto compressor = compress::compressor_factory::instance().create(std::string(encoding));
+            auto compressor = compress::compressor_factory::instance().create(encoding);
             if (!compressor)
             {
                 // identity / 未知编码：透传。
@@ -42,10 +42,6 @@ namespace httplib::detail
         compressor_.reset();
 
         compressor_ = make_compressor(encoding, compress::compressor::mode::decode, ec);
-        if (ec || !compressor_)
-        {
-            return;
-        }
     }
 
     void
@@ -75,16 +71,12 @@ namespace httplib::detail
     stream_decoder::drain(net::mutable_buffer const& dst, boost::system::error_code& ec)
     {
         ec = {};
-        if (offset_ >= out_.size())
+        auto const n = (std::min)(dst.size(), buffered());
+        if (n > 0)
         {
-            out_.clear();
-            offset_ = 0;
-            return 0;
+            std::memcpy(dst.data(), out_.data() + offset_, n);
+            offset_ += n;
         }
-        auto const available = out_.size() - offset_;
-        auto const n = (std::min)(dst.size(), available);
-        std::memcpy(dst.data(), out_.data() + offset_, n);
-        offset_ += n;
         if (offset_ == out_.size())
         {
             out_.clear();
@@ -112,11 +104,10 @@ namespace httplib::detail
             return;
         }
         compressor_->finish(ec);
-        if (ec)
+        if (!ec)
         {
-            return;
+            pump(ec);
         }
-        pump(ec);
     }
 
     void
@@ -162,8 +153,6 @@ namespace httplib::detail
     stream_encoder::reset(std::string_view encoding, boost::system::error_code& ec)
     {
         ec = {};
-        out_.clear();
-        offset_ = 0;
         finished_ = false;
         compressor_.reset();
         compressor_ = make_compressor(encoding, compress::compressor::mode::encode, ec);
@@ -175,15 +164,9 @@ namespace httplib::detail
         ec = {};
         if (!compressor_)
         {
-            out_.append(static_cast<char const*>(plain.data()), plain.size());
             return;
         }
         compressor_->write(plain, more, ec);
-        if (ec)
-        {
-            return;
-        }
-        pump(ec);
     }
 
     void
@@ -196,28 +179,6 @@ namespace httplib::detail
         }
         finished_ = true;
         compressor_->finish(ec);
-        if (ec)
-        {
-            return;
-        }
-        pump(ec);
-    }
-
-    void
-    stream_encoder::pump(boost::system::error_code& ec)
-    {
-        auto buffer = compressor_->buffer();
-        if (buffer.size() == 0)
-        {
-            return;
-        }
-        if (offset_ > 0)
-        {
-            out_.erase(0, offset_);
-            offset_ = 0;
-        }
-        out_.append(static_cast<char const*>(buffer.data()), buffer.size());
-        compressor_->consume_all();
     }
 
     // ---- one-shot helpers ----

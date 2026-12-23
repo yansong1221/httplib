@@ -22,6 +22,7 @@
 #include <boost/beast/http/read.hpp>
 #include <boost/beast/http/serializer.hpp>
 #include <boost/beast/websocket/rfc6455.hpp>
+#include <algorithm>
 #include <cassert>
 #include <tuple>
 
@@ -296,7 +297,7 @@ namespace httplib::server
 
             try
             {
-                auto match = co_await _router.pre_routing(req);
+                auto match = _router.pre_routing(req);
                 if (!match.node)
                 {
                     switch (req.method())
@@ -543,6 +544,20 @@ namespace httplib::server
         stream.expires_after(read_timeout());
         co_await http::async_read_header(stream, buffer_, parser, util::net_awaitable[ec]);
         stream.expires_never();
+        // 按 Content-Length 预留读缓冲，避免大 body 被 flat_buffer 的初始容量切成小块。
+        // 每个请求只在 header 读完后做一次，不放进逐块调用的 read_some。
+        if (!ec)
+        {
+            if (auto const len = parser.content_length().value_or(0); len > 0)
+            {
+                constexpr std::size_t max_read_buffer = 64 * 1024;
+                auto const want = std::min(static_cast<std::size_t>(len) + 512, max_read_buffer);
+                if (buffer_.capacity() < want)
+                {
+                    buffer_.reserve(want);
+                }
+            }
+        }
     }
 
     net::awaitable<void>

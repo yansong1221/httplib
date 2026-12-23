@@ -26,7 +26,11 @@ TEST_CASE("Compressor: supported_encoding returns known list", "[compressor]")
 {
     auto& factory = httplib::compress::compressor_factory::instance();
     auto encodings = factory.supported_encoding();
+#ifdef HTTPLIB_ENABLED_COMPRESS
     REQUIRE_FALSE(encodings.empty());
+#else
+    REQUIRE(encodings.empty());
+#endif
 }
 
 #ifdef HTTPLIB_ENABLED_COMPRESS

@@ -48,6 +48,23 @@ namespace httplib::detail
 
         /// 把结果移入 out（file / discard 等无结果时可为空操作）。
         virtual void commit(body_state& out) = 0;
+
+        /// 返回可直接写入的缓冲（明文且已知 Content-Length 时走直读路径，省去 staging
+        /// 拷贝）；不支持直读或长度不适用时返回空缓冲。调用方写入后须调用
+        /// @ref commit_direct 告知实际写入字节数。
+        virtual net::mutable_buffer
+        direct_buffer(std::optional<std::uint64_t> const& content_length)
+        {
+            boost::ignore_unused(content_length);
+            return {};
+        }
+
+        /// 收尾直读路径，bytes 为实际写入 @ref direct_buffer 的字节数。
+        virtual void
+        commit_direct(std::size_t bytes)
+        {
+            boost::ignore_unused(bytes);
+        }
     };
 
     /// sink 的删除器：既支持 make_unique 的普通堆分配，也支持 arena 分配。
@@ -105,6 +122,38 @@ namespace httplib::detail
     class string_sink : public sink
     {
       public:
+        static constexpr std::uint64_t max_direct_size = 16 * 1024 * 1024;
+
+        void
+        init(std::optional<std::uint64_t> const& content_length, boost::system::error_code& ec) override
+        {
+            if (content_length)
+            {
+                // 已知长度时一次预留，避免多次 append 触发倍增扩容与拷贝；上限防止恶意 CL。
+                auto const reserve_size = (std::min)(*content_length, max_direct_size);
+                buf_.reserve(static_cast<std::size_t>(reserve_size));
+            }
+            ec = {};
+        }
+
+        net::mutable_buffer
+        direct_buffer(std::optional<std::uint64_t> const& content_length) override
+        {
+            auto const size = content_length.value_or(0);
+            if (size == 0 || size > max_direct_size)
+            {
+                return {};
+            }
+            buf_.resize(static_cast<std::size_t>(size));
+            return net::buffer(buf_.data(), buf_.size());
+        }
+
+        void
+        commit_direct(std::size_t bytes) override
+        {
+            buf_.resize(bytes);
+        }
+
         void
         put(net::const_buffer const& chunk, boost::system::error_code& ec) override
         {

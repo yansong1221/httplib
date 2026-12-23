@@ -289,7 +289,7 @@ namespace httplib::compress
             switch (m)
             {
                 case mode::encode:
-                    stream.push(io::gzip_compressor());
+                    stream.push(io::gzip_compressor(io::gzip_params(4, io::zlib::deflated, 15, 8, Z_FILTERED)));
                     break;
                 case mode::decode:
                     stream.push(io::gzip_decompressor());
@@ -308,7 +308,7 @@ namespace httplib::compress
             switch (m)
             {
                 case mode::encode:
-                    stream.push(io::zlib_compressor());
+                    stream.push(io::zlib_compressor(io::zlib_params(Z_BEST_SPEED)));
                     break;
                 case mode::decode:
                     stream.push(io::zlib_decompressor());
@@ -346,7 +346,7 @@ namespace httplib::compress
             switch (m)
             {
                 case mode::encode:
-                    stream.push(brotli_compressor());
+                    stream.push(brotli_compressor(5));
                     break;
                 case mode::decode:
                     stream.push(brotli_decompressor());
@@ -361,7 +361,6 @@ namespace httplib::compress
 
     compressor_factory::compressor_factory()
     {
-        register_compressor("identity", []() { return nullptr; }, false);
 #ifdef HTTPLIB_ENABLED_COMPRESS
         register_compressor("gzip", []() { return std::make_unique<gzip_compressor_adapter>(); });
         register_compressor("deflate", []() { return std::make_unique<zlib_compressor_adapter>(); });
@@ -392,20 +391,20 @@ namespace httplib::compress
     }
 
     void
-    compressor_factory::register_compressor(std::string const& encoding, create_function&& func, bool transforms)
+    compressor_factory::register_compressor(std::string const& encoding, create_function&& func)
     {
-        creators_[encoding] = entry { std::move(func), transforms };
+        creators_[encoding] = std::move(func);
     }
 
     compressor::ptr
-    compressor_factory::create(std::string const& encoding)
+    compressor_factory::create(std::string_view encoding)
     {
         auto iter = creators_.find(encoding);
         if (iter == creators_.end())
         {
             return nullptr;
         }
-        return iter->second.create();
+        return iter->second();
     }
 
     bool
@@ -413,13 +412,6 @@ namespace httplib::compress
     {
         auto iter = creators_.find(encoding);
         return iter != creators_.end();
-    }
-
-    bool
-    compressor_factory::is_transform_encoding(std::string_view encoding) const
-    {
-        auto iter = creators_.find(encoding);
-        return iter != creators_.end() && iter->second.transforms;
     }
 
 } // namespace httplib::compress

@@ -3,6 +3,7 @@
 #include "compress/compressor.hpp"
 #include "httplib/forward.hpp"
 #include <boost/asio/buffer.hpp>
+#include <boost/beast/core/string.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/result.hpp>
 #include <cstdint>
@@ -71,6 +72,7 @@ namespace httplib::detail
     /** 流式 Content-Encoding 编码器（写方向的对称实现）。
 
         `feed` 喂入明文块，`buffer` 暴露压缩产物，`consume_all` 在产物被取走后推进。
+        只处理转换编码；identity / 未知编码不创建 compressor，由调用方直接透传。
     */
     class stream_encoder
     {
@@ -91,27 +93,32 @@ namespace httplib::detail
         net::const_buffer
         buffer() const
         {
-            return { out_.data() + offset_, out_.size() - offset_ };
+            return compressor_ ? compressor_->buffer() : net::const_buffer {};
         }
 
         void
         consume_all()
         {
-            out_.clear();
-            offset_ = 0;
+            if (compressor_)
+            {
+                compressor_->consume_all();
+            }
         }
 
         /// 明文结束：冲刷编码器，残余产物留在内部缓冲供 `buffer` 取。
         void flush(boost::system::error_code& ec);
 
       private:
-        void pump(boost::system::error_code& ec);
-
         compress::compressor::ptr compressor_;
-        std::string out_;
-        std::size_t offset_ = 0;
         bool finished_ = false;
     };
+
+    /// 是否无需 Content-Encoding 转换：未声明或 identity（大小写不敏感）。
+    inline bool
+    is_identity_encoding(std::string_view encoding)
+    {
+        return encoding.empty() || boost::beast::iequals(encoding, "identity");
+    }
 
     /// 一次性解压，`encoding` 为 identity/未知时原样返回。
     boost::system::result<std::string> decode(std::string_view bytes,

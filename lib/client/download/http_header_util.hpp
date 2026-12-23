@@ -70,17 +70,6 @@ namespace httplib::client::detail
         return result;
     }
 
-    inline bool
-    response_is_encoded(httplib::headers const& headers)
-    {
-        auto ce = headers[field::content_encoding];
-        if (ce.empty())
-        {
-            return false;
-        }
-        return !boost::algorithm::iequals(ce, "identity");
-    }
-
     inline std::string
     cache_auth_scope(httplib::headers const& headers)
     {

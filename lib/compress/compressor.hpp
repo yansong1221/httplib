@@ -4,6 +4,7 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/system/error_code.hpp>
 #include <functional>
+#include <string_view>
 #include <unordered_map>
 
 namespace httplib::compress
@@ -36,22 +37,16 @@ namespace httplib::compress
 
         std::vector<std::string> const& supported_encoding() const;
 
-        compressor::ptr create(std::string const& encoding);
+        compressor::ptr create(std::string_view encoding);
 
         bool is_supported_encoding(std::string_view encoding) const;
-        bool is_transform_encoding(std::string_view encoding) const;
 
       public:
         static compressor_factory& instance();
 
       private:
-        struct entry
-        {
-            create_function create;
-            bool transforms;
-        };
         compressor_factory();
-        void register_compressor(std::string const& encoding, create_function&& func, bool transforms = true);
-        util::string_map<entry> creators_;
+        void register_compressor(std::string const& encoding, create_function&& func);
+        util::string_map<create_function> creators_;
     };
 } // namespace httplib::compress

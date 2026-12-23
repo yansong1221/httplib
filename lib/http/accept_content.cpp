@@ -2,6 +2,7 @@
 #include "compress/compressor.hpp"
 #include "httplib/util/misc.hpp"
 #include <boost/algorithm/string/trim.hpp>
+#include <charconv>
 
 namespace httplib::detail
 {
@@ -64,14 +65,42 @@ namespace httplib::detail
     std::string
     accept_encoding_content::server_apply_encoding() const
     {
+        auto& factory = httplib::compress::compressor_factory::instance();
+
+        std::string best;
+        double best_q = -1.0;
         for (auto const& elem : elements_)
         {
-            if (httplib::compress::compressor_factory::instance().is_supported_encoding(elem.value))
+            if (!factory.is_supported_encoding(elem.value))
             {
-                return elem.value;
+                continue;
+            }
+
+            double q = 1.0;
+            if (auto it = elem.params.find("q"); it != elem.params.end())
+            {
+                auto const& text = it->second;
+                auto const* begin = text.data();
+                auto const* end = begin + text.size();
+                auto const result = std::from_chars(begin, end, q);
+                if (result.ec != std::errc {} || result.ptr != end)
+                {
+                    q = 0.0;
+                }
+            }
+            if (q <= 0.0)
+            {
+                continue;
+            }
+
+            // 按客户端 q 值选择；q 相同则保留客户端声明顺序。
+            if (q > best_q)
+            {
+                best = elem.value;
+                best_q = q;
             }
         }
-        return {};
+        return best;
     }
 
 } // namespace httplib::detail

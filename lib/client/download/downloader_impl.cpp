@@ -1,4 +1,5 @@
 #include "downloader_impl.h"
+#include "body/codec.hpp"
 #include "client/redirect_util.hpp"
 #include "http_header_util.hpp"
 #include "httplib/client/client.hpp"
@@ -678,7 +679,8 @@ namespace httplib::client
             // reported as a successful download: the file would be silently
             // truncated. Retry (resuming from what we kept), and only fail once
             // the retry budget is exhausted.
-            bool const validate_size = !detail::response_is_encoded(result->response.headers());
+            bool const validate_size = httplib::detail::is_identity_encoding(
+                result->response.headers()[field::content_encoding]);
             if (validate_size && file_total > existing_size && session_bytes != file_total - existing_size)
             {
                 co_await disk_.close();
