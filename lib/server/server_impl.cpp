@@ -128,9 +128,10 @@ namespace httplib::server
 
         boost::system::error_code ec;
         local_endpoint_ = acceptor_.local_endpoint(ec);
-        get_logger()->info("Http Server Listen on: [{}:{}]",
-                           local_endpoint_.address().to_string(),
-                           local_endpoint_.port());
+        LOG_INFO(get_logger(),
+                 "Http Server Listen on: [{}:{}]",
+                 local_endpoint_.address().to_string(),
+                 local_endpoint_.port());
     }
 
     std::future<boost::system::error_code>
@@ -175,7 +176,7 @@ namespace httplib::server
                 acceptor_.cancel(ec);
                 acceptor_.close(ec);
 
-                get_logger()->trace("[server] stopping, {} sessions remaining", sessions_.size());
+                LOG_TRACE(get_logger(), "[server] stopping, {} sessions remaining", sessions_.size());
                 for (auto const& v : sessions_)
                 {
                     v->abort();
@@ -284,28 +285,32 @@ namespace httplib::server
                 else if (detail::is_transient_accept_error(ec))
                 {
                     // 单次 accept 失败不应永久减少 acceptor；继续等待下一条连接。
-                    get_logger()->trace("accept transient error: {}", ec.message());
+                    LOG_TRACE(get_logger(), "accept transient error: {}", ec.message());
                     ec = {};
                     continue;
                 }
                 else if (ec != net::error::operation_aborted)
                 {
-                    get_logger()->error("accept failed: {}", ec.message());
+                    LOG_ERROR(get_logger(), "accept failed: {}", ec.message());
                 }
                 break;
             }
             boost::system::error_code opt_ec;
             sock.set_option(net::ip::tcp::no_delay(true), opt_ec);
 
+            auto* logger = get_logger();
             boost::system::error_code ep_ec;
             auto remote_endp = sock.remote_endpoint(ep_ec);
-            get_logger()->trace("accept new connection [{}:{}]", remote_endp.address().to_string(), remote_endp.port());
+            LOG_TRACE(logger,
+                      "accept new connection [{}:{}]",
+                      remote_endp.address().to_string(),
+                      remote_endp.port());
 
             // 在 strand_ 上同步创建并注册会话（本协程本就在 strand_ 上），保证
             // `async_run()` 的 drain 在 when_all 返回后一定能看到所有已接受的会话。
             auto conn = std::make_shared<session>(strand, std::move(sock), shared_from_this());
             sessions_.insert(conn);
-            get_logger()->trace("[session] running, total={}", sessions_.size());
+            LOG_TRACE(logger, "[session] running, total={}", sessions_.size());
 
             net::co_spawn(strand,
                           conn->run(),
@@ -315,14 +320,16 @@ namespace httplib::server
                               net::dispatch(strand_,
                                             [this, self, conn, remote_endp]()
                                             {
-                                                get_logger()->trace("close connection [{}:{}]",
-                                                                    remote_endp.address().to_string(),
-                                                                    remote_endp.port());
+                                                auto* logger = get_logger();
+                                                LOG_TRACE(logger,
+                                                          "close connection [{}:{}]",
+                                                          remote_endp.address().to_string(),
+                                                          remote_endp.port());
 
                                                 sessions_.erase(conn);
                                                 auto session_count = sessions_.size();
 
-                                                get_logger()->trace("[session] done, total={}", session_count);
+                                                LOG_TRACE(logger, "[session] done, total={}", session_count);
 
                                                 if (session_count == 0)
                                                 {
@@ -339,15 +346,15 @@ namespace httplib::server
                               }
                               catch (std::exception const& ex)
                               {
-                                  self->get_logger()->error("session::run() exception: {}", ex.what());
+                                  LOG_ERROR(self->get_logger(), "session::run() exception: {}", ex.what());
                               }
                               catch (...)
                               {
-                                  self->get_logger()->error("session::run() unknown exception");
+                                  LOG_ERROR(self->get_logger(), "session::run() unknown exception");
                               }
                           });
         }
-        get_logger()->trace("async_accept: {}", ec.message());
+        LOG_TRACE(get_logger(), "async_accept: {}", ec.message());
         co_return ec;
     }
 

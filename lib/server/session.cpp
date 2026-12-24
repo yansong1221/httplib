@@ -9,6 +9,7 @@
 #include "httplib/server/server.hpp"
 #include "request_impl.hpp"
 #include "response_impl.hpp"
+#include "util/logging.hpp"
 #include "websocket_conn_impl.hpp"
 #include <boost/algorithm/string/join.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -185,7 +186,7 @@ namespace httplib::server
             st.stream.expires_never();
             if (ec)
             {
-                self.server_impl_->get_logger()->trace("async_detect_ssl failed: {}", ec.message());
+                LOG_TRACE(self.server_impl_->get_logger(), "async_detect_ssl failed: {}", ec.message());
                 co_return state_t { std::in_place_type<closed_state> };
             }
             if (is_ssl)
@@ -210,7 +211,7 @@ namespace httplib::server
         beast::get_lowest_layer(st.stream).expires_never();
         if (ec)
         {
-            self.server_impl_->get_logger()->trace("ssl handshake failed: {}", ec.message());
+            LOG_TRACE(self.server_impl_->get_logger(), "ssl handshake failed: {}", ec.message());
             co_return state_t { std::in_place_type<closed_state> };
         }
         self.buffer_.consume(bytes_used);
@@ -231,11 +232,15 @@ namespace httplib::server
         auto local_endp = stream.socket().local_endpoint(ec);
         auto remote_endp = stream.socket().remote_endpoint(ec);
 
-        auto log_endp_format = fmt::format("({}:{} -> {}:{})",
-                                           remote_endp.address().to_string(),
-                                           remote_endp.port(),
-                                           local_endp.address().to_string(),
-                                           local_endp.port());
+        // 端点格式化只用于诊断日志；不要为未启用的日志级别在每条连接上构造字符串。
+        auto format_endpoints = [&local_endp, &remote_endp]()
+        {
+            return fmt::format("({}:{} -> {}:{})",
+                               remote_endp.address().to_string(),
+                               remote_endp.port(),
+                               local_endp.address().to_string(),
+                               local_endp.port());
+        };
 
         for (;;)
         {
@@ -257,7 +262,7 @@ namespace httplib::server
             co_await self.read_header(*self.header_parser_, ec);
             if (ec)
             {
-                config->logger->trace("read http header failed: {}", ec.message());
+                LOG_TRACE(config->logger, "read http header failed: {}", ec.message());
                 co_return state_t { std::in_place_type<closed_state> };
             }
             auto start_time = std::chrono::steady_clock::now();
@@ -274,7 +279,7 @@ namespace httplib::server
 
             if (websocket::is_upgrade(get_impl(req).get()))
             {
-                config->logger->trace("ws upgrade {}", req.target());
+                LOG_TRACE(config->logger, "ws upgrade {}", req.target());
 
                 // 路由在此一次判定并随构造移交：未命中 WS 路由的升级请求按普通
                 // HTTP 请求处理（中间件与 404/405 语义照常），绝不静默关闭连接。
@@ -288,7 +293,7 @@ namespace httplib::server
                         std::move(*ws_entry));
                     co_return state_t { std::in_place_type<websocket_state>, std::move(conn) };
                 }
-                config->logger->debug("ws upgrade miss ws routes, downgrade to http {}", req.target());
+                LOG_DEBUG(config->logger, "ws upgrade miss ws routes, downgrade to http {}", req.target());
             }
             auto resp = response::impl::create(get_impl(req).get().version(),
                                                get_impl(req).get().keep_alive(),
@@ -339,7 +344,7 @@ namespace httplib::server
                         co_await req.read_body(body_ec);
                         if (body_ec)
                         {
-                            config->logger->trace("read http body failed: {}", body_ec.message());
+                            LOG_TRACE(config->logger, "read http body failed: {}", body_ec.message());
                             co_return state_t { std::in_place_type<closed_state> };
                         }
                     }
@@ -355,19 +360,20 @@ namespace httplib::server
                 if (!executed && resp.result() == httplib::status::not_found && !get_impl(resp).header_sent())
                 {
                     // before 返回 false 却没写响应：会落回默认 404 页，通常是中间件的 bug。
-                    config->logger->debug(
-                        "{} {} global before short-circuited without writing a response; serving default 404",
-                        req.method_string(),
-                        req.target());
+                    LOG_DEBUG(config->logger,
+                              "{} {} global before short-circuited without writing a response; serving default 404",
+                              req.method_string(),
+                              req.target());
                 }
 
                 if (!match.node)
                 {
-                    config->logger->debug("{} {} {} {} not matched",
-                                          req.method_string(),
-                                          req.target(),
-                                          resp.result_int(),
-                                          log_endp_format);
+                    LOG_DEBUG(config->logger,
+                              "{} {} {} {} not matched",
+                              req.method_string(),
+                              req.target(),
+                              resp.result_int(),
+                              format_endpoints());
                 }
 
                 // 非 lazy 请求在进入 handler 前已物化 body（含空 body 快路径），无需再探测；
@@ -379,20 +385,22 @@ namespace httplib::server
             }
             catch (std::exception const& e)
             {
-                config->logger->error("exception in handler for {} {} {}: {}",
-                                      req.method_string(),
-                                      req.target(),
-                                      log_endp_format,
-                                      e.what());
+                LOG_ERROR(config->logger,
+                          "exception in handler for {} {} {}: {}",
+                          req.method_string(),
+                          req.target(),
+                          format_endpoints(),
+                          e.what());
                 resp.keep_alive(false);
                 resp.set_error_content(status::internal_server_error);
             }
             catch (...)
             {
-                config->logger->error("unknown exception in handler for {} {} {}",
-                                      req.method_string(),
-                                      req.target(),
-                                      log_endp_format);
+                LOG_ERROR(config->logger,
+                          "unknown exception in handler for {} {} {}",
+                          req.method_string(),
+                          req.target(),
+                          format_endpoints());
                 resp.keep_alive(false);
                 resp.set_error_content(status::internal_server_error);
             }
@@ -418,13 +426,14 @@ namespace httplib::server
             auto total_ms
                 = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time);
             using namespace std::chrono_literals;
-            config->logger->debug("{} {} {} {} handler={}ms total={}ms",
-                                  req.method_string(),
-                                  req.target(),
-                                  resp.result_int(),
-                                  log_endp_format,
-                                  handler_ms.count(),
-                                  total_ms.count());
+            LOG_DEBUG(config->logger,
+                      "{} {} {} {} handler={}ms total={}ms",
+                      req.method_string(),
+                      req.target(),
+                      resp.result_int(),
+                      format_endpoints(),
+                      handler_ms.count(),
+                      total_ms.count());
 
             if (!resp.keep_alive())
             {
@@ -451,7 +460,7 @@ namespace httplib::server
         auto pos = target.find(":");
         if (pos == std::string_view::npos || pos == target.size() - 1)
         {
-            server_impl->get_logger()->trace("http_proxy: invalid target: {}", target);
+            LOG_TRACE(server_impl->get_logger(), "http_proxy: invalid target: {}", target);
             co_return state_t { std::in_place_type<closed_state> };
         }
 
@@ -462,14 +471,14 @@ namespace httplib::server
         auto results = co_await st.resolver.async_resolve(host, port, util::net_awaitable[ec]);
         if (ec)
         {
-            server_impl->get_logger()->trace("http_proxy: resolve failed {}: {}", host, ec.message());
+            LOG_TRACE(server_impl->get_logger(), "http_proxy: resolve failed {}: {}", host, ec.message());
             co_return state_t { std::in_place_type<closed_state> };
         }
 
         co_await net::async_connect(st.proxy_socket, results, util::net_awaitable[ec]);
         if (ec)
         {
-            server_impl->get_logger()->trace("http_proxy: connect failed {}: {}", host, ec.message());
+            LOG_TRACE(server_impl->get_logger(), "http_proxy: connect failed {}: {}", host, ec.message());
             co_return state_t { std::in_place_type<closed_state> };
         }
 
@@ -488,7 +497,7 @@ namespace httplib::server
         ec = co_await writer.write_message();
         if (ec)
         {
-            server_impl->get_logger()->trace("http_proxy: write response failed: {}", ec.message());
+            LOG_TRACE(server_impl->get_logger(), "http_proxy: write response failed: {}", ec.message());
             co_return state_t { std::in_place_type<closed_state> };
         }
 
@@ -690,7 +699,7 @@ namespace httplib::server
         auto ec = co_await writer.write_message(req.method() == method::head);
         if (ec)
         {
-            config->logger->trace("write http body failed: {}", ec.message());
+            LOG_TRACE(config->logger, "write http body failed: {}", ec.message());
             co_return false;
         }
         co_return true;

@@ -30,6 +30,28 @@ namespace httplib::detail
         return logger;
     }
 
+    // 运行期按级别守卫的日志宏：先在 should_log() 上短路，再求值并调用日志函数。
+    // spdlog 自带的 SPDLOG_LOGGER_* 宏按 SPDLOG_ACTIVE_LEVEL 编译期裁剪，默认会裁掉
+    // trace/debug，与 httplib 允许运行期开启日志的语义不符；直接调用 logger->trace(...)
+    // 则会先求值所有参数（ec.message()、端点格式化等）再做级别判断。这里保留运行期
+    // 判断，同时避免为未启用的日志级别构造参数。
+#define LOG_CALL(logger_expr, method, lvl, ...)             \
+    do                                                      \
+    {                                                       \
+        auto&& httplib_logger = (logger_expr);              \
+        if (httplib_logger->should_log(spdlog::level::lvl)) \
+        {                                                   \
+            httplib_logger->method(__VA_ARGS__);            \
+        }                                                   \
+    } while (false)
+
+#define LOG_TRACE(logger_expr, ...)    LOG_CALL(logger_expr, trace, trace, __VA_ARGS__)
+#define LOG_DEBUG(logger_expr, ...)    LOG_CALL(logger_expr, debug, debug, __VA_ARGS__)
+#define LOG_INFO(logger_expr, ...)     LOG_CALL(logger_expr, info, info, __VA_ARGS__)
+#define LOG_WARN(logger_expr, ...)     LOG_CALL(logger_expr, warn, warn, __VA_ARGS__)
+#define LOG_ERROR(logger_expr, ...)    LOG_CALL(logger_expr, error, err, __VA_ARGS__)
+#define LOG_CRITICAL(logger_expr, ...) LOG_CALL(logger_expr, critical, critical, __VA_ARGS__)
+
     class logger
     {
       public:
