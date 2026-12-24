@@ -9,7 +9,9 @@
 #include "router_impl.h"
 #include "stream/http_stream.hpp"
 #include "stream/websocket_stream.hpp"
+#include "util/inline_buffer_allocator.hpp"
 #include "util/request_arena.hpp"
+#include <array>
 #include <atomic>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -21,6 +23,7 @@
 #include <boost/beast/http/read.hpp>
 #include <boost/beast/http/write.hpp>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -192,7 +195,10 @@ namespace httplib::server
         /// 自该 arena。
         httplib::detail::request_arena request_arena_;
 
-        beast::flat_buffer buffer_;
+        /// 读缓冲的内联存储：覆盖常规小请求的首次 512 字节分配，更大请求自动扩容到堆。
+        /// 必须声明在 buffer_ 之前，保证 buffer_ 析构时仍可访问它。
+        alignas(std::max_align_t) std::array<std::byte, 512> read_buffer_;
+        beast::basic_flat_buffer<httplib::detail::inline_buffer_allocator<char>> buffer_;
         std::optional<httplib::detail::request_parser<http::empty_body>> header_parser_;
 
         /// 仅在 executor_（strand）上访问；abort_ 可能来自任意线程。

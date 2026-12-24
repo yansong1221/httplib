@@ -79,6 +79,7 @@ namespace httplib::server
     session::session(net::any_io_executor ex, tcp::socket&& stream, std::shared_ptr<http_server::impl> server_impl)
         : executor_(std::move(ex))
         , server_impl_(std::move(server_impl))
+        , buffer_(httplib::detail::inline_buffer_allocator<char> { read_buffer_.data(), read_buffer_.size() })
         , state_(std::in_place_type<detect_state>, std::move(stream))
     {
     }
