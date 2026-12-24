@@ -38,6 +38,9 @@ namespace httplib::server
      * 分片按需唤醒：空闲分片不持有 tick 计时器，只在有节点排入时才开始逐
      * tick 推进，排空后自动停下，不产生空转唤醒。
      *
+     * 同一 tick 内的重复排程走无锁快速路径，仅更新 token，避免取分片锁和
+     * 链表摘插；适用于逐块读写反复刷新同一超时的场景。
+     *
      * 精度：超时向上取整到 tick 粒度，实际触发时刻落在
      * [deadline, deadline + tick_duration) 区间；非正超时等价于下一 tick 到期。
      */
@@ -79,12 +82,8 @@ namespace httplib::server
 
             /// 把节点排到 deadline 到期；重复调用会先摘除旧排程。
             void schedule(time_point deadline, std::uint64_t token);
-            /// 把节点排到 delay 之后到期。
-            void
-            schedule_after(duration delay, std::uint64_t token)
-            {
-                schedule(clock::now() + delay, token);
-            }
+            /// 把节点排到 delay 之后到期；同 tick 内重复排程仅更新 token。
+            void schedule_after(duration delay, std::uint64_t token);
             /// 取消节点排程；未排程时为空操作。
             void cancel() noexcept;
 
@@ -100,7 +99,11 @@ namespace httplib::server
             timeout_scheduler* scheduler_;
             std::weak_ptr<void> owner_;
             callback callback_ = nullptr;
-            std::uint64_t token_ = 0;
+            /// 当前排程的绝对到期 tick，0 表示未排程；由分片锁保护写入，
+            /// 供 schedule_after 做无锁同 tick 合并读取；与 token_ 配合按
+            /// 顺序一致序校验，避免与到期摘除并发时漏掉新 token。
+            std::atomic<std::uint64_t> expire_tick_ { 0 };
+            std::atomic<std::uint64_t> token_ { 0 };
             std::uint32_t rounds_ = 0;
         };
 
@@ -155,6 +158,7 @@ namespace httplib::server
         };
 
         void schedule(entry& e, time_point deadline, std::uint64_t token);
+        void schedule_after(entry& e, duration delay, std::uint64_t token);
         void cancel(entry& e) noexcept;
 
         std::uint64_t floor_tick(time_point tp) const noexcept;
@@ -187,6 +191,12 @@ namespace httplib::server
     timeout_scheduler::entry::schedule(time_point deadline, std::uint64_t token)
     {
         scheduler_->schedule(*this, deadline, token);
+    }
+
+    inline void
+    timeout_scheduler::entry::schedule_after(duration delay, std::uint64_t token)
+    {
+        scheduler_->schedule_after(*this, delay, token);
     }
 
     inline void

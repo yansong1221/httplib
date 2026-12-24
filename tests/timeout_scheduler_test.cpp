@@ -291,3 +291,23 @@ TEST_CASE("timeout_scheduler: concurrent scheduling and cancellation stays consi
 
     REQUIRE(failures.load() == 0);
 }
+
+TEST_CASE("timeout_scheduler: same-tick refresh keeps the latest token", "[timeout_scheduler]")
+{
+    scheduler_fixture fx(fast_options());
+    fx.scheduler->start();
+
+    auto owner = std::make_shared<probe>();
+    timeout_scheduler::entry entry(*fx.scheduler);
+    entry.bind(owner, &probe::on_timeout);
+
+    // 逐块 I/O 反复刷新同一超时：最终只应以最后一个 token 回调一次。
+    for (std::uint64_t tok = 1; tok <= 20; ++tok)
+    {
+        entry.schedule_after(20ms, tok);
+    }
+    REQUIRE(wait_until(1s, [&] { return owner->fired.load() == 1; }));
+    REQUIRE(owner->token.load() == 20);
+    std::this_thread::sleep_for(60ms);
+    REQUIRE(owner->fired.load() == 1);
+}

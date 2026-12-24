@@ -91,6 +91,10 @@ namespace httplib::server
                 std::lock_guard lock(s.mutex);
                 for (std::size_t slot = 0; slot < opt_.slot_count; ++slot)
                 {
+                    for (entry& e : s.buckets[slot])
+                    {
+                        e.expire_tick_.store(0, std::memory_order_seq_cst);
+                    }
                     s.buckets[slot].clear();
                 }
                 s.pending = 0;
@@ -102,6 +106,26 @@ namespace httplib::server
                 net::post(s.strand, [self, index]() { self->shards_[index]->timer.cancel(); });
             }
         }
+    }
+
+    void
+    timeout_scheduler::schedule_after(entry& e, duration delay, std::uint64_t token)
+    {
+        auto const deadline = clock::now() + delay;
+        auto const want_tick = ceil_tick(deadline);
+        // 同一 tick 内重复排程：先按顺序一致序写入 token，再确认节点仍在轮中且
+        // 到期点未变。若期间到期摘除已把 expire_tick_ 清零，则退回加锁排程；
+        // 反之到期回调必在清零之后读取到新 token，不会漏掉这次刷新。
+        // 调用方需保证同一 entry 的排程与取消串行。
+        if (want_tick != 0)
+        {
+            e.token_.store(token, std::memory_order_seq_cst);
+            if (e.expire_tick_.load(std::memory_order_seq_cst) == want_tick)
+            {
+                return;
+            }
+        }
+        schedule(e, deadline, token);
     }
 
     void
@@ -127,7 +151,8 @@ namespace httplib::server
             auto const target_tick = std::max(expire_tick, s.now_tick + 1);
             auto const delta = target_tick - s.now_tick;
 
-            e.token_ = token;
+            e.token_.store(token, std::memory_order_seq_cst);
+            e.expire_tick_.store(target_tick, std::memory_order_seq_cst);
             e.rounds_ = static_cast<std::uint32_t>((delta - 1) / opt_.slot_count);
             s.buckets[slot_index(target_tick, opt_.slot_count)].push_back(e);
         }
@@ -149,6 +174,7 @@ namespace httplib::server
         std::lock_guard lock(s.mutex);
         if (e.hook_.is_linked())
         {
+            e.expire_tick_.store(0, std::memory_order_seq_cst);
             e.hook_.unlink();
             --s.pending;
         }
@@ -260,11 +286,14 @@ namespace httplib::server
                             --e.rounds_;
                             continue;
                         }
+                        e.expire_tick_.store(0, std::memory_order_seq_cst);
                         e.hook_.unlink();
                         --s.pending;
                         if (auto owner = e.owner_.lock())
                         {
-                            s.expired.push_back(expired_callback { std::move(owner), e.callback_, e.token_ });
+                            s.expired.push_back(expired_callback { std::move(owner),
+                                                                   e.callback_,
+                                                                   e.token_.load(std::memory_order_seq_cst) });
                         }
                     }
                 }
