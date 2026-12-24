@@ -8,6 +8,7 @@
 #include <boost/asio/steady_timer.hpp>
 #include <boost/beast/websocket/stream.hpp>
 #include <functional>
+#include <memory>
 
 namespace httplib::detail
 {
@@ -182,9 +183,9 @@ namespace httplib::detail
                           return stream_t(plain_stream(std::move(t)));
                       }
 #ifdef HTTPLIB_ENABLED_SSL
-                      else if constexpr (std::same_as<http_stream::tls_stream, value_type>)
+                      else if constexpr (std::same_as<std::unique_ptr<http_stream::tls_stream>, value_type>)
                       {
-                          return stream_t(tls_stream(std::move(t)));
+                          return stream_t(tls_stream(std::move(*t)));
                       }
 #endif
                   },

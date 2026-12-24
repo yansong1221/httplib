@@ -2,6 +2,7 @@
 #include "httplib/forward.hpp"
 #include "httplib/util/use_awaitable.hpp"
 #include <cstddef>
+#include <exception>
 #include <variant>
 #ifdef HTTPLIB_ENABLED_SSL
 #include "ssl_stream.hpp"
@@ -30,10 +31,49 @@ namespace httplib::detail
         using plain_stream = beast::basic_stream<net::ip::tcp, net::any_io_executor, beast::simple_rate_policy>;
 #ifdef HTTPLIB_ENABLED_SSL
         using tls_stream = ssl_stream<plain_stream>;
-        using stream_t = std::variant<plain_stream, tls_stream>;
+        // TLS 连接状态（~400 B）远大于 plain，按需堆分配以缩小每条连接的常驻占用。
+        using stream_t = std::variant<plain_stream, std::unique_ptr<tls_stream>>;
 #else
         using stream_t = std::variant<plain_stream>;
 #endif
+
+      private:
+        // 定义放在调用点之前：GCC 不允许在推导返回类型（decltype(auto)）的
+        // 成员函数定义之前就先使用它。
+        template <typename Visitor>
+        decltype(auto)
+        visit_stream(Visitor&& visitor) &
+        {
+            if (auto* plain = std::get_if<plain_stream>(&stream_))
+            {
+                return std::forward<Visitor>(visitor)(*plain);
+            }
+#ifdef HTTPLIB_ENABLED_SSL
+            if (auto* tls = std::get_if<std::unique_ptr<tls_stream>>(&stream_))
+            {
+                return std::forward<Visitor>(visitor)(**tls);
+            }
+#endif
+            // std::variant 至少包含一个已构造分支，上面必命中。
+            std::terminate();
+        }
+
+        template <typename Visitor>
+        decltype(auto)
+        visit_stream(Visitor&& visitor) const&
+        {
+            if (auto const* plain = std::get_if<plain_stream>(&stream_))
+            {
+                return std::forward<Visitor>(visitor)(*plain);
+            }
+#ifdef HTTPLIB_ENABLED_SSL
+            if (auto const* tls = std::get_if<std::unique_ptr<tls_stream>>(&stream_))
+            {
+                return std::forward<Visitor>(visitor)(std::as_const(**tls));
+            }
+#endif
+            std::terminate();
+        }
 
       public:
         using executor_type = plain_stream::executor_type;
@@ -41,34 +81,33 @@ namespace httplib::detail
         executor_type
         get_executor()
         {
-            return std::visit([&](auto& t) mutable { return t.get_executor(); }, stream_);
+            return visit_stream([](auto& t) mutable { return t.get_executor(); });
         }
         auto&
-        socket()
+        socket() &
         {
-            return std::visit([&](auto& t) mutable -> auto& { return beast::get_lowest_layer(t).socket(); }, stream_);
+            return visit_stream([](auto& t) mutable -> auto& { return beast::get_lowest_layer(t).socket(); });
         }
         auto const&
-        socket() const
+        socket() const&
         {
-            return std::visit([&](auto& t) mutable -> auto const& { return beast::get_lowest_layer(t).socket(); },
-                              stream_);
+            return visit_stream([](auto& t) mutable -> auto const& { return beast::get_lowest_layer(t).socket(); });
         }
         template <typename MutableBufferSequence, typename ReadHandler>
         auto
         async_read_some(MutableBufferSequence const& buffers, ReadHandler&& handler)
         {
-            return std::visit([&, handler = std::forward<ReadHandler>(handler)](auto& t) mutable
-                              { return t.async_read_some(buffers, std::forward<ReadHandler>(handler)); },
-                              stream_);
+            return visit_stream(
+                [&, handler = std::forward<ReadHandler>(handler)](auto& t) mutable
+                { return t.async_read_some(buffers, std::forward<ReadHandler>(handler)); });
         }
         template <typename ConstBufferSequence, typename WriteHandler>
         auto
         async_write_some(ConstBufferSequence const& buffers, WriteHandler&& handler)
         {
-            return std::visit([&, handler = std::forward<WriteHandler>(handler)](auto& t) mutable
-                              { return t.async_write_some(buffers, std::forward<WriteHandler>(handler)); },
-                              stream_);
+            return visit_stream(
+                [&, handler = std::forward<WriteHandler>(handler)](auto& t) mutable
+                { return t.async_write_some(buffers, std::forward<WriteHandler>(handler)); });
         }
 
         bool
@@ -126,29 +165,28 @@ namespace httplib::detail
         void
         expires_after(net::steady_timer::duration const& expiry_time)
         {
-            return std::visit([&](auto& t) { beast::get_lowest_layer(t).expires_after(expiry_time); }, stream_);
+            visit_stream([&](auto& t) { beast::get_lowest_layer(t).expires_after(expiry_time); });
         }
         void
         expires_at(net::steady_timer::time_point const& expiry_time)
         {
-            return std::visit([&](auto& t) { beast::get_lowest_layer(t).expires_at(expiry_time); }, stream_);
+            visit_stream([&](auto& t) { beast::get_lowest_layer(t).expires_at(expiry_time); });
         }
         void
         expires_never()
         {
-            return std::visit([&](auto& t) { beast::get_lowest_layer(t).expires_never(); }, stream_);
+            visit_stream([](auto& t) { beast::get_lowest_layer(t).expires_never(); });
         }
 
         auto&
         rate_policy() & noexcept
         {
-            return std::visit([&](auto& t) mutable -> auto& { return beast::get_lowest_layer(t).rate_policy(); },
-                              stream_);
+            return visit_stream([](auto& t) mutable -> auto& { return beast::get_lowest_layer(t).rate_policy(); });
         }
         auto&
         rate_policy() const& noexcept
         {
-            return std::visit([&](auto& t) -> auto& { return beast::get_lowest_layer(t).rate_policy(); }, stream_);
+            return visit_stream([](auto& t) -> auto& { return beast::get_lowest_layer(t).rate_policy(); });
         }
 
         void
@@ -188,7 +226,7 @@ namespace httplib::detail
         async_close(net::steady_timer::duration timeout = std::chrono::milliseconds(500))
         {
             boost::system::error_code ec;
-            co_await std::visit(
+            co_await visit_stream(
                 [&](auto& t) -> net::awaitable<void>
                 {
                     using stream_type = std::decay_t<decltype(t)>;
@@ -200,8 +238,7 @@ namespace httplib::detail
                     }
 #endif
                     co_return;
-                },
-                stream_);
+                });
             close(ec);
         }
 
@@ -209,7 +246,7 @@ namespace httplib::detail
         net::awaitable<void>
         async_connect(EndPoints&& endpoints, boost::system::error_code& ec)
         {
-            co_await std::visit(
+            co_await visit_stream(
                 [&](auto& t) -> net::awaitable<void>
                 {
                     using stream_type = std::decay_t<decltype(t)>;
@@ -227,8 +264,7 @@ namespace httplib::detail
                     {
                         co_await t.async_connect(endpoints, util::net_awaitable[ec]);
                     }
-                },
-                stream_);
+                });
 
             if (!ec)
             {
@@ -249,7 +285,7 @@ namespace httplib::detail
         is_ssl() const
         {
 #ifdef HTTPLIB_ENABLED_SSL
-            return std::holds_alternative<tls_stream>(stream_);
+            return std::holds_alternative<std::unique_ptr<tls_stream>>(stream_);
 #else
             return false;
 #endif
@@ -266,6 +302,10 @@ namespace httplib::detail
 
         http_stream(stream_t&& stream) : stream_(std::move(stream)) {}
 
+#ifdef HTTPLIB_ENABLED_SSL
+        explicit http_stream(std::unique_ptr<tls_stream> stream) : stream_(std::move(stream)) {}
+#endif
+
         static boost::system::result<stream_t>
         create(net::any_io_executor const& executor,
                std::string const& host,
@@ -278,8 +318,8 @@ namespace httplib::detail
 #ifdef HTTPLIB_ENABLED_SSL
                 auto ssl_ctx = client_ssl_context(verify_ssl, ca_cert);
 
-                tls_stream stream(executor, ssl_ctx);
-                if (!SSL_set_tlsext_host_name(stream.native_handle(), host.c_str()))
+                auto stream = std::make_unique<tls_stream>(executor, ssl_ctx);
+                if (!SSL_set_tlsext_host_name(stream->native_handle(), host.c_str()))
                 {
                     beast::error_code ec { static_cast<int>(::ERR_get_error()), net::error::get_ssl_category() };
                     return ec;
@@ -287,7 +327,7 @@ namespace httplib::detail
                 if (verify_ssl)
                 {
                     beast::error_code host_ec;
-                    stream.set_verify_callback(ssl::host_name_verification(host), host_ec);
+                    stream->set_verify_callback(ssl::host_name_verification(host), host_ec);
                     if (host_ec)
                     {
                         return host_ec;

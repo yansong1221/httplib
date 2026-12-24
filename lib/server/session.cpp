@@ -77,11 +77,29 @@ namespace httplib::server
 
     } // namespace detail
 
+    session::state_t
+    session::make_initial_state(tcp::socket&& stream, http_server::impl const& server_impl)
+    {
+#ifdef HTTPLIB_ENABLED_SSL
+        if (server_impl.ssl_context())
+        {
+            return state_t { std::in_place_type<detect_state>, std::move(stream) };
+        }
+#else
+        (void)server_impl;
+#endif
+        // 未启用 TLS 服务端配置时直接进入 HTTP 阶段，省去每个明文连接一次
+        // detect_state 的协程切换与状态搬迁。
+        return state_t { std::in_place_type<http_state>,
+                         httplib::detail::http_stream(
+                             httplib::detail::http_stream::plain_stream(std::move(stream))) };
+    }
+
     session::session(net::any_io_executor ex, tcp::socket&& stream, std::shared_ptr<http_server::impl> server_impl)
         : executor_(std::move(ex))
         , server_impl_(std::move(server_impl))
         , buffer_(httplib::detail::inline_buffer_allocator<char> { read_buffer_.data(), read_buffer_.size() })
-        , state_(std::in_place_type<detect_state>, std::move(stream))
+        , state_(make_initial_state(std::move(stream), *server_impl_))
     {
     }
 
@@ -111,7 +129,7 @@ namespace httplib::server
 #ifdef HTTPLIB_ENABLED_SSL
                               else if constexpr (std::is_same_v<T, tls_handshake_state>)
                               {
-                                  st.stream.shutdown(ec);
+                                  st.stream->shutdown(ec);
                               }
 #endif
                               else if constexpr (std::is_same_v<T, http_state>)
@@ -128,8 +146,8 @@ namespace httplib::server
                               else if constexpr (std::is_same_v<T, proxy_state>)
                               {
                                   st.stream.close(ec);
-                                  st.resolver.cancel();
-                                  st.proxy_socket.close(ec);
+                                  st.details_->resolver.cancel();
+                                  st.details_->proxy_socket.close(ec);
                               }
                               // closed_state: 无操作
                           },
@@ -205,10 +223,10 @@ namespace httplib::server
     session::step(session& self, tls_handshake_state& st)
     {
         boost::system::error_code ec;
-        beast::get_lowest_layer(st.stream).expires_after(self.server_impl_->read_timeout());
-        auto bytes_used = co_await st.stream.async_handshake(ssl::stream_base::server, self.buffer_.data(),
-                                                             util::net_awaitable[ec]);
-        beast::get_lowest_layer(st.stream).expires_never();
+        beast::get_lowest_layer(*st.stream).expires_after(self.server_impl_->read_timeout());
+        auto bytes_used = co_await st.stream->async_handshake(ssl::stream_base::server, self.buffer_.data(),
+                                                              util::net_awaitable[ec]);
+        beast::get_lowest_layer(*st.stream).expires_never();
         if (ec)
         {
             LOG_TRACE(self.server_impl_->get_logger(), "ssl handshake failed: {}", ec.message());
@@ -455,7 +473,8 @@ namespace httplib::server
     session::step(session& self, proxy_state& st)
     {
         auto& server_impl = self.server_impl_;
-        auto& req = st.req;
+        auto& details = *st.details_;
+        auto& req = details.req;
         auto target = req.target();
         auto pos = target.find(":");
         if (pos == std::string_view::npos || pos == target.size() - 1)
@@ -468,14 +487,14 @@ namespace httplib::server
         auto port = target.substr(pos + 1);
 
         boost::system::error_code ec;
-        auto results = co_await st.resolver.async_resolve(host, port, util::net_awaitable[ec]);
+        auto results = co_await details.resolver.async_resolve(host, port, util::net_awaitable[ec]);
         if (ec)
         {
             LOG_TRACE(server_impl->get_logger(), "http_proxy: resolve failed {}: {}", host, ec.message());
             co_return state_t { std::in_place_type<closed_state> };
         }
 
-        co_await net::async_connect(st.proxy_socket, results, util::net_awaitable[ec]);
+        co_await net::async_connect(details.proxy_socket, results, util::net_awaitable[ec]);
         if (ec)
         {
             LOG_TRACE(server_impl->get_logger(), "http_proxy: connect failed {}: {}", host, ec.message());
@@ -505,8 +524,8 @@ namespace httplib::server
         using namespace net::experimental::awaitable_operators;
         size_t l2r_transferred = 0;
         size_t r2l_transferred = 0;
-        co_await (detail::transfer(st.stream, st.proxy_socket, l2r_transferred)
-                  && detail::transfer(st.proxy_socket, st.stream, r2l_transferred));
+        co_await (detail::transfer(st.stream, details.proxy_socket, l2r_transferred)
+                  && detail::transfer(details.proxy_socket, st.stream, r2l_transferred));
         co_return state_t { std::in_place_type<closed_state> };
     }
 

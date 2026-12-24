@@ -52,9 +52,13 @@ namespace httplib::server
 #ifdef HTTPLIB_ENABLED_SSL
         struct tls_handshake_state
         {
-            httplib::detail::http_stream::tls_stream stream;
+            // TLS 握手是瞬态阶段，堆持有大尺寸 TLS stream 以缩小所有连接的 state 联合体。
+            std::unique_ptr<httplib::detail::http_stream::tls_stream> stream;
 
-            explicit tls_handshake_state(httplib::detail::http_stream::tls_stream&& s) : stream(std::move(s)) {}
+            explicit tls_handshake_state(httplib::detail::http_stream::tls_stream&& s)
+                : stream(std::make_unique<httplib::detail::http_stream::tls_stream>(std::move(s)))
+            {
+            }
         };
 #endif
 
@@ -74,16 +78,28 @@ namespace httplib::server
 
         struct proxy_state
         {
+            // CONNECT 隧道是罕见路径：把解析器/上游 socket/请求放进按需分配的小对象，
+            // 避免它们扩大每条普通连接的 state 联合体。
+            struct details
+            {
+                tcp::resolver resolver;
+                tcp::socket proxy_socket;
+                request req;
+
+                details(request&& r, net::any_io_executor ex)
+                    : resolver(ex)
+                    , proxy_socket(ex)
+                    , req(std::move(r))
+                {
+                }
+            };
+
             httplib::detail::http_stream stream;
-            tcp::resolver resolver;
-            tcp::socket proxy_socket;
-            request req;
+            std::unique_ptr<details> details_;
 
             proxy_state(httplib::detail::http_stream&& s, request&& r, net::any_io_executor ex)
                 : stream(std::move(s))
-                , resolver(ex)
-                , proxy_socket(ex)
-                , req(std::move(r))
+                , details_(std::make_unique<details>(std::move(r), std::move(ex)))
             {
             }
 
@@ -169,6 +185,8 @@ namespace httplib::server
         trusted_proxies const* get_trusted_proxies() const;
 
       private:
+        static state_t make_initial_state(tcp::socket&& stream, http_server::impl const& server_impl);
+
         // 每个阶段的 "then"：返回下一个 state，不分配任务对象。
         static net::awaitable<state_t> step(session& self, detect_state& st);
 #ifdef HTTPLIB_ENABLED_SSL
