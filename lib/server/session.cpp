@@ -332,13 +332,13 @@ namespace httplib::server
                     // make_request 已把 header_parser 归入 lazy 读取栈：
                     // 非 lazy 路由立即全量读入并物化（等同 read_body），
                     // lazy 路由则留给处理函数按需流式读取。
-                    if (!match.lazy)
+                    if (!match.lazy && !get_impl(req).try_store_empty_body())
                     {
-                        boost::system::error_code ec;
-                        co_await req.read_body(ec);
-                        if (ec)
+                        boost::system::error_code body_ec;
+                        co_await req.read_body(body_ec);
+                        if (body_ec)
                         {
-                            config->logger->trace("read http body failed: {}", ec.message());
+                            config->logger->trace("read http body failed: {}", body_ec.message());
                             co_return state_t { std::in_place_type<closed_state> };
                         }
                     }
@@ -369,7 +369,9 @@ namespace httplib::server
                                           log_endp_format);
                 }
 
-                if (!req.is_body_done())
+                // 非 lazy 请求在进入 handler 前已物化 body（含空 body 快路径），无需再探测；
+                // lazy 请求可能只消费了部分流，未读完则不能复用连接。
+                if (match.lazy && !req.is_body_done())
                 {
                     resp.keep_alive(false);
                 }

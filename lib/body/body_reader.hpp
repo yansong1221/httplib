@@ -158,6 +158,29 @@ namespace httplib::detail
         }
 
         /// 读剩余 body，按 Content-Type 自动分发 sink（无 body 时记为 empty）。
+        /// 若消息已无 body 可读，直接写入与 read_body() 相同的空状态，避免
+        /// 无 body 请求（GET/HEAD 等）为免分配的常见路径付出协程帧与异步互斥锁。
+        /// 调用方必须保证当前没有并发的 body 读取（服务端在连接 strand 上刚解析完
+        /// header、尚未把 request 暴露给 handler 时调用）。
+        bool
+        try_store_empty_body()
+        {
+            if (state_.has())
+            {
+                return true;
+            }
+            if (stream_started_ || !raw_parser_.is_done())
+            {
+                return false;
+            }
+            state_.set<httplib::detail::empty_tag>();
+            if (on_stored_)
+            {
+                on_stored_();
+            }
+            return true;
+        }
+
         net::awaitable<boost::system::error_code>
         read_body()
         {
