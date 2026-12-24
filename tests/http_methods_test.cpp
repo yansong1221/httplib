@@ -521,13 +521,11 @@ TEST_CASE("Form-urlencoded body parsing", "[http-methods]")
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
                     auto const& params = req.as_form_urlencoded();
-                    auto it_name = params.entries().find("name");
-                    auto it_value = params.entries().find("value");
-                    REQUIRE(it_name != params.entries().end());
-                    REQUIRE(it_value != params.entries().end());
-                    auto name = it_name->second;
-                    auto value = it_value->second;
-                    resp.set_string_content(name + "=" + value, "text/plain"sv);
+                    REQUIRE(params.has("name"));
+                    REQUIRE(params.has("value"));
+                    auto name = params.at("name");
+                    auto value = params.at("value");
+                    resp.set_string_content(std::string(name) + "=" + std::string(value), "text/plain"sv);
                 });
         },
         [](auto& client) -> net::awaitable<void>
@@ -1642,9 +1640,8 @@ TEST_CASE("Body: urlencoded with special characters", "[http-methods]")
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
                     auto const& params = req.as_form_urlencoded();
-                    auto it = params.entries().find("msg");
-                    REQUIRE(it != params.entries().end());
-                    REQUIRE(it->second == "hello world");
+                    REQUIRE(params.has("msg"));
+                    REQUIRE(params.at("msg") == "hello world");
                     set_text(resp, "decoded-ok"sv);
                 });
         },

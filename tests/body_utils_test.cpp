@@ -48,7 +48,7 @@ TEST_CASE("query::params: form round-trip keeps plus and space distinct", "[body
     qp.add("name", "John Doe");
     qp.add("expr", "a+b");
 
-    REQUIRE(qp.encoded() == "expr=a%2Bb&name=John+Doe");
+    REQUIRE(qp.encoded() == "name=John+Doe&expr=a%2Bb");
 
     httplib::query::params decoded;
     REQUIRE(decoded.decode(qp.encoded()));
@@ -199,6 +199,34 @@ TEST_CASE("query::params: add and encode round-trip", "[body-utils]")
     REQUIRE(qp2.decode(encoded));
     REQUIRE(qp2.at("hello") == "world");
     REQUIRE(qp2.at("foo") == "bar");
+}
+
+TEST_CASE("query::params: entries preserve insertion order and add appends", "[body-utils]")
+{
+    httplib::query::params qp;
+    REQUIRE(qp.decode("a=1&tag=x&tag=y&flag&empty="));
+
+    REQUIRE(qp.has("a"));
+    auto first = qp.at("a");
+    REQUIRE(first == "1");
+    REQUIRE(qp.at("flag").empty());
+    REQUIRE(qp.at("empty").empty());
+
+    auto const& entries = qp.entries();
+    REQUIRE(entries.size() == 5);
+    REQUIRE(entries[0].first == "a");
+    REQUIRE(entries[1].first == "tag");
+    REQUIRE(entries[2].first == "tag");
+    REQUIRE(qp.at("tag") == "x");
+    auto tags = qp.all("tag");
+    REQUIRE(tags.size() == 2);
+    REQUIRE(tags[1] == "y");
+
+    httplib::query::params added;
+    REQUIRE(added.decode("k=v"));
+    added.add("n", "2");
+    REQUIRE(added.at("k") == "v");
+    REQUIRE(added.at("n") == "2");
 }
 
 TEST_CASE("query::params: at_number throws on invalid input", "[body-utils]")

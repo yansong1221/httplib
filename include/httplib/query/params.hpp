@@ -18,7 +18,7 @@
 #include <boost/system/system_error.hpp>
 #include <charconv>
 #include <concepts>
-#include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -42,8 +42,8 @@ namespace httplib::query
     class HTTPLIB_API params
     {
       public:
-        /// \brief 有序 multimap：同 key 的多值按插入顺序（\c equal_range 遍历顺序稳定，跨平台一致）。
-        using container_type = std::multimap<std::string, std::string>;
+        /// \brief 有序键值对列表：全部参数按出现顺序保存，同 key 的多值同样保持插入顺序。
+        using container_type = std::vector<std::pair<std::string, std::string>>;
 
         /// \brief 取 key 对应的第一个值。
         /// \tparam T 返回类型，默认 \c std::string_view 。
@@ -72,12 +72,12 @@ namespace httplib::query
         T
         at(std::string const& key, std::type_identity_t<T> const& fallback) const
         {
-            auto iter = params_.find(key);
-            if (iter == params_.end())
+            auto value = find_raw(key);
+            if (!value)
             {
                 return fallback;
             }
-            return value_or_throw(convert<T>(iter->second));
+            return value_or_throw(convert<T>(*value));
         }
 
         /// \brief 取 key 对应的第一个值，失败时返回错误码而不抛异常。
@@ -91,12 +91,12 @@ namespace httplib::query
         boost::system::result<T>
         try_at(std::string const& key) const
         {
-            auto iter = params_.find(key);
-            if (iter == params_.end())
+            auto value = find_raw(key);
+            if (!value)
             {
                 return make_error_code(error::not_found);
             }
-            return convert<T>(iter->second);
+            return convert<T>(*value);
         }
 
         /// \brief 取 key 对应的全部值，按插入顺序。
@@ -173,7 +173,7 @@ namespace httplib::query
         /// \return 无参数时返回 \c true 。
         bool empty() const;
 
-        /// \brief 底层有序 multimap，同 key 的多值保持插入顺序。
+        /// \brief 底层有序键值对列表，全部参数及同 key 的多值均保持插入顺序。
         /// \return 内部存储的常量引用。
         container_type const& entries() const;
 
@@ -190,6 +190,9 @@ namespace httplib::query
       private:
         /// \brief 追加原始 key/value，不做类型转换。
         void add_raw(std::string const& key, std::string const& val);
+
+        /// \brief 取 key 的第一个原始值；未命中返回空。
+        std::optional<std::string_view> find_raw(std::string const& key) const;
 
         /// \brief 取 key 的第一个原始值。
         /// \throws std::runtime_error key 不存在时。
@@ -250,7 +253,7 @@ namespace httplib::query
             }
         }
 
-        /// \brief 底层存储，同 key 的多值按插入顺序。
+        /// \brief 底层存储：全部参数按出现顺序保存，同 key 的多值按插入顺序。
         container_type params_;
     };
 } // namespace httplib::query

@@ -1,6 +1,7 @@
 #include "httplib/query/params.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/string_util.hpp"
+#include <algorithm>
 #include <boost/algorithm/string/join.hpp>
 #include <stdexcept>
 #include <string_view>
@@ -8,25 +9,40 @@
 
 namespace httplib::query
 {
+    std::optional<std::string_view>
+    params::find_raw(std::string const& key) const
+    {
+        for (auto const& item : params_)
+        {
+            if (item.first == key)
+            {
+                return std::string_view(item.second);
+            }
+        }
+        return std::nullopt;
+    }
+
     std::string_view
     params::at_raw(std::string const& key) const
     {
-        auto iter = params_.find(key);
-        if (iter == params_.end())
+        auto value = find_raw(key);
+        if (!value)
         {
             throw std::runtime_error("Key not found: " + key);
         }
-        return iter->second;
+        return *value;
     }
 
     std::vector<std::string_view>
     params::all_raw(std::string const& key) const
     {
         std::vector<std::string_view> values;
-        auto range = params_.equal_range(key);
-        for (auto it = range.first; it != range.second; ++it)
+        for (auto const& item : params_)
         {
-            values.push_back(it->second);
+            if (item.first == key)
+            {
+                values.push_back(item.second);
+            }
         }
         return values;
     }
@@ -34,7 +50,7 @@ namespace httplib::query
     bool
     params::has(std::string const& key) const
     {
-        return params_.find(key) != params_.end();
+        return find_raw(key).has_value();
     }
 
     bool
@@ -45,6 +61,7 @@ namespace httplib::query
         {
             return true;
         }
+        params_.reserve(1 + static_cast<std::size_t>(std::count(content.begin(), content.end(), '&')));
 
         util::split_visit(content,
                           "&",
@@ -73,13 +90,13 @@ namespace httplib::query
                               if (parts == 1)
                               {
                                   auto key = url::form_urldecode(key_part);
-                                  params_.emplace(std::move(key), std::string {});
+                                  params_.emplace_back(std::move(key), std::string {});
                               }
                               else if (parts == 2)
                               {
                                   auto key = url::form_urldecode(key_part);
                                   auto val = url::form_urldecode(val_part);
-                                  params_.emplace(std::move(key), std::move(val));
+                                  params_.emplace_back(std::move(key), std::move(val));
                               }
                               return true;
                           });
@@ -90,13 +107,14 @@ namespace httplib::query
     params::encoded() const
     {
         std::vector<std::string> tokens;
+        tokens.reserve(params_.size());
         for (auto const& item : params_)
         {
             auto token = url::form_urlencode(item.first);
             token += "=";
             token += url::form_urlencode(item.second);
 
-            tokens.push_back(token);
+            tokens.push_back(std::move(token));
         }
         return boost::join(tokens, "&");
     }
@@ -116,7 +134,7 @@ namespace httplib::query
     void
     params::add_raw(std::string const& key, std::string const& val)
     {
-        params_.emplace(key, val);
+        params_.emplace_back(key, val);
     }
 
 } // namespace httplib::query

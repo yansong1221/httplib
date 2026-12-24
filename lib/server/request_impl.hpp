@@ -90,7 +90,7 @@ namespace httplib::server
         httplib::query::params const&
         query_params() const
         {
-            // 按需解码：未使用 query_params() 的请求不构造 multimap 和参数字符串。
+            // 按需解码：未使用 query_params() 的请求不解析查询参数。
             if (!query_params_)
             {
                 query_params_.emplace();
