@@ -14,6 +14,17 @@
 
 namespace httplib::server
 {
+    /** 时间轮参数；默认 10ms tick × 4096 槽，约 41s 一圈，覆盖默认 30s
+     * 超时而不回绕。覆盖参数主要供单元测试缩小时间尺度。
+     *
+     * 定义在类外，避开 GCC 对嵌套类默认成员初始化器作为默认实参的限制。
+     */
+    struct timeout_scheduler_options
+    {
+        std::chrono::steady_clock::duration tick_duration { std::chrono::milliseconds(10) };
+        std::size_t slot_count { 4096 };
+    };
+
     /** 服务端连接超时用的分片哈希时间轮。
      *
      * 连接在阶段状态里内嵌一个 @ref entry。排程与取消都是 O(1) 的侵入式链表
@@ -36,6 +47,8 @@ namespace httplib::server
         using clock = std::chrono::steady_clock;
         using duration = clock::duration;
         using time_point = clock::time_point;
+        /// 时间轮参数别名，见 @ref timeout_scheduler_options。
+        using options = timeout_scheduler_options;
 
         /** 可内嵌到连接对象中的时间轮节点。
          *
@@ -89,14 +102,6 @@ namespace httplib::server
             callback callback_ = nullptr;
             std::uint64_t token_ = 0;
             std::uint32_t rounds_ = 0;
-        };
-
-        /// 时间轮参数；默认 10ms tick × 4096 槽，约 41s 一圈，覆盖默认 30s
-        /// 超时而不回绕。覆盖参数主要供单元测试缩小时间尺度。
-        struct options
-        {
-            duration tick_duration { std::chrono::milliseconds(10) };
-            std::size_t slot_count { 4096 };
         };
 
         explicit timeout_scheduler(net::any_io_executor ex, options opt = {});
