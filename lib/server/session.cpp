@@ -98,6 +98,8 @@ namespace httplib::server
     session::session(net::any_io_executor ex, tcp::socket&& stream, std::shared_ptr<http_server::impl> server_impl)
         : executor_(std::move(ex))
         , server_impl_(std::move(server_impl))
+        , read_timeout_entry_(server_impl_->scheduler())
+        , write_timeout_entry_(server_impl_->scheduler())
         , buffer_(httplib::detail::inline_buffer_allocator<char> { read_buffer_.data(), read_buffer_.size() })
         , state_(make_initial_state(std::move(stream), *server_impl_))
     {
@@ -163,6 +165,9 @@ namespace httplib::server
     httplib::net::awaitable<void>
     session::run()
     {
+        read_timeout_entry_.bind(weak_from_this(), &session::on_read_timeout);
+        write_timeout_entry_.bind(weak_from_this(), &session::on_write_timeout);
+
         // run() 在 executor_（strand）上执行，state_ 只在此处和 abort() 投递的回调中访问。
         for (;;)
         {
@@ -204,9 +209,9 @@ namespace httplib::server
 #ifdef HTTPLIB_ENABLED_SSL
         if (auto const& ssl_ctx = self.server_impl_->ssl_context(); ssl_ctx)
         {
-            st.stream.expires_after(self.server_impl_->read_timeout());
+            timeout_scope guard(
+                self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
             bool is_ssl = co_await beast::async_detect_ssl(st.stream, self.buffer_, util::net_awaitable[ec]);
-            st.stream.expires_never();
             if (ec)
             {
                 LOG_TRACE(self.server_impl_->get_logger(), "async_detect_ssl failed: {}", ec.message());
@@ -228,10 +233,9 @@ namespace httplib::server
     session::step(session& self, tls_handshake_state& st)
     {
         boost::system::error_code ec;
-        beast::get_lowest_layer(*st.stream).expires_after(self.server_impl_->read_timeout());
+        timeout_scope guard(self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
         auto bytes_used = co_await st.stream->async_handshake(ssl::stream_base::server, self.buffer_.data(),
                                                               util::net_awaitable[ec]);
-        beast::get_lowest_layer(*st.stream).expires_never();
         if (ec)
         {
             LOG_TRACE(self.server_impl_->get_logger(), "ssl handshake failed: {}", ec.message());
@@ -579,9 +583,8 @@ namespace httplib::server
             co_return;
         }
         auto& stream = st->stream;
-        stream.expires_after(read_timeout());
+        timeout_scope guard(read_timeout_entry_, read_timeout_token_, read_timeout());
         co_await http::async_read_header(stream, buffer_, parser, util::net_awaitable[ec]);
-        stream.expires_never();
         // 按 Content-Length 预留读缓冲，避免大 body 被 flat_buffer 的初始容量切成小块。
         // 每个请求只在 header 读完后做一次，不放进逐块调用的 read_some。
         if (!ec)
@@ -612,9 +615,8 @@ namespace httplib::server
             co_return;
         }
         auto& stream = st->stream;
-        stream.expires_after(read_timeout());
+        timeout_scope guard(read_timeout_entry_, read_timeout_token_, read_timeout());
         co_await http::async_read_some(stream, buffer_, parser, util::net_awaitable[ec]);
-        stream.expires_never();
     }
 
     net::awaitable<void>
@@ -632,9 +634,8 @@ namespace httplib::server
             co_return;
         }
         auto& stream = st->stream;
-        stream.expires_after(write_timeout());
+        timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
         co_await http::async_write_header(stream, sr, util::net_awaitable[ec]);
-        stream.expires_never();
     }
 
     net::awaitable<void>
@@ -652,9 +653,8 @@ namespace httplib::server
             co_return;
         }
         auto& stream = st->stream;
-        stream.expires_after(write_timeout());
+        timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
         co_await http::async_write_some(stream, sr, util::net_awaitable[ec]);
-        stream.expires_never();
     }
 
     net::awaitable<void>
@@ -672,9 +672,8 @@ namespace httplib::server
             co_return;
         }
         auto& stream = st->stream;
-        stream.expires_after(write_timeout());
+        timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
         co_await http::async_write(stream, sr, util::net_awaitable[ec]);
-        stream.expires_never();
     }
 
     net::awaitable<bool>
@@ -727,6 +726,60 @@ namespace httplib::server
             co_return false;
         }
         co_return true;
+    }
+
+    // 时间轮到期回调在分片 strand 上执行：投递回连接 strand 后，再在 run() 的串行
+    // 上下文里访问 state_ 并关闭 socket。
+    void
+    session::on_read_timeout(void* owner, std::uint64_t token)
+    {
+        auto* session_ptr = static_cast<session*>(owner);
+        net::post(session_ptr->executor_,
+                  [self = session_ptr->shared_from_this(), token]()
+                  { self->handle_timeout(token, timeout_kind::read); });
+    }
+
+    void
+    session::on_write_timeout(void* owner, std::uint64_t token)
+    {
+        auto* session_ptr = static_cast<session*>(owner);
+        net::post(session_ptr->executor_,
+                  [self = session_ptr->shared_from_this(), token]()
+                  { self->handle_timeout(token, timeout_kind::write); });
+    }
+
+    void
+    session::handle_timeout(std::uint64_t token, timeout_kind kind)
+    {
+        // token 已被后续 timeout_scope 或本次处理递增时，说明回调已过期，直接忽略。
+        auto& current = kind == timeout_kind::read ? read_timeout_token_ : write_timeout_token_;
+        if (current != token)
+        {
+            return;
+        }
+        ++current;
+
+        boost::system::error_code ec;
+        std::visit(
+            [&](auto& st)
+            {
+                using T = std::decay_t<decltype(st)>;
+                if constexpr (std::is_same_v<T, detect_state>)
+                {
+                    st.stream.socket().close(ec);
+                }
+#ifdef HTTPLIB_ENABLED_SSL
+                else if constexpr (std::is_same_v<T, tls_handshake_state>)
+                {
+                    beast::get_lowest_layer(*st.stream).socket().close(ec);
+                }
+#endif
+                else if constexpr (std::is_same_v<T, http_state>)
+                {
+                    st.stream.socket().close(ec);
+                }
+            },
+            state_);
     }
 
 } // namespace httplib::server

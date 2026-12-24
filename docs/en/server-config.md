@@ -23,4 +23,6 @@ svr.set_compress_content_types([](std::string_view ct) {
 
 Uploaded parts are written as `<16 hex>_<client filename>` so concurrent requests never overwrite each other; read the real path from `field::file_path` (i.e. `form_data::field::file_path`). With `remove_uploaded_files` the server deletes each part once the response has been sent; move the file inside the handler to keep it.
 
+Read/write timeouts are driven by the server's shared timing wheel and take effect with roughly 10 ms granularity; a zero or negative value times out on the next scheduling tick (closing the connection).
+
 The local endpoint (useful after `listen(port=0)`) is available via `svr.local_endpoint()`.

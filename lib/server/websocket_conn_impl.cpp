@@ -7,6 +7,7 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/use_future.hpp>
 #include <spdlog/spdlog.h>
 
@@ -22,7 +23,7 @@ namespace httplib::server
         , req_(std::move(req))
         , entry_(std::move(entry))
         , ws_(std::move(stream))
-        , idle_timer_(ws_.get_executor())
+        , idle_entry_(server_impl_->scheduler())
         , write_mutex_(ws_.get_executor())
         , idle_timeout_(server_impl_->websocket_idle_timeout())
     {
@@ -200,7 +201,8 @@ namespace httplib::server
             [&]() -> net::awaitable<void>
             {
                 idle_stopped_ = true;
-                idle_timer_.cancel();
+                ++idle_timeout_token_;
+                idle_entry_.cancel();
                 if (!ws_.is_open())
                 {
                     co_return;
@@ -231,40 +233,46 @@ namespace httplib::server
         {
             return;
         }
-        idle_timer_.expires_after(idle_timeout_);
+        idle_entry_.schedule_after(idle_timeout_, ++idle_timeout_token_);
     }
 
-    net::awaitable<void>
-    websocket_conn_impl::idle_watch()
+    // 到期回调在时间轮分片 strand 上执行：切回连接 strand 后再访问 idle_* 状态。
+    void
+    websocket_conn_impl::on_idle_timeout(void* owner, std::uint64_t token)
     {
-        boost::system::error_code ec;
-        while (!idle_stopped_ && ws_.is_open())
-        {
-            co_await idle_timer_.async_wait(util::net_awaitable[ec]);
-            if (ec == net::error::operation_aborted)
-            {
-                ec.clear();
-                if (idle_stopped_)
-                {
-                    co_return;
-                }
-                continue;
-            }
-            if (ec)
-            {
-                get_logger()->debug("websocket idle timer failed: {}", ec.message());
-                co_return;
-            }
+        auto* self = static_cast<websocket_conn_impl*>(owner);
+        auto keep_alive = std::static_pointer_cast<websocket_conn_impl>(self->shared_from_this());
+        net::post(self->ws_.get_executor(),
+                  [self = std::move(keep_alive), token]() { self->handle_idle_timeout(token); });
+    }
 
-            get_logger()->debug("websocket idle timeout, closing connection");
-            co_await async_abort();
-            co_return;
+    void
+    websocket_conn_impl::handle_idle_timeout(std::uint64_t token)
+    {
+        // token 已过期或连接已停止时，忽略旧的到期通知。
+        if (idle_stopped_ || token != idle_timeout_token_)
+        {
+            return;
         }
+        idle_stopped_ = true;
+        ++idle_timeout_token_;
+        get_logger()->debug("websocket idle timeout, closing connection");
+        net::co_spawn(
+            ws_.get_executor(),
+            [self = std::static_pointer_cast<websocket_conn_impl>(shared_from_this())]() -> net::awaitable<void>
+            {
+                co_await self->async_abort();
+                co_return;
+            },
+            net::detached);
     }
 
     httplib::net::awaitable<void>
     websocket_conn_impl::run()
     {
+        idle_entry_.bind(std::static_pointer_cast<websocket_conn_impl>(shared_from_this()),
+                         &websocket_conn_impl::on_idle_timeout);
+
         // 路由命中判定发生在 session 分叉点，entry 随本对象构造移交；
         // 能被构造出来就必然已有 open/message/close 三个 handler。
         auto& entry = entry_;
@@ -298,17 +306,7 @@ namespace httplib::server
 
         if (!open_failed)
         {
-            if (idle_timeout_ > std::chrono::steady_clock::duration::zero())
-            {
-                net::co_spawn(
-                    ws_.get_executor(),
-                    [this, self = shared_from_this()]() -> net::awaitable<void>
-                    {
-                        note_activity();
-                        co_await idle_watch();
-                    },
-                    net::detached);
-            }
+            note_activity();
             for (;;)
             {
                 websocket_message msg;

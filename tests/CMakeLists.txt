@@ -110,6 +110,7 @@ add_httplib_test(httplib_test_core core
     session_cookie_test.cpp
     stream_response_test.cpp
     ticker_test.cpp
+    timeout_scheduler_test.cpp
     url_test.cpp
     when_all_test.cpp
 )

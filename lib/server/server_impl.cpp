@@ -103,6 +103,7 @@ namespace httplib::server
         : default_logger_(httplib::detail::make_console_logger("httplib.server"))
         , config_(detail::make_initial_config(default_logger_))
         , executor_(ex)
+        , timeout_scheduler_(std::make_shared<timeout_scheduler>(ex))
         , strand_(net::make_strand(executor_))
         , router_backend_(std::make_shared<router_impl>())
         , router_(sub_router::impl::make_root(router_backend_))
@@ -240,6 +241,7 @@ namespace httplib::server
                 // previous stop()/async_stop() closed it.
                 stop_event_.reset();
                 session_event_.reset();
+                timeout_scheduler_->start();
 
                 // accept 循环跑在底层执行器上并行处理新连接；acceptor 成员调用由
                 // accept_mutex_ 串行化。当它们全部退出（acceptor 关闭/取消）后，不会再有
@@ -272,6 +274,7 @@ namespace httplib::server
                     }
                 }
 
+                timeout_scheduler_->stop();
                 router_backend_->reset();
                 running_ = false;
                 session_event_.close();

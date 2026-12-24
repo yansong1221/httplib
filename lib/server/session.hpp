@@ -9,6 +9,7 @@
 #include "router_impl.h"
 #include "stream/http_stream.hpp"
 #include "stream/websocket_stream.hpp"
+#include "timeout_scheduler.hpp"
 #include "util/inline_buffer_allocator.hpp"
 #include "util/request_arena.hpp"
 #include <array>
@@ -204,10 +205,53 @@ namespace httplib::server
         std::chrono::steady_clock::duration read_timeout() const;
         std::chrono::steady_clock::duration write_timeout() const;
 
+        /// 为连接上某类 I/O 挂上时间轮超时；析构时无条件取消。
+        class timeout_scope
+        {
+          public:
+            timeout_scope(timeout_scheduler::entry& entry,
+                          std::uint64_t& token_slot,
+                          std::chrono::steady_clock::duration timeout)
+                : entry_(entry)
+                , token_slot_(token_slot)
+            {
+                entry_.schedule_after(timeout, ++token_slot_);
+            }
+
+            timeout_scope(timeout_scope const&) = delete;
+            timeout_scope& operator=(timeout_scope const&) = delete;
+
+            ~timeout_scope() noexcept
+            {
+                entry_.cancel();
+                ++token_slot_;
+            }
+
+          private:
+            timeout_scheduler::entry& entry_;
+            std::uint64_t& token_slot_;
+        };
+
+        /// 超时节点的读/写类别，用于选择对应的 token 槽位。
+        enum class timeout_kind
+        {
+            read,
+            write,
+        };
+
+        // ---- 时间轮到期回调：在分片 strand 上触发，投递回连接 strand 后再处理 ----
+        static void on_read_timeout(void* owner, std::uint64_t token);
+        static void on_write_timeout(void* owner, std::uint64_t token);
+        void handle_timeout(std::uint64_t token, timeout_kind kind);
+
       private:
         net::any_io_executor executor_;
         std::shared_ptr<http_server::impl> server_impl_;
+        timeout_scheduler::entry read_timeout_entry_;
+        timeout_scheduler::entry write_timeout_entry_;
         std::atomic_bool abort_ = false;
+        std::uint64_t read_timeout_token_ = 0;
+        std::uint64_t write_timeout_token_ = 0;
 
         /// 请求级 arena，在 HTTP 请求循环每轮开始前 reset；必须声明在 header_parser_
         /// 与 state_ 之前（先析构后两者），因为它们持有的字段集合/请求对象可能分配

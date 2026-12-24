@@ -22,4 +22,6 @@ svr.set_compress_content_types([](std::string_view ct) {
 
 上传的 part 以 `<16 位十六进制>_<客户端文件名>` 落盘，因此并发请求不会互相覆盖；真实路径从 `field::file_path`（即 `form_data::field::file_path`）读取。当 `remove_uploaded_files` 为 true 时，服务器在响应发送后删除每个 part；若想保留文件，请在处理器内把它移走。
 
+读写超时由服务端共享的时间轮调度，以约 10ms 的粒度生效；`0` 或负值等价于在下一个调度 tick 内超时（关闭连接）。
+
 本地端点（例如 `listen(port=0)` 之后）可通过 `svr.local_endpoint()` 获取。

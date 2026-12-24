@@ -64,6 +64,12 @@ namespace httplib::server
             return config_.load();
         }
 
+        timeout_scheduler&
+        scheduler() const noexcept
+        {
+            return *timeout_scheduler_;
+        }
+
         spdlog::logger*
         get_logger() const noexcept
         {
@@ -153,6 +159,7 @@ namespace httplib::server
         runtime_config_store config_;
 
         net::any_io_executor executor_;
+        std::shared_ptr<timeout_scheduler> timeout_scheduler_;
         net::strand<net::any_io_executor> strand_;
         static constexpr auto acceptor_count_ = 32;
 

@@ -220,12 +220,18 @@ namespace httplib::server
         /**
          * @brief 设置应用于在途连接的读超时。
          *
+         * 超时由服务端共享的时间轮统一调度，以约 10ms 的粒度生效；实际触发
+         * 时刻落在 [dur, dur + 10ms) 内。dur <= 0 等价于在下一个调度 tick 内
+         * 超时。超时触发时关闭底层连接，不等待当前读取完成。
+         *
          * @par 线程安全
          * 可随时从任意线程调用；对后续读取立即生效。
          */
         void set_read_timeout(std::chrono::steady_clock::duration const& dur);
         /**
          * @brief 设置应用于在途连接的写超时。
+         *
+         * 与 @ref set_read_timeout 共用同一时间轮，粒度与 dur <= 0 语义相同。
          *
          * @par 线程安全
          * 可随时从任意线程调用；对后续写入立即生效。
