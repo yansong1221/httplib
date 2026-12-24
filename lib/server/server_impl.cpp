@@ -17,6 +17,7 @@
 #include "ws_forward_impl.h"
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/predicate.hpp>
+#include <boost/asio/async_result.hpp>
 #include <boost/asio/dispatch.hpp>
 #include <boost/asio/socket_base.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -101,10 +102,11 @@ namespace httplib::server
     http_server::impl::impl(net::any_io_executor const& ex)
         : default_logger_(httplib::detail::make_console_logger("httplib.server"))
         , config_(detail::make_initial_config(default_logger_))
-        , strand_(net::make_strand(ex))
+        , executor_(ex)
+        , strand_(net::make_strand(executor_))
         , router_backend_(std::make_shared<router_impl>())
         , router_(sub_router::impl::make_root(router_backend_))
-        , acceptor_(strand_)
+        , acceptor_(executor_)
         , stop_event_(strand_)
         , session_event_(strand_)
     {
@@ -119,15 +121,18 @@ namespace httplib::server
         auto results = resolver.resolve(host, std::to_string(port));
 
         tcp::endpoint endp(*results.begin());
-        acceptor_.open(endp.protocol());
+        {
+            std::lock_guard lock(accept_mutex_);
+            acceptor_.open(endp.protocol());
 #ifndef _WIN32
-        acceptor_.set_option(tcp::acceptor::reuse_address(true));
+            acceptor_.set_option(tcp::acceptor::reuse_address(true));
 #endif
-        acceptor_.bind(endp);
-        acceptor_.listen(net::socket_base::max_listen_connections);
+            acceptor_.bind(endp);
+            acceptor_.listen(net::socket_base::max_listen_connections);
 
-        boost::system::error_code ec;
-        local_endpoint_ = acceptor_.local_endpoint(ec);
+            boost::system::error_code ec;
+            local_endpoint_ = acceptor_.local_endpoint(ec);
+        }
         LOG_INFO(get_logger(),
                  "Http Server Listen on: [{}:{}]",
                  local_endpoint_.address().to_string(),
@@ -171,15 +176,27 @@ namespace httplib::server
                 {
                     co_return;
                 }
-
                 boost::system::error_code ec;
-                acceptor_.cancel(ec);
-                acceptor_.close(ec);
-
-                LOG_TRACE(get_logger(), "[server] stopping, {} sessions remaining", sessions_.size());
-                for (auto const& v : sessions_)
                 {
-                    v->abort();
+                    std::lock_guard lock(accept_mutex_);
+                    acceptor_.cancel(ec);
+                    acceptor_.close(ec);
+                }
+
+                std::vector<std::shared_ptr<session>> sessions;
+                {
+                    std::lock_guard lock(sessions_mutex_);
+                    stopping_ = true;
+                    sessions.reserve(sessions_.size());
+                    for (auto& s : sessions_)
+                    {
+                        sessions.push_back(s.shared_from_this());
+                    }
+                }
+                LOG_TRACE(get_logger(), "[server] stopping, {} sessions remaining", sessions.size());
+                for (auto& s : sessions)
+                {
+                    s->abort();
                 }
 
                 // `async_run()` closes `stop_event_` on exit, so every caller observes
@@ -213,26 +230,41 @@ namespace httplib::server
                     ec = net::error::make_error_code(net::error::already_started);
                     co_return;
                 }
+                {
+                    std::lock_guard lock(sessions_mutex_);
+                    stopping_ = false;
+                    sessions_.clear();
+                }
+
                 // Reopen the completion event so the instance can be run again after a
                 // previous stop()/async_stop() closed it.
                 stop_event_.reset();
                 session_event_.reset();
 
+                // accept 循环跑在底层执行器上并行处理新连接；acceptor 成员调用由
+                // accept_mutex_ 串行化。当它们全部退出（acceptor 关闭/取消）后，不会再有
+                // 新会话注册，再按会话链表等待排空。
                 std::vector<net::awaitable<boost::system::error_code>> ops;
+                ops.reserve(acceptor_count_);
                 for (int i = 0; i < acceptor_count_; ++i)
                 {
-                    ops.push_back(co_accept());
+                    ops.push_back(net::co_spawn(executor_, co_accept(), net::use_awaitable));
                 }
 
                 auto&& results = co_await util::when_all(std::move(ops));
 
-                // stop();
-
-                // Wait for every in-flight session to finish. `remove_session()` notifies
-                // `session_event_` on `strand_` when the last session leaves `sessions_`,
-                // so no timer polling is needed.
-                while (!sessions_.empty())
+                // Wait for every in-flight session to finish. `unlink_session()` notifies
+                // `session_event_` when the last session leaves `sessions_`, so no timer
+                // polling is needed.
+                for (;;)
                 {
+                    {
+                        std::lock_guard lock(sessions_mutex_);
+                        if (sessions_.empty())
+                        {
+                            break;
+                        }
+                    }
                     auto result = co_await session_event_.wait();
                     if (result != util::async_event::wait_result::notified)
                     {
@@ -264,9 +296,18 @@ namespace httplib::server
         for (;;)
         {
             // 每条连接一个 strand：socket/stream 与 abort 都绑定到它，连接内串行执行。
-            auto strand = net::make_strand(strand_.get_inner_executor());
+            auto strand = net::make_strand(executor_);
             tcp::socket sock(strand);
-            co_await acceptor_.async_accept(sock, util::net_awaitable[ec]);
+            auto token = util::net_awaitable[ec];
+            co_await net::async_initiate<decltype(token), void(boost::system::error_code)>(
+                [this, &sock](auto handler)
+                {
+                    // 仅把 acceptor 的 async_accept 发起纳入锁内；等待与后续会话
+                    // 初始化在底层执行器的多个线程上并行进行。
+                    std::lock_guard lock(accept_mutex_);
+                    acceptor_.async_accept(sock, std::move(handler));
+                },
+                token);
             if (ec)
             {
                 if (ec == boost::system::errc::too_many_files_open
@@ -306,36 +347,40 @@ namespace httplib::server
                       remote_endp.address().to_string(),
                       remote_endp.port());
 
-            // 在 strand_ 上同步创建并注册会话（本协程本就在 strand_ 上），保证
-            // `async_run()` 的 drain 在 when_all 返回后一定能看到所有已接受的会话。
+            // 会话注册与连接关闭分布在多个线程上，会话链表由 sessions_mutex_ 保护。
+            // 注册在 co_spawn 之前完成，保证 async_run() 的 drain 一定能看到所有已接受会话；
+            // 若停机已开始则丢弃该连接。
             auto conn = std::make_shared<session>(strand, std::move(sock), shared_from_this());
-            sessions_.insert(conn);
-            LOG_TRACE(logger, "[session] running, total={}", sessions_.size());
+            std::size_t total = 0;
+            bool registered = false;
+            {
+                std::lock_guard lock(sessions_mutex_);
+                if (!stopping_)
+                {
+                    sessions_.push_front(*conn);
+                    total = sessions_.size();
+                    registered = true;
+                }
+            }
+            if (!registered)
+            {
+                break;
+            }
+            LOG_TRACE(logger, "[session] running, total={}", total);
 
             net::co_spawn(strand,
                           conn->run(),
                           [this, self = shared_from_this(), conn, remote_endp](std::exception_ptr e)
                           {
-                              // 完成回调在连接 strand 上；注销需回到 strand_。
-                              net::dispatch(strand_,
-                                            [this, self, conn, remote_endp]()
-                                            {
-                                                auto* logger = get_logger();
-                                                LOG_TRACE(logger,
-                                                          "close connection [{}:{}]",
-                                                          remote_endp.address().to_string(),
-                                                          remote_endp.port());
+                              auto* logger = get_logger();
+                              LOG_TRACE(logger,
+                                        "close connection [{}:{}]",
+                                        remote_endp.address().to_string(),
+                                        remote_endp.port());
 
-                                                sessions_.erase(conn);
-                                                auto session_count = sessions_.size();
+                              auto const remaining = unlink_session(*conn);
 
-                                                LOG_TRACE(logger, "[session] done, total={}", session_count);
-
-                                                if (session_count == 0)
-                                                {
-                                                    session_event_.notify_all();
-                                                }
-                                            });
+                              LOG_TRACE(logger, "[session] done, total={}", remaining);
                               if (!e)
                               {
                                   return;
@@ -356,6 +401,27 @@ namespace httplib::server
         }
         LOG_TRACE(get_logger(), "async_accept: {}", ec.message());
         co_return ec;
+    }
+
+    std::size_t
+    http_server::impl::unlink_session(session& s)
+    {
+        bool notify = false;
+        std::size_t remaining = 0;
+        {
+            std::lock_guard lock(sessions_mutex_);
+            if (s.sessions_hook_.is_linked())
+            {
+                sessions_.erase(sessions_.iterator_to(s));
+                notify = sessions_.empty();
+            }
+            remaining = sessions_.size();
+        }
+        if (notify)
+        {
+            session_event_.notify_all();
+        }
+        return remaining;
     }
 
     void
@@ -557,6 +623,7 @@ namespace httplib::server
     bool
     http_server::impl::is_open() const
     {
+        std::lock_guard lock(accept_mutex_);
         return acceptor_.is_open();
     }
 

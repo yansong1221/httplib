@@ -12,14 +12,16 @@
 #include <boost/asio/detached.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/thread_pool.hpp>
+#include <boost/intrusive/list.hpp>
+#include <cstddef>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <spdlog/spdlog.h>
 #include <string_view>
-#include <unordered_set>
 #include <vector>
 
 namespace httplib::server
@@ -137,12 +139,20 @@ namespace httplib::server
         }
 #endif
       private:
+        using session_list = boost::intrusive::list<
+            session,
+            boost::intrusive::member_hook<session,
+                                          boost::intrusive::list_member_hook<>,
+                                          &session::sessions_hook_>>;
+
         net::awaitable<boost::system::error_code> co_accept();
+        std::size_t unlink_session(session& s);
 
       private:
         std::shared_ptr<spdlog::logger> default_logger_;
         runtime_config_store config_;
 
+        net::any_io_executor executor_;
         net::strand<net::any_io_executor> strand_;
         static constexpr auto acceptor_count_ = 32;
 
@@ -151,8 +161,14 @@ namespace httplib::server
         tcp::acceptor acceptor_;
         tcp::endpoint local_endpoint_;
 
-        /// 仅在 `strand_` 上访问：accept 时在此注册、会话结束时注销。
-        std::unordered_set<std::shared_ptr<session>> sessions_;
+        /// 串行化 acceptor 的 async_accept 发起与 cancel/close：accept 循环在底层
+        /// 执行器上并行运行，而 Asio 的共享 acceptor 对象不支持并发成员调用。
+        mutable std::mutex accept_mutex_;
+
+        /// 保护活跃会话链表与停止标志：accept 完成与连接关闭分布在多个线程上。
+        std::mutex sessions_mutex_;
+        session_list sessions_;
+        bool stopping_ = false;
 
         /// Notified when `sessions_` transitions to empty; awaited by
         /// `async_run()` while draining in-flight sessions.

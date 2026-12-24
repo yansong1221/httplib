@@ -103,7 +103,12 @@ namespace httplib::server
     {
     }
 
-    session::~session() {}
+    session::~session()
+    {
+        // 正常情况下连接完成回调会先摘链；若执行器提前销毁导致回调未执行，
+        // 这里兜底摘除，避免留下悬空链表节点。
+        server_impl_->unlink_session(*this);
+    }
 
     void
     session::abort()

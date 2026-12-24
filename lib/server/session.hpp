@@ -22,6 +22,7 @@
 #include <boost/beast/http/empty_body.hpp>
 #include <boost/beast/http/read.hpp>
 #include <boost/beast/http/write.hpp>
+#include <boost/intrusive/list_hook.hpp>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -221,6 +222,11 @@ namespace httplib::server
 
         /// 仅在 executor_（strand）上访问；abort_ 可能来自任意线程。
         state_t state_;
+
+        /// 用于挂入 http_server::impl 的活跃会话侵入式链表，由 sessions_mutex_ 保护。
+        boost::intrusive::list_member_hook<> sessions_hook_;
+
+        friend class http_server::impl;
     };
 
 } // namespace httplib::server
