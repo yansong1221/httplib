@@ -1,58 +1,87 @@
 #pragma once
+#include "beast_alias.hpp"
 #include "httplib/client/ws_client.hpp"
-#include "httplib/util/action_queue.hpp"
+#include "httplib/util/async_mutex.hpp"
 #include "stream/websocket_stream.hpp"
+#include "util/logging.hpp"
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/strand.hpp>
 #include <boost/system/result.hpp>
+#include <chrono>
+#include <future>
 
-namespace httplib::client {
-class ws_client::impl : public std::enable_shared_from_this<impl>
+namespace httplib::client
 {
-public:
-    impl(const net::any_io_executor& ex, std::string_view host, uint16_t port, bool ssl);
+    class ws_client::impl
+        : public httplib::detail::logger
+        , public std::enable_shared_from_this<impl>
+    {
+      public:
+        impl(net::any_io_executor const& ex, std::string_view host, uint16_t port, url::scheme s);
 
-public:
-    net::awaitable<boost::system::error_code> async_connect(std::string_view path,
-                                                            const http::fields& headers = {});
-    net::awaitable<boost::system::error_code> async_send(std::string&& data, bool binary = false);
+      public:
+        net::awaitable<void> async_send(websocket_message const& msg, boost::system::error_code& ec);
+        std::future<boost::system::error_code> send(websocket_message msg);
 
-    net::awaitable<boost::system::error_code> async_read();
+        net::awaitable<void> async_connect(std::string_view target,
+                                           httplib::headers const& headers,
+                                           std::chrono::steady_clock::duration timeout,
+                                           boost::system::error_code& ec);
 
-    net::awaitable<boost::system::error_code> async_ping(std::string&& msg);
-    net::awaitable<boost::system::error_code> async_pong(std::string&& msg);
+        net::awaitable<void> async_read(websocket_message& msg, boost::system::error_code& ec);
 
-    net::awaitable<boost::system::error_code> async_close();
+        net::awaitable<void> async_ping(std::string_view msg, boost::system::error_code& ec);
+        std::future<boost::system::error_code> ping(std::string&& msg = std::string());
 
-    void async_run(std::string_view path, const http::fields& headers = {});
+        net::awaitable<void> async_pong(std::string_view msg, boost::system::error_code& ec);
+        std::future<boost::system::error_code> pong(std::string&& msg = std::string());
 
-    void send(std::string&& data, bool binary = false);
-    void close();
+        net::awaitable<void> async_close(std::string_view reason);
+        net::awaitable<void> async_close();
+        std::future<void> close(std::string reason);
+        std::future<void> close();
 
-    bool got_binary() const noexcept;
-    bool got_text() const noexcept;
-    std::string_view got_data() const noexcept;
+        bool is_open() const noexcept;
+        std::future<void> abort();
+        net::awaitable<void> async_abort();
 
-    bool is_open() const;
+        void
+        set_verify_ssl(bool verify)
+        {
+            verify_ssl_.store(verify);
+        }
+        void
+        set_ca_cert(std::string_view cert)
+        {
+            ca_cert_.store(std::make_shared<std::string const>(cert));
+        }
 
+        void run(std::string_view target,
+                 coro_open_handler_type&& open_handler,
+                 coro_message_handler_type&& message_handler,
+                 coro_close_handler_type&& close_handler,
+                 httplib::headers const& headers = {});
 
-    void set_handler_impl(coro_open_handler_type&& open_handler,
-                          coro_message_handler_type&& message_handler,
-                          coro_close_handler_type&& close_handler);
+        net::awaitable<void> async_run(std::string_view target,
+                                       httplib::headers const& headers,
+                                       coro_message_handler_type&& message_handler,
+                                       coro_close_handler_type&& close_handler,
+                                       boost::system::error_code& ec);
 
-private:
-    net::any_io_executor executor_;
-    tcp::resolver resolver_;
-    std::string host_;
-    uint16_t port_ = 0;
-    bool use_ssl_  = false;
+      private:
+        std::shared_ptr<httplib::detail::websocket_stream> get_stream(boost::system::error_code& ec) const;
 
-    std::shared_ptr<websocket_stream> stream_;
+      private:
+        net::strand<net::any_io_executor> strand_;
+        std::string const host_;
+        uint16_t const port_ = 0;
+        url::scheme const scheme_ = url::scheme::plain;
+        std::atomic<bool> verify_ssl_ = true;
+        std::atomic<std::shared_ptr<std::string const>> ca_cert_;
 
-    beast::flat_buffer buffer_;
-    util::action_queue ac_que_;
+        std::atomic<std::shared_ptr<httplib::detail::websocket_stream>> stream_;
 
-    ws_client::coro_open_handler_type open_handler_;
-    ws_client::coro_message_handler_type message_handler_;
-    ws_client::coro_close_handler_type close_handler_;
-};
+        util::async_mutex write_mutex_;
+        util::async_mutex read_mutex_;
+    };
 } // namespace httplib::client

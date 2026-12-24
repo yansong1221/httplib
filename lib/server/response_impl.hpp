@@ -1,0 +1,256 @@
+#pragma once
+#include "beast_alias.hpp"
+#include "body/body_writer.hpp"
+#include "body/boundary.hpp"
+#include "body/source.hpp"
+#include "html/html.h"
+#include "http/http_date.hpp"
+#include "httplib/server/response.hpp"
+#include "httplib/server/stream_writer.hpp"
+#include "session.hpp"
+#include "util/mime_types.hpp"
+#include <boost/beast/http/buffer_body.hpp>
+#include <boost/beast/version.hpp>
+#include <fmt/format.h>
+#include <memory>
+#include <memory_resource>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace httplib::server
+{
+    namespace detail
+    {
+        static std::string const&
+        get_current_gmt_date()
+        {
+            static thread_local std::time_t last_time = 0;
+            static thread_local std::string cache;
+
+            auto now = time(nullptr);
+            if (last_time != now)
+            {
+                cache = httplib::detail::format_http_gmt_date(now);
+                last_time = now;
+            }
+            return cache;
+        }
+    } // namespace detail
+
+    class response::impl : public httplib::detail::body_writer<false, session>
+    {
+      public:
+        using body_writer_t = httplib::detail::body_writer<false, session>;
+
+        impl(unsigned int version,
+             bool keep_alive,
+             std::shared_ptr<session> conn,
+             std::pmr::memory_resource* arena = nullptr)
+            : body_writer_t(arena, conn)
+            , conn_(std::move(conn))
+        {
+            attach(conn_.get(), conn_ ? conn_->executor() : net::any_io_executor {});
+
+            this->base().result(http::status::not_found);
+            this->base().version(version);
+            this->base().set(http::field::server, BOOST_BEAST_VERSION_STRING);
+            this->base().set(http::field::date, detail::get_current_gmt_date());
+            this->keep_alive(keep_alive);
+        }
+
+        void
+        set_result(http::status status)
+        {
+            if (header_sent())
+            {
+                return;
+            }
+            this->base().result(status);
+        }
+
+        void
+        set_empty_content(http::status status)
+        {
+            if (header_sent())
+            {
+                return;
+            }
+            this->set_empty();
+            this->base().result(status);
+            this->content_length(0);
+        }
+
+        void
+        set_error_content(http::status status)
+        {
+            auto content = fmt::format(
+                R"(<html>
+<head><title>{0} {1}</title></head>
+<body bgcolor="white">
+<center><h1>{0} {1}</h1></center>
+<hr><center>{2}</center>
+</body>
+</html>)",
+                (int)status,
+                http::obsolete_reason(status),
+                this->base().at(http::field::server));
+
+            set_string_content(std::move(content), "text/html; charset=utf-8", status);
+        }
+
+        void
+        set_string_content(std::string_view data, std::string_view content_type, http::status status = http::status::ok)
+        {
+            set_string_content(std::string(data), content_type, status);
+        }
+        void
+        set_string_content(std::string&& data, std::string_view content_type, http::status status = http::status::ok)
+        {
+            if (header_sent())
+            {
+                return;
+            }
+            this->set_string(std::move(data), content_type);
+            this->base().result(status);
+        }
+
+        void
+        set_json_content(boost::json::value const& data, http::status status = http::status::ok)
+        {
+            set_json_content(boost::json::value(data), status);
+        }
+        void
+        set_json_content(boost::json::value&& data, http::status status = http::status::ok)
+        {
+            if (header_sent())
+            {
+                return;
+            }
+            this->set_json(std::move(data));
+            this->base().result(status);
+        }
+
+        void
+        set_file_content(fs::path const& path, httplib::headers const& req_header = {})
+        {
+            if (header_sent())
+            {
+                return;
+            }
+            std::error_code ec;
+            auto file_size = fs::file_size(path, ec);
+            if (ec)
+            {
+                set_error_content(http::status::not_found);
+                return;
+            }
+            auto file_write_time = httplib::detail::file_last_write_time(path, ec);
+            if (ec)
+            {
+                set_error_content(http::status::not_found);
+                return;
+            }
+
+            httplib::detail::http_ranges ranges;
+            if (!ranges.parse(req_header[httplib::field::range], file_size))
+            {
+                this->base().set(http::field::content_range, fmt::format("bytes */{}", file_size));
+                set_empty_content(http::status::range_not_satisfiable);
+                return;
+            }
+            // etag
+            auto file_etag_str = fmt::format("W/{}-{}", file_size, file_write_time);
+            if (req_header[httplib::field::if_none_match] == file_etag_str)
+            {
+                set_empty_content(http::status::not_modified);
+                return;
+            }
+            // last modified
+            auto file_gmt_date_str = httplib::detail::format_http_gmt_date(file_write_time);
+            if (req_header[httplib::field::if_modified_since] == file_gmt_date_str)
+            {
+                set_empty_content(http::status::not_modified);
+                return;
+            }
+
+            std::ifstream file(path, std::ios::binary | std::ios::in);
+            if (!file.is_open())
+            {
+                set_error_content(http::status::forbidden);
+                return;
+            }
+
+            std::string content_type(util::get_mime_type(path.extension().string()));
+
+            this->base().set(http::field::etag, file_etag_str);
+            this->base().set(http::field::last_modified, file_gmt_date_str);
+            this->base().result(ranges.empty() ? http::status::ok : http::status::partial_content);
+            if (ranges.empty())
+            {
+                this->base().set(http::field::accept_ranges, "bytes");
+            }
+            else if (ranges.size() == 1)
+            {
+                auto const& range = ranges.front();
+                this->base().set(http::field::content_range,
+                                 std::format("bytes {}-{}/{}", range.first, range.second, file_size));
+            }
+
+            this->set_file(std::move(file), std::move(content_type), std::move(ranges));
+        }
+
+        void
+        set_form_data_content(std::vector<httplib::form_data::field>&& data)
+        {
+            if (header_sent())
+            {
+                return;
+            }
+            httplib::form_data value;
+            value.boundary = httplib::detail::generate_boundary();
+            value.fields = std::move(data);
+            // 响应里的 file_path 属于调用方，不能随响应对象销毁而删除。
+            value.params.remove_uploaded_files = false;
+            this->set_form_data(std::move(value));
+            this->base().result(http::status::ok);
+        }
+
+        void
+        set_redirect(std::string_view url, http::status status = http::status::moved_permanently)
+        {
+            this->base().set(http::field::location, url);
+            set_empty_content(status);
+        }
+
+        body_writer_t&
+        writer()
+        {
+            return *this;
+        }
+
+        /// 内部接口：流式响应是否已写头但尚未收尾（serializer 未到 done）。
+        /// 非流式响应与尚未写头的流式响应都由框架统一收口，不算未完成。
+        bool
+        stream_incomplete() const
+        {
+            return stream_writer_ && header_sent() && !body_done();
+        }
+
+        static response
+        create(unsigned int version,
+               bool keep_alive,
+               std::shared_ptr<session> conn,
+               std::pmr::memory_resource* arena = nullptr)
+        {
+            auto _impl = std::make_shared<response::impl>(version, keep_alive, std::move(conn), arena);
+            return response(std::move(_impl));
+        }
+
+        std::shared_ptr<stream_writer> stream_writer_;
+        // 连接所有者（session）：提供写流与写超时，作用同 request 的 reader_。
+        std::shared_ptr<session> conn_;
+    };
+
+} // namespace httplib::server

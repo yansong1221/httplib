@@ -1,7 +1,11 @@
 /build
+/build-db
+/build-unity
+/build-asan
 /.vscode
 /.idea
 /.DS_Store
 /.git
 /.github
 /bin
+/install

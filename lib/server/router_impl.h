@@ -1,87 +1,143 @@
 #pragma once
-#include "httplib/server/request.hpp"
-#include "httplib/server/response.hpp"
+#include "beast_alias.hpp"
 #include "httplib/server/router.hpp"
-#include <boost/beast/http.hpp>
+#include "httplib/util/string_hash.hpp"
+#include "util/pmr_string_map.hpp"
+#include <boost/beast/http/verb.hpp>
+#include <cstddef>
 #include <functional>
 #include <memory>
+#include <memory_resource>
 #include <regex>
-#include <shared_mutex>
+#include <set>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
-namespace httplib::server {
-
-class router_impl : public router
+namespace httplib::server
 {
-public:
-    router_impl();
 
-    net::awaitable<void> proc_routing(request& req, response& resp) const;
-
-    struct ws_handler_entry
+    namespace detail
     {
-        websocket_conn::coro_open_handler_type open_handler;
-        websocket_conn::coro_close_handler_type close_handler;
-        websocket_conn::coro_message_handler_type message_handler;
-    };
-    std::optional<ws_handler_entry> query_ws_handler(request& req) const;
+        /// 单次路由匹配的步数上界。树结构本身保证状态有限，该上界只兜底异常庞大的
+        /// 路由表 / 病态重叠分支，避免请求期出现无界递归。
+        constexpr std::size_t match_step_limit = 1u << 20;
+    } // namespace detail
 
-    net::awaitable<bool> pre_routing(request& req, response& resp) const;
-    net::awaitable<void> post_routing(request& req, response& resp) const;
-
-protected:
-    void set_http_handler_impl(http::verb method,
-                               std::string_view path,
-                               coro_http_handler_type&& handler) override;
-    void set_not_found_handler_impl(coro_http_handler_type&& handler) override;
-    void set_ws_handler_impl(std::string_view path,
-                             websocket_conn::coro_open_handler_type&& open_handler,
-                             websocket_conn::coro_message_handler_type&& message_handler,
-                             websocket_conn::coro_close_handler_type&& close_handler) override;
-    void set_http_post_handler_impl(coro_http_handler_type&& handler) override;
-
-private:
-    struct Node
+    class router_impl
     {
-        enum class node_type
+      public:
+        using coro_http_handler_type = std::function<net::awaitable<void>(request& req, response& resp)>;
+        using coro_exception_handler_type
+            = std::function<net::awaitable<void>(request& req, response& resp, std::exception_ptr eptr)>;
+        using coro_mw_handler_type = std::function<net::awaitable<bool>(request& req, response& resp)>;
+
+        router_impl();
+
+        struct Node;
+
+        using param_map = httplib::detail::pmr_string_map<std::pmr::string>;
+        using allow_set = httplib::detail::pmr_string_set;
+
+        struct route_match
         {
-            static_node,
-            param_node,
-            regex_node,
-            wildcard_node,
+            allow_set allows;
+            bool lazy = false;
+            Node const* node = nullptr;
+            param_map params;
+
+            route_match() = default;
+
+            explicit route_match(std::pmr::memory_resource* arena)
+                : allows(httplib::detail::make_pmr_string_set(arena))
+                , params(httplib::detail::make_pmr_string_map<std::pmr::string>(arena))
+            {
+            }
         };
 
-        std::string key; // Radix key (静态路径段)
-        std::string param_name;
-        std::regex regex;
-        node_type type = node_type::static_node;
+        struct ws_handler_entry
+        {
+            websocket_conn::coro_open_handler_type open_handler;
+            websocket_conn::coro_close_handler_type close_handler;
+            websocket_conn::coro_message_handler_type message_handler;
+        };
+        struct http_handler_entry
+        {
+            coro_http_handler_type handler;
+            bool lazy = false;
+        };
 
-        std::unordered_map<http::verb, coro_http_handler_type> handlers;
-        std::optional<ws_handler_entry> ws_handler;
+        struct Node
+        {
+            std::string key;
+            std::string param_name;
+            std::regex regex;
 
-        std::unordered_map<std::string, std::unique_ptr<Node>> static_children;
-        std::vector<std::unique_ptr<Node>> param_children;
-        std::vector<std::unique_ptr<Node>> regex_children;
-        std::unique_ptr<Node> wildcard_children;
+            std::unordered_map<method, http_handler_entry> handlers;
+            std::optional<ws_handler_entry> ws_handler;
+
+            util::string_map<std::unique_ptr<Node>> static_children;
+            std::vector<std::unique_ptr<Node>> param_children;
+            std::vector<std::unique_ptr<Node>> regex_children;
+            std::unique_ptr<Node> wildcard_children;
+        };
+
+        /// 单次匹配的 per-request 上下文；不得作为成员，路由表在请求期只读无锁。
+        struct match_context
+        {
+            std::size_t steps = 0;
+            std::size_t max_steps = detail::match_step_limit;
+            bool exhausted = false;
+            /// 非 null 时，叶子被调用即顺带收集该节点的 method / WS GET。
+            allow_set* allows = nullptr;
+        };
+
+        using MatchHandlerType = std::function<bool(Node const* node)>;
+
+        /// 内部匹配原语。router_impl 本身是私有实现，公开仅为白盒回归；不影响公共 API。
+        static Node const* match_nodes(Node const* node,
+                                       std::span<std::string const> segments,
+                                       size_t index,
+                                       param_map& params,
+                                       MatchHandlerType const& handler,
+                                       match_context& ctx);
+
+        std::optional<ws_handler_entry> query_ws_handler(request& req) const;
+
+        route_match pre_routing(request& req) const;
+        /// \return 后续 handler 是否被执行（false 表示被全局 before 短路，供 session 侧诊断）。
+        net::awaitable<bool> dispatch(route_match&& match, request& req, response& resp) const;
+
+        void reset();
+
+        void set_http_handler_impl(method m, std::string_view key, coro_http_handler_type&& handler);
+        void set_not_found_handler_impl(coro_http_handler_type&& handler);
+        void set_exception_handler_impl(coro_exception_handler_type&& handler);
+        net::awaitable<bool> handle_exception(request& req, response& resp, std::exception_ptr eptr);
+        void set_ws_handler_impl(std::string_view path,
+                                 websocket_conn::coro_open_handler_type&& open_handler,
+                                 websocket_conn::coro_message_handler_type&& message_handler,
+                                 websocket_conn::coro_close_handler_type&& close_handler);
+        void set_post_routing_handler_impl(coro_http_handler_type&& handler);
+        void set_lazy_http_handler_impl(method m, std::string_view key, coro_http_handler_type&& handler);
+        void use_impl(coro_mw_handler_type&& before, coro_mw_handler_type&& after);
+
+      private:
+        std::unique_ptr<Node> root_;
+
+        // 这里刻意不加锁：路由表只在配置阶段（run 之前）写入，stop 时框架会在
+        // 排空所有会话之后从 strand 上调用 reset()。请求期只读，且每次请求的
+        // pre_routing -> dispatch 之间不持有任何同步原语。详见
+        // httplib::server::sub_router 的线程安全说明。
+        coro_http_handler_type post_routing_handler_;
+        coro_http_handler_type not_found_handler_;
+        coro_exception_handler_type exception_handler_;
+
+        std::vector<coro_mw_handler_type> global_before_;
+        std::vector<coro_mw_handler_type> global_after_;
+
+        // 内部函数
+        static Node* insert(Node* node, std::vector<std::string_view> const& segments, size_t index);
     };
-
-    std::unique_ptr<Node> root_;
-    // mutable std::shared_mutex mutex_;
-
-    coro_http_handler_type post_handler_;
-    coro_http_handler_type not_found_handler_;
-
-    // 内部函数
-    static Node* insert(Node* node, const std::vector<std::string_view>& segments, size_t index);
-
-    using MatchHandlerType = std::function<bool(const Node* node)>;
-
-    const Node* match_nodes(const Node* node,
-                            const std::vector<std::string_view>& segments,
-                            size_t index,
-                            std::unordered_map<std::string, std::string>& params,
-                            const MatchHandlerType& handler) const;
-};
 } // namespace httplib::server

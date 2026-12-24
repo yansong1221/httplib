@@ -1,180 +1,463 @@
 #pragma once
+#include "httplib/forward.hpp"
+#include "httplib/util/use_awaitable.hpp"
+#include <cstddef>
+#include <exception>
+#include <variant>
 #ifdef HTTPLIB_ENABLED_SSL
 #include "ssl_stream.hpp"
+#include <atomic>
+#include <boost/asio/ssl/host_name_verification.hpp>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
 #endif
+#include "beast_alias.hpp"
 #include "boost/asio/use_awaitable.hpp"
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/beast/core/basic_stream.hpp>
+#include <boost/system/result.hpp>
 
-namespace httplib {
-
-class http_stream
+namespace httplib::detail
 {
-public:
-    using plain_stream =
-        beast::basic_stream<net::ip::tcp, net::any_io_executor, beast::simple_rate_policy>;
+
+    class http_stream
+    {
+      public:
+        using plain_stream = beast::basic_stream<net::ip::tcp, net::any_io_executor, beast::simple_rate_policy>;
 #ifdef HTTPLIB_ENABLED_SSL
-    using tls_stream = ssl_stream<plain_stream>;
-    using stream_t   = std::variant<plain_stream, tls_stream>;
+        using tls_stream = ssl_stream<plain_stream>;
+        // TLS 连接状态（~400 B）远大于 plain，按需堆分配以缩小每条连接的常驻占用。
+        using stream_t = std::variant<plain_stream, std::unique_ptr<tls_stream>>;
 #else
-    using stream_t = std::variant<plain_stream>;
+        using stream_t = std::variant<plain_stream>;
 #endif
 
-public:
-    using executor_type = plain_stream::executor_type;
-
-    executor_type get_executor()
-    {
-        return std::visit([&](auto& t) mutable { return t.get_executor(); }, stream_);
-    }
-    auto& socket()
-    {
-        return std::visit(
-            [&](auto& t) mutable -> auto& { return beast::get_lowest_layer(t).socket(); }, stream_);
-    }
-    const auto& socket() const
-    {
-        return std::visit(
-            [&](auto& t) mutable -> const auto& { return beast::get_lowest_layer(t).socket(); },
-            stream_);
-    }
-    template<typename MutableBufferSequence, typename ReadHandler>
-    auto async_read_some(const MutableBufferSequence& buffers, ReadHandler&& handler)
-    {
-        return std::visit(
-            [&, handler = std::forward<ReadHandler>(handler)](auto& t) mutable {
-                return t.async_read_some(buffers, std::forward<ReadHandler>(handler));
-            },
-            stream_);
-    }
-    template<typename ConstBufferSequence, typename WriteHandler>
-    auto async_write_some(const ConstBufferSequence& buffers, WriteHandler&& handler)
-    {
-        return std::visit(
-            [&, handler = std::forward<WriteHandler>(handler)](auto& t) mutable {
-                return t.async_write_some(buffers, std::forward<WriteHandler>(handler));
-            },
-            stream_);
-    }
-
-    bool is_open() const { return socket().is_open(); }
-
-    void expires_after(const net::steady_timer::duration& expiry_time)
-    {
-        return std::visit([&](auto& t) { beast::get_lowest_layer(t).expires_after(expiry_time); },
-                          stream_);
-    }
-    void expires_at(const net::steady_timer::time_point& expiry_time)
-    {
-        return std::visit([&](auto& t) { beast::get_lowest_layer(t).expires_at(expiry_time); },
-                          stream_);
-    }
-    void expires_never()
-    {
-        return std::visit([&](auto& t) { beast::get_lowest_layer(t).expires_never(); }, stream_);
-    }
-
-    auto& rate_policy() & noexcept
-    {
-        return std::visit(
-            [&](auto& t) mutable -> auto& { return beast::get_lowest_layer(t).rate_policy(); },
-            stream_);
-    }
-    auto& rate_policy() const& noexcept
-    {
-        return std::visit(
-            [&](auto& t) -> auto& { return beast::get_lowest_layer(t).rate_policy(); }, stream_);
-    }
-
-    void shutdown(net::socket_base::shutdown_type what, boost::system::error_code& ec)
-    {
-        socket().shutdown(what, ec);
-    }
-    void close()
-    {
-        std::visit(
-            [](auto& stream) mutable {
-                using stream_type = std::decay_t<decltype(stream)>;
-#ifdef HTTPLIB_ENABLED_SSL
-                if constexpr (std::is_same_v<stream_type, tls_stream>) {
-                    boost::system::error_code ec;
-                    stream.shutdown(ec);
-                }
-#endif
-            },
-            stream_);
-        boost::system::error_code ec;
-        socket().shutdown(net::socket_base::shutdown_type::shutdown_both, ec);
-        socket().close(ec);
-    }
-
-    template<typename EndPoints>
-    net::awaitable<void> async_connect(EndPoints&& endpoints)
-    {
-        co_await std::visit(
-            [&](auto& t) -> net::awaitable<void> {
-                using stream_type = std::decay_t<decltype(t)>;
-#ifdef HTTPLIB_ENABLED_SSL
-                if constexpr (std::is_same_v<stream_type, http_stream::tls_stream>) {
-                    co_await t.next_layer().async_connect(endpoints, net::use_awaitable);
-                    co_await t.async_handshake(ssl::stream_base::client, net::use_awaitable);
-                }
-#endif
-                if constexpr (std::is_same_v<stream_type, http_stream::plain_stream>) {
-                    co_await t.async_connect(endpoints, net::use_awaitable);
-                }
-            },
-            stream_);
-
-        net::socket_base::reuse_address option(true);
-        socket().set_option(option);
-        co_return;
-    }
-
-    auto&& release() { return std::move(stream_); }
-
-    http_stream(stream_t&& stream)
-        : stream_(std::move(stream))
-    {
-    }
-    http_stream(const net::any_io_executor& executor, const std::string& host, bool use_ssl)
-        : http_stream(create_stream(executor, host, use_ssl))
-    {
-    }
-
-private:
-    stream_t stream_;
-
-    static stream_t create_stream(const net::any_io_executor& executor,
-                                  const std::string& host,
-                                  bool use_ssl)
-    {
-        if (use_ssl) {
-#ifdef HTTPLIB_ENABLED_SSL
-            unsigned long ssl_options = ssl::context::default_workarounds | ssl::context::no_sslv2 |
-                                        ssl::context::single_dh_use;
-
-            auto ssl_ctx = std::make_shared<ssl::context>(ssl::context::sslv23);
-            ssl_ctx->set_options(ssl_options);
-            ssl_ctx->set_default_verify_paths();
-            ssl_ctx->set_verify_mode(ssl::verify_none);
-
-            tls_stream stream(executor, ssl_ctx);
-            if (!SSL_set_tlsext_host_name(stream.native_handle(), host.c_str())) {
-                beast::error_code ec {static_cast<int>(::ERR_get_error()),
-                                      net::error::get_ssl_category()};
-                throw boost::system::system_error(ec);
+      private:
+        // 定义放在调用点之前：GCC 不允许在推导返回类型（decltype(auto)）的
+        // 成员函数定义之前就先使用它。
+        template <typename Visitor>
+        decltype(auto)
+        visit_stream(Visitor&& visitor) &
+        {
+            if (auto* plain = std::get_if<plain_stream>(&stream_))
+            {
+                return std::forward<Visitor>(visitor)(*plain);
             }
-            return stream_t(std::move(stream));
+#ifdef HTTPLIB_ENABLED_SSL
+            if (auto* tls = std::get_if<std::unique_ptr<tls_stream>>(&stream_))
+            {
+                return std::forward<Visitor>(visitor)(**tls);
+            }
+#endif
+            // std::variant 至少包含一个已构造分支，上面必命中。
+            std::terminate();
+        }
+
+        template <typename Visitor>
+        decltype(auto)
+        visit_stream(Visitor&& visitor) const&
+        {
+            if (auto const* plain = std::get_if<plain_stream>(&stream_))
+            {
+                return std::forward<Visitor>(visitor)(*plain);
+            }
+#ifdef HTTPLIB_ENABLED_SSL
+            if (auto const* tls = std::get_if<std::unique_ptr<tls_stream>>(&stream_))
+            {
+                return std::forward<Visitor>(visitor)(std::as_const(**tls));
+            }
+#endif
+            std::terminate();
+        }
+
+      public:
+        using executor_type = plain_stream::executor_type;
+
+        executor_type
+        get_executor()
+        {
+            return visit_stream([](auto& t) mutable { return t.get_executor(); });
+        }
+        auto&
+        socket() &
+        {
+            return visit_stream([](auto& t) mutable -> auto& { return beast::get_lowest_layer(t).socket(); });
+        }
+        auto const&
+        socket() const&
+        {
+            return visit_stream([](auto& t) mutable -> auto const& { return beast::get_lowest_layer(t).socket(); });
+        }
+        template <typename MutableBufferSequence, typename ReadHandler>
+        auto
+        async_read_some(MutableBufferSequence const& buffers, ReadHandler&& handler)
+        {
+            return visit_stream(
+                [&, handler = std::forward<ReadHandler>(handler)](auto& t) mutable
+                { return t.async_read_some(buffers, std::forward<ReadHandler>(handler)); });
+        }
+        template <typename ConstBufferSequence, typename WriteHandler>
+        auto
+        async_write_some(ConstBufferSequence const& buffers, WriteHandler&& handler)
+        {
+            return visit_stream(
+                [&, handler = std::forward<WriteHandler>(handler)](auto& t) mutable
+                { return t.async_write_some(buffers, std::forward<WriteHandler>(handler)); });
+        }
+
+        bool
+        is_open() const
+        {
+            return socket().is_open();
+        }
+
+        /**
+         * \brief 非阻塞探测对端是否仍存活（TCP 层 FIN/RST 检测）。
+         * \details 对空闲连接用 MSG_PEEK 试读 1 字节：返回 0 表示对端已关闭，
+         * 返回 would_block 表示无数据但连接仍在。TLS 下同样能检测 TCP 层断开，
+         * 但检测不到仅发送了 close_notify 而未关闭 TCP 的对端。
+         * 探测用 non_blocking 模式完成，返回前恢复 socket 原有模式。
+         */
+        bool
+        is_peer_alive(boost::system::error_code& ec)
+        {
+            auto& sock = socket();
+            boost::system::error_code local_ec;
+            bool was_non_blocking = false;
+            try
+            {
+                was_non_blocking = sock.non_blocking();
+            }
+            catch (boost::system::system_error const& e)
+            {
+                ec = e.code();
+                return false;
+            }
+
+            sock.non_blocking(true, local_ec);
+            if (local_ec)
+            {
+                ec = local_ec;
+                return false;
+            }
+
+            char c;
+            auto n = sock.receive(net::buffer(&c, 1), net::socket_base::message_peek, local_ec);
+            auto const peek_ec = local_ec;
+
+            boost::system::error_code restore_ec;
+            sock.non_blocking(was_non_blocking, restore_ec);
+
+            if (peek_ec)
+            {
+                ec = peek_ec;
+                return peek_ec == net::error::would_block || peek_ec == net::error::try_again;
+            }
+            ec = restore_ec;
+            return n > 0;
+        }
+
+        void
+        expires_after(net::steady_timer::duration const& expiry_time)
+        {
+            visit_stream([&](auto& t) { beast::get_lowest_layer(t).expires_after(expiry_time); });
+        }
+        void
+        expires_at(net::steady_timer::time_point const& expiry_time)
+        {
+            visit_stream([&](auto& t) { beast::get_lowest_layer(t).expires_at(expiry_time); });
+        }
+        void
+        expires_never()
+        {
+            visit_stream([](auto& t) { beast::get_lowest_layer(t).expires_never(); });
+        }
+
+        auto&
+        rate_policy() & noexcept
+        {
+            return visit_stream([](auto& t) mutable -> auto& { return beast::get_lowest_layer(t).rate_policy(); });
+        }
+        auto&
+        rate_policy() const& noexcept
+        {
+            return visit_stream([](auto& t) -> auto& { return beast::get_lowest_layer(t).rate_policy(); });
+        }
+
+        void
+        shutdown(net::socket_base::shutdown_type what, boost::system::error_code& ec)
+        {
+            socket().shutdown(what, ec);
+        }
+        /**
+         * \brief 立即释放底层 socket。
+         * \details 先 shutdown(SD_SEND) 把已入队的数据连同 FIN 发出去，再 close()。
+         * 这里刻意 **不** 调用 shutdown(SD_RECEIVE)：接收方向一旦被 shutdown，
+         * 对端随后再发来的数据（例如 lazy handler 没有消费的请求体）在 Windows 上
+         * 会直接触发 RST，把还没被对端读走的响应一起冲掉，客户端表现为
+         * WSAECONNRESET / 10054。
+         */
+        void
+        close(boost::system::error_code& ec)
+        {
+            socket().shutdown(net::socket_base::shutdown_type::shutdown_send, ec);
+            boost::system::error_code close_ec;
+            socket().close(close_ec);
+            if (!ec)
+            {
+                ec = close_ec;
+            }
+        }
+
+        /**
+         * \brief 优雅收尾：TLS 下先发送 close_notify 并限时等待对端回包，
+         * 再半关闭并释放底层 socket；plain 连接等价于 close()。
+         * \details 仅用于“主动结束连接且希望对端看到干净 EOF”的正常路径
+         * （如服务端写完整响应后按 Connection: close 收场）。
+         * 超时或对端不回包时自动降级为硬关闭，不会无限等待。
+         * \param timeout close_notify 握手的最长等待时间。
+         */
+        net::awaitable<void>
+        async_close(net::steady_timer::duration timeout = std::chrono::milliseconds(500))
+        {
+            boost::system::error_code ec;
+            co_await visit_stream(
+                [&](auto& t) -> net::awaitable<void>
+                {
+                    using stream_type = std::decay_t<decltype(t)>;
+#ifdef HTTPLIB_ENABLED_SSL
+                    if constexpr (std::is_same_v<stream_type, tls_stream>)
+                    {
+                        beast::get_lowest_layer(t).expires_after(timeout);
+                        co_await t.async_shutdown(util::net_awaitable[ec]);
+                    }
+#endif
+                    co_return;
+                });
+            close(ec);
+        }
+
+        template <typename EndPoints>
+        net::awaitable<void>
+        async_connect(EndPoints&& endpoints, boost::system::error_code& ec)
+        {
+            co_await visit_stream(
+                [&](auto& t) -> net::awaitable<void>
+                {
+                    using stream_type = std::decay_t<decltype(t)>;
+#ifdef HTTPLIB_ENABLED_SSL
+                    if constexpr (std::is_same_v<stream_type, http_stream::tls_stream>)
+                    {
+                        co_await t.next_layer().async_connect(endpoints, util::net_awaitable[ec]);
+                        if (ec)
+                            co_return;
+                        co_await t.async_handshake(ssl::stream_base::client, util::net_awaitable[ec]);
+                        co_return;
+                    }
+#endif
+                    if constexpr (std::is_same_v<stream_type, http_stream::plain_stream>)
+                    {
+                        co_await t.async_connect(endpoints, util::net_awaitable[ec]);
+                    }
+                });
+
+            if (!ec)
+            {
+                socket().set_option(net::socket_base::reuse_address(true));
+                socket().set_option(net::ip::tcp::no_delay(true));
+                socket().set_option(net::socket_base::keep_alive(true));
+            }
+        }
+
+        auto&&
+        release()
+        {
+            return std::move(stream_);
+        }
+
+        /// Whether this stream carries a TLS layer (i.e. the connection is HTTPS).
+        bool
+        is_ssl() const
+        {
+#ifdef HTTPLIB_ENABLED_SSL
+            return std::holds_alternative<std::unique_ptr<tls_stream>>(stream_);
 #else
-            throw boost::system::system_error(
-                boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
+            return false;
 #endif
         }
-        else {
-            return stream_t(plain_stream(executor));
-        }
-    }
-};
 
-} // namespace httplib
+#ifdef HTTPLIB_ENABLED_SSL
+        /// \brief lib 内部测试钩子：返回进程内客户端 TLS context 的实际创建次数。
+        static std::size_t
+        ssl_context_creation_count() noexcept
+        {
+            return ssl_context_cache().creations.load(std::memory_order_relaxed);
+        }
+#endif
+
+        http_stream(stream_t&& stream) : stream_(std::move(stream)) {}
+
+#ifdef HTTPLIB_ENABLED_SSL
+        explicit http_stream(std::unique_ptr<tls_stream> stream) : stream_(std::move(stream)) {}
+#endif
+
+        static boost::system::result<stream_t>
+        create(net::any_io_executor const& executor,
+               std::string const& host,
+               bool use_ssl,
+               bool verify_ssl = true,
+               std::string_view ca_cert = {})
+        {
+            if (use_ssl)
+            {
+#ifdef HTTPLIB_ENABLED_SSL
+                auto ssl_ctx = client_ssl_context(verify_ssl, ca_cert);
+
+                auto stream = std::make_unique<tls_stream>(executor, ssl_ctx);
+                if (!SSL_set_tlsext_host_name(stream->native_handle(), host.c_str()))
+                {
+                    beast::error_code ec { static_cast<int>(::ERR_get_error()), net::error::get_ssl_category() };
+                    return ec;
+                }
+                if (verify_ssl)
+                {
+                    beast::error_code host_ec;
+                    stream->set_verify_callback(ssl::host_name_verification(host), host_ec);
+                    if (host_ec)
+                    {
+                        return host_ec;
+                    }
+                }
+                return stream_t(std::move(stream));
+#else
+                return boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported);
+#endif
+            }
+            else
+            {
+                return stream_t(plain_stream(executor));
+            }
+        }
+
+      private:
+#ifdef HTTPLIB_ENABLED_SSL
+        struct ssl_context_key_view
+        {
+            bool verify;
+            std::string_view ca;
+        };
+
+        struct ssl_context_key
+        {
+            bool verify;
+            std::string ca;
+
+            ssl_context_key(bool v, std::string_view c) : verify(v), ca(c) {}
+        };
+
+        struct ssl_context_key_hash
+        {
+            using is_transparent = void;
+
+            std::size_t
+            operator()(ssl_context_key_view k) const noexcept
+            {
+                auto h = std::hash<std::string_view> {}(k.ca);
+                auto const v = std::hash<bool> {}(k.verify);
+                auto const magic = static_cast<std::size_t>(0x9e3779b9U);
+                return h ^ (v + magic + (h << 6) + (h >> 2));
+            }
+
+            std::size_t
+            operator()(ssl_context_key const& k) const noexcept
+            {
+                return (*this)(ssl_context_key_view { k.verify, k.ca });
+            }
+        };
+
+        struct ssl_context_key_equal
+        {
+            using is_transparent = void;
+
+            bool
+            operator()(ssl_context_key const& a, ssl_context_key const& b) const noexcept
+            {
+                return a.verify == b.verify && a.ca == b.ca;
+            }
+
+            bool
+            operator()(ssl_context_key const& a, ssl_context_key_view b) const noexcept
+            {
+                return a.verify == b.verify && a.ca == b.ca;
+            }
+
+            bool
+            operator()(ssl_context_key_view a, ssl_context_key const& b) const noexcept
+            {
+                return a.verify == b.verify && a.ca == b.ca;
+            }
+        };
+
+        struct ssl_context_cache_state
+        {
+            std::mutex mutex;
+            std::unordered_map<ssl_context_key,
+                               std::shared_ptr<ssl::context>,
+                               ssl_context_key_hash,
+                               ssl_context_key_equal>
+                cache;
+            std::atomic<std::size_t> creations { 0 };
+        };
+
+        static ssl_context_cache_state&
+        ssl_context_cache()
+        {
+            static ssl_context_cache_state state;
+            return state;
+        }
+
+        /// \brief 按 (verify_ssl, CA PEM) 缓存共享 context；SNI 与 hostname 校验仍在每连接 stream 上设置。
+        static std::shared_ptr<ssl::context>
+        client_ssl_context(bool verify_ssl, std::string_view ca_cert)
+        {
+            auto& state = ssl_context_cache();
+            std::lock_guard lock(state.mutex);
+            ssl_context_key_view wanted { verify_ssl, ca_cert };
+            if (auto it = state.cache.find(wanted); it != state.cache.end())
+            {
+                return it->second;
+            }
+
+            unsigned long ssl_options
+                = ssl::context::default_workarounds | ssl::context::no_sslv2 | ssl::context::single_dh_use;
+            auto ctx = std::make_shared<ssl::context>(ssl::context::sslv23);
+            ctx->set_options(ssl_options);
+            ctx->set_verify_mode(verify_ssl ? ssl::verify_peer : ssl::verify_none);
+            if (verify_ssl)
+            {
+                if (!ca_cert.empty())
+                {
+                    ctx->add_certificate_authority(boost::asio::const_buffer(ca_cert.data(), ca_cert.size()));
+                }
+                else
+                {
+                    ctx->set_default_verify_paths();
+                }
+            }
+
+            auto const [it, inserted] = state.cache.emplace(ssl_context_key(verify_ssl, ca_cert), std::move(ctx));
+            (void)inserted;
+            state.creations.fetch_add(1, std::memory_order_relaxed);
+            return it->second;
+        }
+#endif
+
+        stream_t stream_;
+    };
+
+} // namespace httplib::detail

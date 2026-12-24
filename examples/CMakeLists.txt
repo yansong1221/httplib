@@ -1,14 +1,4 @@
-set(MOUDLE examples)
-
-file(GLOB_RECURSE MOUDLE_SOURCES *.h *.cpp *.hpp *.cxx)
-source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${MOUDLE_SOURCES})
-
-add_executable(${MOUDLE} ${MOUDLE_SOURCES})
-
-target_link_libraries(${MOUDLE} 
-PRIVATE httplib
-)
-
-if (MSVC)
-    target_compile_options(${MOUDLE} PRIVATE /bigobj)
-endif()
+add_subdirectory(demo)
+add_subdirectory(db_dto_demo)
+add_subdirectory(download_demo)
+add_subdirectory(stress_test)

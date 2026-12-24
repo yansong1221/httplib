@@ -1,0 +1,21 @@
+# SSL/TLS
+
+> Back to [README](../../README.md)
+
+
+```cpp
+#ifdef HTTPLIB_ENABLED_SSL
+server::http_server svr(ex);
+
+// From memory (PEM contents)
+svr.set_ssl(cert_pem, key_pem, "password");
+
+// From files
+svr.set_ssl_file("server.crt", "server.key", "password");
+
+// Client
+client::http_client client(ex, "example.com", 443, url::scheme::tls);
+client.set_verify_ssl(true);
+client.set_ca_cert(ca_pem);   // PEM-encoded CA contents
+#endif
+```

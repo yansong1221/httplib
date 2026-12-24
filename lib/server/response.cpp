@@ -1,183 +1,228 @@
 #include "httplib/server/response.hpp"
-#include "html/html.h"
-#include "mime_types.hpp"
+#include "beast_alias.hpp"
+#include "enum_conv.hpp"
+#include "headers_impl.hpp"
+#include "ndjson_writer_impl.hpp"
+#include "response_impl.hpp"
+#include "sse_writer_impl.hpp"
+#include "stream_writer_impl.hpp"
 #include <boost/beast/version.hpp>
 #include <fmt/format.h>
 
-namespace httplib::server {
-
-namespace detail {
-static std::string get_current_gmt_date()
+namespace httplib::server
 {
-    static thread_local std::time_t last_time = 0;
-    static thread_local std::string cache;
 
-    auto now = time(nullptr);
-    if (last_time != now) {
-        cache     = html::format_http_gmt_date(now);
-        last_time = now;
-    }
-    return cache;
-}
-} // namespace detail
-
-response::response(unsigned int version, bool keep_alive)
-{
-    this->result(http::status::not_found);
-    this->version(version);
-    this->set(http::field::server, BOOST_BEAST_VERSION_STRING);
-    this->set(http::field::date, detail::get_current_gmt_date());
-    this->keep_alive(keep_alive);
-}
-void response::set_empty_content(http::status status)
-{
-    reset_content();
-    this->result(status);
-    this->body() = body::empty_body::value_type {};
-    this->content_length(0);
-}
-
-void response::set_error_content(http::status status)
-{
-    auto content = fmt::format(
-        R"(<html>
-<head><title>{0} {1}</title></head>
-<body bgcolor="white">
-<center><h1>{0} {1}</h1></center>
-<hr><center>{2}</center>
-</body>
-</html>)",
-        (int)status,
-        http::obsolete_reason(status),
-        this->at(http::field::server));
-
-    this->set_string_content(std::move(content), "text/html; charset=utf-8", status);
-}
-
-void response::set_string_content(std::string&& data,
-                                  std::string_view content_type,
-                                  http::status status /*= http::status::ok*/)
-{
-    reset_content();
-    this->content_length(data.size());
-    this->set(http::field::content_type, content_type);
-    this->result(status);
-    this->body() = std::move(data);
-}
-
-void response::set_json_content(boost::json::value&& data,
-                                http::status status /*= http::status::ok*/)
-{
-    reset_content();
-    this->result(status);
-    this->set(http::field::content_type, "application/json; charset=utf-8");
-    this->set(http::field::cache_control, "no-store");
-    this->body() = std::move(data);
-}
-
-void response::set_file_content(const fs::path& path, const http::fields& req_header /*= {}*/)
-{
-    reset_content();
-    std::error_code ec;
-    auto file_size = fs::file_size(path, ec);
-    if (ec)
-        return;
-    auto file_write_time = html::file_last_write_time(path, ec);
-    if (ec)
-        return;
-
-    html::http_ranges ranges;
-    if (!ranges.parse(req_header[http::field::range], file_size)) {
-        this->set(http::field::content_range, fmt::format("bytes */{}", file_size));
-        set_empty_content(http::status::range_not_satisfiable);
-        return;
-    }
-    // etag
-    auto file_etag_str = fmt::format("W/{}-{}", file_size, file_write_time);
-    if (req_header[http::field::if_none_match] == file_etag_str) {
-        set_empty_content(http::status::not_modified);
-        return;
-    }
-    // last modified
-    auto file_gmt_date_str = html::format_http_gmt_date(file_write_time);
-    if (req_header[http::field::if_modified_since] == file_gmt_date_str) {
-        set_empty_content(http::status::not_modified);
-        return;
+    response::impl&
+    get_impl(response& self)
+    {
+        return *self.impl_;
     }
 
-    body::file_body::value_type file;
-    file.open(path, std::ios::in | std::ios::binary);
-    if (!file.is_open())
-        return;
-
-    file.content_type = mime::get_mime_type(path.extension().string());
-    file.ranges       = std::move(ranges);
-
-    this->set(http::field::etag, file_etag_str);
-    this->set(http::field::last_modified, file_gmt_date_str);
-
-    if (file.ranges.empty()) {
-        this->set(http::field::accept_ranges, "bytes");
-        this->set(http::field::content_type, file.content_type);
-        // set(http::field::content_disposition,
-        //     fmt::format("attachment;filename={}", (const
-        //     char*)path.filename().u8string().c_str()));
-        this->result(http::status::ok);
-        this->content_length(file_size);
+    response::impl const&
+    get_impl(response const& self)
+    {
+        return *self.impl_;
     }
-    else if (file.ranges.size() == 1) {
-        const auto& range = file.ranges.front();
-        size_t part_size  = range.second + 1 - range.first;
-        this->set(http::field::content_range,
-                  fmt::format("bytes {}-{}/{}", range.first, range.second, file_size));
-        this->set(http::field::content_type, file.content_type);
-        this->result(http::status::partial_content);
-        this->content_length(part_size);
+
+    response::response(std::shared_ptr<impl> _impl) : impl_(std::move(_impl)) {}
+
+    response::~response() {}
+
+    httplib::headers
+    response::base()
+    {
+        return httplib::headers::impl::borrow(impl_->base());
     }
-    else {
-        file.boundary = html::generate_boundary();
-        this->set(http::field::content_type,
-                  fmt::format("multipart/byteranges; boundary={}", file.boundary));
-        this->result(http::status::partial_content);
+
+    httplib::headers_view
+    response::base() const
+    {
+        // shared_ptr 的 const 不传递到被指对象；这里只借用消息字段集合并封成只读视图。
+        return httplib::headers_view(httplib::headers::impl::borrow(impl_->base()));
     }
-    body() = std::move(file);
-}
 
-void response::set_form_data_content(std::vector<html::form_data::field>&& data)
-{
-    reset_content();
-    body::form_data_body::value_type value;
-    value.boundary = html::generate_boundary();
-    value.fields   = std::move(data);
+    void
+    response::set(httplib::field name, std::string_view value)
+    {
+        impl_->base().set(httplib::detail::field_name(name), value);
+    }
 
-    this->result(http::status::ok);
-    this->set(http::field::content_type,
-              fmt::format("multipart/form-data; boundary={}", value.boundary));
-    this->body() = std::move(value);
-}
+    void
+    response::set(std::string_view name, std::string_view value)
+    {
+        impl_->base().set(name, value);
+    }
 
-void response::set_redirect(std::string_view url,
-                            http::status status /*= http::status::moved_permanently*/)
-{
-    this->set(http::field::location, url);
-    set_empty_content(status);
-}
+    void
+    response::insert(httplib::field name, std::string_view value)
+    {
+        impl_->base().insert(httplib::detail::field_name(name), value);
+    }
 
-void response::set_stream_content_impl(coro_stream_handler_type&& handler,
-                                       std::string_view content_type,
-                                       http::status status /*= http::status::ok*/)
-{
-    reset_content();
-    stream_handler_ = std::move(handler);
-    this->set(http::field::content_type, content_type);
-    this->result(status);
-    this->body() = body::empty_body::value_type {};
-}
+    void
+    response::insert(std::string_view name, std::string_view value)
+    {
+        impl_->base().insert(name, value);
+    }
 
-void response::reset_content()
-{
-    stream_handler_ = nullptr;
-    this->body()    = body::empty_body::value_type {};
-}
+    std::string_view
+    response::operator[](httplib::field name) const
+    {
+        return impl_->base()[httplib::detail::field_name(name)];
+    }
+
+    std::string_view
+    response::operator[](std::string_view name) const
+    {
+        return impl_->base()[name];
+    }
+
+    std::string_view
+    response::at(httplib::field name) const
+    {
+        return impl_->base().at(httplib::detail::field_name(name));
+    }
+
+    std::string_view
+    response::at(std::string_view name) const
+    {
+        return impl_->base().at(name);
+    }
+
+    bool
+    response::has(httplib::field name) const
+    {
+        return impl_->base().find(httplib::detail::field_name(name)) != impl_->base().end();
+    }
+
+    bool
+    response::has(std::string_view name) const
+    {
+        return impl_->base().find(name) != impl_->base().end();
+    }
+
+    void
+    response::erase(httplib::field name)
+    {
+        impl_->base().erase(httplib::detail::field_name(name));
+    }
+
+    void
+    response::erase(std::string_view name)
+    {
+        impl_->base().erase(name);
+    }
+
+    std::size_t
+    response::count(httplib::field name) const
+    {
+        return impl_->base().count(httplib::detail::field_name(name));
+    }
+
+    std::size_t
+    response::count(std::string_view name) const
+    {
+        return impl_->base().count(name);
+    }
+
+    httplib::status
+    response::result() const
+    {
+        return httplib::detail::to_status(impl_->base().result());
+    }
+
+    void
+    response::result(httplib::status status)
+    {
+        impl_->set_result(httplib::detail::to_status(status));
+    }
+
+    unsigned
+    response::result_int() const
+    {
+        return impl_->base().result_int();
+    }
+
+    bool
+    response::keep_alive() const
+    {
+        return impl_->keep_alive();
+    }
+
+    void
+    response::keep_alive(bool value)
+    {
+        impl_->keep_alive(value);
+    }
+
+    void
+    response::set_empty_content(httplib::status status)
+    {
+        impl_->set_empty_content(httplib::detail::to_status(status));
+    }
+
+    void
+    response::set_error_content(httplib::status status)
+    {
+        impl_->set_error_content(httplib::detail::to_status(status));
+    }
+
+    void
+    response::set_string_content(std::string&& data, std::string_view content_type, httplib::status status)
+    {
+        impl_->set_string_content(std::move(data), content_type, httplib::detail::to_status(status));
+    }
+
+    void
+    response::set_json_content(boost::json::value const& data, httplib::status status)
+    {
+        set_json_content(boost::json::value(data), status);
+    }
+
+    void
+    response::set_json_content(boost::json::value&& data, httplib::status status)
+    {
+        impl_->set_json_content(std::move(data), httplib::detail::to_status(status));
+    }
+
+    void
+    response::set_file_content(fs::path const& path, httplib::headers const& req_header)
+    {
+        impl_->set_file_content(path, req_header);
+    }
+
+    void
+    response::set_form_data_content(std::vector<httplib::form_data::field>&& data)
+    {
+        impl_->set_form_data_content(std::move(data));
+    }
+
+    void
+    response::set_redirect(std::string_view url, httplib::status status)
+    {
+        impl_->set_redirect(url, httplib::detail::to_status(status));
+    }
+
+    std::unique_ptr<server::sse_writer>
+    response::create_sse_writer()
+    {
+        return std::make_unique<sse_writer_impl>(create_stream_writer());
+    }
+
+    std::unique_ptr<server::ndjson_writer>
+    response::create_ndjson_writer()
+    {
+        return std::make_unique<ndjson_writer_impl>(create_stream_writer());
+    }
+
+    std::shared_ptr<stream_writer>
+    response::create_stream_writer()
+    {
+        if (!impl_->stream_writer_)
+        {
+            impl_->stream_writer_ = std::make_shared<stream_writer_impl>(impl_);
+        }
+        return impl_->stream_writer_;
+    }
 
 } // namespace httplib::server

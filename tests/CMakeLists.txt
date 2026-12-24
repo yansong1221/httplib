@@ -1,0 +1,168 @@
+find_package(Catch2 CONFIG REQUIRED)
+find_package(jwt-cpp CONFIG REQUIRED)
+
+# Shared test support: common helper headers, Catch2 main, internal lib headers.
+add_library(httplib_test_support INTERFACE)
+set_target_properties(httplib_test_support PROPERTIES FOLDER "tests")
+target_link_libraries(httplib_test_support
+    INTERFACE
+        httplib
+        Catch2::Catch2WithMain
+)
+target_include_directories(httplib_test_support
+    INTERFACE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${HTTPLIB_LIB_DIR}
+)
+
+if(HTTPLIB_ENABLED_SSL)
+    find_package(OpenSSL REQUIRED)
+    target_link_libraries(httplib_test_support INTERFACE OpenSSL::SSL OpenSSL::Crypto)
+endif()
+
+# 能力特征位与库共享同一组定义（根 CMakeLists 汇总的 PRIVATE 列表）：这里
+# 镜像给测试 TU，供 tests/feature_flags.hpp 的 SKIP 判断使用；不进入导出接口。
+target_compile_definitions(httplib_test_support INTERFACE ${HTTPLIB_FEATURE_DEFINITIONS})
+
+if(MSVC)
+    target_compile_options(httplib_test_support INTERFACE /bigobj)
+endif()
+
+# shared 构建下 DLL 只导出公共 API（HTTPLIB_API 只标注在 include/httplib/ 上），
+# 而白盒测试直接调用 lib 内部类型（detail:: / db:: / server:: 的内部实现、
+# compress::compressor_factory 等），这些符号不在导出表里，链接必然 LNK2019。
+# 这类文件继续在静态配置里跑；shared 只保留走公共 API 的黑盒测试。
+function(httplib_is_whitebox out src)
+    file(READ ${src} _txt)
+    if(_txt MATCHES "#include[ \t]+\"(beast_alias\\.hpp|body/|compress/|db/|client/|http/|server/|stream/|util/|html/|jwt/|enum_conv\\.hpp)")
+        set(${out} TRUE PARENT_SCOPE)
+    else()
+        set(${out} FALSE PARENT_SCOPE)
+    endif()
+endfunction()
+
+function(add_httplib_test name label)
+    set(_sources ${ARGN})
+    if(HTTPLIB_SHARED_LIBRARY)
+        set(_kept "")
+        foreach(_src IN LISTS _sources)
+            httplib_is_whitebox(_whitebox ${CMAKE_CURRENT_SOURCE_DIR}/${_src})
+            if(_whitebox)
+                message(STATUS "HTTPLIB: ${name}: skipping white-box ${_src} (shared build exports public API only)")
+            else()
+                list(APPEND _kept ${_src})
+            endif()
+        endforeach()
+        set(_sources ${_kept})
+        if(NOT _sources)
+            message(STATUS "HTTPLIB: skipping ${name} (shared build: no black-box sources left)")
+            return()
+        endif()
+    endif()
+
+    add_executable(${name} ${_sources})
+    source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${_sources})
+    target_link_libraries(${name} PRIVATE httplib_test_support)
+    set_target_properties(${name} PROPERTIES FOLDER "tests")
+
+    if(HTTPLIB_ENABLED_PCH)
+        target_precompile_headers(${name} PRIVATE
+            ${HTTPLIB_PCH_HEADERS}
+            ${HTTPLIB_PCH_DIR}/httplib_pch_tests.hpp)
+    endif()
+
+    add_test(NAME ${name} COMMAND $<TARGET_FILE:${name}>)
+    set_tests_properties(${name} PROPERTIES LABELS "${label}" TIMEOUT 300)
+
+    # 测试必须保持 TU 隔离，不参与 unity build：
+    #   1. 各测试文件在匿名 namespace 里定义了同名辅助函数（set_text / read_file /
+    #      arm_watchdog / as_string），凑批后匿名 namespace 合并，直接撞名；
+    #   2. http_methods_test.cpp 给 httplib::headers 补了构造函数，跨 TU 给库类加
+    #      成员只在"每个测试文件自成一个 TU"的前提下才成立。
+    set_target_properties(${name} PROPERTIES UNITY_BUILD OFF)
+endfunction()
+
+add_httplib_test(httplib_test_core core
+    action_queue_test.cpp
+    aspect_test.cpp
+    async_event_test.cpp
+    async_mutex_test.cpp
+    body_arena_test.cpp
+    body_pipeline_test.cpp
+    body_reader_test.cpp
+    body_utils_test.cpp
+    chunked_test.cpp
+    client_ip_test.cpp
+    controller_test.cpp
+    dto_alias_scope_test.cpp
+    fields_allocator_test.cpp
+    fnv_test.cpp
+    http_stream_test.cpp
+    json_dto_test.cpp
+    lazy_request_test.cpp
+    middleware_test.cpp
+    query_dto_test.cpp
+    server_regression_test.cpp
+    request_data_test.cpp
+    router_group_test.cpp
+    router_test.cpp
+    server_lifecycle_test.cpp
+    session_cookie_test.cpp
+    stream_response_test.cpp
+    ticker_test.cpp
+    timeout_scheduler_test.cpp
+    url_test.cpp
+    when_all_test.cpp
+)
+
+add_httplib_test(httplib_test_http http
+    compressor_test.cpp
+    enum_conv_test.cpp
+    headers_test.cpp
+    http_methods_test.cpp
+    mount_point_test.cpp
+    ndjson_test.cpp
+    response_test.cpp
+    sse_test.cpp
+    websocket_test.cpp
+)
+
+add_httplib_test(httplib_test_client client
+    client_error_test.cpp
+    client_pool_test.cpp
+    client_test.cpp
+    downloader_test.cpp
+    request_reflection_test.cpp
+)
+
+add_httplib_test(httplib_test_proxy proxy
+    proxy_strategy_test.cpp
+    proxy_test.cpp
+)
+
+if(HTTPLIB_ENABLED_JWT)
+    # jwt 模块条件编译：仅依赖 jwt-cpp（HS 也走 OpenSSL 的 HMAC），与库的
+    # HTTPLIB_ENABLED_SSL 开关无关。
+    add_httplib_test(httplib_test_jwt jwt
+        jwt_test.cpp
+        jwt_p0_test.cpp
+    )
+    target_link_libraries(httplib_test_jwt PRIVATE jwt-cpp::jwt-cpp)
+else()
+    message(STATUS "HTTPLIB: skipping httplib_test_jwt (HTTPLIB_ENABLED_JWT=OFF)")
+endif()
+
+# 数据库核心模块始终编译；各后端套件在自己的 TU 里按后端宏
+# 编译成 skip 用例（see tests/feature_flags.hpp）。
+add_httplib_test(httplib_test_db db
+    db_alias_scope_test.cpp
+    db_bug_test.cpp
+    db_dto_row_test.cpp
+    db_error_test.cpp
+    db_regression_test.cpp
+    db_retry_test.cpp
+    db_sql_fragment_test.cpp
+    mysql_test.cpp
+    odbc_test.cpp
+    sqlite_test.cpp
+)

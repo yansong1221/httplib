@@ -1,0 +1,192 @@
+#pragma once
+#include "httplib/forward.hpp"
+#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/strand.hpp>
+#include <boost/intrusive/list.hpp>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+namespace httplib::server
+{
+    /** 服务端连接超时用的分片哈希时间轮。
+     *
+     * 连接在阶段状态里内嵌一个 @ref entry。排程与取消都是 O(1) 的侵入式链表
+     * 操作，不产生逐次 I/O 的堆分配。连接按 entry 地址散列到不同分片，每个
+     * 分片有独立的锁和 tick 计时器，避免全局锁争用与单点到期风暴。
+     *
+     * 时间轮覆盖不设上限：超出单圈槽位的超时以 rounds 计数，在槽位每次转回
+     * 时递减。到期时只在分片锁内摘除节点、锁定 owner 并复制回调信息，回调在
+     * 锁外执行，因此回调里不会持有时间轮锁，owner 在回调期间保持存活。
+     *
+     * 分片按需唤醒：空闲分片不持有 tick 计时器，只在有节点排入时才开始逐
+     * tick 推进，排空后自动停下，不产生空转唤醒。
+     *
+     * 精度：超时向上取整到 tick 粒度，实际触发时刻落在
+     * [deadline, deadline + tick_duration) 区间；非正超时等价于下一 tick 到期。
+     */
+    class timeout_scheduler : public std::enable_shared_from_this<timeout_scheduler>
+    {
+      public:
+        using clock = std::chrono::steady_clock;
+        using duration = clock::duration;
+        using time_point = clock::time_point;
+
+        /** 可内嵌到连接对象中的时间轮节点。
+         *
+         * 析构时若仍在时间轮中会自动取消；因此持有 entry 的对象不得比
+         * @ref timeout_scheduler 活得更久（连接持有的 server_impl 拥有调度器）。
+         */
+        class entry
+        {
+          public:
+            /// 到期回调：owner 为 bind() 传入的 weak_ptr 在到期时锁定得到的对象。
+            using callback = void (*)(void* owner, std::uint64_t token);
+
+            explicit entry(timeout_scheduler& scheduler) noexcept : scheduler_(&scheduler) {}
+            ~entry();
+
+            entry(entry const&) = delete;
+            entry& operator=(entry const&) = delete;
+            entry(entry&&) = delete;
+            entry& operator=(entry&&) = delete;
+
+            /// 绑定到期回调与对象生命周期；必须在首次 schedule() 前设置。
+            void
+            bind(std::weak_ptr<void> owner, callback cb) noexcept
+            {
+                owner_ = std::move(owner);
+                callback_ = cb;
+            }
+
+            /// 把节点排到 deadline 到期；重复调用会先摘除旧排程。
+            void schedule(time_point deadline, std::uint64_t token);
+            /// 把节点排到 delay 之后到期。
+            void
+            schedule_after(duration delay, std::uint64_t token)
+            {
+                schedule(clock::now() + delay, token);
+            }
+            /// 取消节点排程；未排程时为空操作。
+            void cancel() noexcept;
+
+          private:
+            friend class timeout_scheduler;
+            using hook_t
+                = boost::intrusive::list_member_hook<boost::intrusive::link_mode<boost::intrusive::auto_unlink>>;
+
+            hook_t hook_;
+            using bucket_t = boost::intrusive::list<entry,
+                                                    boost::intrusive::member_hook<entry, hook_t, &entry::hook_>,
+                                                    boost::intrusive::constant_time_size<false>>;
+            timeout_scheduler* scheduler_;
+            std::weak_ptr<void> owner_;
+            callback callback_ = nullptr;
+            std::uint64_t token_ = 0;
+            std::uint32_t rounds_ = 0;
+        };
+
+        /// 时间轮参数；默认 10ms tick × 4096 槽，约 41s 一圈，覆盖默认 30s
+        /// 超时而不回绕。覆盖参数主要供单元测试缩小时间尺度。
+        struct options
+        {
+            duration tick_duration { std::chrono::milliseconds(10) };
+            std::size_t slot_count { 4096 };
+        };
+
+        explicit timeout_scheduler(net::any_io_executor ex, options opt = {});
+        ~timeout_scheduler();
+
+        timeout_scheduler(timeout_scheduler const&) = delete;
+        timeout_scheduler& operator=(timeout_scheduler const&) = delete;
+
+        /// 启动调度器；与 stop() 配对，可在服务端 run 周期内重复调用。
+        void start();
+        /// 停止调度器并清空所有排程；挂起的 tick 在分片 strand 上取消后自然退出。
+        void stop();
+
+      private:
+        static constexpr std::size_t shard_count = 16;
+
+        struct expired_callback
+        {
+            std::shared_ptr<void> owner;
+            entry::callback callback;
+            std::uint64_t token;
+
+            void
+            invoke() const
+            {
+                callback(owner.get(), token);
+            }
+        };
+
+        struct shard
+        {
+            shard(net::any_io_executor const& ex, std::size_t slots)
+                : strand(ex)
+                , timer(strand)
+                , buckets(std::make_unique<entry::bucket_t[]>(slots))
+            {
+            }
+
+            net::strand<net::any_io_executor> strand;
+            net::steady_timer timer;
+            mutable std::mutex mutex;
+            std::unique_ptr<entry::bucket_t[]> buckets;
+            /// 排在本分片 bucket 中的节点数，用于按需唤醒与空闲停机；由 mutex 保护。
+            std::size_t pending = 0;
+            /// 最后一个已处理的 tick 序号（epoch 起算的 tick 数）；由 mutex 保护。
+            std::uint64_t now_tick = 0;
+            /// 当前是否有挂起的 async_wait；只在分片 strand 上访问。
+            bool wait_pending = false;
+            /// tick 到期回调的临时收集缓冲；只在分片 strand 上访问，不持锁调用。
+            std::vector<expired_callback> expired;
+        };
+
+        void schedule(entry& e, time_point deadline, std::uint64_t token);
+        void cancel(entry& e) noexcept;
+
+        std::uint64_t floor_tick(time_point tp) const noexcept;
+        std::uint64_t ceil_tick(time_point tp) const noexcept;
+        time_point tick_time(std::uint64_t tick) const noexcept;
+        std::size_t shard_for(entry const& e) const noexcept;
+
+        /// 在分片 strand 上为分片挂起下一 tick 的计时器；分片空闲时不挂。
+        void arm(std::size_t index);
+        /// 在分片 strand 上处理到期 bucket 并调用回调，随后按需补挂下一 tick。
+        void on_tick(std::size_t index, boost::system::error_code const& ec, std::uint64_t generation);
+
+        /// 调度器是否已启动且未在停止。
+        bool
+        running() const noexcept
+        {
+            return started_.load(std::memory_order_acquire) && !stopping_.load(std::memory_order_acquire);
+        }
+
+        net::any_io_executor executor_;
+        options opt_;
+        clock::time_point epoch_;
+        std::array<std::unique_ptr<shard>, shard_count> shards_;
+        std::atomic<std::uint64_t> generation_ { 0 };
+        std::atomic<bool> stopping_ { true };
+        std::atomic<bool> started_ { false };
+    };
+
+    inline void
+    timeout_scheduler::entry::schedule(time_point deadline, std::uint64_t token)
+    {
+        scheduler_->schedule(*this, deadline, token);
+    }
+
+    inline void
+    timeout_scheduler::entry::cancel() noexcept
+    {
+        scheduler_->cancel(*this);
+    }
+} // namespace httplib::server
