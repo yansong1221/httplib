@@ -228,7 +228,7 @@ namespace httplib::util
                 /*
                  * 没有 waiter。
                  */
-                if (waiters_.empty())
+                if (!waiters_ || waiters_->empty())
                 {
                     return;
                 }
@@ -255,9 +255,9 @@ namespace httplib::util
                  *
                  * ownership 连续转移。
                  */
-                next = std::move(waiters_.front());
+                next = std::move(waiters_->front());
 
-                waiters_.pop_front();
+                waiters_->pop_front();
 
                 next->queued = false;
 
@@ -297,13 +297,13 @@ namespace httplib::util
         waiter_count() const noexcept
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            return waiters_.size();
+            return waiters_ ? waiters_->size() : 0;
         }
 
         void
         close() noexcept
         {
-            std::deque<std::shared_ptr<waiter>> waiters;
+            std::unique_ptr<std::deque<std::shared_ptr<waiter>>> waiters;
 
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -332,9 +332,12 @@ namespace httplib::util
             /*
              * 不持有 mutex_ 通知 waiter。
              */
-            for (auto& w : waiters)
+            if (waiters)
             {
-                w->event->close();
+                for (auto& w : *waiters)
+                {
+                    w->event->close();
+                }
             }
         }
 
@@ -393,7 +396,12 @@ namespace httplib::util
 
             w->event = std::make_shared<async_event>(executor);
 
-            waiters_.push_back(w);
+            if (!waiters_)
+            {
+                waiters_ = std::make_unique<std::deque<std::shared_ptr<waiter>>>();
+            }
+
+            waiters_->push_back(w);
 
             return w;
         }
@@ -406,11 +414,16 @@ namespace httplib::util
                 return;
             }
 
-            for (auto it = waiters_.begin(); it != waiters_.end(); ++it)
+            if (!waiters_)
+            {
+                return;
+            }
+
+            for (auto it = waiters_->begin(); it != waiters_->end(); ++it)
             {
                 if (it->get() == w.get())
                 {
-                    waiters_.erase(it);
+                    waiters_->erase(it);
                     break;
                 }
             }
@@ -516,7 +529,8 @@ namespace httplib::util
 
         std::uint64_t seq_ = 0;
 
-        std::deque<std::shared_ptr<waiter>> waiters_;
+        /// 等待队列仅在真正发生竞争时分配，避免无竞争的每次请求多做两次堆分配。
+        std::unique_ptr<std::deque<std::shared_ptr<waiter>>> waiters_;
     };
 
 } // namespace httplib::util
