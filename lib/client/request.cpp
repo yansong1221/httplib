@@ -223,21 +223,18 @@ namespace httplib::client
     request::set_body(boost::json::value&& data)
     {
         impl_->set_json(std::move(data));
-        impl_->prepare_payload();
     }
 
     void
     request::set_body(httplib::form_data&& data)
     {
         impl_->set_form_data(std::move(data));
-        impl_->prepare_payload();
     }
 
     void
     request::set_body(httplib::query::params&& data)
     {
         impl_->set_query_params(std::move(data));
-        impl_->prepare_payload();
     }
 
     void

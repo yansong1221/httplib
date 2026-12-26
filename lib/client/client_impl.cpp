@@ -427,9 +427,6 @@ namespace httplib::client
                                std::string(content_encoding));
             msg.erase(http::field::content_encoding);
         }
-        // transform 编码（gzip/br/...）会在 write 阶段压缩，明文 Content-Length 不再成立，
-        // prepare_payload 会自动改用 chunked。
-        req.prepare_payload();
     }
     net::awaitable<void>
     http_client::impl::co_connect(boost::system::error_code& ec)

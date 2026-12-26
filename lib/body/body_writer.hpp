@@ -16,6 +16,7 @@
 #include <boost/beast/http/field.hpp>
 #include <boost/json/value.hpp>
 #include <boost/system/error_code.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <memory>
@@ -33,7 +34,7 @@ namespace httplib::detail
         写方向所有操作收口在这里：
           - 内容注入：set_string / set_json / set_query_params / set_form_data / set_file
             / set_empty / reset；
-          - 分帧：prepare_payload / chunked；
+          - 分帧：整消息写在写出前自动调用一次 prepare_payload，调用方无需重复；
           - 整消息写：write_message()（source_ 驱动序列化器）；
           - 流式写：begin_stream() + write_encoded(data, more) / write_raw(data, more)。
 
@@ -361,7 +362,76 @@ namespace httplib::detail
             {
                 co_return aborted();
             }
+            if (sr_ && sr_->is_header_done())
+            {
+                co_return invalid_argument();
+            }
+            prepare_payload();
             co_return co_await write_message_locked(headers_only);
+        }
+
+        /// 合并写快路径：小消息的 header 与单块 body 一次写出，省掉一次 sendmsg、一次超时排程
+        /// 与一层协程帧。服务端写失败即关闭连接，不需要 client 的「头失败时 source_
+        /// 未消费、可 reset_serializer 重发」语义；条件不满足时回退 write_message_locked。
+        ///
+        /// 大响应必须回退两步写：合并后 header 与 body 共用一个写超时作用域，慢网络下若总写出
+        /// 时间超过 write_timeout 就会直接关闭连接；两步写在 header 写完时刷新一次超时，
+        /// 让持续有进度的大响应不被误杀。
+        net::awaitable<boost::system::error_code>
+        write_message_coalesced(bool headers_only = false)
+        {
+            auto lock = co_await lock_write();
+            if (!lock)
+            {
+                co_return aborted();
+            }
+            if (sr_ && sr_->is_header_done())
+            {
+                co_return invalid_argument();
+            }
+            prepare_payload();
+            if (headers_only || transforms_encoding() || !source_ || msg_.chunked())
+            {
+                co_return co_await write_message_locked(headers_only);
+            }
+
+            // 有正长度才合并：长度未知（流式/压缩）与空 body 交给两步写；正长度且不超过
+            // 阈值的消息中，source 一次 next() 即可产出全部 body（阈值即 file_source
+            // 单块大小），header 与 body 可一次写出。
+            // 空 body 不能走这条快路径：empty_source 不产块，且 Beast 从初始状态一次
+            // async_write 时不会把 serializer 驱动到 done，204 响应会让客户端一直等下去。
+            auto const body_length = source_->content_length();
+            if (!body_length || *body_length == 0 || *body_length > coalesce_limit_)
+            {
+                co_return co_await write_message_locked(headers_only);
+            }
+
+            boost::system::error_code ec;
+            auto chunk = source_->next(ec);
+            // 已知正长度且未超阈值，内置 source 一次 next() 必然产出全部 body；
+            // 违约（无块或仍有后续块）时不能写出残缺响应，直接关闭连接。
+            if (ec || !chunk || chunk->second)
+            {
+                msg_.keep_alive(false);
+                co_return ec ? ec : invalid_argument();
+            }
+
+            msg_.body().data = const_cast<void*>(chunk->first.data());
+            msg_.body().size = chunk->first.size();
+            msg_.body().more = false;
+            sr_.emplace(msg_);
+
+            co_await task_->write(*sr_, ec);
+            header_sent_ = true;
+            if (ec == http::error::need_buffer)
+            {
+                ec = {};
+            }
+            else if (ec)
+            {
+                msg_.keep_alive(false);
+            }
+            co_return ec;
         }
 
         // ---- 流式写 ----
@@ -413,6 +483,10 @@ namespace httplib::detail
         }
 
       private:
+        /// 合并写允许的最大 body 字节数；超过则回退两步写以保留 header 写完的超时刷新点。
+        /// 取 file_source 单块大小作为上界，保证有长度的 source 一次 next() 产出全部 body。
+        static constexpr std::size_t coalesce_limit_ = file_source_chunk_size;
+
         /// 内容 source 在请求 arena 存在时从 arena 分配（响应路径），否则退回堆分配
         /// （客户端等没有请求级 arena 的路径）。
         template <typename T, typename... Args>
@@ -446,8 +520,8 @@ namespace httplib::detail
                 co_return invalid_argument();
             }
 
-            prepare_payload();
-            // 序列化器惰性就绪：统一经 serializer() 这一处构造。
+            // 序列化器惰性就绪：统一经 serializer() 这一处构造；
+            // 分帧已由 write_message / write_message_coalesced 在锁内调用一次 prepare_payload。
             auto& sr = serializer();
 
             // 先只写头：失败时 source_ 尚未被消费，调用方（如 client 死连接重试）

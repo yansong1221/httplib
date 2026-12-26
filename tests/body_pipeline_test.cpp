@@ -88,6 +88,7 @@ namespace
         write_header(Serializer& sr, boost::system::error_code& ec)
         {
             boost::ignore_unused(sr);
+            ++header_calls_;
             if (fail_header_)
             {
                 ec = boost::asio::error::connection_reset;
@@ -102,6 +103,7 @@ namespace
         net::awaitable<void>
         write(Serializer& sr, boost::system::error_code& ec)
         {
+            ++write_calls_;
             auto const& body = sr.get().body();
             body_.append(static_cast<char const*>(body.data), body.size);
             more_.push_back(body.more);
@@ -121,6 +123,8 @@ namespace
             body_.clear();
             more_.clear();
             header_written_ = false;
+            header_calls_ = 0;
+            write_calls_ = 0;
         }
 
         std::vector<bool> const&
@@ -131,6 +135,8 @@ namespace
 
         bool header_written_ = false;
         bool fail_header_ = false;
+        int header_calls_ = 0;
+        int write_calls_ = 0;
 
       private:
         std::string body_;
@@ -764,4 +770,74 @@ TEST_CASE("stream_encoder: encoding an empty string still emits a valid gzip str
     REQUIRE(wire);
     REQUIRE(wire->size() > 0);
     REQUIRE(body::decode(*wire, "gzip", 1024));
+}
+
+TEST_CASE("body_writer: coalesced write falls back to two-step for large responses", "[body_pipeline]")
+{
+    net::io_context ioc;
+    auto ex = ioc.get_executor();
+
+    recording_task task;
+    using writer_t = httplib::detail::body_writer<false, recording_task>;
+    writer_t writer;
+    writer.attach(&task, ex);
+    writer.base().result(http::status::ok);
+    writer.base().version(11);
+
+    boost::system::error_code ec;
+    auto send = [&](bool headers_only = false)
+    {
+        auto fut = net::co_spawn(
+            ioc,
+            [&]() -> net::awaitable<void> { ec = co_await writer.write_message_coalesced(headers_only); },
+            net::use_future);
+        ioc.restart();
+        ioc.run();
+        fut.get();
+        REQUIRE_FALSE(ec);
+    };
+
+    // 小响应：header + body 一次写出，不单独写头，因此共用一个写超时作用域。
+    std::string const small(1024, 'a');
+    writer.set_string(small, "text/plain");
+    send();
+    REQUIRE(task.header_calls_ == 0);
+    REQUIRE(task.write_calls_ == 1);
+    REQUIRE(task.body() == small);
+    REQUIRE(writer.base()[http::field::content_length] == "1024");
+
+    // 阈值内的较大响应（60KB）仍一次写出。
+    task.reset_record();
+    std::string const medium(60 * 1024, 'b');
+    writer.set_string(medium, "text/plain");
+    send();
+    REQUIRE(task.header_calls_ == 0);
+    REQUIRE(task.write_calls_ == 1);
+    REQUIRE(task.body() == medium);
+
+    // 超过阈值（file_source 单块大小 65535）：回退两步写，保留 header 写完时刷新写超时的机会；
+    // 回退判定在 source_->next() 之前，source 未被消费，body 仍然完整。
+    task.reset_record();
+    std::string const large(65536, 'c');
+    writer.set_string(large, "text/plain");
+    send();
+    REQUIRE(task.header_calls_ == 1);
+    REQUIRE(task.write_calls_ >= 1);
+    REQUIRE(task.body() == large);
+    REQUIRE(writer.base()[http::field::content_length] == "65536");
+
+    // HEAD：只写头，同样走两步路径，不产出任何 body 字节。
+    task.reset_record();
+    writer.set_string(small, "text/plain");
+    send(true);
+    REQUIRE(task.header_calls_ == 1);
+    REQUIRE(task.body().empty());
+
+    // 空 body：empty_source 不产块，必须回退两步写（204 等无 body 响应依赖此路径）。
+    task.reset_record();
+    writer.set_empty();
+    send();
+    REQUIRE(task.header_calls_ == 1);
+    REQUIRE(task.body().empty());
+    REQUIRE(writer.base()[http::field::content_length] == "0");
 }

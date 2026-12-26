@@ -9,6 +9,7 @@
 #include <boost/beast/core/flat_buffer.hpp>
 #include <boost/json/serializer.hpp>
 #include <boost/json/value.hpp>
+#include <cstddef>
 #include <cstdint>
 #include <fstream>
 #include <memory>
@@ -38,7 +39,8 @@ namespace httplib::detail
         virtual ~source() = default;
         virtual chunk_t next(boost::system::error_code& ec) = 0;
 
-        /// 已知整体字节数时返回（供 body_writer 自动设置 Content-Length）；流式/压缩等未知时 nullopt。
+        /// 已知整体字节数时返回（供 body_writer 自动设置 Content-Length 与判断可否合并写出）；
+        /// 流式/压缩等未知时 nullopt。
         virtual std::optional<std::uint64_t>
         content_length() const
         {
@@ -192,6 +194,10 @@ namespace httplib::detail
         step step_ = step::header;
     };
 
+    /// file_source 单次读取块大小；body 不超过该值时一次 next() 即可产出全部 body，
+    /// 因此也是 body_writer 合并写阈值的上界。
+    inline constexpr std::size_t file_source_chunk_size = 65535;
+
     /// 从文件（单区间 / 多区间 multipart/byteranges）流式产出字节。
     class file_source : public source
     {
@@ -243,7 +249,7 @@ namespace httplib::detail
             eof
         };
         step step_ = step::header;
-        char buf_[65535] = {};
+        char buf_[file_source_chunk_size] = {};
     };
 
 } // namespace httplib::detail
