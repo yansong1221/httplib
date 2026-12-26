@@ -93,7 +93,7 @@ namespace httplib::server
                 {
                     for (entry& e : s.buckets[slot])
                     {
-                        e.expire_tick_.store(0, std::memory_order_seq_cst);
+                        e.expire_tick_.store(0, std::memory_order_relaxed);
                     }
                     s.buckets[slot].clear();
                 }
@@ -109,35 +109,32 @@ namespace httplib::server
     }
 
     void
+    timeout_scheduler::schedule(entry& e, time_point deadline, std::uint64_t token)
+    {
+        schedule_after(e, deadline - clock::now(), token);
+    }
+
+    void
     timeout_scheduler::schedule_after(entry& e, duration delay, std::uint64_t token)
     {
         auto const deadline = clock::now() + delay;
         auto const want_tick = ceil_tick(deadline);
-        // 同一 tick 内重复排程：先按顺序一致序写入 token，再确认节点仍在轮中且
-        // 到期点未变。若期间到期摘除已把 expire_tick_ 清零，则退回加锁排程；
-        // 反之到期回调必在清零之后读取到新 token，不会漏掉这次刷新。
-        // 调用方需保证同一 entry 的排程与取消串行。
-        if (want_tick != 0)
-        {
-            e.token_.store(token, std::memory_order_seq_cst);
-            if (e.expire_tick_.load(std::memory_order_seq_cst) == want_tick)
-            {
-                return;
-            }
-        }
-        schedule(e, deadline, token);
-    }
-
-    void
-    timeout_scheduler::schedule(entry& e, time_point deadline, std::uint64_t token)
-    {
         auto const index = shard_for(e);
         auto& s = *shards_[index];
-        auto const expire_tick = ceil_tick(deadline);
 
         bool wake = false;
         {
             std::lock_guard lock(s.mutex);
+            // 同一 tick 内重复排程且节点仍在轮中：只更新 token，省掉摘插链表。
+            // 必须在分片锁内完成：on_tick 摘除节点时也在同一把锁下读 token，
+            // 若无锁先写 token、再发现 expire_tick_ 已被清零并退回重排，旧 tick
+            // 的到期回调会带着新 token 触发，误杀刚刚刷新过超时的连接。
+            if (want_tick != 0 && e.hook_.is_linked()
+                && e.expire_tick_.load(std::memory_order_relaxed) == want_tick)
+            {
+                e.token_.store(token, std::memory_order_relaxed);
+                return;
+            }
             if (e.hook_.is_linked())
             {
                 e.hook_.unlink();
@@ -148,11 +145,11 @@ namespace httplib::server
                 wake = (s.pending == 1);
             }
             // 至少排到下一个待处理 tick，避免 deadline 落在已处理 tick 后错过一圈。
-            auto const target_tick = std::max(expire_tick, s.now_tick + 1);
+            auto const target_tick = std::max(want_tick, s.now_tick + 1);
             auto const delta = target_tick - s.now_tick;
 
-            e.token_.store(token, std::memory_order_seq_cst);
-            e.expire_tick_.store(target_tick, std::memory_order_seq_cst);
+            e.token_.store(token, std::memory_order_relaxed);
+            e.expire_tick_.store(target_tick, std::memory_order_relaxed);
             e.rounds_ = static_cast<std::uint32_t>((delta - 1) / opt_.slot_count);
             s.buckets[slot_index(target_tick, opt_.slot_count)].push_back(e);
         }
@@ -174,7 +171,7 @@ namespace httplib::server
         std::lock_guard lock(s.mutex);
         if (e.hook_.is_linked())
         {
-            e.expire_tick_.store(0, std::memory_order_seq_cst);
+            e.expire_tick_.store(0, std::memory_order_relaxed);
             e.hook_.unlink();
             --s.pending;
         }
@@ -286,14 +283,14 @@ namespace httplib::server
                             --e.rounds_;
                             continue;
                         }
-                        e.expire_tick_.store(0, std::memory_order_seq_cst);
+                        e.expire_tick_.store(0, std::memory_order_relaxed);
                         e.hook_.unlink();
                         --s.pending;
                         if (auto owner = e.owner_.lock())
                         {
                             s.expired.push_back(expired_callback { std::move(owner),
                                                                    e.callback_,
-                                                                   e.token_.load(std::memory_order_seq_cst) });
+                                                                   e.token_.load(std::memory_order_relaxed) });
                         }
                     }
                 }

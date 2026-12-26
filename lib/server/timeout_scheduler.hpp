@@ -99,9 +99,8 @@ namespace httplib::server
             timeout_scheduler* scheduler_;
             std::weak_ptr<void> owner_;
             callback callback_ = nullptr;
-            /// 当前排程的绝对到期 tick，0 表示未排程；由分片锁保护写入，
-            /// 供 schedule_after 做无锁同 tick 合并读取；与 token_ 配合按
-            /// 顺序一致序校验，避免与到期摘除并发时漏掉新 token。
+            /// 当前排程的绝对到期 tick，0 表示未排程；与 token_ 一起由分片锁保护，
+            /// 供 schedule_after 在锁内完成同 tick 合并。
             std::atomic<std::uint64_t> expire_tick_ { 0 };
             std::atomic<std::uint64_t> token_ { 0 };
             std::uint32_t rounds_ = 0;
