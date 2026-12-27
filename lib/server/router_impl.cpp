@@ -1,6 +1,6 @@
 #include "router_impl.h"
-#include "beast_alias.hpp"
 #include "enum_conv.hpp"
+#include "http/message.h"
 #include "path_segments.hpp"
 #include "request_impl.hpp"
 #include "response_impl.hpp"
@@ -121,13 +121,11 @@ namespace httplib::server
 
             for (auto const& entry : node->handlers)
             {
-                auto name = to_string(httplib::detail::to_verb(entry.first));
-                add(std::string_view(name.data(), name.size()));
+                add(httplib::detail::method_name_text(entry.first));
             }
             if (node->ws_handler)
             {
-                auto name = to_string(http::verb::get);
-                add(std::string_view(name.data(), name.size()));
+                add(httplib::detail::method_name_text(httplib::method::get));
             }
         }
 

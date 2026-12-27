@@ -4,7 +4,7 @@
 #include "compress/compressor.hpp"
 #include "httplib/client/request.hpp"
 #include <boost/algorithm/string/join.hpp>
-#include <boost/beast/version.hpp>
+#include "httplib/version.hpp"
 #include <string_view>
 
 namespace httplib::client
@@ -20,7 +20,7 @@ namespace httplib::client
             this->base().target(target);
             this->base().version(11);
 
-            this->base().set(httplib::field::user_agent, BOOST_BEAST_VERSION_STRING);
+            this->base().set(httplib::field::user_agent, "httplib/" HTTPLIB_VERSION_STRING);
             this->base().set(httplib::field::accept, "*/*");
 
             auto const& encoding = compress::compressor_factory::instance().supported_encoding();

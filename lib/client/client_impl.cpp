@@ -1,8 +1,8 @@
 #include "client_impl.h"
-#include "beast_alias.hpp"
 #include "body/codec.hpp"
 #include "compress/compressor.hpp"
 #include "headers_impl.hpp"
+#include "http/error.h"
 #include "http/field_names.hpp"
 #include "httplib/client/error.hpp"
 #include "httplib/fs.hpp"
@@ -143,7 +143,7 @@ namespace httplib::client
     http_client::impl::write(httplib::detail::request_serializer& sr, boost::system::error_code& ec)
     {
         co_await async_write(sr, false, ec);
-        if (ec == http::error::need_buffer)
+        if (ec == httplib::detail::http_error::need_buffer)
         {
             ec = {};
         }
@@ -215,7 +215,7 @@ namespace httplib::client
                 co_await httplib::detail::async_write_request_some(*s, serializer, ec);
                 if (ec)
                 {
-                    if (ec != http::error::need_buffer)
+                    if (ec != httplib::detail::http_error::need_buffer)
                     {
                         co_await async_close();
                     }
@@ -289,7 +289,7 @@ namespace httplib::client
                             }
                             if (n == 0)
                             {
-                                ec = make_error_code(http::error::bad_line_ending);
+                                ec = make_error_code(httplib::detail::http_error::bad_line_ending);
                                 return progressed;
                             }
                         }
@@ -309,7 +309,7 @@ namespace httplib::client
                             {
                                 if (!parser.is_done())
                                 {
-                                    ec = http::error::need_buffer;
+                                    ec = httplib::detail::http_error::need_buffer;
                                 }
                                 return progressed;
                             }
@@ -342,7 +342,7 @@ namespace httplib::client
                     auto mb = buffer_.prepare(httplib::detail::fixed_read_buffer::capacity_value);
                     if (mb.size() == 0)
                     {
-                        ec = make_error_code(http::error::buffer_overflow);
+                        ec = make_error_code(httplib::detail::http_error::buffer_overflow);
                         break;
                     }
                     boost::system::error_code rd_ec;
@@ -362,7 +362,7 @@ namespace httplib::client
                     }
                     if (n == 0)
                     {
-                        ec = make_error_code(http::error::end_of_stream);
+                        ec = make_error_code(httplib::detail::http_error::end_of_stream);
                         break;
                     }
                     buffer_.commit(n);
@@ -370,7 +370,7 @@ namespace httplib::client
 
                 if (ec)
                 {
-                    if (ec != http::error::need_buffer)
+                    if (ec != httplib::detail::http_error::need_buffer)
                     {
                         co_await async_close();
                     }
@@ -558,7 +558,7 @@ namespace httplib::client
                 if (new_host != host_ || new_port != port_ || new_ssl != (scheme_ == url::scheme::tls))
                 {
                     // CL-02: 跨 origin 重定向时移除 origin-bound 敏感头，避免认证凭据泄露到新主机
-                    // req_msg.base() 是 beast message，借一个 httplib::headers 视图过去
+                    // 借一个 httplib::headers 视图过去
                     auto req_headers = httplib::headers::impl::borrow(req_msg.base());
                     detail::strip_origin_bound_headers(req_headers);
 

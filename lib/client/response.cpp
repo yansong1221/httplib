@@ -1,13 +1,11 @@
 #include "httplib/client/error.hpp"
 #include "httplib/client/response.hpp"
-#include "beast_alias.hpp"
 #include "enum_conv.hpp"
 #include "headers_impl.hpp"
 #include "ndjson_reader_impl.hpp"
 #include "response_impl.h"
 #include "sse_reader_impl.hpp"
 #include <array>
-#include <boost/beast/http/error.hpp>
 #include <boost/system/system_error.hpp>
 #include <fstream>
 #include <stdexcept>

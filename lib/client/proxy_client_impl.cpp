@@ -1,5 +1,5 @@
 #include "proxy_client_impl.h"
-#include "beast_alias.hpp"
+#include "http/error.h"
 #include "http/response_parser.h"
 #include "http/serializer.h"
 #include "httplib/client/error.hpp"
@@ -117,7 +117,7 @@ namespace httplib::client
                     auto mb = resp_buf.prepare(httplib::detail::fixed_read_buffer::capacity_value);
                     if (mb.size() == 0)
                     {
-                        ec = make_error_code(http::error::buffer_overflow);
+                        ec = make_error_code(httplib::detail::http_error::buffer_overflow);
                         break;
                     }
                     auto const n = co_await stream->async_read_some(mb, util::net_awaitable[ec]);
@@ -127,7 +127,7 @@ namespace httplib::client
                     }
                     if (n == 0)
                     {
-                        ec = make_error_code(http::error::end_of_stream);
+                        ec = make_error_code(httplib::detail::http_error::end_of_stream);
                         break;
                     }
                     resp_buf.commit(n);

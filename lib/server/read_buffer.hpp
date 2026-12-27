@@ -10,8 +10,8 @@ namespace httplib::detail
 {
     /** 固定容量连接读缓冲。
 
-        同时满足 Asio DynamicBuffer_v1 概念，供 `beast::async_detect_ssl` 与 TLS
-        握手复用；HTTP 请求解析阶段则直接在其上读写、消费，避免动态扩容与二次拷贝。
+        同时满足 Asio DynamicBuffer_v1 概念，供 `httplib::detail::async_detect_ssl`
+        与 TLS 握手复用；HTTP 请求解析阶段则直接在其上读写、消费，避免动态扩容与二次拷贝。
     */
     class fixed_read_buffer
     {
@@ -101,7 +101,7 @@ namespace httplib::detail
         std::size_t size_ = 0;
     };
 
-    /// ADL 钩子：`beast::read_size` 通过 `read_size_helper(buffer, max_size)` 计算读块大小。
+    /// 读块大小计算：`async_detect_ssl` 每次读取的字节数上限。
     inline std::size_t
     read_size_helper(fixed_read_buffer& buffer, std::size_t max_size) noexcept
     {
@@ -111,7 +111,7 @@ namespace httplib::detail
                                      std::min<std::size_t>(max_size, limit));
     }
 
-    /// `beast::async_detect_ssl` 内部以无限定名调用 `read_size(buffer, max_size)`，
+    /// `httplib::detail::async_detect_ssl` 内部以无限定名调用 `read_size(buffer, max_size)`，
     /// 依赖 ADL 找到与缓冲同命名空间的入口。
     inline std::size_t
     read_size(fixed_read_buffer& buffer, std::size_t max_size) noexcept

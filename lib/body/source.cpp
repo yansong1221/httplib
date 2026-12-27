@@ -1,11 +1,28 @@
 #include "body/source.hpp"
-#include "beast_alias.hpp"
-#include <boost/beast/core/detail/clamp.hpp>
-#include <boost/beast/http/error.hpp>
+#include "http/error.h"
+#include <algorithm>
 #include <fmt/format.h>
+#include <limits>
 
 namespace httplib::detail
 {
+    namespace
+    {
+        /// 64 位非负长度钳到 size_t 可表示范围（原 Beast clamp 的语义）。
+        std::size_t
+        clamp_to_size(std::int64_t x) noexcept
+        {
+            if (x <= 0)
+            {
+                return 0;
+            }
+            auto const u = static_cast<std::uint64_t>(x);
+            return u >= static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)())
+                       ? (std::numeric_limits<std::size_t>::max)()
+                       : static_cast<std::size_t>(u);
+        }
+    } // namespace
+
     // ---- form_data_source ----
 
     form_data_source::form_data_source(httplib::form_data body) : body_(std::move(body)) {}
@@ -18,7 +35,7 @@ namespace httplib::detail
         {
             return std::nullopt;
         }
-        buffer_.consume(buffer_.size());
+        buffer_.clear();
 
         auto& field_data = body_.fields[field_index_];
         switch (step_)
@@ -37,11 +54,10 @@ namespace httplib::detail
                     header += fmt::format("Content-Type: {}\r\n", field_data.content_type);
                 }
                 header += "\r\n";
-                net::buffer_copy(buffer_.prepare(header.size()), net::buffer(header));
-                buffer_.commit(header.size());
+                buffer_ = std::move(header);
 
                 step_ = step::content;
-                return std::make_pair(buffer_.cdata(), true);
+                return std::make_pair(net::const_buffer(buffer_.data(), buffer_.size()), true);
             }
             case step::content:
             {
@@ -98,9 +114,8 @@ namespace httplib::detail
                     step_ = step::header;
                     field_index_++;
                 }
-                net::buffer_copy(buffer_.prepare(end.size()), net::buffer(end));
-                buffer_.commit(end.size());
-                return std::make_pair(buffer_.cdata(), !is_eof);
+                buffer_ = std::move(end);
+                return std::make_pair(net::const_buffer(buffer_.data(), buffer_.size()), !is_eof);
             }
             default:
                 break;
@@ -156,7 +171,7 @@ namespace httplib::detail
             }
             std::size_t const n = (std::min)(
                 sizeof(buf_),
-                static_cast<std::size_t>(beast::detail::clamp(range.second - static_cast<std::int64_t>(*pos_))));
+                clamp_to_size(range.second - static_cast<std::int64_t>(*pos_)));
             if (n == 0)
             {
                 ec = {};
@@ -165,7 +180,7 @@ namespace httplib::detail
             auto const nread = read(buf_, n);
             if (nread == 0)
             {
-                ec = http::error::short_read;
+                ec = httplib::detail::http_error::short_read;
                 return std::nullopt;
             }
             *pos_ += nread;
@@ -206,7 +221,7 @@ namespace httplib::detail
                 }
                 std::size_t const n = (std::min)(
                     sizeof(buf_),
-                    static_cast<std::size_t>(beast::detail::clamp(range.second - static_cast<std::int64_t>(*pos_))));
+                    clamp_to_size(range.second - static_cast<std::int64_t>(*pos_)));
                 if (n == 0)
                 {
                     step_ = step::content_end;
@@ -215,7 +230,7 @@ namespace httplib::detail
                 auto const nread = read(buf_, n);
                 if (nread == 0)
                 {
-                    ec = http::error::short_read;
+                    ec = httplib::detail::http_error::short_read;
                     return std::nullopt;
                 }
                 *pos_ += nread;

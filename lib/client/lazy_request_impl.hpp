@@ -5,7 +5,7 @@
 #include "httplib/client/error.hpp"
 #include "httplib/client/lazy_request.hpp"
 #include "response_impl.h"
-#include <boost/beast/version.hpp>
+#include "httplib/version.hpp"
 #include <limits>
 #include <memory>
 
@@ -131,7 +131,7 @@ namespace httplib::client
             this->base().method(method);
             this->base().target(target);
             this->base().version(11);
-            this->base().set(httplib::field::user_agent, BOOST_BEAST_VERSION_STRING);
+            this->base().set(httplib::field::user_agent, "httplib/" HTTPLIB_VERSION_STRING);
             for (auto const& f : headers.fields())
             {
                 this->base().set(f.name_string(), f.value());

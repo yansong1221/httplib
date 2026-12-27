@@ -1,7 +1,6 @@
 #include "request_parser.hpp"
-#include "beast_alias.hpp"
+#include "http/error.h"
 #include <algorithm>
-#include <boost/beast/http/error.hpp>
 #include <boost/system/error_code.hpp>
 #include <cstring>
 #include <utility>
@@ -219,17 +218,17 @@ namespace httplib::server
         }
         if (err == HPE_PAUSED && !headers_done_)
         {
-            ec = make_error_code(http::error::bad_line_ending);
+            ec = make_error_code(httplib::detail::http_error::bad_line_ending);
             return consumed;
         }
         if (header_bytes_ > header_limit_)
         {
-            ec = make_error_code(http::error::header_limit);
+            ec = make_error_code(httplib::detail::http_error::header_limit);
             return consumed;
         }
         if (headers_done_ && body_mode_ == body_mode::content_length && content_length_value_ > body_limit_)
         {
-            ec = make_error_code(http::error::body_limit);
+            ec = make_error_code(httplib::detail::http_error::body_limit);
             return consumed;
         }
         return consumed;
@@ -302,7 +301,7 @@ namespace httplib::server
 
         if (body_limit_exceeded_)
         {
-            ec = make_error_code(http::error::body_limit);
+            ec = make_error_code(httplib::detail::http_error::body_limit);
             return result;
         }
         if (err == HPE_OK)
@@ -323,28 +322,28 @@ namespace httplib::server
         switch (err)
         {
             case HPE_INVALID_METHOD:
-                return make_error_code(http::error::bad_method);
+                return make_error_code(httplib::detail::http_error::bad_method);
             case HPE_INVALID_URL:
-                return make_error_code(http::error::bad_target);
+                return make_error_code(httplib::detail::http_error::bad_target);
             case HPE_INVALID_VERSION:
             case HPE_INVALID_CONSTANT:
-                return make_error_code(http::error::bad_version);
+                return make_error_code(httplib::detail::http_error::bad_version);
             case HPE_LF_EXPECTED:
             case HPE_CR_EXPECTED:
             case HPE_STRICT:
-                return make_error_code(http::error::bad_line_ending);
+                return make_error_code(httplib::detail::http_error::bad_line_ending);
             case HPE_INVALID_CONTENT_LENGTH:
             case HPE_UNEXPECTED_CONTENT_LENGTH:
-                return make_error_code(http::error::bad_content_length);
+                return make_error_code(httplib::detail::http_error::bad_content_length);
             case HPE_INVALID_CHUNK_SIZE:
-                return make_error_code(http::error::bad_chunk);
+                return make_error_code(httplib::detail::http_error::bad_chunk);
             case HPE_INVALID_TRANSFER_ENCODING:
-                return make_error_code(http::error::bad_transfer_encoding);
+                return make_error_code(httplib::detail::http_error::bad_transfer_encoding);
             case HPE_INVALID_HEADER_TOKEN:
             case HPE_UNEXPECTED_SPACE:
-                return make_error_code(http::error::bad_field);
+                return make_error_code(httplib::detail::http_error::bad_field);
             default:
-                return make_error_code(http::error::bad_line_ending);
+                return make_error_code(httplib::detail::http_error::bad_line_ending);
         }
     }
 

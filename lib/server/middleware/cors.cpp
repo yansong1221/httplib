@@ -1,7 +1,7 @@
 #include "httplib/server/middleware/cors.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
-#include "beast_alias.hpp"
+#include "httplib/util/string_util.hpp"
 #include <algorithm>
 #include <fmt/format.h>
 
@@ -104,7 +104,7 @@ namespace httplib::server::middleware
                 {
                     token.remove_suffix(1);
                 }
-                if (beast::iequals(token, "Origin"))
+                if (httplib::util::iequals(token, "Origin"))
                 {
                     return;
                 }

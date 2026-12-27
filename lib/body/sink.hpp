@@ -1,11 +1,10 @@
 #pragma once
-#include "beast_alias.hpp"
 #include "body/body_state.hpp"
 #include "body/multipart_parser.hpp"
+#include "http/error.h"
 #include "httplib/fs.hpp"
 #include <algorithm>
 #include <boost/asio/buffer.hpp>
-#include <boost/beast/http/error.hpp>
 #include <boost/core/ignore_unused.hpp>
 #include <boost/json/error.hpp>
 #include <boost/json/monotonic_resource.hpp>
@@ -296,7 +295,7 @@ namespace httplib::detail
             ec = {};
             if (!params_.decode(buf_))
             {
-                ec = http::error::unexpected_body;
+                ec = httplib::detail::http_error::unexpected_body;
             }
         }
 

@@ -81,6 +81,32 @@ namespace httplib::util
         return val;
     }
 
+    /// \brief ASCII 大小写不敏感比较（只折叠 ASCII 字母，不依赖 locale 或 Boost）。
+    inline bool
+    iequals(std::string_view a, std::string_view b) noexcept
+    {
+        if (a.size() != b.size())
+        {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.size(); ++i)
+        {
+            auto const ca = a[i];
+            auto const cb = b[i];
+            if (ca == cb)
+            {
+                continue;
+            }
+            auto const la = (ca >= 'A' && ca <= 'Z') ? static_cast<char>(ca - 'A' + 'a') : ca;
+            auto const lb = (cb >= 'A' && cb <= 'Z') ? static_cast<char>(cb - 'A' + 'a') : cb;
+            if (la != lb)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     /** 按 delimiter 切分字符串；compress=true 时对每段做 trim，并跳过空段。
      */
     HTTPLIB_API std::vector<std::string_view> split(std::string_view str,

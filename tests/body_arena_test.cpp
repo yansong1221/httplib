@@ -1,6 +1,7 @@
 #include "body/body_reader.hpp"
 #include "body/body_writer.hpp"
 #include "common.hpp"
+#include "http/response_parser.h"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/util/async_mutex.hpp"
@@ -16,8 +17,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-
-namespace http = boost::beast::http;
 
 namespace
 {
@@ -77,13 +76,9 @@ TEST_CASE("body_reader: arena-backed read mutex is released with the reader", "[
     net::io_context ioc;
     counting_resource res;
     {
-        httplib::detail::beast_response_parser<http::empty_body> parser;
-        httplib::detail::body_reader<false, dummy_source> reader(ioc.get_executor(),
-                                                                 nullptr,
-                                                                 std::move(parser),
-                                                                 1024,
-                                                                 {},
-                                                                 &res);
+        httplib::detail::response_parser parser;
+        httplib::detail::body_reader<false, dummy_source, httplib::detail::response_parser> reader(
+            ioc.get_executor(), nullptr, std::move(parser), 1024, {}, &res);
         CHECK(res.allocated > 0);
     }
     CHECK(res.deallocated == res.allocated);

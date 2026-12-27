@@ -1,10 +1,10 @@
 #pragma once
-#include "beast_alias.hpp"
 #include "body/boundary.hpp"
 #include "body/codec.hpp"
 #include "body/source.hpp"
 #include "compress/compressor.hpp"
-#include "http/beast_fields.hpp"
+#include "http/error.h"
+#include "http/message_ops.hpp"
 #include "http/message.h"
 #include "http/serializer.h"
 #include "httplib/forward.hpp"
@@ -13,8 +13,6 @@
 #include "httplib/query/params.hpp"
 #include "httplib/util/async_mutex.hpp"
 #include <boost/asio/awaitable.hpp>
-#include <boost/beast/http/buffer_body.hpp>
-#include <boost/beast/http/error.hpp>
 #include <boost/json/value.hpp>
 #include <boost/system/error_code.hpp>
 #include <cstddef>
@@ -448,7 +446,7 @@ namespace httplib::detail
 
             co_await task_->write(*sr_, ec);
             header_sent_ = true;
-            if (ec == http::error::need_buffer)
+            if (ec == httplib::detail::http_error::need_buffer)
             {
                 ec = {};
             }
@@ -675,7 +673,7 @@ namespace httplib::detail
             // 统一经 serializer() 取序列化器：所有调用方（write_raw / write_encoded /
             // write_message_locked）都已写过 header，sr_ 必非空，这里只是不依赖调用顺序。
             co_await task_->write(serializer(), ec);
-            if (ec == http::error::need_buffer)
+            if (ec == httplib::detail::http_error::need_buffer)
             {
                 ec = {};
             }

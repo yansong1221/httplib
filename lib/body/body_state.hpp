@@ -1,5 +1,4 @@
 #pragma once
-#include "beast_alias.hpp"
 #include "httplib/http/body.hpp"
 #include "httplib/http/form_data.hpp"
 #include "httplib/query/params.hpp"
@@ -24,7 +23,7 @@ namespace httplib::detail
 
     /** 物化后的业务 body 结果容器。
 
-        与传输层（`http::buffer_body`）解耦：同一时刻只承载一种已解析的业务类型，
+        与传输层（`buffer_body`）解耦：同一时刻只承载一种已解析的业务类型，
         用共用体 `std::variant` 存储（取代旧 `any_body::value_type`），由 sink 写入，
         内部以模板存取：`as<T>()` / `take<T>()` 取回、`set<T>()` 写入。
     */

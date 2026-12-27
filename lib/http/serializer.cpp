@@ -1,8 +1,7 @@
 #include "http/serializer.h"
-#include "beast_alias.hpp"
+#include "http/error.h"
 #include "stream/http_stream.hpp"
 #include <algorithm>
-#include <boost/beast/http/error.hpp>
 #include <charconv>
 #include <type_traits>
 
@@ -166,7 +165,7 @@ namespace httplib::detail
                 {
                     if (piece_count_ == 0)
                     {
-                        ec = http::error::need_buffer;
+                        ec = httplib::detail::http_error::need_buffer;
                     }
                     return;
                 }
@@ -193,7 +192,7 @@ namespace httplib::detail
             {
                 if (piece_count_ == 0)
                 {
-                    ec = http::error::need_buffer;
+                    ec = httplib::detail::http_error::need_buffer;
                 }
                 return;
             }

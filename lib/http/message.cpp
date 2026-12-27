@@ -236,21 +236,21 @@ namespace httplib::detail
                 f.set("Connection", out);
             }
         }
+    } // namespace
 
-        std::string_view
-        method_name_text(httplib::method m) noexcept
+    std::string_view
+    method_name_text(httplib::method m) noexcept
+    {
+        switch (m)
         {
-            switch (m)
-            {
 #define HTTPLIB_METHOD_CASE(N, V, S) \
     case httplib::method::N:         \
         return S;
-                HTTPLIB_METHOD_TABLE(HTTPLIB_METHOD_CASE)
+            HTTPLIB_METHOD_TABLE(HTTPLIB_METHOD_CASE)
 #undef HTTPLIB_METHOD_CASE
-            }
-            return {};
         }
-    } // namespace
+        return {};
+    }
 
     std::pmr::memory_resource*
     message::resolve(std::pmr::memory_resource* r) noexcept

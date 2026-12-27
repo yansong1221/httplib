@@ -3,7 +3,6 @@
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
 #ifdef HTTPLIB_ENABLED_JWT
-#include "beast_alias.hpp"
 #include <spdlog/spdlog.h>
 #include <string>
 

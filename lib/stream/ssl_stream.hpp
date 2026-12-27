@@ -1,6 +1,6 @@
 #pragma once
 #include "httplib/forward.hpp"
-#include <boost/beast/core/detail/config.hpp>
+#include <boost/beast/core/stream_traits.hpp>
 #include <memory>
 
 // This include is necessary to work with `ssl::stream` and
@@ -9,7 +9,6 @@
 
 // VFALCO We include this because anyone who uses ssl will
 //        very likely need to check for ssl::error::stream_truncated
-#include "beast_alias.hpp"
 #include <boost/asio/ssl/error.hpp>
 #include <boost/asio/ssl/stream.hpp>
 
@@ -42,11 +41,11 @@ namespace httplib::detail
     }
 
     template <class AsyncStream,
-              typename TeardownHandler = net::default_completion_token_t<beast::executor_type<AsyncStream>>>
+              typename TeardownHandler = net::default_completion_token_t<boost::beast::executor_type<AsyncStream>>>
     void
     async_teardown(boost::beast::role_type role,
                    ssl_stream<AsyncStream>& stream,
-                   TeardownHandler&& handler = net::default_completion_token_t<beast::executor_type<AsyncStream>> {})
+                   TeardownHandler&& handler = net::default_completion_token_t<boost::beast::executor_type<AsyncStream>> {})
     {
         // Just forward it to the underlying ssl::stream
         using boost::beast::websocket::async_teardown;

@@ -16,11 +16,11 @@
 #include <unordered_map>
 #include <utility>
 #endif
-#include "beast_alias.hpp"
+#include "plain_stream.hpp"
 #include "boost/asio/use_awaitable.hpp"
 #include <boost/asio/ip/tcp.hpp>
-#include <boost/beast/core/basic_stream.hpp>
 #include <boost/system/result.hpp>
+#include <type_traits>
 
 namespace httplib::detail
 {
@@ -28,7 +28,7 @@ namespace httplib::detail
     class http_stream
     {
       public:
-        using plain_stream = beast::basic_stream<net::ip::tcp, net::any_io_executor, beast::simple_rate_policy>;
+        using plain_stream = httplib::detail::plain_stream;
 #ifdef HTTPLIB_ENABLED_SSL
         using tls_stream = ssl_stream<plain_stream>;
         // TLS 连接状态（~400 B）远大于 plain，按需堆分配以缩小每条连接的常驻占用。
@@ -38,6 +38,21 @@ namespace httplib::detail
 #endif
 
       private:
+        /// 去掉 TLS 层，取到底层 plain_stream（plain 原样返回，TLS 返回 next_layer()）。
+        template <typename T>
+        static auto&
+        lowest_stream(T& t) noexcept
+        {
+            if constexpr (std::is_same_v<std::decay_t<T>, plain_stream>)
+            {
+                return t;
+            }
+            else
+            {
+                return t.next_layer();
+            }
+        }
+
         // 定义放在调用点之前：GCC 不允许在推导返回类型（decltype(auto)）的
         // 成员函数定义之前就先使用它。
         template <typename Visitor>
@@ -86,12 +101,12 @@ namespace httplib::detail
         auto&
         socket() &
         {
-            return visit_stream([](auto& t) mutable -> auto& { return beast::get_lowest_layer(t).socket(); });
+            return visit_stream([](auto& t) mutable -> auto& { return lowest_stream(t).socket(); });
         }
         auto const&
         socket() const&
         {
-            return visit_stream([](auto& t) mutable -> auto const& { return beast::get_lowest_layer(t).socket(); });
+            return visit_stream([](auto& t) mutable -> auto const& { return lowest_stream(t).socket(); });
         }
         template <typename MutableBufferSequence, typename ReadHandler>
         auto
@@ -165,28 +180,28 @@ namespace httplib::detail
         void
         expires_after(net::steady_timer::duration const& expiry_time)
         {
-            visit_stream([&](auto& t) { beast::get_lowest_layer(t).expires_after(expiry_time); });
+            visit_stream([&](auto& t) { lowest_stream(t).expires_after(expiry_time); });
         }
         void
         expires_at(net::steady_timer::time_point const& expiry_time)
         {
-            visit_stream([&](auto& t) { beast::get_lowest_layer(t).expires_at(expiry_time); });
+            visit_stream([&](auto& t) { lowest_stream(t).expires_at(expiry_time); });
         }
         void
         expires_never()
         {
-            visit_stream([](auto& t) { beast::get_lowest_layer(t).expires_never(); });
+            visit_stream([](auto& t) { lowest_stream(t).expires_never(); });
         }
 
         auto&
         rate_policy() & noexcept
         {
-            return visit_stream([](auto& t) mutable -> auto& { return beast::get_lowest_layer(t).rate_policy(); });
+            return visit_stream([](auto& t) mutable -> auto& { return lowest_stream(t).rate_policy(); });
         }
         auto&
         rate_policy() const& noexcept
         {
-            return visit_stream([](auto& t) -> auto& { return beast::get_lowest_layer(t).rate_policy(); });
+            return visit_stream([](auto& t) -> auto& { return lowest_stream(t).rate_policy(); });
         }
 
         void
@@ -233,7 +248,7 @@ namespace httplib::detail
 #ifdef HTTPLIB_ENABLED_SSL
                     if constexpr (std::is_same_v<stream_type, tls_stream>)
                     {
-                        beast::get_lowest_layer(t).expires_after(timeout);
+                        lowest_stream(t).expires_after(timeout);
                         co_await t.async_shutdown(util::net_awaitable[ec]);
                     }
 #endif
@@ -321,12 +336,12 @@ namespace httplib::detail
                 auto stream = std::make_unique<tls_stream>(executor, ssl_ctx);
                 if (!SSL_set_tlsext_host_name(stream->native_handle(), host.c_str()))
                 {
-                    beast::error_code ec { static_cast<int>(::ERR_get_error()), net::error::get_ssl_category() };
+                    boost::system::error_code ec { static_cast<int>(::ERR_get_error()), net::error::get_ssl_category() };
                     return ec;
                 }
                 if (verify_ssl)
                 {
-                    beast::error_code host_ec;
+                    boost::system::error_code host_ec;
                     stream->set_verify_callback(ssl::host_name_verification(host), host_ec);
                     if (host_ec)
                     {

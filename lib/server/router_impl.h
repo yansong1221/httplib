@@ -1,9 +1,7 @@
 #pragma once
-#include "beast_alias.hpp"
 #include "httplib/server/router.hpp"
 #include "httplib/util/string_hash.hpp"
 #include "util/pmr_string_map.hpp"
-#include <boost/beast/http/verb.hpp>
 #include <cstddef>
 #include <functional>
 #include <memory>

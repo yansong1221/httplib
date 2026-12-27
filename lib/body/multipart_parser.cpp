@@ -1,9 +1,8 @@
 #include "body/multipart_parser.hpp"
-#include "beast_alias.hpp"
+#include "http/error.h"
 #include "httplib/util/misc.hpp"
 #include <algorithm>
 #include <boost/algorithm/string/trim.hpp>
-#include <boost/beast/http/error.hpp>
 #include <cctype>
 #include <cstddef>
 #include <random>
@@ -147,7 +146,7 @@ namespace httplib::detail
                                                   auto pos = line.find(":");
                                                   if (pos == std::string_view::npos)
                                                   {
-                                                      ec = http::error::unexpected_body;
+                                                      ec = httplib::detail::http_error::unexpected_body;
                                                       return false;
                                                   }
 
@@ -214,7 +213,7 @@ namespace httplib::detail
                           });
         if (boundary_.empty())
         {
-            ec = http::error::bad_field;
+            ec = httplib::detail::http_error::bad_field;
         }
         else
         {
@@ -260,7 +259,7 @@ namespace httplib::detail
         {
             if (!sv.empty())
             {
-                ec = http::error::unexpected_body;
+                ec = httplib::detail::http_error::unexpected_body;
             }
             return;
         }
@@ -293,7 +292,7 @@ namespace httplib::detail
                         need_more_data = true;
                         break;
                     }
-                    ec = http::error::unexpected_body;
+                    ec = httplib::detail::http_error::unexpected_body;
                 }
                 break;
                 case step::boundary_header:
@@ -321,12 +320,12 @@ namespace httplib::detail
                             auto semi = value.find(";");
                             if (semi == std::string_view::npos)
                             {
-                                ec = http::error::unexpected_body;
+                                ec = httplib::detail::http_error::unexpected_body;
                                 break;
                             }
                             else if (boost::trim_copy(value.substr(0, semi)) != "form-data")
                             {
-                                ec = http::error::unexpected_body;
+                                ec = httplib::detail::http_error::unexpected_body;
                                 break;
                             }
                             value.remove_prefix(semi + 1);
@@ -395,7 +394,7 @@ namespace httplib::detail
                         if (body_.params.max_file_size && field_bytes_ > body_.params.max_file_size)
                         {
                             abort_file();
-                            ec = http::error::body_limit;
+                            ec = httplib::detail::http_error::body_limit;
                             return;
                         }
                         if (save_to_file)
@@ -425,7 +424,7 @@ namespace httplib::detail
                         sv.remove_prefix(pos + delim_size);
                         if (body_.params.max_fields != 0 && body_.fields.size() >= body_.params.max_fields)
                         {
-                            ec = http::error::body_limit;
+                            ec = httplib::detail::http_error::body_limit;
                             break;
                         }
                         body_.fields.push_back(std::move(field_data_));
@@ -458,7 +457,7 @@ namespace httplib::detail
 
         if (step_ == step::eof && !sv.empty())
         {
-            ec = http::error::unexpected_body;
+            ec = httplib::detail::http_error::unexpected_body;
         }
         if (ec)
         {
@@ -480,7 +479,7 @@ namespace httplib::detail
         }
         if (step_ != step::eof)
         {
-            ec = http::error::partial_message;
+            ec = httplib::detail::http_error::partial_message;
         }
     }
 
@@ -501,7 +500,7 @@ namespace httplib::detail
             auto canonical_file = fs::weakly_canonical(candidate);
             if (canonical_file.string().rfind(canonical_dir.string(), 0) != 0)
             {
-                ec = http::error::body_limit;
+                ec = httplib::detail::http_error::body_limit;
                 return;
             }
             current_file_path_ = candidate;

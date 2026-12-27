@@ -25,7 +25,6 @@
 #include <fstream>
 
 #ifdef HTTPLIB_ENABLED_SSL
-#include "beast_alias.hpp"
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #endif

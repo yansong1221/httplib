@@ -1,19 +1,14 @@
 #pragma once
-#include "beast_alias.hpp"
 #include "body/body_state.hpp"
 #include "body/codec.hpp"
 #include "body/sink.hpp"
-#include "http/beast_fields.hpp"
+#include "http/error.h"
+#include "http/message_ops.hpp"
 #include "httplib/fs.hpp"
 #include "httplib/http/body.hpp"
 #include "httplib/util/async_mutex.hpp"
 #include <array>
 #include <boost/asio/error.hpp>
-#include <boost/beast/core/string.hpp>
-#include <boost/beast/http/buffer_body.hpp>
-#include <boost/beast/http/empty_body.hpp>
-#include <boost/beast/http/error.hpp>
-#include <boost/beast/http/field.hpp>
 #include <boost/json/value.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/result.hpp>
@@ -29,7 +24,7 @@ namespace httplib::detail
 {
     /** 通用 lazy body 读取器（非 CRTP）。
 
-        线上固定用 Beast `http::buffer_body` 逐块读取：每次给 parser 挂上暂存缓冲，
+        线上固定用 `buffer_body` 逐块读取：每次给 parser 挂上暂存缓冲，
         读到的字节喂给 `httplib::detail::stream_decoder`（自写解压），解压结果再喂给 sink。业务结果
         写入 @ref body_state，是读方向的唯一入口。
 
@@ -47,20 +42,17 @@ namespace httplib::detail
         body 读取完成后写入本对象的 body_state；派生方如需副作用（如 client 清理 read_impl_），
         在构造时传入 on_stored 回调。
     */
-    template <bool IsRequest,
-              typename Source,
-              typename RawParser = httplib::detail::beast_message_parser<IsRequest, http::buffer_body>>
+    template <bool IsRequest, typename Source, typename RawParser>
     class body_reader
     {
       public:
-        using header_parser_t = httplib::detail::beast_message_parser<IsRequest, http::empty_body>;
         using raw_parser_t = RawParser;
         using state_t = httplib::detail::body_state;
 
         static constexpr std::size_t staging_size = 64 * 1024;
 
-        /// HeaderParser 可以是与 raw_parser_t 对应的 empty_body Beast parser（客户端），
-        /// 也可以是自带完整生命周期的服务端解析器；二者都直接移动构造 raw_parser_。
+        /// HeaderParser 是客户端或服务端自己的解析器（response_parser / server_request_parser），
+        /// 直接移动构造 raw_parser_。
         template <typename HeaderParser>
         body_reader(net::any_io_executor executor,
                     Source* source,
@@ -459,7 +451,7 @@ namespace httplib::detail
                 body.size = buf.size();
 
                 co_await source_->read_some(raw_parser_, ec);
-                if (ec == http::error::need_buffer)
+                if (ec == httplib::detail::http_error::need_buffer)
                 {
                     ec = {};
                 }

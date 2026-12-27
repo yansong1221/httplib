@@ -1,26 +1,23 @@
 #include "session.hpp"
-#include "beast_alias.hpp"
 #include "server_impl.h"
 #include "body/source.hpp"
 #include "compress/compressor.hpp"
 #include "http/accept_content.hpp"
+#include "http/error.h"
 #include "httplib/server/response.hpp"
 #include "httplib/server/router.hpp"
 #include "httplib/server/server.hpp"
 #include "request_impl.hpp"
 #include "request_parser.hpp"
 #include "response_impl.hpp"
+#include "stream/detect_ssl.hpp"
 #include "util/logging.hpp"
 #include "websocket_conn_impl.hpp"
 #include <boost/algorithm/string/join.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/write.hpp>
-#include <boost/beast/core/detect_ssl.hpp>
-#include <boost/beast/http/buffer_body.hpp>
-#include <boost/beast/http/empty_body.hpp>
-#include <boost/beast/http/serializer.hpp>
-#include <boost/beast/websocket/rfc6455.hpp>
+#include "httplib/util/string_util.hpp"
 #include <algorithm>
 #include <cassert>
 #include <cstring>
@@ -220,7 +217,8 @@ namespace httplib::server
         {
             timeout_scope guard(
                 self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
-            bool is_ssl = co_await beast::async_detect_ssl(st.stream, self.read_buffer_, util::net_awaitable[ec]);
+            bool is_ssl = co_await httplib::detail::async_detect_ssl(
+                st.stream, self.read_buffer_, util::net_awaitable[ec]);
             if (ec)
             {
                 LOG_TRACE(self.server_impl_->get_logger(), "async_detect_ssl failed: {}", ec.message());
@@ -356,7 +354,7 @@ namespace httplib::server
                 }
                 else if (req.method() != method::connect)
                 {
-                    if (beast::iequals(req[field::expect], "100-continue"))
+                    if (util::iequals(req[field::expect], "100-continue"))
                     {
                         auto cont_resp = response::impl::create(get_impl(req).get().version(),
                                                                 true,
@@ -608,7 +606,7 @@ namespace httplib::server
 
             if (read_buffer_.size() == read_buffer_.max_size())
             {
-                ec = make_error_code(http::error::header_limit);
+                ec = make_error_code(httplib::detail::http_error::header_limit);
                 co_return;
             }
             auto mb = read_buffer_.prepare(read_buffer_.max_size() - read_buffer_.size());
@@ -619,7 +617,7 @@ namespace httplib::server
             }
             if (n == 0)
             {
-                ec = make_error_code(http::error::end_of_stream);
+                ec = make_error_code(httplib::detail::http_error::end_of_stream);
                 co_return;
             }
             read_buffer_.commit(n);
@@ -689,7 +687,7 @@ namespace httplib::server
             {
                 if (n == 0)
                 {
-                    ec = make_error_code(http::error::end_of_stream);
+                    ec = make_error_code(httplib::detail::http_error::end_of_stream);
                 }
                 else
                 {
@@ -728,7 +726,7 @@ namespace httplib::server
                     }
                     if (r.consumed == 0)
                     {
-                        ec = make_error_code(http::error::bad_line_ending);
+                        ec = make_error_code(httplib::detail::http_error::bad_line_ending);
                         break;
                     }
                     continue;
@@ -742,7 +740,7 @@ namespace httplib::server
                 }
                 if (n == 0)
                 {
-                    ec = make_error_code(http::error::end_of_stream);
+                    ec = make_error_code(httplib::detail::http_error::end_of_stream);
                     break;
                 }
                 read_buffer_.commit(n);
@@ -888,7 +886,7 @@ namespace httplib::server
 #ifdef HTTPLIB_ENABLED_SSL
                 else if constexpr (std::is_same_v<T, tls_handshake_state>)
                 {
-                    beast::get_lowest_layer(*st.stream).socket().close(ec);
+                    st.stream->next_layer().socket().close(ec);
                 }
 #endif
                 else if constexpr (std::is_same_v<T, http_state>)

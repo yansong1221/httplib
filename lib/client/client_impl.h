@@ -1,7 +1,7 @@
 #pragma once
 
-#include "beast_alias.hpp"
 #include "body/source.hpp"
+#include "http/error.h"
 #include "http/response_parser.h"
 #include "http/serializer.h"
 #include "httplib/client/client.hpp"
@@ -127,7 +127,7 @@ namespace httplib::client
         is_retryable(boost::system::error_code ec)
         {
             return ec == boost::asio::error::connection_aborted || ec == boost::asio::error::connection_reset
-                   || ec == http::error::end_of_stream;
+                   || ec == httplib::detail::http_error::end_of_stream;
         }
 
         // NOTE: async_write / async_read / async_read_some 是无锁读写原语，串行化

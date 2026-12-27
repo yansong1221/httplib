@@ -1,9 +1,8 @@
 #pragma once
-#include "beast_alias.hpp"
 #include "compress/compressor.hpp"
 #include "httplib/forward.hpp"
+#include "httplib/util/string_util.hpp"
 #include <boost/asio/buffer.hpp>
-#include <boost/beast/core/string.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/result.hpp>
 #include <cstdint>
@@ -17,7 +16,7 @@ namespace httplib::detail
         逐块喂入线上压缩字节（`feed`），逐块取出解压结果（`drain`）。`identity` / 未知编码
         退化为纯透传（`transforms() == false`），此时 `feed` 的字节原样进内部缓冲。
 
-        解压炸弹防护：`limit > 0` 时对**产出**字节计数，超过报 `http::error::body_limit`，
+        解压炸弹防护：`limit > 0` 时对**产出**字节计数，超过报 `http_error::body_limit`，
         边界与 Beast 的 body_limit 一致（恰好 limit 放行）。压缩后的输入字节不在此额度内
         ——它们由上层 parser 按其 body_limit 单独限制（session.cpp / client_impl.cpp），此处
         不再拿 Content-Length 复查一遍：那既量纲不对（压缩长度 vs 解压产出），也和 Beast 的
@@ -117,7 +116,7 @@ namespace httplib::detail
     inline bool
     is_identity_encoding(std::string_view encoding)
     {
-        return encoding.empty() || boost::beast::iequals(encoding, "identity");
+        return encoding.empty() || util::iequals(encoding, "identity");
     }
 
     /// 一次性解压，`encoding` 为 identity/未知时原样返回。

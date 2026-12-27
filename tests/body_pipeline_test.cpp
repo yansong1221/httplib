@@ -1,4 +1,3 @@
-#include "beast_alias.hpp"
 #include "body/body_state.hpp"
 #include "body/body_writer.hpp"
 #include "body/codec.hpp"
@@ -27,7 +26,6 @@
 #include <vector>
 
 namespace body = httplib::detail;
-namespace http = httplib::http;
 namespace net = httplib::net;
 namespace json = boost::json;
 
@@ -442,14 +440,14 @@ TEST_CASE("form_data_sink: boundary parsing handles parameters and rejects malfo
     body::form_data_sink bad_boundary("multipart/form-data; boundary=abc=def");
     boost::system::error_code bad_ec;
     bad_boundary.init(std::nullopt, bad_ec);
-    REQUIRE(bad_ec == http::error::bad_field);
+    REQUIRE(bad_ec == httplib::detail::http_error::bad_field);
 
     body::form_data_sink bad_header("multipart/form-data; boundary=b");
     bad_header.init(std::nullopt, bad_ec);
     REQUIRE_FALSE(bad_ec);
     std::string const malformed = "--b\r\nBrokenHeader\r\n\r\nx\r\n--b--\r\n";
     bad_header.put(net::buffer(malformed), bad_ec);
-    REQUIRE(bad_ec == http::error::unexpected_body);
+    REQUIRE(bad_ec == httplib::detail::http_error::unexpected_body);
 }
 
 TEST_CASE("http_ranges: parses lists and rejects malformed ranges", "[body_pipeline]")
@@ -652,7 +650,7 @@ TEST_CASE("codec: produced-bytes limit is not reduced by compressed length", "[b
     {
         bomb.flush(ec);
     }
-    REQUIRE(ec == http::error::body_limit);
+    REQUIRE(ec == httplib::detail::http_error::body_limit);
 }
 
 // 回归：拿 Content-Length（线上压缩长度）复查一遍额度，两个毛病同时暴露。
@@ -706,7 +704,7 @@ TEST_CASE("codec: compressed Content-Length must not pre-reject a within-limit b
     {
         tight.flush(ec);
     }
-    REQUIRE(ec == http::error::body_limit);
+    REQUIRE(ec == httplib::detail::http_error::body_limit);
 }
 #endif
 

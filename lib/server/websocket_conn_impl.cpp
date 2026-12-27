@@ -1,7 +1,7 @@
 #include "websocket_conn_impl.hpp"
 #include "beast_alias.hpp"
 #include "enum_conv.hpp"
-#include "http/beast_fields.hpp"
+#include "http/message.h"
 #include "httplib/client/ws_client.hpp"
 #include "request_impl.hpp"
 #include "response_impl.hpp"
@@ -296,8 +296,8 @@ namespace httplib::server
         {
             // 握手响应仍由 Beast WebSocket 生成，过渡期把私有消息转为 Beast 请求。
             auto const& msg = get_impl(req_).get();
-            httplib::detail::beast_request<http::empty_body> handshake;
-            handshake.method(httplib::detail::to_verb(msg.method()));
+            boost::beast::http::request<boost::beast::http::empty_body> handshake;
+            handshake.method_string(beast::string_view(msg.method_string().data(), msg.method_string().size()));
             handshake.target(beast::string_view(msg.target().data(), msg.target().size()));
             handshake.version(msg.version());
             for (auto it = msg.begin(), last = msg.end(); it != last; ++it)

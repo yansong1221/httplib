@@ -1,5 +1,4 @@
 #pragma once
-#include "beast_alias.hpp"
 #include "body/body_reader.hpp"
 #include "body/sink.hpp"
 #include "httplib/http/form_data.hpp"
@@ -14,8 +13,6 @@
 #include "util/pmr_string_map.hpp"
 #include <algorithm>
 #include <boost/asio/ip/tcp.hpp>
-#include <boost/beast/http/empty_body.hpp>
-#include <boost/beast/http/parser.hpp>
 #include <boost/system/result.hpp>
 #include <chrono>
 #include <cstring>

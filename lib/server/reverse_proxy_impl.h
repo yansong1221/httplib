@@ -1,5 +1,4 @@
 #pragma once
-#include "beast_alias.hpp"
 #include "httplib/client/client_pool.hpp"
 #include "httplib/client/lazy_request.hpp"
 #include "httplib/client/response.hpp"

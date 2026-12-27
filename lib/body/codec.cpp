@@ -1,7 +1,6 @@
 #include "body/codec.hpp"
-#include "beast_alias.hpp"
+#include "http/error.h"
 #include <algorithm>
-#include <boost/beast/http/error.hpp>
 #include <cstring>
 
 namespace httplib::detail
@@ -142,7 +141,7 @@ namespace httplib::detail
             produced_ += size;
             if (produced_ > limit_)
             {
-                ec = http::error::body_limit;
+                ec = httplib::detail::http_error::body_limit;
             }
         }
     }

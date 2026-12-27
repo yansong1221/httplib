@@ -44,10 +44,9 @@ namespace httplib
 
       private:
         header() noexcept = default;
-        void rebind(void const* element, bool beast) noexcept;
+        void rebind(void const* element) noexcept;
 
         void const* element_ = nullptr;
-        bool beast_ = false;
 
         friend class headers;
     };
@@ -107,11 +106,8 @@ namespace httplib
         /**
          * \brief 全部字段的生成器，按线序，重复头展开成多条。
          * \details
-         * 返回生成器而非迭代器：beast 的字段集合是侵入式链表，其 \c const_iterator
-         * 虽是 \c basic_fields 的 public typedef，但指向的元素类型是私有 typedef，
-         * 无法在本头里命名出完整的字段视图类型；改用协程后遍历主体落在 \c lib/ 的
-         * 协程帧里，那里可以直接用 beast 迭代器（\c ++ 为 O(1)），而公共头不出现任何
-         * Boost 类型。
+         * 返回生成器而非迭代器：遍历主体落在 \c lib/ 的协程帧里，那里可以直接用
+         * 底层字段集合的迭代器（\c ++ 为 O(1)），而公共头不出现任何内部类型。
          *
          * 产出 \c header const& ：被观察的是协程帧内那一个 \ref header ，沿链复用，
          * 不逐字段分配。
@@ -146,20 +142,18 @@ namespace httplib
 
         /// 必须定义在 lib/ 里：类内只要定义任何构造函数，MSVC 就会在本头实例化
         /// owned_ 的析构（EH 清理路径），而 impl 在此处不完整。
-        explicit headers(borrowed_tag, void* borrowed, bool beast_backed) noexcept;
+        explicit headers(borrowed_tag, void* borrowed) noexcept;
 
-        /// 库内部用：参数是底层字段集合（自有或过渡期 Beast 字段），调用方拿不到它，
-        /// 故只有库内能调用。
-        static headers borrow(void* borrowed, bool beast_backed) noexcept;
+        /// 库内部用：参数是底层字段集合，调用方拿不到它，故只有库内能调用。
+        static headers borrow(void* borrowed) noexcept;
 
         // 不变式（二者必居其一，移动后源两者皆空）：
         //   自有：owned_ != nullptr 且 p_ == static_cast<void*>(static_cast<impl*>(owned_.get()))
         //   借用：owned_ == nullptr 且 p_ != nullptr（直接指向底层字段集合）
         // p_ 用 void* 是为了让自有（派生的 impl）与借用（字段集合）都只保存字段集合
-        // 基类子对象地址；beast_backed_ 标记借用对象是过渡期仍由 Beast 驱动的字段集合。
+        // 基类子对象地址。
         void* p_ = nullptr;
         std::unique_ptr<impl> owned_;
-        bool beast_backed_ = false;
     };
 
     /**

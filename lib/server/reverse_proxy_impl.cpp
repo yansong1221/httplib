@@ -1,5 +1,4 @@
 #include "reverse_proxy_impl.h"
-#include "beast_alias.hpp"
 #include "client/lazy_request_impl.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
@@ -19,7 +18,7 @@ namespace httplib::server::detail
         httplib::status
         upstream_error_to_status(boost::system::error_code ec)
         {
-            if (ec == boost::asio::error::timed_out || ec == boost::beast::error::timeout)
+            if (ec == boost::asio::error::timed_out)
             {
                 return status::gateway_timeout;
             }

@@ -1,7 +1,6 @@
 #include "httplib/server/mount_point_entry.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
-#include "beast_alias.hpp"
 #include "html/html.h"
 #include "path_segments.hpp"
 #include "request_impl.hpp"
@@ -272,7 +271,7 @@ namespace httplib::server
             return;
         }
 
-        beast::error_code html_ec;
+        boost::system::error_code html_ec;
         switch (impl_->directory_type)
         {
             case mount_point_entry::dir_format_type::json:

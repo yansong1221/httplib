@@ -184,6 +184,9 @@ namespace httplib::detail
         body_value_type body_;
     };
 
+    /// 方法码 -> 线上方法名（HTTPLIB_METHOD_TABLE 的字面值）；未知返回空串。
+    std::string_view method_name_text(httplib::method m) noexcept;
+
     /// 状态码 -> 标准原因短语（reason-phrase）；未知码返回 "<unknown-status>"。
     std::string_view status_reason(httplib::status s) noexcept;
 

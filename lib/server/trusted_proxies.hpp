@@ -1,6 +1,6 @@
 #pragma once
-#include "beast_alias.hpp"
 #include "httplib/export.hpp"
+#include "httplib/forward.hpp"
 #include <boost/asio/ip/address.hpp>
 #include <cstdint>
 #include <string>

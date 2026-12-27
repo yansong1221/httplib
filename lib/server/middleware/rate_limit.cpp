@@ -2,7 +2,6 @@
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/util/string_hash.hpp"
-#include "beast_alias.hpp"
 #include <array>
 #include <atomic>
 #include <mutex>

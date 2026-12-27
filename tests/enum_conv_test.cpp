@@ -1,15 +1,15 @@
 #include "enum_conv.hpp"
+#include "http/message.h"
 #include <catch2/catch_test_macros.hpp>
 #include <set>
 #include <string_view>
 
-// 名字表在 httplib::detail（lib/enum_conv.hpp），Beast 侧类型经 httplib::http 暴露；
-// 测试用例统一写 detail:: / http::，靠这一行引入，不必逐处写全限定名。
 using namespace httplib;
 
 // 枚举值、字段名和标准状态码来自 include/httplib/http/enums.hpp 的 X-macro；
-// lib/enum_conv.hpp 与本文件都从同一份清单展开，不再维护第二 / 第三份名单。
-// 覆盖性仍由本文件兜：名字表漏掉一个枚举值时，该值会静默退回兜底 return。
+// method_name_text / status_reason / string_to_method / field_name 都从同一份清单
+// 展开，不再维护第二 / 第三份名单。覆盖性仍由本文件兜：名字表漏掉一个枚举值时，
+// 该值会静默退回兜底 return。
 
 namespace
 {
@@ -20,40 +20,31 @@ namespace
 #define HTTPLIB_COUNT_FIELD(N, V, S) +1
     constexpr unsigned kFieldCount = 0 HTTPLIB_FIELD_TABLE(HTTPLIB_COUNT_FIELD);
 #undef HTTPLIB_COUNT_FIELD
-
-#define HTTPLIB_STATUS_CODE(N, V, S) V,
-    constexpr unsigned kStatusCodes[] = { HTTPLIB_STATUS_TABLE(HTTPLIB_STATUS_CODE) };
-#undef HTTPLIB_STATUS_CODE
-
-    // 逐值检查一个方向的全覆盖 + 往返一致。fwd / rev 用 lambda 传入而非函数指针：
-    // to_status 是重载集，模板无法从重载集推导。
-    template <typename Mine, typename Theirs, typename Fwd, typename Rev>
-    void
-    check_pair(unsigned count, Fwd fwd, Rev rev)
-    {
-        for (unsigned i = 0; i < count; ++i)
-        {
-            auto const mine = static_cast<Mine>(i);
-            auto const theirs = fwd(mine);
-
-            CAPTURE(i);
-            // 0 是 unknown，自映射到 unknown 是对的；其余值若也落到 unknown，说明
-            // 名字表漏了这一行。
-            if (i != 0)
-            {
-                CHECK(theirs != Theirs::unknown);
-            }
-            CHECK(rev(theirs) == mine);
-        }
-    }
 } // namespace
 
-TEST_CASE("enum_conv: method 与 http::verb 双向全覆盖")
+TEST_CASE("enum_conv: method 名字表与 string_to_method 双向一致")
 {
-    check_pair<httplib::method, http::verb>(
-        kMethodCount,
-        [](httplib::method v) { return detail::to_verb(v); },
-        [](http::verb v) { return detail::to_method(v); });
+    std::set<std::string_view> names;
+
+#define HTTPLIB_CHECK_METHOD(N, V, S)                                        \
+    {                                                                        \
+        auto const mine = httplib::method::N;                                \
+        auto const name = detail::method_name_text(mine);                    \
+        CAPTURE(mine, name);                                                 \
+        CHECK(name == std::string_view(S));                                  \
+        CHECK(httplib::string_to_method(S) == mine);                         \
+        if (mine != httplib::method::unknown)                                \
+        {                                                                    \
+            REQUIRE_FALSE(name.empty());                                     \
+            CHECK(names.insert(name).second);                                \
+        }                                                                    \
+    }
+    HTTPLIB_METHOD_TABLE(HTTPLIB_CHECK_METHOD)
+#undef HTTPLIB_CHECK_METHOD
+
+    CHECK(names.size() == kMethodCount - 1);
+    CHECK(detail::method_name_text(static_cast<httplib::method>(9999)).empty());
+    CHECK(httplib::string_to_method("NO-SUCH-METHOD") == httplib::method::unknown);
 }
 
 TEST_CASE("enum_conv: field 与本库字段名字面值双向一致")
@@ -82,30 +73,32 @@ TEST_CASE("enum_conv: 字段名匹配大小写不敏感")
     CHECK(detail::field_from_name("") == httplib::field::unknown);
 }
 
-TEST_CASE("enum_conv: status 与 http::status 双向全覆盖，且数值是标准 HTTP 码")
+TEST_CASE("enum_conv: status 数值与标准原因短语一致")
 {
-    for (auto const code : kStatusCodes)
-    {
-        auto const mine = static_cast<httplib::status>(code);
-        auto const theirs = detail::to_status(mine);
-
-        CAPTURE(code);
-        if (code != 0)
-        {
-            CHECK(theirs != http::status::unknown);
-        }
-        CHECK(detail::to_status(theirs) == mine);
+#define HTTPLIB_CHECK_STATUS(N, V, S)                                        \
+    {                                                                        \
+        auto const mine = httplib::status::N;                                \
+        auto const code = static_cast<unsigned>(mine);                       \
+        CAPTURE(mine, code);                                                 \
+        CHECK(code == static_cast<unsigned>(V));                             \
+        if (code == 0)                                                       \
+        {                                                                    \
+            CHECK(detail::status_reason(mine) == std::string_view("<unknown-status>")); \
+        }                                                                    \
+        else                                                                 \
+        {                                                                    \
+            CHECK(detail::status_reason(mine) == std::string_view(S));       \
+        }                                                                    \
     }
+    HTTPLIB_STATUS_TABLE(HTTPLIB_CHECK_STATUS)
+#undef HTTPLIB_CHECK_STATUS
+
+    CHECK(detail::status_reason(static_cast<httplib::status>(9999)) == std::string_view("<unknown-status>"));
 }
 
 TEST_CASE("enum_conv: 枚举外的数值退回 unknown")
 {
-    // 与 enum_conv.hpp 里的 static_assert 同一件事，从调用方角度再验一次，确认
-    // 兜底 return 没被改成 UB。
-    CHECK(detail::to_verb(static_cast<httplib::method>(9999)) == http::verb::unknown);
-    CHECK(detail::to_method(static_cast<http::verb>(9999)) == httplib::method::unknown);
-    CHECK(detail::to_status(static_cast<httplib::status>(9999)) == http::status::unknown);
-    CHECK(detail::to_status(static_cast<http::status>(9999)) == httplib::status::unknown);
     CHECK(detail::field_name(static_cast<httplib::field>(9999)).empty());
     CHECK(detail::field_from_name("X-No-Such-Header") == httplib::field::unknown);
+    CHECK(httplib::string_to_method("UNKNOWN") == httplib::method::unknown);
 }

@@ -1,5 +1,4 @@
 #pragma once
-#include "beast_alias.hpp"
 #include "httplib/server/sse_writer.hpp"
 #include "httplib/server/stream_writer.hpp"
 #include <memory>

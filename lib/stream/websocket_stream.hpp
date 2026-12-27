@@ -5,6 +5,7 @@
 #endif
 #include "beast_alias.hpp"
 #include "http_stream.hpp"
+#include "plain_stream_ws.hpp"
 #include <boost/asio/steady_timer.hpp>
 #include <boost/beast/websocket/stream.hpp>
 #include <functional>

@@ -8,7 +8,7 @@
 #include "httplib/server/stream_writer.hpp"
 #include "session.hpp"
 #include "util/mime_types.hpp"
-#include <boost/beast/version.hpp>
+#include "httplib/version.hpp"
 #include <fmt/format.h>
 #include <memory>
 #include <memory_resource>
@@ -53,7 +53,7 @@ namespace httplib::server
 
             this->base().result(httplib::status::not_found);
             this->base().version(version);
-            this->base().set(httplib::field::server, BOOST_BEAST_VERSION_STRING);
+            this->base().set(httplib::field::server, "httplib/" HTTPLIB_VERSION_STRING);
             this->base().set(httplib::field::date, detail::get_current_gmt_date());
             this->keep_alive(keep_alive);
         }

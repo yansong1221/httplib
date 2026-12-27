@@ -8,12 +8,13 @@
 namespace httplib
 {
 
-    // 本头不能包含任何 Boost 头。与 beast 的互转集中在 lib 私有头 enum_conv.hpp，
-    // 按名字映射，勿用 static_cast。
+    // 本头不能包含任何 Boost 头。方法/状态名字表由 lib/http/message.cpp 的
+    // method_name_text / status_reason 与 lib/enums.cpp 的 string_to_method 展开，
+    // 按字面值映射，勿用 static_cast。
     //
     // 下面三张 X-macro 是枚举值、线上名字（方法名/原因短语/字段名）与标准状态码的
-    // 唯一事实来源；lib/enum_conv.hpp 与 tests/enum_conv_test.cpp 都从这里展开，新增
-    // 枚举值只改这里一处。宏有意保留定义。
+    // 唯一事实来源；lib/http/message.cpp 与 tests/enum_conv_test.cpp 都从这里展开，
+    // 新增枚举值只改这里一处。宏有意保留定义。
 
     // clang-format off
 #define HTTPLIB_METHOD_TABLE(X) \
@@ -42,7 +43,7 @@ namespace httplib
     X(mkactivity, 22, "MKACTIVITY") \
     X(checkout, 23, "CHECKOUT") \
     X(merge, 24, "MERGE") \
-    X(msearch, 25, "MSEARCH") \
+    X(msearch, 25, "M-SEARCH") \
     X(notify, 26, "NOTIFY") \
     X(subscribe, 27, "SUBSCRIBE") \
     X(unsubscribe, 28, "UNSUBSCRIBE") \
@@ -274,7 +275,7 @@ namespace httplib
 #undef HTTPLIB_ENUM_VALUE
     };
 
-    /// 解析方法名字符串（大小写不敏感，如 "GET"、"delete"）。
+    /// 解析方法名字符串（按线上大写写法精确匹配，如 "GET"、"DELETE"）。
     /// 认不出的 token 返回 method::unknown。实现在 lib/enums.cpp。
     HTTPLIB_API method string_to_method(std::string_view s) noexcept;
 

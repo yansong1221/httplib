@@ -1,12 +1,10 @@
 #pragma once
-#include "beast_alias.hpp"
 #include "http/http_ranges.hpp"
 #include "httplib/forward.hpp"
 #include "httplib/http/form_data.hpp"
 #include "httplib/query/params.hpp"
 #include <array>
 #include <boost/asio/buffer.hpp>
-#include <boost/beast/core/flat_buffer.hpp>
 #include <boost/json/serializer.hpp>
 #include <boost/json/value.hpp>
 #include <cstddef>
@@ -177,7 +175,7 @@ namespace httplib::detail
       private:
         httplib::form_data body_;
         std::size_t field_index_ = 0;
-        beast::flat_buffer buffer_;
+        std::string buffer_;
 
         std::ifstream file_stream_;
         std::uintmax_t file_remaining_ = 0;

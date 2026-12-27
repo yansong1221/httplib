@@ -1,7 +1,6 @@
 #include "common.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
-#include <boost/beast/http/status.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 namespace net = httplib::net;

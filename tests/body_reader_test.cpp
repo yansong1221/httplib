@@ -1,5 +1,6 @@
 #include "body/body_reader.hpp"
 #include "body/sink.hpp"
+#include "http/response_parser.h"
 #include "httplib/http/body.hpp"
 #include "httplib/util/async_event.hpp"
 #include <array>
@@ -8,11 +9,6 @@
 #include <boost/asio/redirect_error.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
-#include <boost/beast/_experimental/test/stream.hpp>
-#include <boost/beast/core/flat_buffer.hpp>
-#include <boost/beast/http/empty_body.hpp>
-#include <boost/beast/http/parser.hpp>
-#include <boost/beast/http/read.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <future>
 #include <memory>
@@ -20,28 +16,24 @@
 #include <thread>
 #include <utility>
 
-namespace beast = boost::beast;
-namespace http = beast::http;
 namespace net = httplib::net;
 
 namespace
 {
-    /// 假数据源：把预置字节经 beast::test::stream 喂给 parser。
+    /// 假数据源：把预置字节直接经 response_parser::feed_head / feed_body 喂给 parser。
     /// 与 body_reader 仅通过 read_some(parser, ec) 交互 —— 无需真实 socket。
     class memory_source
     {
       public:
-        memory_source(net::any_io_executor ex, std::string data) : stream_(ex), data_(std::move(data))
-        {
-            stream_.append(data_);
-            stream_.close();
-        }
+        memory_source(net::any_io_executor const&, std::string data) : data_(std::move(data)) {}
 
         template <typename Parser>
         void
         read_header(Parser& parser, boost::system::error_code& ec)
         {
-            http::read_header(stream_, buffer_, parser, ec);
+            ec.clear();
+            auto const n = parser.feed_head(data_.data(), data_.size(), ec);
+            pos_ = n;
         }
 
         template <typename Parser>
@@ -56,7 +48,18 @@ namespace
                 ec = net::error::operation_aborted;
                 co_return;
             }
-            co_await http::async_read_some(stream_, buffer_, parser, net::redirect_error(net::use_awaitable, ec));
+            ec.clear();
+            if (pos_ >= data_.size())
+            {
+                parser.finish_eof(ec);
+                co_return;
+            }
+            auto const n = parser.feed_body(data_.data() + pos_, data_.size() - pos_, ec);
+            pos_ += n;
+            if (!ec && n == 0 && parser.body_remaining() > 0)
+            {
+                ec = net::error::operation_aborted;
+            }
         }
 
         std::size_t
@@ -72,9 +75,8 @@ namespace
         }
 
       private:
-        beast::test::stream stream_;
-        beast::flat_buffer buffer_;
         std::string data_;
+        std::size_t pos_ = 0;
         std::size_t read_calls_ = 0;
         std::size_t max_reads_ = 0; // 0 = 不限
     };
@@ -86,7 +88,7 @@ namespace
                + body;
     }
 
-    using response_reader = httplib::detail::body_reader<false, memory_source>;
+    using response_reader = httplib::detail::body_reader<false, memory_source, httplib::detail::response_parser>;
 
     /// 在「读到 body 末尾」的那一刻把读协程挂住：此时 read_mutex_ 仍被持有，但 parser
     /// 已经 is_done()。用来复现 is_body_done() 的数据竞争 —— 锁外直读 parser 会给出
@@ -94,30 +96,39 @@ namespace
     class hold_at_end_source
     {
       public:
-        hold_at_end_source(net::any_io_executor ex,
+        hold_at_end_source(net::any_io_executor const&,
                            std::string data,
                            std::promise<void>& reached,
                            httplib::util::async_event& release)
-            : stream_(ex)
+            : data_(std::move(data))
             , reached_(reached)
             , release_(release)
         {
-            stream_.append(data);
-            stream_.close();
         }
 
         template <typename Parser>
         void
         read_header(Parser& parser, boost::system::error_code& ec)
         {
-            http::read_header(stream_, buffer_, parser, ec);
+            ec.clear();
+            auto const n = parser.feed_head(data_.data(), data_.size(), ec);
+            pos_ = n;
         }
 
         template <typename Parser>
         net::awaitable<void>
         read_some(Parser& parser, boost::system::error_code& ec)
         {
-            co_await http::async_read_some(stream_, buffer_, parser, net::redirect_error(net::use_awaitable, ec));
+            ec.clear();
+            if (pos_ < data_.size())
+            {
+                auto const n = parser.feed_body(data_.data() + pos_, data_.size() - pos_, ec);
+                pos_ += n;
+            }
+            else
+            {
+                parser.finish_eof(ec);
+            }
             if (hold_ && !ec && parser.is_done())
             {
                 hold_ = false;
@@ -127,8 +138,8 @@ namespace
         }
 
       private:
-        beast::test::stream stream_;
-        beast::flat_buffer buffer_;
+        std::string data_;
+        std::size_t pos_ = 0;
         std::promise<void>& reached_;
         httplib::util::async_event& release_;
         bool hold_ = true;
@@ -136,7 +147,7 @@ namespace
 
     response_reader
     make_reader(std::unique_ptr<memory_source> const& source,
-                std::unique_ptr<httplib::detail::beast_response_parser<http::empty_body>> header_parser,
+                std::unique_ptr<httplib::detail::response_parser> header_parser,
                 std::uint64_t body_limit,
                 net::any_io_executor ex)
     {
@@ -150,7 +161,7 @@ TEST_CASE("body_reader: materialize string body via fake source", "[body-reader]
     auto ex = ioc.get_executor();
 
     auto source = std::make_unique<memory_source>(ex, make_response("hello world"));
-    auto hp = std::make_unique<httplib::detail::beast_response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -179,7 +190,7 @@ TEST_CASE("body_reader: stream raw body via fake source", "[body-reader]")
 
     std::string body(10000, 'x');
     auto source = std::make_unique<memory_source>(ex, make_response(body));
-    auto hp = std::make_unique<httplib::detail::beast_response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -226,7 +237,7 @@ TEST_CASE("body_reader: zero-length buffer returns 0 without touching the source
 
     std::string body(10000, 'x');
     auto source = std::make_unique<memory_source>(ex, make_response(body));
-    auto hp = std::make_unique<httplib::detail::beast_response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -284,7 +295,7 @@ TEST_CASE("body_reader: stream decompressed body via fake source", "[body-reader
 
     std::string body(4096, 'y');
     auto source = std::make_unique<memory_source>(ex, make_response(body));
-    auto hp = std::make_unique<httplib::detail::beast_response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -325,7 +336,7 @@ TEST_CASE("body_reader: read_body is idempotent and keeps materialized reference
     auto ex = ioc.get_executor();
 
     auto source = std::make_unique<memory_source>(ex, make_response("{\"n\":42}"));
-    auto hp = std::make_unique<httplib::detail::beast_response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -367,7 +378,7 @@ TEST_CASE("body_reader: typed read after streaming returns error instead of thro
     auto ex = ioc.get_executor();
 
     auto source = std::make_unique<memory_source>(ex, make_response("{\"a\":1}"));
-    auto hp = std::make_unique<httplib::detail::beast_response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -420,7 +431,7 @@ TEST_CASE("body_reader: typed read after mismatched materialize returns error", 
     auto ex = ioc.get_executor();
 
     auto source = std::make_unique<memory_source>(ex, make_response(""));
-    auto hp = std::make_unique<httplib::detail::beast_response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
@@ -471,12 +482,12 @@ TEST_CASE("body_reader: is_body_done() is race-free while a read is in flight", 
     httplib::util::async_event release(ex);
 
     auto source = std::make_unique<hold_at_end_source>(ex, make_response(body), reached, release);
-    auto hp = std::make_unique<httplib::detail::beast_response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
 
-    using hold_reader = httplib::detail::body_reader<false, hold_at_end_source>;
+    using hold_reader = httplib::detail::body_reader<false, hold_at_end_source, httplib::detail::response_parser>;
     hold_reader reader(ex, source.get(), std::move(*hp), 1 << 20);
 
     std::string got;
@@ -535,7 +546,7 @@ TEST_CASE("body_reader: is_body_done() does not preempt decoder flush", "[body-r
     REQUIRE(wire.has_value());
 
     auto source = std::make_unique<memory_source>(ex, make_response(*wire, "Content-Encoding: gzip\r\n"));
-    auto hp = std::make_unique<httplib::detail::beast_response_parser<http::empty_body>>();
+    auto hp = std::make_unique<httplib::detail::response_parser>();
     boost::system::error_code hec;
     source->read_header(*hp, hec);
     REQUIRE_FALSE(hec);
