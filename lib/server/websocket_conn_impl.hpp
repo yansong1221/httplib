@@ -24,7 +24,8 @@ namespace httplib::server
         websocket_conn_impl(std::shared_ptr<http_server::impl> server_impl,
                             httplib::detail::websocket_stream&& stream,
                             request&& req,
-                            router_impl::ws_handler_entry entry);
+                            router_impl::ws_handler_entry entry,
+                            std::size_t core_index);
         ~websocket_conn_impl();
 
       public:

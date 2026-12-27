@@ -39,7 +39,7 @@ namespace
             pool.get_executor(),
             [&]() -> net::awaitable<void>
             {
-                httplib::server::http_server server(pool.get_executor());
+                httplib::server::http_server server;
                 auto null_sink = std::make_shared<spdlog::sinks::null_sink_mt>();
                 server.set_logger(std::make_shared<spdlog::logger>("test", null_sink));
 

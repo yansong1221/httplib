@@ -48,70 +48,68 @@ strand；服务端 `session` 的读写入口要求调用方已经在连接 stran
 
 ## 2. 服务端 `http_server`
 
-### 2.1 两级 strand
+### 2.1 独立 accept 线程 + 每核单线程 worker
 
 ```
-io_context
-└── strand_                    ← server::impl，全局一个
-    ├── co_accept() 循环        accept + 会话注册/注销
-    ├── async_run()            停机排空
-    └── async_stop()           acceptor cancel/close + 遍历 abort
-        │
-        └── strand（每连接一个）  ← session
-            └── conn->run()     读写循环、state 切换
+accept io_context（1 个线程）：acceptor / co_accept / 轮转分发 fd
+    │  net::post(fd, core_index)
+    ├── core 0: io_context（1 个线程）── sessions / timeout_scheduler
+    ├── core 1: io_context（1 个线程）── sessions / timeout_scheduler
+    └── ...
 ```
 
-`co_accept()`（`lib/server/server_impl.cpp:207`）为**每条连接**新建一个 strand
-（`net::make_strand(strand_.get_inner_executor())`），socket 与该 strand 绑定，连接内的所有
-协程都跑在上面。这保证一条连接的读写/abort 互相串行，而不同连接之间完全并行。
+`http_server(std::size_t io_threads = 1)` 自行创建并拥有独立的 accept `io_context` 与每核
+worker `io_context`，不接受外部执行器；`0` 自动探测可用 CPU 数。`co_accept()` 在 accept
+线程里接受连接后释放原生句柄，`net::post` 到按轮转选出的核；核线程用 `assign()` 重建
+socket、构造 `session` 并 `co_spawn(conn->run())`。每核的 `io_context` 只由自己的一个线程
+驱动，因此同一核上的连接读写、abort 天然串行，不同核之间完全并行，不需要每连接 strand。
+`executor()` / `executors()` 只借用 worker 执行器，不转移所有权。
 
-### 2.2 `sessions_` 只归 `strand_`
+### 2.2 `sessions` 只归所属核线程
 
-`std::unordered_set<std::shared_ptr<session>> sessions_` 仅在 `strand_` 上访问
-（`lib/server/server_impl.h:141`）。两处触碰：
-
-- **注册**：`co_accept()` 本协程就在 `strand_` 上，`sessions_.insert(conn)` 是同步的，
-  且发生在 `co_spawn(conn->run())` **之前**。这个顺序是停机排空能可靠工作的前提。
-- **注销**：`conn->run()` 的完成回调运行在**连接 strand** 上，所以它 `net::dispatch` 回
-  `strand_` 再 `sessions_.erase(conn)`。
+每核持有一个侵入式 `session_list` 与 `stopping` 标志，两者都只在核线程读写，无需加锁。
+`co_spawn(conn->run())` 之前完成注册，保证停机排空一定看到所有已接受会话；`conn->run()`
+的完成回调调用 `unlink_session()` 注销并递减全局原子计数 `active_sessions_`，归零时通知
+`session_event_`。`async_run()` / `async_stop()` 只通过 `active_sessions_` 原子量与
+`util::async_event`（内部并发 channel + 锁）跨线程观察排空状态。
 
 ### 2.3 停机时序
 
 `http_server::stop()` / `async_stop()` 可从任意线程调用，内部 `co_spawn` 到 `strand_`：
 
-1. `acceptor_.cancel()` + `close()` —— 之后不可能再有新会话
-2. 遍历 `sessions_` 调 `session::abort()`
+1. 向 accept 线程 `post` 取消并关闭 acceptor，之后不再有新连接
+2. 向每核 `post` 设置 `stopping` 并中止在途会话；尚未处理的移交会因 `stopping` 直接关闭 fd
 3. `co_await stop_event_.wait()` —— `async_run()` 退出时关闭
 
-`async_run()` 侧在 `when_all` 返回后按顺序做：
+`async_run()` 侧在 `co_accept()` 返回后按顺序做：
 
 ```
-accept 全部结束
-  → while (!sessions_.empty()) co_await session_event_.wait();   // 排空在途会话
-  → router_.reset();                                             // 此时确无并发读者
+accept 循环结束
+  → while (active_sessions_ != 0) co_await session_event_.wait();  // 排空在途会话
+  → router_backend_->reset();                                      // 此时确无并发读者
   → running_ = false;
 ```
 
-`router_.reset()` 之所以不需要锁：accept 已停 ⇒ 不会再有新会话；`sessions_` 已空 ⇒ 所有连接
-协程都已结束。这是 router 能安全裸奔的前提。
+`router_backend_->reset()` 之所以不需要锁：accept 已停 ⇒ 不会再有新会话；
+`active_sessions_` 归零 ⇒ 所有连接协程都已结束。这是 router 能安全裸奔的前提。
 
 ### 2.4 `session::abort()` 不跨线程碰 socket
 
 `session::abort()`（`lib/server/session.cpp`）先 `abort_.exchange(true)` 做幂等门闩，
-再 `net::post` 回**本连接的 strand** 才按当前 state 分支关闭对应 socket / 取消任务。
+再 `net::post` 回**所属核执行器**才按当前 state 分支关闭对应 socket / 取消任务。
 不能从调用线程直接 `cancel`/`close` 别人的连接对象。
 
 ### 2.5 request / response / writer 的线程与使用窗口
 
-`session` 的 `read_*` / `write_*` 直接在调用方当前协程上执行，要求调用方本身就在连接
-strand 上；这**只串行化 I/O**，不保护对象内存状态：`request` / `response` 的 headers、
+`session` 的 `read_*` / `write_*` 直接在调用方当前协程上执行，要求调用方本身就在所属核
+执行器上；这**只串行化 I/O**，不保护对象内存状态：`request` / `response` 的 headers、
 Beast message、serializer，以及 `stream_writer` / `sse_writer` / `ndjson_writer` 的
 `mode_` 都没有同步。
 
 契约：
 
-- handler 在连接 strand 上执行；`request`、`response` 及其所有 writer 都只在该 strand 上访问。
-- 需要跨线程写入时，调用方必须自行 `post` / `net::dispatch` 回该 strand，且不能与 handler 并发。
+- handler 在所属核执行器上执行；`request`、`response` 及其所有 writer 都只在该执行器上访问。
+- 需要跨线程写入时，调用方必须自行 `post` / `net::dispatch` 回该执行器，且不能与 handler 并发。
 - 使用窗口：`request` / `response` 及其 lazy reader / writer 必须在 handler 协程返回前用完，
   不得移入 detached / 延迟协程带出 handler。handler 返回后连接进入下一请求，`session`
   的 `buffer_` / parser 会被复用；跨窗口读写会与下一请求竞争同一缓冲。

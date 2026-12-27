@@ -28,7 +28,7 @@ namespace
     {
         net::io_context ioc_;
         std::thread worker_;
-        httplib::server::http_server server { ioc_ };
+        httplib::server::http_server server ;
         httplib::tcp::endpoint endpoint;
         bool started_ = false;
         std::shared_ptr<httplib::client::http_client_pool> pool;
@@ -310,8 +310,8 @@ TEST_CASE("Downloader: strips sensitive headers on cross-origin redirect", "[dow
     auto dl_path = fs::temp_directory_path() / "httplib_dl_cross_out.bin";
 
     net::io_context ioc;
-    httplib::server::http_server target { ioc };
-    httplib::server::http_server origin { ioc };
+    httplib::server::http_server target ;
+    httplib::server::http_server origin ;
     std::thread worker;
     std::atomic<bool> leaked_auth = false;
     std::atomic<bool> leaked_cookie = false;
@@ -2318,8 +2318,8 @@ TEST_CASE("Downloader: revalidation must not leak validators to the redirect ori
     fs::remove_all(cache_dir);
 
     net::io_context ioc;
-    httplib::server::http_server target { ioc };
-    httplib::server::http_server origin { ioc };
+    httplib::server::http_server target ;
+    httplib::server::http_server origin ;
     std::thread worker;
     auto null_sink = std::make_shared<spdlog::sinks::null_sink_mt>();
     target.set_logger(std::make_shared<spdlog::logger>("t", null_sink));

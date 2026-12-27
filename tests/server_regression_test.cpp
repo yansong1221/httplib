@@ -48,7 +48,7 @@ namespace
             pool.get_executor(),
             [&]() -> net::awaitable<void>
             {
-                httplib::server::http_server server(pool.get_executor());
+                httplib::server::http_server server;
                 test_common::setup_logger(server);
                 setup(server);
                 server.listen("127.0.0.1", 0);

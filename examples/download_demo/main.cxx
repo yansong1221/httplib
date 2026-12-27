@@ -1,6 +1,5 @@
 #include "httplib/server.hpp"
 #include "httplib/version.hpp"
-#include <boost/asio/thread_pool.hpp>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
@@ -8,11 +7,9 @@
 #include <random>
 #include <spdlog/spdlog.h>
 #include <string>
-#include <thread>
 
 using namespace std::string_view_literals;
 namespace fs = std::filesystem;
-namespace net = httplib::net;
 
 static void
 generate_file(fs::path const& path, std::uint64_t size_bytes, bool compressible)
@@ -81,8 +78,7 @@ main(int argc, char* argv[])
     generate_file(bin_path, size_bytes, false);
     generate_file(txt_path, size_bytes, true);
 
-    net::thread_pool pool(std::thread::hardware_concurrency());
-    httplib::server::http_server svr(pool.get_executor());
+    httplib::server::http_server svr(0);
     svr.logger()->set_level(spdlog::level::info);
     svr.listen(host, port);
 
@@ -125,7 +121,6 @@ main(int argc, char* argv[])
     spdlog::info("server listening on http://{}:{}", ep.address().to_string(), ep.port());
     spdlog::info("open in browser: http://<your-host>:{}/", ep.port());
 
-    svr.run();
-    pool.wait();
+    svr.run().wait();
     return 0;
 }

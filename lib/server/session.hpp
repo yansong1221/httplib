@@ -142,7 +142,10 @@ namespace httplib::server
             proxy_state,
             closed_state>;
 
-        explicit session(net::any_io_executor ex, tcp::socket&& stream, std::shared_ptr<http_server::impl> server_impl);
+        explicit session(net::any_io_executor ex,
+                         tcp::socket&& stream,
+                         std::shared_ptr<http_server::impl> server_impl,
+                         std::size_t core_index = 0);
         ~session();
 
       public:
@@ -247,6 +250,7 @@ namespace httplib::server
       private:
         net::any_io_executor executor_;
         std::shared_ptr<http_server::impl> server_impl_;
+        std::size_t core_index_ = 0;
         timeout_scheduler::entry read_timeout_entry_;
         timeout_scheduler::entry write_timeout_entry_;
         std::atomic_bool abort_ = false;
@@ -267,7 +271,7 @@ namespace httplib::server
         /// 仅在 executor_（strand）上访问；abort_ 可能来自任意线程。
         state_t state_;
 
-        /// 用于挂入 http_server::impl 的活跃会话侵入式链表，由 sessions_mutex_ 保护。
+        /// 用于挂入 http_server::impl 所属核的活跃会话侵入式链表，由 core_state::sessions_mutex 保护。
         boost::intrusive::list_member_hook<> sessions_hook_;
 
         friend class http_server::impl;

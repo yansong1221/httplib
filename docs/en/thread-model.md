@@ -59,78 +59,79 @@ code; it never dereferences a null pointer.
 
 ## 2. Server `http_server`
 
-### 2.1 Two levels of strands
+### 2.1 Dedicated accept thread + one single-threaded worker per core
 
 ```
-io_context
-└── strand_                    ← server::impl, one global
-    ├── co_accept() loop       accept + session registration/unregistration
-    ├── async_run()            shutdown drain
-    └── async_stop()           acceptor cancel/close + abort every session
-        │
-        └── strand (one per connection)  ← session
-            └── conn->run()     read/write loop, state transitions
+accept io_context (1 thread): acceptor / co_accept / round-robin fd handoff
+    │  net::post(fd, core_index)
+    ├── core 0: io_context (1 thread) ── sessions / timeout_scheduler
+    ├── core 1: io_context (1 thread) ── sessions / timeout_scheduler
+    └── ...
 ```
 
-`co_accept()` (`lib/server/server_impl.cpp:207`) creates a new strand for **each connection**
-(`net::make_strand(strand_.get_inner_executor())`); the socket is bound to that strand and all
-coroutines of the connection run on it. This makes reads, writes, and `abort()` for one
-connection mutually serialized while different connections run completely in parallel.
+`http_server(std::size_t io_threads = 1)` creates and owns a separate accept `io_context` plus
+one worker `io_context` per core; it does not accept an external executor. `0` auto-detects the
+available CPU count. `co_accept()` accepts on the accept thread, releases the native handle and
+`net::post`s it to the round-robin selected core; that core's thread `assign()`s the socket,
+constructs the `session` and `co_spawn(conn->run())`. Each worker `io_context` is driven by
+exactly one thread, so reads, writes and `abort()` for connections on the same core are
+serialized with no per-connection strand, while different cores run in parallel. `executor()` /
+`executors()` only borrow worker executors.
 
-### 2.2 `sessions_` belongs only to `strand_`
+### 2.2 `sessions` belongs only to its core thread
 
-`std::unordered_set<std::shared_ptr<session>> sessions_` is accessed only on `strand_`
-(`lib/server/server_impl.h:141`). There are two touch points:
-
-- **Registration**: `co_accept()` itself runs on `strand_`, so `sessions_.insert(conn)` is
-  synchronous and happens **before** `co_spawn(conn->run())`. This order is what makes the
-  shutdown drain reliable.
-- **Unregistration**: the completion handler of `conn->run()` runs on the **connection strand**,
-  so it `net::dispatch`es back to `strand_` and then calls `sessions_.erase(conn)`.
+Each core owns an intrusive `session_list` and a `stopping` flag, both accessed only on that
+core's thread without locking. Registration happens **before** `co_spawn(conn->run())`, which
+makes the shutdown drain reliable; the completion handler of `conn->run()` calls
+`unlink_session()` to unregister and decrements the global atomic `active_sessions_`, notifying
+`session_event_` when it reaches zero. `async_run()` / `async_stop()` observe drain state
+cross-thread only through that atomic counter and `util::async_event` (concurrent channel +
+internal mutex).
 
 ### 2.3 Shutdown sequence
 
 `http_server::stop()` / `async_stop()` can be called from any thread; internally they `co_spawn`
 onto `strand_`:
 
-1. `acceptor_.cancel()` + `close()` — no new sessions can arrive afterwards
-2. Iterate `sessions_` and call `session::abort()`
+1. `post` to the accept thread to cancel and close the acceptor — no new connections afterwards
+2. `post` to every core to set `stopping` and abort in-flight sessions; any pending handoff that
+   sees `stopping` closes its fd directly
 3. `co_await stop_event_.wait()` — closed when `async_run()` exits
 
-On the `async_run()` side, after `when_all` returns, it runs in order:
+On the `async_run()` side, after `co_accept()` returns, it runs in order:
 
 ```
 accept loop finished
-  → while (!sessions_.empty()) co_await session_event_.wait();   // drain in-flight sessions
-  → router_.reset();                                             // no concurrent readers remain
+  → while (active_sessions_ != 0) co_await session_event_.wait();  // drain
+  → router_backend_->reset();                                      // no concurrent readers
   → running_ = false;
 ```
 
-`router_.reset()` needs no lock because: accepting has stopped ⇒ no new sessions can arrive;
-`sessions_` is empty ⇒ all connection coroutines have finished. That is the premise that lets
-the router run without internal locking.
+`router_backend_->reset()` needs no lock because: accepting has stopped ⇒ no new sessions can
+arrive; `active_sessions_` is zero ⇒ all connection coroutines have finished. That is the premise
+that lets the router run without internal locking.
 
 ### 2.4 `session::abort()` never touches the socket from another thread
 
 `session::abort()` (`lib/server/session.cpp`) first uses `abort_.exchange(true)` as an idempotent
-latch, then `net::post`s back to **the connection's own strand** to close the resource for the
-current state (socket / cancel the pending operation). It must never `cancel`/`close` another
+latch, then `net::post`s back to **its core's executor** to close the resource for the current
+state (socket / cancel the pending operation). It must never `cancel`/`close` another
 connection's object directly from the calling thread.
 
 ### 2.5 Request / response / writer threads and usage window
 
 `session`'s `read_*` / `write_*` helpers run directly on the caller's current coroutine and
-require the caller to already be on the connection strand. This **only serializes I/O** and does
+require the caller to already be on its core's executor. This **only serializes I/O** and does
 not protect in-memory object state: the headers, Beast messages, and serializers of `request` /
 `response`, as well as the `mode_` of `stream_writer` / `sse_writer` / `ndjson_writer`, have no
 synchronization.
 
 Contract:
 
-- The handler runs on the connection strand; `request`, `response`, and all their writers may
-  only be accessed on that strand.
-- To write from another thread, the caller must `post` / `net::dispatch` back to that strand and
-  must not overlap with the handler.
+- The handler runs on its core's executor; `request`, `response`, and all their writers may only
+  be accessed on that executor.
+- To write from another thread, the caller must `post` / `net::dispatch` back to that executor
+  and must not overlap with the handler.
 - Usage window: `request` / `response` and their lazy readers / writers must be finished before
   the handler coroutine returns, and must not be moved into detached / deferred coroutines that
   outlive the handler. After the handler returns, the connection moves on to the next request and

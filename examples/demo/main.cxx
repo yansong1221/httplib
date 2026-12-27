@@ -732,7 +732,7 @@ main(int argc, char** argv)
     }
     else
     {
-        httplib::server::http_server svr(ex);
+        httplib::server::http_server svr(0);
         svr.logger()->set_level(spdlog::level::debug);
 
 #ifdef HTTPLIB_ENABLED_SSL
@@ -774,7 +774,7 @@ main(int argc, char** argv)
                                                   });
 
         spdlog::info("Server listening on {}:{}", host, port);
-        svr.run();
+        auto run_future = svr.run();
 
         if (mode == "all")
         {
@@ -782,6 +782,7 @@ main(int argc, char** argv)
             boost::asio::co_spawn(ex, run_http_client_pool_demo(ex, host, port), boost::asio::use_future).get();
         }
 
+        run_future.wait();
         pool.wait();
     }
 

@@ -95,13 +95,11 @@ Labels: `core`, `http`, `client`, `proxy`, `jwt`, `db`.
 #include <httplib/server/server.hpp>
 #include <httplib/server/router.hpp>
 #include <httplib/server/response.hpp>
-#include <boost/asio/thread_pool.hpp>
 
 using namespace httplib;
 
 int main() {
-    net::thread_pool pool(4);
-    server::http_server svr(pool.get_executor());
+    server::http_server svr(0);  // 0 = auto-detect CPU cores, default 1
 
     svr.router().set_http_handler<method::get>(
         "/api/hello",
@@ -110,8 +108,7 @@ int main() {
         });
 
     svr.listen("127.0.0.1", 8080);
-    svr.run();        // returns a future; also async_run(ec)
-    pool.join();
+    svr.run().wait();  // returns a future; also async_run(ec)
 }
 ```
 

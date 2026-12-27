@@ -249,7 +249,7 @@ TEST_CASE("Controller: expired scope throws std::logic_error", "[router][control
     test_controller instance { events };
 
     {
-        httplib::server::http_server server(ioc.get_executor());
+        httplib::server::http_server server;
         auto group = server.router().group("/api");
         saved.emplace(group, instance);
         saved->get("/ok", &test_controller::list);

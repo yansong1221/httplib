@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "httplib/server/response.hpp"
 #include <boost/asio/use_awaitable.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -15,7 +16,7 @@ TEST_CASE("http_server: async_stop waits for the run loop to finish", "[server]"
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            httplib::server::http_server server(pool.get_executor());
+            httplib::server::http_server server;
             test_common::setup_logger(server);
             server.listen("127.0.0.1", 0);
 
@@ -50,7 +51,7 @@ TEST_CASE("http_server: can be run again after async_stop", "[server]")
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            httplib::server::http_server server(pool.get_executor());
+            httplib::server::http_server server;
             test_common::setup_logger(server);
 
             for (int i = 0; i < 2; ++i)
@@ -77,4 +78,33 @@ TEST_CASE("http_server: can be run again after async_stop", "[server]")
         std::rethrow_exception(err);
     }
     REQUIRE(completed_runs == 2);
+}
+
+TEST_CASE("http_server: multiple worker cores share one listening port", "[server]")
+{
+    constexpr std::size_t core_count = 3;
+
+    httplib::server::http_server server(core_count);
+    auto exs = server.executors();
+    REQUIRE(exs.size() == core_count);
+    REQUIRE(server.executor() == exs.front());
+    REQUIRE(exs[0] != exs[1]);
+    test_common::setup_logger(server);
+    server.router().set_http_handler<httplib::method::get>(
+        "/ping",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content("pong"sv, "text/plain"sv); });
+    server.listen("127.0.0.1", 0);
+    auto ep = server.local_endpoint();
+    auto run_future = server.run();
+
+    for (int i = 0; i < 24; ++i)
+    {
+        auto response = test_common::raw_request(ep, "GET /ping HTTP/1.0\r\nHost: localhost\r\n\r\n");
+        REQUIRE(response.find("200 OK") != std::string::npos);
+        REQUIRE(response.ends_with("pong"));
+    }
+
+    server.stop();
+    run_future.wait();
 }

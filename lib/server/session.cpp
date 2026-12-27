@@ -95,11 +95,15 @@ namespace httplib::server
                              httplib::detail::http_stream::plain_stream(std::move(stream))) };
     }
 
-    session::session(net::any_io_executor ex, tcp::socket&& stream, std::shared_ptr<http_server::impl> server_impl)
+    session::session(net::any_io_executor ex,
+                     tcp::socket&& stream,
+                     std::shared_ptr<http_server::impl> server_impl,
+                     std::size_t core_index)
         : executor_(std::move(ex))
         , server_impl_(std::move(server_impl))
-        , read_timeout_entry_(server_impl_->scheduler())
-        , write_timeout_entry_(server_impl_->scheduler())
+        , core_index_(core_index)
+        , read_timeout_entry_(server_impl_->scheduler_for(core_index))
+        , write_timeout_entry_(server_impl_->scheduler_for(core_index))
         , buffer_(httplib::detail::inline_buffer_allocator<char> { read_buffer_.data(), read_buffer_.size() })
         , state_(make_initial_state(std::move(stream), *server_impl_))
     {
@@ -317,7 +321,8 @@ namespace httplib::server
                         server_impl,
                         httplib::detail::websocket_stream(std::move(stream)),
                         std::move(req),
-                        std::move(*ws_entry));
+                        std::move(*ws_entry),
+                        self.core_index_);
                     co_return state_t { std::in_place_type<websocket_state>, std::move(conn) };
                 }
                 LOG_DEBUG(config->logger, "ws upgrade miss ws routes, downgrade to http {}", req.target());

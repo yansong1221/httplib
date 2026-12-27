@@ -56,8 +56,8 @@ namespace
             pool.get_executor(),
             [&]() -> net::awaitable<void>
             {
-                server::http_server upstream(pool.get_executor());
-                server::http_server proxy(pool.get_executor());
+                server::http_server upstream;
+                server::http_server proxy;
 
                 setup(upstream);
 
@@ -630,8 +630,8 @@ TEST_CASE("proxy: forwards Cookie header unchanged", "[proxy]")
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            server::http_server upstream(pool.get_executor());
-            server::http_server proxy(pool.get_executor());
+            server::http_server upstream;
+            server::http_server proxy;
 
             upstream.listen("127.0.0.1", 0);
             proxy.listen("127.0.0.1", 0);
@@ -682,8 +682,8 @@ TEST_CASE("proxy: rewrites Referer to upstream", "[proxy]")
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            server::http_server upstream(pool.get_executor());
-            server::http_server proxy(pool.get_executor());
+            server::http_server upstream;
+            server::http_server proxy;
 
             upstream.listen("127.0.0.1", 0);
             proxy.listen("127.0.0.1", 0);
@@ -733,8 +733,8 @@ TEST_CASE("proxy: forwards X-Forwarded-Proto and X-Forwarded-Host", "[proxy]")
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            server::http_server upstream(pool.get_executor());
-            server::http_server proxy(pool.get_executor());
+            server::http_server upstream;
+            server::http_server proxy;
 
             upstream.listen("127.0.0.1", 0);
             proxy.listen("127.0.0.1", 0);
@@ -787,8 +787,8 @@ TEST_CASE("proxy: rewrites redirect Location", "[proxy]")
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            server::http_server upstream(pool.get_executor());
-            server::http_server proxy(pool.get_executor());
+            server::http_server upstream;
+            server::http_server proxy;
 
             upstream.listen("127.0.0.1", 0);
             proxy.listen("127.0.0.1", 0);
@@ -843,8 +843,8 @@ TEST_CASE("proxy: rewrites redirect Location with base path", "[proxy]")
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            server::http_server upstream(pool.get_executor());
-            server::http_server proxy(pool.get_executor());
+            server::http_server upstream;
+            server::http_server proxy;
 
             upstream.listen("127.0.0.1", 0);
             proxy.listen("127.0.0.1", 0);
@@ -895,8 +895,8 @@ TEST_CASE("proxy: interceptor all steps called", "[proxy]")
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            server::http_server upstream(pool.get_executor());
-            server::http_server proxy(pool.get_executor());
+            server::http_server upstream;
+            server::http_server proxy;
 
             upstream.listen("127.0.0.1", 0);
             proxy.listen("127.0.0.1", 0);
@@ -988,8 +988,8 @@ TEST_CASE("proxy: interceptor all steps called", "[proxy]")
 TEST_CASE("ws-forward echo", "[proxy][ws-forward]")
 {
     net::thread_pool ioc { 2 };
-    server::http_server upstream(ioc.get_executor());
-    server::http_server proxy(ioc.get_executor());
+    server::http_server upstream;
+    server::http_server proxy;
 
     upstream.listen("127.0.0.1", 0);
     proxy.listen("127.0.0.1", 0);
@@ -1061,8 +1061,8 @@ TEST_CASE("ws-forward echo", "[proxy][ws-forward]")
 TEST_CASE("ws-forward stress: concurrent connections + shutdown", "[proxy][ws-forward]")
 {
     net::thread_pool ioc { 2 };
-    server::http_server upstream(ioc.get_executor());
-    server::http_server proxy(ioc.get_executor());
+    server::http_server upstream;
+    server::http_server proxy;
 
     upstream.listen("127.0.0.1", 0);
     proxy.listen("127.0.0.1", 0);
@@ -1139,8 +1139,8 @@ TEST_CASE("ws-forward stress: concurrent connections + shutdown", "[proxy][ws-fo
 TEST_CASE("ws-interceptor: messages intercepted", "[proxy][ws-forward]")
 {
     net::thread_pool ioc { 2 };
-    server::http_server upstream(ioc.get_executor());
-    server::http_server proxy(ioc.get_executor());
+    server::http_server upstream;
+    server::http_server proxy;
 
     upstream.listen("127.0.0.1", 0);
     proxy.listen("127.0.0.1", 0);
@@ -1244,8 +1244,8 @@ TEST_CASE("ws-interceptor: messages intercepted", "[proxy][ws-forward]")
 TEST_CASE("ws-forward multi-backend: round-robin across upstreams", "[proxy][ws-forward]")
 {
     net::thread_pool ioc { 4 };
-    server::http_server upstream1(ioc.get_executor());
-    server::http_server upstream2(ioc.get_executor());
+    server::http_server upstream1;
+    server::http_server upstream2;
 
     auto install_echo = [](server::http_server& srv, std::string const& tag)
     {
@@ -1272,7 +1272,7 @@ TEST_CASE("ws-forward multi-backend: round-robin across upstreams", "[proxy][ws-
         server::upstream_backend { std::format("ws://{}:{}", e2.address().to_string(), e2.port()) },
     };
 
-    server::http_server proxy(ioc.get_executor());
+    server::http_server proxy;
     proxy.set_ws_forward("/ws/*", backends, server::upstream_locator::round_robin);
     proxy.listen("127.0.0.1", 0);
     auto pep = proxy.local_endpoint();
@@ -1350,7 +1350,7 @@ TEST_CASE("CONNECT: proxy rejection maps to client error", "[proxy]")
 {
     net::io_context ioc;
 
-    server::http_server proxy(ioc.get_executor());
+    server::http_server proxy;
     proxy.router().set_connect_handler("*",
                                        [](server::request&, server::response& resp)
                                        { resp.set_empty_content(status::proxy_authentication_required); });
@@ -1613,7 +1613,7 @@ TEST_CASE("CONNECT: tunnel forwards data bidirectionally", "[proxy]")
         },
         net::detached);
 
-    httplib::server::http_server proxy(ioc.get_executor());
+    httplib::server::http_server proxy;
     proxy.router().set_connect_handler(
         "*",
         [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
@@ -1690,7 +1690,7 @@ TEST_CASE("CONNECT: read failure closes the tunnel", "[proxy]")
         },
         net::detached);
 
-    httplib::server::http_server proxy(ioc.get_executor());
+    httplib::server::http_server proxy;
     proxy.router().set_connect_handler(
         "*",
         [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
@@ -1827,8 +1827,8 @@ TEST_CASE("proxy: Set-Cookie Domain rewritten to public hostname", "[proxy]")
         ioc,
         [&]() -> net::awaitable<void>
         {
-            upstream = std::make_unique<server::http_server>(ioc.get_executor());
-            proxy = std::make_unique<server::http_server>(ioc.get_executor());
+            upstream = std::make_unique<server::http_server>();
+            proxy = std::make_unique<server::http_server>();
             upstream->router().template set_http_handler<httplib::method::get>(
                 "/set-cookie",
                 [](server::request&, server::response& resp)
@@ -1944,8 +1944,8 @@ TEST_CASE("proxy: truncated upstream body closes the downstream connection", "[p
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            server::http_server upstream(pool.get_executor());
-            server::http_server proxy(pool.get_executor());
+            server::http_server upstream;
+            server::http_server proxy;
 
             upstream.router().template set_http_handler<httplib::method::get>(
                 "/truncated",
