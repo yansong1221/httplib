@@ -317,9 +317,18 @@ namespace httplib::server
                 auto ws_entry = _router.query_ws_handler(req);
                 if (ws_entry)
                 {
+                    // 头部解析可能已把紧跟的 WebSocket 帧读进连接读缓冲，交给
+                    // stream 作为初始读缓冲，避免丢帧。
+                    std::string ws_prebuffer;
+                    if (self.read_buffer_.size() != 0)
+                    {
+                        auto const data = self.read_buffer_.data();
+                        ws_prebuffer.assign(static_cast<char const*>(data.data()), data.size());
+                        self.read_buffer_.clear();
+                    }
                     auto conn = std::make_shared<websocket_conn_impl>(
                         server_impl,
-                        httplib::detail::websocket_stream(std::move(stream)),
+                        httplib::websocket::stream(std::move(stream), ws_prebuffer),
                         std::move(req),
                         std::move(*ws_entry),
                         self.core_index_);

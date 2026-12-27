@@ -5,9 +5,8 @@
 // 实测单 TU 前端时间约一半花在解析这些头的包含树上：Boost.Asio 各家头文件
 // 经多数 .cpp 展开。放进 PCH 后这些头在全量构建里只解析一次。
 //
-// Beast 只剩 WebSocket 还在用（阶段 4 已把 HTTP 路径的 Beast 依赖剥离），因此
-// PCH 里只保留 <boost/beast/websocket.hpp>，不再放 beast/core.hpp 与
-// beast/http.hpp。
+// 阶段 5 自写 RFC 6455 WebSocket 后已完全移除 Beast 依赖，PCH 不再包含任何
+// boost/beast 头。
 //
 // 刻意**不**放：STL、boost::json、spdlog、fmt。它们只被一部分 TU 用到，塞进来
 // 会让 PCH 文件变大（Debug 下带调试信息），每个 TU 读取 PCH 的成本跟着涨，反而
@@ -24,8 +23,6 @@
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/use_awaitable.hpp>
-
-#include <boost/beast/websocket.hpp>
 
 // 刻意**不**放 <boost/asio/ssl.hpp>：它的 ssl_category::message() 是 inline 定义，
 // 引用 libcrypto 的 ERR_lib_error_string / ERR_reason_error_string。PCH 里的 inline

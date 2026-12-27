@@ -1,10 +1,7 @@
 #include "websocket_conn_impl.hpp"
-#include "beast_alias.hpp"
-#include "enum_conv.hpp"
 #include "http/message.h"
 #include "httplib/client/ws_client.hpp"
 #include "request_impl.hpp"
-#include "response_impl.hpp"
 #include "ws_forward_impl.h"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
@@ -17,7 +14,7 @@ namespace httplib::server
 {
 
     websocket_conn_impl::websocket_conn_impl(std::shared_ptr<http_server::impl> server_impl,
-                                             httplib::detail::websocket_stream&& stream,
+                                             httplib::websocket::stream&& stream,
                                              request&& req,
                                              router_impl::ws_handler_entry entry,
                                              std::size_t core_index)
@@ -30,16 +27,13 @@ namespace httplib::server
         , write_mutex_(ws_.get_executor())
         , idle_timeout_(server_impl_->websocket_idle_timeout())
     {
-        ws_.control_callback(
-            [this](websocket::frame_type type, beast::string_view)
+        ws_.set_control_callback(
+            [this](httplib::websocket::stream::control_kind)
             {
-                if (type == websocket::frame_type::ping || type == websocket::frame_type::pong)
-                {
-                    note_activity();
-                }
+                note_activity();
             });
     }
-    websocket_conn_impl::~websocket_conn_impl() { ws_.control_callback(); }
+    websocket_conn_impl::~websocket_conn_impl() { ws_.set_control_callback(); }
 
     std::future<boost::system::error_code>
     websocket_conn_impl::send(websocket_message msg)
@@ -74,15 +68,7 @@ namespace httplib::server
                     ec = net::error::make_error_code(net::error::operation_aborted);
                     co_return;
                 }
-                if (msg.is_binary())
-                {
-                    ws_.binary(true);
-                }
-                else
-                {
-                    ws_.text(true);
-                }
-                co_await ws_.async_write(net::buffer(msg.view()), util::net_awaitable[ec]);
+                co_await ws_.async_write(msg.view(), msg.is_binary(), ec);
                 if (ec)
                 {
                     co_await async_abort();
@@ -123,7 +109,7 @@ namespace httplib::server
                     co_return;
                 }
 
-                co_await ws_.async_ping(beast::websocket::ping_data(msg), util::net_awaitable[ec]);
+                co_await ws_.async_ping(msg, ec);
                 if (ec)
                 {
                     co_await async_abort();
@@ -170,8 +156,7 @@ namespace httplib::server
                 timer.expires_after(5s);
 
                 boost::system::error_code timer_ec;
-                websocket::close_reason cr(std::move(reason));
-                co_await (ws_.async_close(cr, util::net_awaitable[ec])
+                co_await (ws_.async_close(reason, ec)
                           || timer.async_wait(util::net_awaitable[timer_ec]));
 
                 if (ec && ec != net::error::operation_aborted)
@@ -288,27 +273,10 @@ namespace httplib::server
         boost::system::error_code close_ec;
         auto remote_endp = ws_.socket().remote_endpoint(ec);
 
-        ws_.set_option(websocket::permessage_deflate {});
-
         // 握手响应写入遵循服务端的写超时；成功或失败后都立即清除过期定时，
         // 避免它继续约束后续 WebSocket 读写（此后由 idle timeout 监管）。
         ws_.expires_after(server_impl_->write_timeout());
-        {
-            // 握手响应仍由 Beast WebSocket 生成，过渡期把私有消息转为 Beast 请求。
-            auto const& msg = get_impl(req_).get();
-            boost::beast::http::request<boost::beast::http::empty_body> handshake;
-            handshake.method_string(beast::string_view(msg.method_string().data(), msg.method_string().size()));
-            handshake.target(beast::string_view(msg.target().data(), msg.target().size()));
-            handshake.version(msg.version());
-            for (auto it = msg.begin(), last = msg.end(); it != last; ++it)
-            {
-                auto const name = it->name_string();
-                auto const value = it->value();
-                handshake.insert(beast::string_view(name.data(), name.size()),
-                                 beast::string_view(value.data(), value.size()));
-            }
-            co_await ws_.async_accept(handshake, util::net_awaitable[ec]);
-        }
+        co_await ws_.async_accept(get_impl(req_).get(), ec);
         ws_.expires_never();
         if (ec)
         {
@@ -336,8 +304,7 @@ namespace httplib::server
             for (;;)
             {
                 websocket_message msg;
-                auto dyn = net::dynamic_buffer(msg.data());
-                co_await ws_.async_read(dyn, util::net_awaitable[ec]);
+                co_await ws_.async_read(msg.data(), ec);
                 if (ec)
                 {
                     close_ec = ec;

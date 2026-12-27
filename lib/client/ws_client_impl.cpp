@@ -1,9 +1,11 @@
 #include "ws_client_impl.h"
-#include "beast_alias.hpp"
 #include "httplib/client/error.hpp"
+#include "httplib/http/enums.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
 #include "httplib/util/use_awaitable.hpp"
+#include "httplib/version.hpp"
+#include "websocket/error.h"
 #include "util/logging.hpp"
 #include <boost/asio/detached.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
@@ -75,23 +77,27 @@ namespace httplib::client
                     get_logger()->error("ws connect failed {}:{}: {}", host_, port_, ec.message());
                     co_return;
                 }
-                auto s = std::make_shared<httplib::detail::websocket_stream>(std::move(stream));
-                s->set_option(websocket::stream_base::decorator(
-                    [&](websocket::request_type& req)
-                    {
-                        // request_type 是 beast 的 http::request<empty_body>
-                        req.set(http::field::origin, url::make_url_value(host_, port_, scheme_));
-                        req.set(http::field::host, url::make_host_value(host_, port_, scheme_));
-                        req.set(http::field::user_agent,
-                                std::string(BOOST_BEAST_VERSION_STRING) + "websocket-client-coro");
-                        for (auto const& field : headers.fields())
-                        {
-                            req.set(field.name_string(), field.value());
-                        }
-                    }));
+                auto s = std::make_shared<httplib::websocket::stream>(std::move(stream));
 
-                s->set_option(websocket::permessage_deflate {});
-                co_await s->async_handshake(host_, target, util::net_awaitable[ec]);
+                httplib::headers handshake_headers;
+                handshake_headers.set(field::origin, url::make_url_value(host_, port_, scheme_));
+                handshake_headers.set(field::host, url::make_host_value(host_, port_, scheme_));
+                handshake_headers.set(field::user_agent,
+                                      std::string("httplib/" HTTPLIB_VERSION_STRING "websocket-client-coro"));
+                for (auto const& field_value : headers.fields())
+                {
+                    handshake_headers.set(field_value.name_string(), field_value.value());
+                }
+                std::string extra_headers;
+                for (auto const& field_value : handshake_headers.fields())
+                {
+                    extra_headers.append(field_value.name_string());
+                    extra_headers.append(": ");
+                    extra_headers.append(field_value.value());
+                    extra_headers.append("\r\n");
+                }
+
+                co_await s->async_handshake(target, extra_headers, ec);
                 if (ec)
                 {
                     get_logger()->error("ws connect failed {}:{}: {}", host_, port_, ec.message());
@@ -131,15 +137,7 @@ namespace httplib::client
                     ec = net::error::make_error_code(net::error::operation_aborted);
                     co_return;
                 }
-                if (msg.is_binary())
-                {
-                    s->binary(true);
-                }
-                else
-                {
-                    s->text(true);
-                }
-                co_await s->async_write(net::buffer(msg.view()), util::net_awaitable[ec]);
+                co_await s->async_write(msg.view(), msg.is_binary(), ec);
                 if (ec)
                 {
                     get_logger()->warn("Failed to send message: {}", ec.message());
@@ -230,12 +228,11 @@ namespace httplib::client
                 }
 
                 msg.data().clear();
-                auto dyn = net::dynamic_buffer(msg.data());
-                co_await s->async_read(dyn, util::net_awaitable[ec]);
+                co_await s->async_read(msg.data(), ec);
 
                 if (ec)
                 {
-                    if (ec != beast::websocket::error::closed)
+                    if (ec != httplib::websocket::make_error_code(httplib::websocket::error::closed))
                     {
                         get_logger()->warn("ws read failed: {}", ec.message());
                     }
@@ -267,7 +264,7 @@ namespace httplib::client
                     ec = net::error::make_error_code(net::error::operation_aborted);
                     co_return;
                 }
-                co_await s->async_ping(beast::websocket::ping_data(msg), util::net_awaitable[ec]);
+                co_await s->async_ping(msg, ec);
                 if (ec)
                 {
                     get_logger()->trace("Failed to send ping: {}", ec.message());
@@ -295,7 +292,7 @@ namespace httplib::client
                     ec = net::error::make_error_code(net::error::operation_aborted);
                     co_return;
                 }
-                co_await s->async_pong(beast::websocket::ping_data(msg), util::net_awaitable[ec]);
+                co_await s->async_pong(msg, ec);
                 if (ec)
                 {
                     get_logger()->error("Failed to send pong: {}", ec.message());
@@ -338,8 +335,7 @@ namespace httplib::client
                 timer.expires_after(5s);
 
                 boost::system::error_code timer_ec;
-                websocket::close_reason cr(websocket::close_code::normal, reason);
-                co_await (s->async_close(cr, util::net_awaitable[ec])
+                co_await (s->async_close(reason, ec)
                           || timer.async_wait(util::net_awaitable[timer_ec]));
 
                 if (ec && ec != net::error::operation_aborted)
@@ -496,7 +492,7 @@ namespace httplib::client
         s->close(ec);
     }
 
-    std::shared_ptr<httplib::detail::websocket_stream>
+    std::shared_ptr<httplib::websocket::stream>
     ws_client::impl::get_stream(boost::system::error_code& ec) const
     {
         if (auto s = stream_.load(); s && s->is_open())

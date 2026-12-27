@@ -3,7 +3,6 @@
 // lib 私有的 HTTP 协议层错误码（解析 / 序列化 / body 编解码共用），替代原先
 // 直接复用 Beast 的 boost::beast::http::error。公共面不暴露这组错误码，
 // 只在库内部以 error_code 传递与比较。
-
 #include <boost/system/error_code.hpp>
 #include <type_traits>
 

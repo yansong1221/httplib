@@ -1,5 +1,4 @@
 #pragma once
-#include "beast_alias.hpp"
 #include "httplib/forward.hpp"
 #include "httplib/server/server.hpp"
 #include "httplib/server/websocket_conn.hpp"
@@ -7,7 +6,6 @@
 #include "upstream_lease.hpp"
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
-#include <boost/beast/http/fields.hpp>
 #include <memory>
 #include <spdlog/spdlog.h>
 #include <string>

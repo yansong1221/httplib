@@ -5,10 +5,10 @@
 //  - 超时后关闭 socket，完成回调收到 net::error::timed_out；
 //  - 读写限速（rate_policy() 的 read_limit / write_limit，按 1 秒时间片复位）；
 //  - async_connect（单 endpoint 与 EndpointSequence 两种重载，使用写方向超时）；
-//  - 同步 read_some / write_some（不施加超时，供 Beast WebSocket 的同步路径使用）。
+//  - 同步 read_some / write_some（不施加超时，供需要同步读写的调用方使用）。
 //
 // 语义对齐原先使用的 Beast basic_stream，使上层（http_stream / ssl_stream /
-// websocket_stream）无需改动调用约定。本头不依赖任何 boost/beast 头。
+// websocket::stream）无需改动调用约定。本头不依赖任何 boost/beast 头。
 
 #include "httplib/forward.hpp"
 #include <boost/asio/append.hpp>
@@ -951,7 +951,7 @@ namespace httplib::detail
             return impl_->policy;
         }
 
-        // ---- 同步操作（不施加超时；供 Beast WebSocket 同步路径使用） ----
+        // ---- 同步操作（不施加超时） ----
 
         template <class MutableBufferSequence>
         std::size_t

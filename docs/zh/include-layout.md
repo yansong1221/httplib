@@ -61,7 +61,7 @@
 
 由此推出四条约束：
 
-- `lib/` 的目录名**不**产生命名空间。`lib/http/`（cookie、内容协商、Range、HTTP Date）、`lib/html/`（目录列表渲染）、`lib/body/`（body 读写、编解码、multipart 边界）、`lib/stream/`（socket 流层）里的代码全在 `httplib::detail`，不是 `httplib::html` / `httplib::body` / `httplib::stream`。唯一保留自己命名空间的是 `httplib::compress` —— 它是一整套自洽的压缩后端抽象。
+- `lib/` 的目录名**不**产生命名空间。`lib/http/`（cookie、内容协商、Range、HTTP Date）、`lib/html/`（目录列表渲染）、`lib/body/`（body 读写、编解码、multipart 边界）、`lib/stream/`（socket 流层）里的代码全在 `httplib::detail`，不是 `httplib::html` / `httplib::body` / `httplib::stream`。保留自己命名空间的是自洽子系统：`httplib::compress`（压缩后端抽象）与 `httplib::websocket`（`lib/websocket/`，协议细节辅助在 `httplib::websocket::detail`）。
 - 不要拿「功能」当命名空间。`http_header_util` / `redirect` / `enum_conv` / `helper` 这类函数袋一律并入所属模块的 `detail`（`client::detail` / `httplib::detail` / `server::detail`）。
 - `detail` 只装**跨类型共用的辅助**；一个模块自己的实现类留在模块命名空间里：`server::router_impl`（`lib/server/router_impl.h`）、`client::impl`、`util::get_mime_type`（`lib/util/mime_types.hpp`）。不是「只要不在公共头里就往 `detail` 塞」。
 - 根命名空间的内部辅助在 `httplib` 内部引用时必须写全 `httplib::detail::`，因为 `client` / `server` 里也有同名的 `detail`，短写会被解析到 `client::detail` / `server::detail`。

@@ -1,5 +1,4 @@
 #include "ws_forward_impl.h"
-#include "beast_alias.hpp"
 #include "httplib/client/ws_client.hpp"
 #include "httplib/util/misc.hpp"
 #include "proxy_util.hpp"

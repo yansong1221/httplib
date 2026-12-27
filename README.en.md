@@ -2,7 +2,7 @@
 
 English | [简体中文](README.md)
 
-A small, embeddable HTTP/1.1 & WebSocket server and client library for C++23, built on [Boost.Beast](https://boost.org) and [Boost.Asio](https://boost.org).
+A small, embeddable HTTP/1.1 & WebSocket server and client library for C++23, built on [Boost.Asio](https://boost.org) (HTTP parsing via llhttp, WebSocket is an in-house RFC 6455 implementation).
 
 Version: see `httplib::version()` (`<httplib/version.hpp>`).
 
@@ -44,7 +44,7 @@ Version: see `httplib::version()` (`<httplib/version.hpp>`).
 
 | Library | Required | Notes |
 |---------|----------|-------|
-| Boost (asio, beast, json, url) | Yes | HTTP/WebSocket, JSON, URL parsing |
+| Boost (asio, json, url) | Yes | Networking I/O, JSON, URL parsing |
 | spdlog | Yes | Logging |
 | fmt | Yes | String formatting |
 | llhttp | Yes | Server request head parsing |

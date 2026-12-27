@@ -1,17 +1,11 @@
 #pragma once
 #include "httplib/forward.hpp"
-#include <boost/beast/core/stream_traits.hpp>
-#include <memory>
-
-// This include is necessary to work with `ssl::stream` and
-// `boost::beast::websocket::stream`
-#include <boost/beast/websocket/ssl.hpp>
-
-// VFALCO We include this because anyone who uses ssl will
-//        very likely need to check for ssl::error::stream_truncated
 #include <boost/asio/ssl/error.hpp>
 #include <boost/asio/ssl/stream.hpp>
+#include <memory>
 
+// 仅 SSL 构建包含：带共享 context 生命周期的 ssl::stream 包装。WebSocket
+// 握手现在由自有 websocket::stream 完成，不再需要 Beast 的 ssl teardown 定制点。
 namespace httplib::detail
 {
 
@@ -30,28 +24,5 @@ namespace httplib::detail
       private:
         std::shared_ptr<net::ssl::context> ssl_ctx_;
     };
-
-    template <class SyncStream>
-    void
-    teardown(boost::beast::role_type role, ssl_stream<SyncStream>& stream, boost::system::error_code& ec)
-    {
-        // Just forward it to the underlying ssl::stream
-        using boost::beast::websocket::teardown;
-        teardown(role, static_cast<net::ssl::stream<SyncStream>&>(stream), ec);
-    }
-
-    template <class AsyncStream,
-              typename TeardownHandler = net::default_completion_token_t<boost::beast::executor_type<AsyncStream>>>
-    void
-    async_teardown(boost::beast::role_type role,
-                   ssl_stream<AsyncStream>& stream,
-                   TeardownHandler&& handler = net::default_completion_token_t<boost::beast::executor_type<AsyncStream>> {})
-    {
-        // Just forward it to the underlying ssl::stream
-        using boost::beast::websocket::async_teardown;
-        async_teardown(role,
-                       static_cast<net::ssl::stream<AsyncStream>&>(stream),
-                       std::forward<TeardownHandler>(handler));
-    }
 
 } // namespace httplib::detail

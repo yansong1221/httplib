@@ -13,7 +13,7 @@ source_group(TREE ${HTTPLIB_INCLUDE_DIR} PREFIX "include" FILES ${HTTPLIB_HEADER
 file(GLOB_RECURSE HTTPLIB_SOURCE_FILES CONFIGURE_DEPENDS ${HTTPLIB_LIB_DIR}/*.h ${HTTPLIB_LIB_DIR}/*.c ${HTTPLIB_LIB_DIR}/*.cxx ${HTTPLIB_LIB_DIR}/*.cpp ${HTTPLIB_LIB_DIR}/*.hpp)
 source_group(TREE ${HTTPLIB_LIB_DIR} PREFIX "lib" FILES ${HTTPLIB_SOURCE_FILES})
 
-find_package(Boost REQUIRED COMPONENTS asio beast json url uuid CONFIG)
+find_package(Boost REQUIRED COMPONENTS asio json url uuid CONFIG)
 find_package(spdlog CONFIG REQUIRED)
 find_package(fmt CONFIG REQUIRED)
 find_package(llhttp CONFIG REQUIRED)
@@ -45,7 +45,7 @@ endif()
 target_link_libraries(${MODULE}
 PUBLIC  Boost::json Boost::asio
 PUBLIC  spdlog::spdlog fmt::fmt
-PRIVATE Boost::beast Boost::url Boost::uuid ${HTTPLIB_LLHTTP_TARGET}
+PRIVATE Boost::url Boost::uuid ${HTTPLIB_LLHTTP_TARGET}
 )
 
 target_include_directories(${MODULE} 

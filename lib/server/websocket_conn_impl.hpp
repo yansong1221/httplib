@@ -7,7 +7,7 @@
 #include "httplib/util/use_awaitable.hpp"
 #include "router_impl.h"
 #include "server_impl.h"
-#include "stream/websocket_stream.hpp"
+#include "websocket/stream.hpp"
 #include "timeout_scheduler.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <chrono>
@@ -22,7 +22,7 @@ namespace httplib::server
     {
       public:
         websocket_conn_impl(std::shared_ptr<http_server::impl> server_impl,
-                            httplib::detail::websocket_stream&& stream,
+                            httplib::websocket::stream&& stream,
                             request&& req,
                             router_impl::ws_handler_entry entry,
                             std::size_t core_index);
@@ -72,7 +72,7 @@ namespace httplib::server
 
         request req_;
         router_impl::ws_handler_entry entry_;
-        httplib::detail::websocket_stream ws_;
+        httplib::websocket::stream ws_;
         timeout_scheduler::entry idle_entry_;
         util::async_mutex write_mutex_;
         std::chrono::steady_clock::duration idle_timeout_ { std::chrono::steady_clock::duration::zero() };

@@ -8,7 +8,7 @@
 #include "read_buffer.hpp"
 #include "router_impl.h"
 #include "stream/http_stream.hpp"
-#include "stream/websocket_stream.hpp"
+#include "websocket/stream.hpp"
 #include "timeout_scheduler.hpp"
 #include "util/request_arena.hpp"
 #include <atomic>

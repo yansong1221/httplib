@@ -94,9 +94,9 @@ endif()
 set(HTTPLIB_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/include)
 set(HTTPLIB_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/lib)
 
-# 预编译头：把所有 TU 共用的重头（Boost.Asio、WebSocket 所需的 Beast）只解析
-# 一次。默认开启——单 TU 前端时间里约一半花在这些头的解析上。需要逐 TU 验证头
-# 文件自包含时用 -DHTTPLIB_ENABLED_PCH=OFF 关掉。
+# 预编译头：把多数 TU 共用的重头（Boost.Asio）只解析一次。默认开启——单 TU
+# 前端时间里约一半花在这些头的解析上。需要逐 TU 验证头文件自包含时用
+# -DHTTPLIB_ENABLED_PCH=OFF 关掉。
 option(HTTPLIB_ENABLED_PCH "Enable precompiled headers (faster full builds)" ON)
 set(HTTPLIB_PCH_DIR ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 set(HTTPLIB_PCH_HEADERS "")

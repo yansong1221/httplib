@@ -229,6 +229,33 @@ namespace httplib::detail
             }
         }
 
+        /// 发送 TLS close_notify 并等待对端回包（仅 TLS 连接的流有动作；plain 清空 ec）。
+        /// 供 WebSocket teardown 复刻 Beast 对 ssl::stream 的 async_teardown（先 shutdown 再 TCP teardown）。
+        net::awaitable<void>
+        async_shutdown(boost::system::error_code& ec)
+        {
+#ifdef HTTPLIB_ENABLED_SSL
+            co_await visit_stream(
+                [&](auto& t) -> net::awaitable<void>
+                {
+                    using stream_type = std::decay_t<decltype(t)>;
+                    if constexpr (std::is_same_v<stream_type, tls_stream>)
+                    {
+                        co_await t.async_shutdown(util::net_awaitable[ec]);
+                    }
+                    else
+                    {
+                        ec.clear();
+                    }
+                    co_return;
+                });
+#else
+            (void)ec;
+            ec.clear();
+            co_return;
+#endif
+        }
+
         /**
          * \brief 优雅收尾：TLS 下先发送 close_notify 并限时等待对端回包，
          * 再半关闭并释放底层 socket；plain 连接等价于 close()。
