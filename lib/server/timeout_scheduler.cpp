@@ -1,6 +1,8 @@
 #include "timeout_scheduler.hpp"
 #include <algorithm>
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/use_awaitable.hpp>
 #include <stdexcept>
 
 namespace httplib::server
@@ -106,6 +108,48 @@ namespace httplib::server
                 net::post(s.strand, [self, index]() { self->shards_[index]->timer.cancel(); });
             }
         }
+    }
+
+    net::awaitable<void>
+    timeout_scheduler::async_start()
+    {
+        if (!opt_.single_threaded)
+        {
+            start();
+            co_return;
+        }
+
+        // single_threaded 模式下分片无锁，start() 的分片状态变更必须在所属单线程
+        // 执行器上执行，避免与其他线程上的排程/到期回调并发访问 buckets/pending。
+        auto self = shared_from_this();
+        co_await net::co_spawn(
+            executor_,
+            [self]() -> net::awaitable<void>
+            {
+                self->start();
+                co_return;
+            },
+            net::use_awaitable);
+    }
+
+    net::awaitable<void>
+    timeout_scheduler::async_stop()
+    {
+        if (!opt_.single_threaded)
+        {
+            stop();
+            co_return;
+        }
+
+        auto self = shared_from_this();
+        co_await net::co_spawn(
+            executor_,
+            [self]() -> net::awaitable<void>
+            {
+                self->stop();
+                co_return;
+            },
+            net::use_awaitable);
     }
 
     void

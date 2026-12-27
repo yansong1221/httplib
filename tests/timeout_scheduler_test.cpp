@@ -1,7 +1,11 @@
 #include "server/timeout_scheduler.hpp"
 #include <atomic>
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/thread_pool.hpp>
+#include <boost/asio/use_awaitable.hpp>
+#include <boost/asio/use_future.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <cstdint>
@@ -344,4 +348,77 @@ TEST_CASE("timeout_scheduler: single-threaded mode skips shard locks", "[timeout
                   stopped.store(true, std::memory_order_release);
               });
     REQUIRE(wait_until(1s, [&] { return stopped.load(std::memory_order_acquire); }));
+}
+
+TEST_CASE("timeout_scheduler: single-threaded async lifecycle hops to owner executor", "[timeout_scheduler]")
+{
+    auto opt = fast_options();
+    opt.single_threaded = true;
+    scheduler_fixture fx(opt);
+
+    auto owner = std::make_shared<probe>();
+    auto entry = std::make_shared<timeout_scheduler::entry>(*fx.scheduler);
+    entry->bind(owner, &probe::on_timeout);
+
+    net::thread_pool caller_pool { 1 };
+    auto async_start = [&]
+    {
+        return net::co_spawn(
+            caller_pool.get_executor(),
+            [&]() -> net::awaitable<void>
+            {
+                co_await fx.scheduler->async_start();
+                co_return;
+            },
+            net::use_future);
+    };
+    auto async_stop = [&]
+    {
+        return net::co_spawn(
+            caller_pool.get_executor(),
+            [&]() -> net::awaitable<void>
+            {
+                co_await fx.scheduler->async_stop();
+                co_return;
+            },
+            net::use_future);
+    };
+
+    async_start().get();
+
+    net::post(fx.ioc.get_executor(), [&] { entry->schedule_after(20ms, 1); });
+    REQUIRE(wait_until(1s, [&] { return owner->fired.load() == 1; }));
+    REQUIRE(owner->token.load() == 1);
+    owner->fired.store(0, std::memory_order_release);
+
+    // 从其他线程发起 stop：应回到所属线程清空尚未到期的排程。
+    std::atomic<bool> scheduled { false };
+    net::post(fx.ioc.get_executor(),
+              [&]
+              {
+                  entry->schedule_after(80ms, 2);
+                  scheduled.store(true, std::memory_order_release);
+              });
+    REQUIRE(wait_until(1s, [&] { return scheduled.load(std::memory_order_acquire); }));
+    async_stop().get();
+    REQUIRE(wait_until(120ms, [&] { return owner->fired.load() == 0; }));
+
+    // 重启后新排程正常触发。
+    async_start().get();
+    net::post(fx.ioc.get_executor(), [&] { entry->schedule_after(20ms, 3); });
+    REQUIRE(wait_until(1s, [&] { return owner->fired.load() == 1; }));
+    REQUIRE(owner->token.load() == 3);
+
+    async_stop().get();
+    caller_pool.join();
+
+    // single_threaded 约定 entry 在所属执行器线程析构。
+    std::atomic<bool> released { false };
+    net::post(fx.ioc.get_executor(),
+              [entry = std::move(entry), &released]() mutable
+              {
+                  entry.reset();
+                  released.store(true, std::memory_order_release);
+              });
+    REQUIRE(wait_until(1s, [&] { return released.load(std::memory_order_acquire); }));
 }

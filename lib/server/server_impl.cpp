@@ -435,7 +435,8 @@ namespace httplib::server
                 {
                     net::post(core->executor,
                               [self, index = core->index]() { self->cores_[index]->stopping = false; });
-                    core->scheduler->start();
+                    // 每核时间轮为 single_threaded：启停必须回到所属核线程执行并等待完成。
+                    co_await core->scheduler->async_start();
                 }
                 next_core_ = 0;
 
@@ -454,7 +455,7 @@ namespace httplib::server
 
                 for (auto& core : cores_)
                 {
-                    core->scheduler->stop();
+                    co_await core->scheduler->async_stop();
                 }
                 router_backend_->reset();
                 running_ = false;

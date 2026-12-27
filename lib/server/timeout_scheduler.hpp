@@ -1,5 +1,6 @@
 #pragma once
 #include "httplib/forward.hpp"
+#include <boost/asio/awaitable.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/intrusive/list.hpp>
@@ -23,8 +24,11 @@ namespace httplib::server
     {
         std::chrono::steady_clock::duration tick_duration { std::chrono::milliseconds(10) };
         std::size_t slot_count { 4096 };
-        /// 仅供排程、取消与到期回调全部保证在同一线程执行时开启（如每核单线程
-        /// worker），可省去分片锁；默认 false，保持多线程执行器下的线程安全。
+        /// 仅供排程、取消、到期回调以及 start()/stop() 全部保证在同一个单线程
+        /// 执行器上执行时开启（如每核单线程 worker），可省去分片锁；默认 false，
+        /// 保持多线程执行器下的线程安全。开启时构造传入的执行器必须由单线程驱动，
+        /// 且 entry 的排程、取消与析构也须在该线程进行；跨线程启停应使用
+        /// async_start()/async_stop()。
         bool single_threaded { false };
     };
 
@@ -117,9 +121,17 @@ namespace httplib::server
         timeout_scheduler& operator=(timeout_scheduler const&) = delete;
 
         /// 启动调度器；与 stop() 配对，可在服务端 run 周期内重复调用。
+        /// single_threaded 模式下必须在该调度器所属的单线程执行器线程上调用。
         void start();
         /// 停止调度器并清空所有排程；挂起的 tick 在分片 strand 上取消后自然退出。
+        /// single_threaded 模式下同样必须在该调度器所属的单线程执行器线程上调用。
         void stop();
+        /// 异步启动调度器；single_threaded 模式下会投递到调度器所属执行器线程
+        /// 执行并等待完成，可从任意执行器协程调用。
+        net::awaitable<void> async_start();
+        /// 异步停止调度器；语义与 stop() 相同，single_threaded 模式下会投递到
+        /// 调度器所属执行器线程执行并等待完成。
+        net::awaitable<void> async_stop();
 
       private:
         static constexpr std::size_t shard_count = 16;

@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <future>
+#include <thread>
 
 TEST_CASE("http_server: async_stop waits for the run loop to finish", "[server]")
 {
@@ -107,4 +108,46 @@ TEST_CASE("http_server: multiple worker cores share one listening port", "[serve
 
     server.stop();
     run_future.wait();
+}
+
+TEST_CASE("http_server: multi-core restart with pending read timeouts", "[server]")
+{
+    constexpr std::size_t core_count = 4;
+
+    httplib::server::http_server server(core_count);
+    test_common::setup_logger(server);
+    server.set_read_timeout(std::chrono::milliseconds(200));
+
+    for (int round = 0; round < 3; ++round)
+    {
+        // router 在 stop 后会 reset，重启前需重新注册路由。
+        server.router().set_http_handler<httplib::method::get>(
+            "/ping",
+            [](httplib::server::request&, httplib::server::response& resp)
+            { resp.set_string_content("pong"sv, "text/plain"sv); });
+        server.listen("127.0.0.1", 0);
+        auto ep = server.local_endpoint();
+        auto run_future = server.run();
+
+        // 建立多条只连接不发送请求的连接，让各核都挂起读超时 entry，再直接停机。
+        net::io_context client_ioc;
+        std::vector<net::ip::tcp::socket> stalled;
+        stalled.reserve(core_count * 2);
+        for (std::size_t i = 0; i < core_count * 2; ++i)
+        {
+            stalled.emplace_back(client_ioc);
+            boost::system::error_code ec;
+            stalled.back().connect(ep, ec);
+            REQUIRE_FALSE(ec);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+        auto response = test_common::raw_request(ep, "GET /ping HTTP/1.0\r\nHost: localhost\r\n\r\n");
+        REQUIRE(response.find("200 OK") != std::string::npos);
+        REQUIRE(response.ends_with("pong"));
+
+        server.stop().wait();
+        run_future.wait();
+        REQUIRE(run_future.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
+    }
 }
