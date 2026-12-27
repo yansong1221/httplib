@@ -275,6 +275,8 @@ namespace httplib::server
          * @brief 设置应用于在途连接的写超时。
          *
          * 与 @ref set_read_timeout 共用同一时间轮，粒度与 dur <= 0 语义相同。
+         * 该超时同时约束 WebSocket 握手响应的写入；握手完成后改由
+         * @ref set_websocket_idle_timeout 管理连接空闲。
          *
          * @par 线程安全
          * 可随时从任意线程调用；对后续写入立即生效。

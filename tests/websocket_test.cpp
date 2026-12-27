@@ -638,6 +638,61 @@ TEST_CASE("websocket: close with reason", "[websocket]")
 }
 
 // ===========================================================================
+// Handshake timeout
+// ===========================================================================
+
+TEST_CASE("websocket: handshake write respects server write timeout", "[websocket]")
+{
+    using namespace std::chrono_literals;
+    std::atomic<bool> server_open_called { false };
+    std::atomic<bool> client_handshake_failed { false };
+    ws_done done;
+
+    run_ws(
+        [&](auto& server)
+        {
+            // 写超时为零：握手响应写入立即超时，连接不得进入 open 回调。
+            server.set_write_timeout(0ms);
+            server.router().set_ws_handler(
+                "/ws-handshake-timeout",
+                [&](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void>
+                {
+                    server_open_called = true;
+                    co_return;
+                },
+                [](httplib::server::websocket_conn::weak_ptr, httplib::websocket_message) -> net::awaitable<void>
+                { co_return; },
+                [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
+                { co_return; });
+        },
+        [&](auto& pool, auto& ep) -> net::awaitable<void>
+        {
+            httplib::client::ws_client ws(pool.get_executor(), ep.address().to_string(), ep.port());
+            ws.run(
+                "/ws-handshake-timeout",
+                [&](boost::system::error_code ec) -> net::awaitable<void>
+                {
+                    client_handshake_failed = static_cast<bool>(ec);
+                    done.notify();
+                    co_return;
+                },
+                [](httplib::websocket_message) -> net::awaitable<void> { co_return; },
+                [](boost::system::error_code) -> net::awaitable<void> { co_return; });
+
+            auto status = done.f.wait_for(2s);
+            CHECK(status == std::future_status::ready);
+            if (status == std::future_status::ready)
+            {
+                done.f.wait();
+            }
+            co_return;
+        });
+
+    CHECK(client_handshake_failed.load());
+    CHECK_FALSE(server_open_called.load());
+}
+
+// ===========================================================================
 // is_open
 // ===========================================================================
 

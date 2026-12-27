@@ -206,6 +206,10 @@ namespace httplib::server
                 idle_entry_.cancel();
                 if (!ws_.is_open())
                 {
+                    // 握手尚未完成时 is_open() 仍为 false；此时也必须硬关闭底层
+                    // socket，才能打断挂起的 async_accept（例如服务器停机或超时）。
+                    boost::system::error_code close_ec;
+                    ws_.close(close_ec);
                     co_return;
                 }
                 // fetch 单次加锁完成查找+取值：先 has() 判断、再另行取值是两次加锁，
@@ -284,7 +288,11 @@ namespace httplib::server
 
         ws_.set_option(websocket::permessage_deflate {});
 
+        // 握手响应写入遵循服务端的写超时；成功或失败后都立即清除过期定时，
+        // 避免它继续约束后续 WebSocket 读写（此后由 idle timeout 监管）。
+        ws_.expires_after(server_impl_->write_timeout());
         co_await ws_.async_accept(get_impl(req_).get(), util::net_awaitable[ec]);
+        ws_.expires_never();
         if (ec)
         {
             get_logger()->error("websocket handshake failed: {}", ec.message());
