@@ -42,7 +42,6 @@ namespace httplib::server
             : body_reader_t(
                   conn->executor(), conn.get(), std::move(header_parser), conn->body_limit(), {}, arena, conn)
             , conn_(std::move(conn))
-            , decoded_segments_(std::pmr::polymorphic_allocator<std::string> { arena })
             , local_endpoint_(local_endpoint)
             , remote_endpoint_(remote_endpoint)
             , is_ssl_(is_ssl)
@@ -53,7 +52,6 @@ namespace httplib::server
             auto const pos = target.find('?');
 
             raw_path_ = target.substr(0, pos);
-            decoded_segments_ = detail::decode_path_segments(raw_path_, arena_);
 
             if (pos != std::string_view::npos)
             {
@@ -80,7 +78,14 @@ namespace httplib::server
         std::span<std::string const>
         decoded_segments() const
         {
-            return decoded_segments_;
+            // 按需解码：路由内部用零分配的 path_segment_view，未调用公共接口时
+            // 不必为每段路径构造 std::string。
+            if (!decoded_segments_)
+            {
+                decoded_segments_.emplace(std::pmr::polymorphic_allocator<std::string> { arena_ });
+                *decoded_segments_ = detail::decode_path_segments(raw_path_, arena_);
+            }
+            return *decoded_segments_;
         }
         std::pmr::memory_resource*
         arena_resource() const noexcept
@@ -237,7 +242,7 @@ namespace httplib::server
         /// decoded_path() 不缓存：它只用于展示，按需解码即可。
         std::string_view raw_path_;
         std::string_view query_view_;
-        std::pmr::vector<std::string> decoded_segments_;
+        mutable std::optional<std::pmr::vector<std::string>> decoded_segments_;
         mutable std::optional<httplib::query::params> query_params_;
 
         tcp::endpoint local_endpoint_;

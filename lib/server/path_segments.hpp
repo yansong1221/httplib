@@ -1,8 +1,10 @@
 #pragma once
 #include "httplib/url/url.hpp"
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <memory_resource>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -91,5 +93,57 @@ namespace httplib::server::detail
                               });
         return out;
     }
+
+    /** 请求期路由匹配用的零堆分配路径分段。
+     *
+     * 短路径与解码结果落在内联单调缓冲上；未含 % 的段直接借用原始路径的视图，
+     * 仅在确实需要解码时才构造解码段。段边界在解码前按字面 '/' 确定，语义与
+     * decode_path_segments 完全一致。生命周期不超过本对象，供单次匹配使用。
+     */
+    class path_segment_view
+    {
+      public:
+        explicit path_segment_view(std::string_view path)
+            : resource_(inline_storage_.data(), inline_storage_.size())
+            , decoded_(std::pmr::polymorphic_allocator<std::string> { &resource_ })
+            , segments_(std::pmr::polymorphic_allocator<std::string_view> { &resource_ })
+        {
+            // 先收集全部解码段，待 decoded_ 不再扩容后再建立视图，避免引用失效。
+            for_each_path_segment(path,
+                                  [&](std::string_view seg)
+                                  {
+                                      if (seg.find('%') != std::string_view::npos)
+                                      {
+                                          decoded_.emplace_back(url::url_decode(seg));
+                                      }
+                                  });
+
+            std::size_t decoded_index = 0;
+            for_each_path_segment(path,
+                                  [&](std::string_view seg)
+                                  {
+                                      if (seg.find('%') != std::string_view::npos)
+                                      {
+                                          segments_.push_back(decoded_[decoded_index++]);
+                                      }
+                                      else
+                                      {
+                                          segments_.push_back(seg);
+                                      }
+                                  });
+        }
+
+        std::span<std::string_view const>
+        view() const noexcept
+        {
+            return segments_;
+        }
+
+      private:
+        std::array<char, 512> inline_storage_ {};
+        std::pmr::monotonic_buffer_resource resource_;
+        std::pmr::vector<std::string> decoded_;
+        std::pmr::vector<std::string_view> segments_;
+    };
 
 } // namespace httplib::server::detail

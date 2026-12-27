@@ -97,7 +97,7 @@ namespace httplib::server
 
         /// 内部匹配原语。router_impl 本身是私有实现，公开仅为白盒回归；不影响公共 API。
         static Node const* match_nodes(Node const* node,
-                                       std::span<std::string const> segments,
+                                       std::span<std::string_view const> segments,
                                        size_t index,
                                        param_map& params,
                                        MatchHandlerType const& handler,

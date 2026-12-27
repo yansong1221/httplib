@@ -408,12 +408,12 @@ namespace httplib::server
     std::optional<router_impl::ws_handler_entry>
     router_impl::query_ws_handler(request& req) const
     {
-        auto const segments = get_impl(req).decoded_segments();
+        detail::path_segment_view segments(get_impl(req).path());
 
         auto params = httplib::detail::make_pmr_string_map<std::pmr::string>(get_impl(req).arena_resource());
         match_context ctx;
         auto node = match_nodes(root_.get(),
-                                segments,
+                                segments.view(),
                                 0,
                                 params,
                                 [&](Node const* node) { return node->ws_handler.has_value(); },
@@ -431,14 +431,14 @@ namespace httplib::server
     {
         route_match result(get_impl(req).arena_resource());
 
-        auto const segments = get_impl(req).decoded_segments();
+        detail::path_segment_view segments(get_impl(req).path());
 
         // allows 与命中判定合并为一遍：每个被访问的叶子先贡献 method，再由 handler
         // 决定是否继续。命中时允许集不再被使用，未命中时则已完整收集。
         match_context ctx;
         ctx.allows = &result.allows;
         result.node = match_nodes(root_.get(),
-                                  segments,
+                                  segments.view(),
                                   0,
                                   result.params,
                                   [&](Node const* node)
@@ -459,7 +459,7 @@ namespace httplib::server
 
     router_impl::Node const*
     router_impl::match_nodes(Node const* parent,
-                             std::span<std::string const> segments,
+                             std::span<std::string_view const> segments,
                              size_t index,
                              param_map& params,
                              MatchHandlerType const& handler,

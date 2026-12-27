@@ -23,6 +23,9 @@ namespace httplib::server
     {
         std::chrono::steady_clock::duration tick_duration { std::chrono::milliseconds(10) };
         std::size_t slot_count { 4096 };
+        /// 仅供排程、取消与到期回调全部保证在同一线程执行时开启（如每核单线程
+        /// worker），可省去分片锁；默认 false，保持多线程执行器下的线程安全。
+        bool single_threaded { false };
     };
 
     /** 服务端连接超时用的分片哈希时间轮。
@@ -38,8 +41,9 @@ namespace httplib::server
      * 分片按需唤醒：空闲分片不持有 tick 计时器，只在有节点排入时才开始逐
      * tick 推进，排空后自动停下，不产生空转唤醒。
      *
-     * 同一 tick 内的重复排程走无锁快速路径，仅更新 token，避免取分片锁和
-     * 链表摘插；适用于逐块读写反复刷新同一超时的场景。
+     * 同一 tick 内的重复排程在分片锁内只更新 token，避免链表摘插；适用于逐块
+     * 读写反复刷新同一超时的场景。单线程执行器下可通过 @ref timeout_scheduler_options
+     * 关闭分片锁。
      *
      * 精度：超时向上取整到 tick 粒度，实际触发时刻落在
      * [deadline, deadline + tick_duration) 区间；非正超时等价于下一 tick 到期。
@@ -133,18 +137,46 @@ namespace httplib::server
             }
         };
 
+        /// 单线程模式下不执行任何加锁操作，多线程模式下退化为普通互斥锁。
+        struct shard_mutex
+        {
+            explicit shard_mutex(bool enabled) noexcept : enabled_(enabled) {}
+
+            void
+            lock()
+            {
+                if (enabled_)
+                {
+                    mutex_.lock();
+                }
+            }
+
+            void
+            unlock()
+            {
+                if (enabled_)
+                {
+                    mutex_.unlock();
+                }
+            }
+
+            bool enabled_ = true;
+            std::mutex mutex_;
+        };
+
         struct shard
         {
-            shard(net::any_io_executor const& ex, std::size_t slots)
+            shard(net::any_io_executor const& ex, std::size_t slots, bool single_threaded)
                 : strand(ex)
                 , timer(strand)
+                , mutex(!single_threaded)
                 , buckets(std::make_unique<entry::bucket_t[]>(slots))
             {
             }
 
             net::strand<net::any_io_executor> strand;
             net::steady_timer timer;
-            mutable std::mutex mutex;
+            mutable shard_mutex mutex;
             std::unique_ptr<entry::bucket_t[]> buckets;
             /// 排在本分片 bucket 中的节点数，用于按需唤醒与空闲停机；由 mutex 保护。
             std::size_t pending = 0;

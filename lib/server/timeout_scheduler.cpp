@@ -34,7 +34,7 @@ namespace httplib::server
         }
         for (auto& shard_ptr : shards_)
         {
-            shard_ptr = std::make_unique<shard>(executor_, opt_.slot_count);
+            shard_ptr = std::make_unique<shard>(executor_, opt_.slot_count, opt_.single_threaded);
         }
     }
 

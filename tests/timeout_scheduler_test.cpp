@@ -311,3 +311,37 @@ TEST_CASE("timeout_scheduler: same-tick refresh keeps the latest token", "[timeo
     std::this_thread::sleep_for(60ms);
     REQUIRE(owner->fired.load() == 1);
 }
+
+TEST_CASE("timeout_scheduler: single-threaded mode skips shard locks", "[timeout_scheduler]")
+{
+    auto opt = fast_options();
+    opt.single_threaded = true;
+    scheduler_fixture fx(opt);
+
+    auto owner = std::make_shared<probe>();
+    auto entry = std::make_shared<timeout_scheduler::entry>(*fx.scheduler);
+    entry->bind(owner, &probe::on_timeout);
+
+    // 与每核单线程 worker 一致：排程、刷新与取消都在调度器所属线程执行。
+    net::post(fx.ioc.get_executor(),
+              [&fx, entry]()
+              {
+                  fx.scheduler->start();
+                  entry->schedule_after(20ms, 1);
+                  entry->schedule_after(20ms, 2);
+                  entry->cancel();
+                  entry->schedule_after(30ms, 3);
+              });
+
+    REQUIRE(wait_until(1s, [&] { return owner->fired.load() == 1; }));
+    REQUIRE(owner->token.load() == 3);
+
+    std::atomic<bool> stopped { false };
+    net::post(fx.ioc.get_executor(),
+              [&fx, entry, &stopped]()
+              {
+                  fx.scheduler->stop();
+                  stopped.store(true, std::memory_order_release);
+              });
+    REQUIRE(wait_until(1s, [&] { return stopped.load(std::memory_order_acquire); }));
+}

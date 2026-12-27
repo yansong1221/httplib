@@ -1205,7 +1205,7 @@ TEST_CASE("Router: match_nodes respects the step budget", "[router]")
     n1->static_children.emplace("b", std::move(n2));
     root.static_children.emplace("a", std::move(n1));
 
-    std::vector<std::string> segments { "a", "b", "c" };
+    std::vector<std::string_view> segments { "a", "b", "c" };
 
     router::param_map params;
     router::match_context capped;

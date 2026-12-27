@@ -199,7 +199,9 @@ namespace httplib::server
                 : ioc(std::make_shared<net::io_context>())
                 , executor(ioc->get_executor())
                 , work(net::make_work_guard(ioc->get_executor()))
-                , scheduler(std::make_shared<timeout_scheduler>(executor))
+                , scheduler(std::make_shared<timeout_scheduler>(
+                      executor,
+                      timeout_scheduler_options { .single_threaded = true }))
                 , index(index)
             {
             }
