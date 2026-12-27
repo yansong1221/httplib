@@ -5,6 +5,7 @@ include(CMakeFindDependencyMacro)
 find_dependency(Boost REQUIRED COMPONENTS beast json)
 find_dependency(spdlog REQUIRED)
 find_dependency(fmt REQUIRED)
+find_dependency(llhttp REQUIRED)
 
 set(HTTPLIB_ENABLED_SSL @HTTPLIB_ENABLED_SSL@)
 if(HTTPLIB_ENABLED_SSL)

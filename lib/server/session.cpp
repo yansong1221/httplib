@@ -8,6 +8,7 @@
 #include "httplib/server/router.hpp"
 #include "httplib/server/server.hpp"
 #include "request_impl.hpp"
+#include "request_parser.hpp"
 #include "response_impl.hpp"
 #include "util/logging.hpp"
 #include "websocket_conn_impl.hpp"
@@ -16,15 +17,13 @@
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/core/detect_ssl.hpp>
-#include <boost/beast/core/flat_buffer.hpp>
 #include <boost/beast/http/buffer_body.hpp>
 #include <boost/beast/http/empty_body.hpp>
-#include <boost/beast/http/parser.hpp>
-#include <boost/beast/http/read.hpp>
 #include <boost/beast/http/serializer.hpp>
 #include <boost/beast/websocket/rfc6455.hpp>
 #include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <tuple>
 
 namespace httplib::server
@@ -110,7 +109,6 @@ namespace httplib::server
         , core_index_(core_index)
         , read_timeout_entry_(server_impl_->scheduler_for(core_index))
         , write_timeout_entry_(server_impl_->scheduler_for(core_index))
-        , buffer_(httplib::detail::inline_buffer_allocator<char> { read_buffer_.data(), read_buffer_.size() })
         , state_(make_initial_state(std::move(stream), *server_impl_))
     {
     }
@@ -222,7 +220,7 @@ namespace httplib::server
         {
             timeout_scope guard(
                 self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
-            bool is_ssl = co_await beast::async_detect_ssl(st.stream, self.buffer_, util::net_awaitable[ec]);
+            bool is_ssl = co_await beast::async_detect_ssl(st.stream, self.read_buffer_, util::net_awaitable[ec]);
             if (ec)
             {
                 LOG_TRACE(self.server_impl_->get_logger(), "async_detect_ssl failed: {}", ec.message());
@@ -245,14 +243,15 @@ namespace httplib::server
     {
         boost::system::error_code ec;
         timeout_scope guard(self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
-        auto bytes_used = co_await st.stream->async_handshake(ssl::stream_base::server, self.buffer_.data(),
+        auto bytes_used = co_await st.stream->async_handshake(ssl::stream_base::server,
+                                                              self.read_buffer_.data(),
                                                               util::net_awaitable[ec]);
         if (ec)
         {
             LOG_TRACE(self.server_impl_->get_logger(), "ssl handshake failed: {}", ec.message());
             co_return state_t { std::in_place_type<closed_state> };
         }
-        self.buffer_.consume(bytes_used);
+        self.read_buffer_.consume(bytes_used);
 
         co_return state_t { std::in_place_type<http_state>,
                             httplib::detail::http_stream(std::move(st.stream)) };
@@ -288,16 +287,13 @@ namespace httplib::server
             // 的活跃分配断言拦截。
             self.request_arena_.reset();
             auto const* config = server_impl->config();
-            // 解析器字段集合分配自请求 arena：用 piecewise 构造把字段分配器
-            // 透传给 Beast message（其余 start-line/body 保持默认构造）。
-            self.header_parser_.emplace(
-                std::piecewise_construct,
-                std::tuple {},
-                std::tuple {httplib::detail::fields_allocator<char> {self.request_arena_.resource()}});
-            self.header_parser_->header_limit(server_impl->header_limit());
-            self.header_parser_->body_limit(server_impl->body_limit());
+            // 解析器字段集合分配自请求 arena：由 arena 资源构造消息的字段集合，
+            // 头部经 llhttp 填充，body 由 session 读取直接写入目标缓冲。
+            server_request_parser parser(self.request_arena_.resource(),
+                                         server_impl->header_limit(),
+                                         server_impl->body_limit());
 
-            co_await self.read_header(*self.header_parser_, ec);
+            co_await self.read_header(parser, ec);
             if (ec)
             {
                 LOG_TRACE(config->logger, "read http header failed: {}", ec.message());
@@ -309,11 +305,10 @@ namespace httplib::server
             auto req = request::impl::make_request(self_ptr,
                                                    local_endp,
                                                    remote_endp,
-                                                   std::move(*self.header_parser_),
+                                                   std::move(parser),
                                                    stream.is_ssl(),
                                                    self.request_arena_.resource(),
                                                    &config->form_data);
-            self.header_parser_.reset();
 
             if (websocket::is_upgrade(get_impl(req).get()))
             {
@@ -581,7 +576,7 @@ namespace httplib::server
     }
 
     net::awaitable<void>
-    session::read_header(httplib::detail::request_parser<http::empty_body>& parser, boost::system::error_code& ec)
+    session::read_header(server_request_parser& parser, boost::system::error_code& ec)
     {
 #ifndef NDEBUG
         // socket I/O 直接在调用方协程上执行，必须在连接所属核执行器上。
@@ -596,25 +591,43 @@ namespace httplib::server
         }
         auto& stream = st->stream;
         timeout_scope guard(read_timeout_entry_, read_timeout_token_, read_timeout());
-        co_await http::async_read_header(stream, buffer_, parser, util::net_awaitable[ec]);
-        // 按 Content-Length 预留读缓冲，避免大 body 被 flat_buffer 的初始容量切成小块。
-        // 每个请求只在 header 读完后做一次，不放进逐块调用的 read_some。
-        if (!ec)
+        ec.clear();
+
+        for (;;)
         {
-            if (auto const len = parser.content_length().value_or(0); len > 0)
+            if (read_buffer_.size() != 0)
             {
-                constexpr std::size_t max_read_buffer = 64 * 1024;
-                auto const want = std::min(static_cast<std::size_t>(len) + 512, max_read_buffer);
-                if (buffer_.capacity() < want)
+                auto const data = read_buffer_.data();
+                auto const consumed = parser.feed_head(static_cast<char const*>(data.data()), data.size(), ec);
+                read_buffer_.consume(consumed);
+                if (ec || parser.headers_done())
                 {
-                    buffer_.reserve(want);
+                    co_return;
                 }
             }
+
+            if (read_buffer_.size() == read_buffer_.max_size())
+            {
+                ec = make_error_code(http::error::header_limit);
+                co_return;
+            }
+            auto mb = read_buffer_.prepare(read_buffer_.max_size() - read_buffer_.size());
+            auto const n = co_await stream.async_read_some(mb, util::net_awaitable[ec]);
+            if (ec)
+            {
+                co_return;
+            }
+            if (n == 0)
+            {
+                ec = make_error_code(http::error::end_of_stream);
+                co_return;
+            }
+            read_buffer_.commit(n);
         }
     }
 
     net::awaitable<void>
-    session::read_some(httplib::detail::request_parser<http::buffer_body>& parser, boost::system::error_code& ec)
+    session::read_some(server_request_parser& parser, boost::system::error_code& ec)
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
@@ -628,7 +641,117 @@ namespace httplib::server
         }
         auto& stream = st->stream;
         timeout_scope guard(read_timeout_entry_, read_timeout_token_, read_timeout());
-        co_await http::async_read_some(stream, buffer_, parser, util::net_awaitable[ec]);
+        ec.clear();
+
+        auto& body = parser.get().body();
+        auto* out = static_cast<char*>(body.data);
+        auto const cap = body.size;
+        std::size_t written = 0;
+
+        if (parser.is_done())
+        {
+            body.size = cap;
+            co_return;
+        }
+
+        if (parser.kind() == server_request_parser::body_mode::content_length)
+        {
+            // 先消费头部读取时预取到连接读缓冲里的 body 前缀；只消费 body 剩余
+            // 长度范围内的字节，多出的留给管道化的下一请求。
+            if (read_buffer_.size() != 0 && parser.body_remaining() != 0)
+            {
+                auto const n = static_cast<std::size_t>(std::min<std::uint64_t>(
+                    parser.body_remaining(),
+                    static_cast<std::uint64_t>(std::min<std::size_t>(read_buffer_.size(), cap))));
+                if (n != 0)
+                {
+                    auto const data = read_buffer_.data();
+                    std::memcpy(out, data.data(), n);
+                    read_buffer_.consume(n);
+                    parser.consume_content_body(n);
+                    written += n;
+                }
+            }
+
+            if (parser.is_done() || written != 0)
+            {
+                body.size = cap - written;
+                co_return;
+            }
+
+            // 后续字节直接从 socket 读入调用方目标缓冲（单次拷贝），读取长度
+            // 严格不超过 body 剩余长度与目标剩余空间。一次只做一次 socket 读：
+            // timeout_scope 覆盖本函数整段执行，循环填满整个目标缓冲会让读超时
+            // 从“相邻两次读无进展”退化为“整个 body 总时长”。
+            auto const want = static_cast<std::size_t>(std::min<std::uint64_t>(parser.body_remaining(), cap - written));
+            auto const n = co_await stream.async_read_some(net::buffer(out + written, want), util::net_awaitable[ec]);
+            if (!ec)
+            {
+                if (n == 0)
+                {
+                    ec = make_error_code(http::error::end_of_stream);
+                }
+                else
+                {
+                    written += n;
+                    parser.consume_content_body(n);
+                }
+            }
+            body.size = cap - written;
+            co_return;
+        }
+
+        if (parser.kind() == server_request_parser::body_mode::chunked)
+        {
+            parser.resume_chunked();
+            while (written < cap && !parser.is_done())
+            {
+                if (read_buffer_.size() != 0)
+                {
+                    auto const feed_cap = cap - written;
+                    auto const feed_len = std::min(read_buffer_.size(), feed_cap);
+                    auto const data = read_buffer_.data();
+                    auto const r = parser.feed_chunked(static_cast<char const*>(data.data()),
+                                                       feed_len,
+                                                       out + written,
+                                                       feed_cap,
+                                                       ec);
+                    read_buffer_.consume(r.consumed);
+                    written += r.produced;
+                    if (ec || parser.is_done())
+                    {
+                        break;
+                    }
+                    if (written != 0)
+                    {
+                        break;
+                    }
+                    if (r.consumed == 0)
+                    {
+                        ec = make_error_code(http::error::bad_line_ending);
+                        break;
+                    }
+                    continue;
+                }
+
+                auto mb = read_buffer_.prepare(read_buffer_.max_size() - read_buffer_.size());
+                auto const n = co_await stream.async_read_some(mb, util::net_awaitable[ec]);
+                if (ec)
+                {
+                    break;
+                }
+                if (n == 0)
+                {
+                    ec = make_error_code(http::error::end_of_stream);
+                    break;
+                }
+                read_buffer_.commit(n);
+            }
+            body.size = cap - written;
+            co_return;
+        }
+
+        body.size = cap;
     }
 
     net::awaitable<void>

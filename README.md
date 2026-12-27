@@ -47,6 +47,7 @@
 | Boost（asio, beast, json, url） | 必需 | HTTP/WebSocket、JSON、URL 解析 |
 | spdlog | 必需 | 日志 |
 | fmt | 必需 | 字符串格式化 |
+| llhttp | 必需 | 服务端请求头解析 |
 | OpenSSL | 可选 | SSL/TLS（`HTTPLIB_ENABLED_SSL`） |
 | Boost.Iostreams + Brotli | 可选 | 压缩（`HTTPLIB_ENABLED_COMPRESS`） |
 | Boost.MySQL (1.85+), Boost.Charconv | 可选 | MySQL 后端（`HTTPLIB_ENABLED_DATABASE_MYSQL`） |

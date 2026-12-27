@@ -16,6 +16,14 @@ source_group(TREE ${HTTPLIB_LIB_DIR} PREFIX "lib" FILES ${HTTPLIB_SOURCE_FILES})
 find_package(Boost REQUIRED COMPONENTS asio beast json url uuid CONFIG)
 find_package(spdlog CONFIG REQUIRED)
 find_package(fmt CONFIG REQUIRED)
+find_package(llhttp CONFIG REQUIRED)
+if(TARGET llhttp::llhttp)
+    set(HTTPLIB_LLHTTP_TARGET llhttp::llhttp)
+elseif(TARGET llhttp::llhttp_static)
+    set(HTTPLIB_LLHTTP_TARGET llhttp::llhttp_static)
+else()
+    message(FATAL_ERROR "llhttp package found but neither llhttp::llhttp nor llhttp::llhttp_static target exists")
+endif()
 
 if(HTTPLIB_SHARED_LIBRARY)
     add_library(${MODULE} SHARED ${HTTPLIB_HEADER_FILES} ${HTTPLIB_SOURCE_FILES})
@@ -37,7 +45,7 @@ endif()
 target_link_libraries(${MODULE}
 PUBLIC  Boost::json Boost::asio
 PUBLIC  spdlog::spdlog fmt::fmt
-PRIVATE Boost::beast Boost::url Boost::uuid
+PRIVATE Boost::beast Boost::url Boost::uuid ${HTTPLIB_LLHTTP_TARGET}
 )
 
 target_include_directories(${MODULE} 

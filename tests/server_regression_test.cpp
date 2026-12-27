@@ -350,3 +350,62 @@ TEST_CASE("cors: single allow_origin is reflected", "[server][cors][control][do-
             REQUIRE(resp["Access-Control-Allow-Origin"] == "https://only.com");
         });
 }
+
+// ===========================================================================
+// 请求体解析与同连接的后续请求边界
+//   头部解析停在头部结束处，Content-Length 体由流直读、chunked 体只经
+//   llhttp 解帧；两种路径都必须把紧跟在 body 后面的管道化请求原样留在连接
+//   读缓冲里，不能被当作 body 吞掉，也不能把 body 字节当成下一请求。
+// ===========================================================================
+
+TEST_CASE("server: pipelined CL and chunked bodies keep next request intact", "[server][http][pipeline]")
+{
+    run_with_ep(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::post>(
+                "/echo",
+                [](httplib::server::request& req, httplib::server::response& resp)
+                { resp.set_string_content(req.as_string(), "text/plain"sv); });
+            server.router().template set_http_handler<httplib::method::get>(
+                "/ping",
+                [](httplib::server::request&, httplib::server::response& resp)
+                { resp.set_string_content("pong-tail"sv, "text/plain"sv); });
+        },
+        [](auto ep) -> net::awaitable<void>
+        {
+            std::string cl_body(4096, 'A');
+            std::string payload;
+            payload += "POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: " + std::to_string(cl_body.size())
+                       + "\r\n\r\n" + cl_body;
+            payload += "POST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n"
+                       "5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+            payload += "GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+
+            auto result = co_await p0_raw_exchange(ep, payload, std::chrono::seconds { 2 });
+            std::string_view sec { result.bytes };
+
+            auto count_of = [&](std::string_view needle)
+            {
+                std::size_t n = 0;
+                for (auto pos = sec.find(needle); pos != std::string_view::npos;
+                     pos = sec.find(needle, pos + needle.size()))
+                {
+                    ++n;
+                }
+                return n;
+            };
+
+            INFO("管道化请求响应异常（bytes 截取: "
+                 << (sec.size() > 160 ? std::string(sec.substr(0, 160)) : std::string(sec)) << ")");
+            REQUIRE(count_of("HTTP/1.1 200") == 3);
+            auto cl_pos = sec.find(cl_body);
+            auto chunk_pos = sec.find("hello world");
+            auto tail_pos = sec.find("pong-tail");
+            REQUIRE(cl_pos != std::string_view::npos);
+            REQUIRE(chunk_pos != std::string_view::npos);
+            REQUIRE(tail_pos != std::string_view::npos);
+            REQUIRE(cl_pos < chunk_pos);
+            REQUIRE(chunk_pos < tail_pos);
+        });
+}

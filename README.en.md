@@ -47,6 +47,7 @@ Version: see `httplib::version()` (`<httplib/version.hpp>`).
 | Boost (asio, beast, json, url) | Yes | HTTP/WebSocket, JSON, URL parsing |
 | spdlog | Yes | Logging |
 | fmt | Yes | String formatting |
+| llhttp | Yes | Server request head parsing |
 | OpenSSL | Optional | SSL/TLS (`HTTPLIB_ENABLED_SSL`) |
 | Boost.Iostreams + Brotli | Optional | Compression (`HTTPLIB_ENABLED_COMPRESS`) |
 | Boost.MySQL (1.85+), Boost.Charconv | Optional | MySQL backend (`HTTPLIB_ENABLED_DATABASE_MYSQL`) |

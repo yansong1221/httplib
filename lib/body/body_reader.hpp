@@ -47,19 +47,24 @@ namespace httplib::detail
         body 读取完成后写入本对象的 body_state；派生方如需副作用（如 client 清理 read_impl_），
         在构造时传入 on_stored 回调。
     */
-    template <bool IsRequest, typename Source>
+    template <bool IsRequest,
+              typename Source,
+              typename RawParser = httplib::detail::message_parser<IsRequest, http::buffer_body>>
     class body_reader
     {
       public:
         using header_parser_t = httplib::detail::message_parser<IsRequest, http::empty_body>;
-        using raw_parser_t = httplib::detail::message_parser<IsRequest, http::buffer_body>;
+        using raw_parser_t = RawParser;
         using state_t = httplib::detail::body_state;
 
         static constexpr std::size_t staging_size = 64 * 1024;
 
+        /// HeaderParser 可以是与 raw_parser_t 对应的 empty_body Beast parser（客户端），
+        /// 也可以是自带完整生命周期的服务端解析器；二者都直接移动构造 raw_parser_。
+        template <typename HeaderParser>
         body_reader(net::any_io_executor executor,
                     Source* source,
-                    header_parser_t&& header_parser,
+                    HeaderParser&& header_parser,
                     std::uint64_t body_limit,
                     std::function<void()> on_stored = {},
                     std::pmr::memory_resource* arena = nullptr,

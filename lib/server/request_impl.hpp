@@ -8,6 +8,7 @@
 #include "httplib/util/misc.hpp"
 #include "httplib/util/string_hash.hpp"
 #include "path_segments.hpp"
+#include "request_parser.hpp"
 #include "session.hpp"
 #include "trusted_proxies.hpp"
 #include "util/pmr_string_map.hpp"
@@ -26,15 +27,15 @@
 namespace httplib::server
 {
 
-    class request::impl : public httplib::detail::body_reader<true, session>
+    class request::impl : public httplib::detail::body_reader<true, session, server_request_parser>
     {
       public:
-        using body_reader_t = httplib::detail::body_reader<true, session>;
+        using body_reader_t = httplib::detail::body_reader<true, session, server_request_parser>;
         using param_map = httplib::detail::pmr_string_map<std::pmr::string>;
 
         impl(tcp::endpoint const& local_endpoint,
              tcp::endpoint const& remote_endpoint,
-             httplib::detail::request_parser<http::empty_body>&& header_parser,
+             server_request_parser&& header_parser,
              std::shared_ptr<session> conn,
              bool is_ssl,
              std::pmr::memory_resource* arena,
@@ -60,8 +61,10 @@ namespace httplib::server
             set_form_data_params(form_data_params);
         }
 
-        impl& operator=(impl&& other) noexcept = default;
-        impl(impl&& other) noexcept = default;
+        // server_request_parser 的移动构造会重绑定 llhttp 回调的 this 指针；
+        // impl 自身只在 make_unique 后整体移入 request，不移动。
+        impl(impl&& other) noexcept = delete;
+        impl& operator=(impl&& other) noexcept = delete;
 
         std::string_view
         path() const
@@ -214,7 +217,7 @@ namespace httplib::server
         make_request(std::shared_ptr<session> conn,
                      tcp::endpoint const& local_endpoint,
                      tcp::endpoint const& remote_endpoint,
-                     httplib::detail::request_parser<http::empty_body>&& header_parser,
+                     server_request_parser&& header_parser,
                      bool is_ssl,
                      std::pmr::memory_resource* arena,
                      httplib::form_data::param const* form_data_params)
