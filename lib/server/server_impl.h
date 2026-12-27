@@ -7,24 +7,18 @@
 #include "runtime_config.hpp"
 #include "session.hpp"
 #include "trusted_proxies.hpp"
+#include "worker_group.h"
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
-#include <boost/asio/executor_work_guard.hpp>
-#include <boost/asio/io_context.hpp>
-#include <boost/asio/strand.hpp>
-#include <boost/asio/thread_pool.hpp>
-#include <boost/intrusive/list.hpp>
 #include <cstddef>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <spdlog/spdlog.h>
 #include <string_view>
-#include <thread>
 #include <vector>
 
 namespace httplib::server
@@ -81,14 +75,14 @@ namespace httplib::server
         timeout_scheduler&
         scheduler() const noexcept
         {
-            return *cores_.front()->scheduler;
+            return *workers_.core(0).scheduler;
         }
 
         /// 取会话所属核的时间轮。
         timeout_scheduler&
         scheduler_for(std::size_t core_index) const noexcept
         {
-            return *cores_[core_index]->scheduler;
+            return *workers_.core(core_index).scheduler;
         }
 
         listen_protocol
@@ -100,7 +94,7 @@ namespace httplib::server
         net::any_io_executor
         executor() const noexcept
         {
-            return cores_.front()->executor;
+            return workers_.executor();
         }
 
         std::vector<net::any_io_executor> executors() const noexcept;
@@ -180,63 +174,6 @@ namespace httplib::server
         }
 #endif
       private:
-        using session_list = boost::intrusive::list<
-            session,
-            boost::intrusive::member_hook<session,
-                                          boost::intrusive::list_member_hook<>,
-                                          &session::sessions_hook_>>;
-
-        /// 独立的 accept reactor：单线程只做 accept 与连接分发，不跑 session。
-        /// 由 accept 线程与 impl 共同持有，确保 io_context 的生命周期长于 run()。
-        struct accept_state
-        {
-            accept_state()
-                : ioc(std::make_shared<net::io_context>())
-                , executor(ioc->get_executor())
-                , work(net::make_work_guard(ioc->get_executor()))
-            {
-            }
-
-            std::shared_ptr<net::io_context> ioc;
-            net::any_io_executor executor;
-            net::executor_work_guard<net::io_context::executor_type> work;
-            /// 仅在 accept 线程访问。
-            std::unique_ptr<tcp::acceptor> acceptor;
-            std::atomic<bool> listening { false };
-        };
-
-        /// 一个 worker 核的完整状态：单线程 io_context、时间轮与活跃会话。
-        /// sessions 与 stopping 仅在所属核线程访问，不需要锁；ioc 由核线程与
-        /// impl 共同持有，确保 io_context 的生命周期长于 run()。
-        struct core_state
-        {
-            explicit core_state(std::size_t index)
-                : ioc(std::make_shared<net::io_context>())
-                , executor(ioc->get_executor())
-                , work(net::make_work_guard(ioc->get_executor()))
-                , scheduler(std::make_shared<timeout_scheduler>(
-                      executor,
-                      timeout_scheduler_options { .single_threaded = true }))
-                , index(index)
-            {
-            }
-
-            std::shared_ptr<net::io_context> ioc;
-            net::any_io_executor executor;
-            net::executor_work_guard<net::io_context::executor_type> work;
-            std::shared_ptr<timeout_scheduler> scheduler;
-            session_list sessions;
-            bool stopping = false;
-
-            std::size_t index = 0;
-        };
-
-        static std::vector<std::shared_ptr<core_state>>
-        make_cores(std::size_t io_threads);
-
-        /// 启动 accept 线程与每核工作线程；幂等，首次 run()/async_run() 时调用。
-        void start_workers();
-
         /// 把已接受连接的原生句柄投递到指定核，由核线程构造 socket 与 session。
         void handoff_accepted(tcp::socket::native_handle_type fd,
                               std::size_t core_index,
@@ -249,21 +186,9 @@ namespace httplib::server
         std::shared_ptr<spdlog::logger> default_logger_;
         runtime_config_store config_;
 
-        /// 独立 accept reactor 与每核 worker 的共享状态。
-        std::shared_ptr<accept_state> accept_;
-
-        /// cores_ 必须在依赖首个执行器的成员之前构造。
-        std::vector<std::shared_ptr<core_state>> cores_;
-        net::strand<net::any_io_executor> strand_;
-
-        /// accept 线程与每核一个工作线程；通过 once_flag 幂等启动。
-        std::once_flag workers_once_;
-        std::atomic<bool> workers_started_ { false };
-        std::thread accept_thread_;
-        std::vector<std::thread> worker_threads_;
-
-        /// 仅 accept 线程访问：按核轮转分发新连接。
-        std::size_t next_core_ = 0;
+        /// 独立 accept reactor、每核 worker 状态与全部线程的所有权/生命周期。
+        /// 必须在依赖首个执行器的成员之前构造。
+        worker_group workers_;
         /// 活跃会话总数，供协调协程无锁等待排空；增减均发生在核线程。
         std::atomic<std::size_t> active_sessions_ { 0 };
 

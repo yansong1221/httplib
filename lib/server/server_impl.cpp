@@ -24,15 +24,11 @@
 #include <spdlog/spdlog.h>
 #include <algorithm>
 #include <fstream>
-#include <thread>
 
 #ifdef HTTPLIB_ENABLED_SSL
 #include "beast_alias.hpp"
 #include <openssl/err.h>
 #include <openssl/ssl.h>
-#endif
-#ifndef _WIN32
-#include <sched.h>
 #endif
 
 namespace httplib::server
@@ -92,65 +88,6 @@ namespace httplib::server
             return cfg;
         }
 
-        /// 探测当前进程可用的 CPU 数：取 affinity、cgroup 配额与硬件线程数的最小值。
-        static std::size_t
-        available_cpu_count()
-        {
-            std::size_t count = std::thread::hardware_concurrency();
-            if (count == 0)
-            {
-                count = 1;
-            }
-#ifndef _WIN32
-            cpu_set_t set;
-            CPU_ZERO(&set);
-            if (::sched_getaffinity(0, sizeof(set), &set) == 0)
-            {
-                auto const affinity = static_cast<std::size_t>(CPU_COUNT(&set));
-                if (affinity > 0)
-                {
-                    count = std::min(count, affinity);
-                }
-            }
-            // cgroup v2：cpu.max 为 "quota period"，quota 为 max 表示不限。
-            if (std::ifstream max_file("/sys/fs/cgroup/cpu.max"); max_file)
-            {
-                std::string quota;
-                long long period = 0;
-                if (max_file >> quota >> period && quota != "max" && period > 0)
-                {
-                    auto const quota_value = std::stoll(quota);
-                    if (quota_value > 0)
-                    {
-                        count = std::min(count,
-                                         static_cast<std::size_t>((quota_value + period - 1) / period));
-                    }
-                }
-            }
-            else if (std::ifstream quota_file("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"); quota_file)
-            {
-                long long quota = -1;
-                long long period = 0;
-                if (quota_file >> quota && quota > 0)
-                {
-                    if (std::ifstream period_file("/sys/fs/cgroup/cpu/cpu.cfs_period_us");
-                        period_file && (period_file >> period) && period > 0)
-                    {
-                        count = std::min(count,
-                                         static_cast<std::size_t>((quota + period - 1) / period));
-                    }
-                }
-            }
-#endif
-            return std::max<std::size_t>(count, 1);
-        }
-
-        static std::size_t
-        resolve_io_threads(std::size_t io_threads)
-        {
-            return io_threads == 0 ? available_cpu_count() : io_threads;
-        }
-
         static std::string
         read_file_fast(fs::path const& path)
         {
@@ -173,94 +110,26 @@ namespace httplib::server
         }
     } // namespace detail
 
-    std::vector<std::shared_ptr<http_server::impl::core_state>>
-    http_server::impl::make_cores(std::size_t io_threads)
-    {
-        std::vector<std::shared_ptr<core_state>> cores;
-        cores.reserve(io_threads);
-        for (std::size_t i = 0; i < io_threads; ++i)
-        {
-            cores.push_back(std::make_shared<core_state>(i));
-        }
-        return cores;
-    }
-
     http_server::impl::impl(std::size_t io_threads)
         : default_logger_(httplib::detail::make_console_logger("httplib.server"))
         , config_(detail::make_initial_config(default_logger_))
-        , accept_(std::make_shared<accept_state>())
-        , cores_(make_cores(detail::resolve_io_threads(io_threads)))
-        , strand_(net::make_strand(cores_.front()->executor))
+        , workers_(io_threads)
         , router_backend_(std::make_shared<router_impl>())
         , router_(sub_router::impl::make_root(router_backend_))
-        , stop_event_(strand_)
-        , session_event_(strand_)
+        , stop_event_(workers_.executor())
+        , session_event_(workers_.executor())
     {
     }
 
     http_server::impl::~impl()
     {
-        // 停止 accept 与全部 worker 的 io_context，令线程退出；线程函数只捕获
-        // 各自的共享状态，因此即使析构发生在某个 io 线程上，对应的 io_context
-        // 也会存活到 run() 退出后才释放。
-        auto const self = std::this_thread::get_id();
-        auto stop_thread = [&](std::thread& t) {
-            if (!t.joinable())
-            {
-                return;
-            }
-            if (t.get_id() == self)
-            {
-                t.detach();
-            }
-            else
-            {
-                t.join();
-            }
-        };
-
-        accept_->work.reset();
-        accept_->ioc->stop();
-        for (auto& core : cores_)
-        {
-            core->work.reset();
-            core->ioc->stop();
-        }
-        stop_thread(accept_thread_);
-        for (auto& worker : worker_threads_)
-        {
-            stop_thread(worker);
-        }
-    }
-
-    void
-    http_server::impl::start_workers()
-    {
-        std::call_once(
-            workers_once_,
-            [this]()
-            {
-                worker_threads_.reserve(cores_.size());
-                for (auto& core : cores_)
-                {
-                    worker_threads_.emplace_back([core]() { core->ioc->run(); });
-                }
-                auto accept = accept_;
-                accept_thread_ = std::thread([accept]() { accept->ioc->run(); });
-                workers_started_.store(true, std::memory_order_release);
-            });
+        workers_.shutdown();
     }
 
     std::vector<net::any_io_executor>
     http_server::impl::executors() const noexcept
     {
-        std::vector<net::any_io_executor> exs;
-        exs.reserve(cores_.size());
-        for (auto const& core : cores_)
-        {
-            exs.push_back(core->executor);
-        }
-        return exs;
+        return workers_.executors();
     }
 
     void
@@ -294,34 +163,35 @@ namespace httplib::server
     void
     http_server::impl::listen_impl(std::string_view host, uint16_t port, listen_protocol protocol)
     {
-        tcp::resolver resolver(accept_->executor);
+        auto& accept = workers_.accept();
+        tcp::resolver resolver(accept.ioc.get_executor());
         auto results = resolver.resolve(host, std::to_string(port));
         auto endp = tcp::endpoint(*results.begin());
-        auto ac = std::make_unique<tcp::acceptor>(accept_->executor);
+        auto ac = std::make_unique<tcp::acceptor>(accept.ioc.get_executor());
         ac->open(endp.protocol());
 #ifndef _WIN32
         ac->set_option(tcp::acceptor::reuse_address(true));
 #endif
         ac->bind(endp);
         ac->listen(net::socket_base::max_listen_connections);
-        accept_->acceptor = std::move(ac);
+        accept.acceptor = std::move(ac);
         protocol_ = protocol;
         boost::system::error_code ec;
-        local_endpoint_ = accept_->acceptor->local_endpoint(ec);
-        accept_->listening.store(true, std::memory_order_release);
+        local_endpoint_ = accept.acceptor->local_endpoint(ec);
+        accept.listening.store(true, std::memory_order_release);
         LOG_INFO(get_logger(),
                  "Http Server Listen on: [{}:{}] ({} workers)",
                  local_endpoint_.address().to_string(),
                  local_endpoint_.port(),
-                 cores_.size());
+                 workers_.core_count());
     }
 
     std::future<boost::system::error_code>
     http_server::impl::run()
     {
-        start_workers();
+        workers_.start();
         return net::co_spawn(
-            strand_,
+            workers_.executor(),
             [self = shared_from_this(), this]() -> net::awaitable<boost::system::error_code>
             {
                 boost::system::error_code ec;
@@ -335,14 +205,14 @@ namespace httplib::server
     http_server::impl::stop()
     {
         // 从未 run() 过时没有任何线程驱动 io_context，不能向它投递停止协程。
-        if (!workers_started_.load(std::memory_order_acquire))
+        if (!workers_.started())
         {
             std::promise<void> ready;
             ready.set_value();
             return ready.get_future();
         }
         return net::co_spawn(
-            strand_,
+            workers_.executor(),
             [self = shared_from_this(), this]() -> net::awaitable<void>
             {
                 co_await async_stop();
@@ -354,7 +224,7 @@ namespace httplib::server
     http_server::impl::async_stop()
     {
         co_return co_await net::co_spawn(
-            strand_,
+            workers_.executor(),
             [self = shared_from_this(), this]() -> net::awaitable<void>
             {
                 if (!running_)
@@ -362,25 +232,26 @@ namespace httplib::server
                     co_return;
                 }
                 // acceptor 只在 accept 线程操作，取消/关闭投递到该线程串行执行。
-                net::post(accept_->executor,
+                net::post(workers_.accept().ioc.get_executor(),
                           [self]()
                           {
-                              if (self->accept_->acceptor)
+                              auto& accept = self->workers_.accept();
+                              if (accept.acceptor)
                               {
                                   boost::system::error_code ec;
-                                  self->accept_->acceptor->cancel(ec);
-                                  self->accept_->acceptor->close(ec);
+                                  accept.acceptor->cancel(ec);
+                                  accept.acceptor->close(ec);
                               }
-                              self->accept_->listening.store(false, std::memory_order_release);
+                              accept.listening.store(false, std::memory_order_release);
                           });
                 // 各核的 stopping 标志与会话链表只在核线程访问：投递过去设置标志并
                 // 中止在途会话，任何尚未处理的连接移交也会因 stopping 被直接关闭。
-                for (auto& core : cores_)
+                for (auto& core : workers_.cores())
                 {
-                    net::post(core->executor,
+                    net::post(core->ioc.get_executor(),
                               [self, index = core->index]()
                               {
-                                  auto& c = *self->cores_[index];
+                                  auto& c = self->workers_.core(index);
                                   if (c.stopping)
                                   {
                                       return;
@@ -416,9 +287,9 @@ namespace httplib::server
     net::awaitable<void>
     http_server::impl::async_run(boost::system::error_code& ec)
     {
-        start_workers();
+        workers_.start();
         co_return co_await net::co_spawn(
-            strand_,
+            workers_.executor(),
             [self = shared_from_this(), &ec, this]() -> net::awaitable<void>
             {
                 if (running_.exchange(true))
@@ -431,16 +302,18 @@ namespace httplib::server
                 session_event_.reset();
                 active_sessions_.store(0, std::memory_order_release);
 
-                for (auto& core : cores_)
+                for (auto& core : workers_.cores())
                 {
-                    net::post(core->executor,
-                              [self, index = core->index]() { self->cores_[index]->stopping = false; });
+                    net::post(core->ioc.get_executor(),
+                              [self, index = core->index]() { self->workers_.core(index).stopping = false; });
                     // 每核时间轮为 single_threaded：启停必须回到所属核线程执行并等待完成。
                     co_await core->scheduler->async_start();
                 }
-                next_core_ = 0;
+                workers_.reset_next_core();
 
-                auto const ac_ec = co_await net::co_spawn(accept_->executor, co_accept(), net::use_awaitable);
+                auto const ac_ec = co_await net::co_spawn(workers_.accept().ioc,
+                                                          co_accept(),
+                                                          net::use_awaitable);
 
                 // accept 循环退出后不再有新会话；等待各核活跃会话排空。
                 // `unlink_session()` 在活跃总数归零时通知 `session_event_`，无需轮询。
@@ -453,7 +326,7 @@ namespace httplib::server
                     }
                 }
 
-                for (auto& core : cores_)
+                for (auto& core : workers_.cores())
                 {
                     co_await core->scheduler->async_stop();
                 }
@@ -476,12 +349,12 @@ namespace httplib::server
         boost::system::error_code ec;
         for (;;)
         {
-            tcp::socket sock(accept_->executor);
+            tcp::socket sock(workers_.accept().ioc.get_executor());
             auto token = util::net_awaitable[ec];
             co_await net::async_initiate<decltype(token), void(boost::system::error_code)>(
                 [this, &sock](auto handler)
                 {
-                    accept_->acceptor->async_accept(sock, std::move(handler));
+                    workers_.accept().acceptor->async_accept(sock, std::move(handler));
                 },
                 token);
             if (ec)
@@ -518,7 +391,7 @@ namespace httplib::server
                       "accept new connection [{}:{}]",
                       remote_endp.address().to_string(),
                       remote_endp.port());
-            handoff_accepted(sock.release(), next_core_++ % cores_.size(), remote_endp);
+            handoff_accepted(sock.release(), workers_.next_core_index(), remote_endp);
         }
         LOG_TRACE(get_logger(), "async_accept: {}", ec.message());
         co_return ec;
@@ -530,16 +403,16 @@ namespace httplib::server
                                         tcp::endpoint const& remote_endp)
     {
         auto self = shared_from_this();
-        net::post(cores_[core_index]->executor,
+        net::post(workers_.core(core_index).ioc.get_executor(),
                   [self, core_index, fd, remote_endp]()
                   {
-                      auto& core = *self->cores_[core_index];
+                      auto& core = self->workers_.core(core_index);
                       if (core.stopping)
                       {
                           detail::close_native_handle(fd);
                           return;
                       }
-                      tcp::socket sock(core.executor);
+                      tcp::socket sock(core.ioc.get_executor());
                       boost::system::error_code ec;
                       sock.assign(self->local_endpoint_.protocol(), fd, ec);
                       if (ec)
@@ -553,7 +426,7 @@ namespace httplib::server
 
                       // socket 的构造、注册与 co_spawn 都在核线程完成，会话链表无锁。
                       // 注册在 co_spawn 之前，停机排空一定能看到所有已接受会话。
-                      auto conn = std::make_shared<session>(core.executor,
+                      auto conn = std::make_shared<session>(core.ioc.get_executor(),
                                                             std::move(sock),
                                                             self,
                                                             core_index);
@@ -563,7 +436,7 @@ namespace httplib::server
                                 "[session] running, total={}",
                                 self->active_sessions_.load(std::memory_order_relaxed));
 
-                      net::co_spawn(core.executor,
+                      net::co_spawn(core.ioc.get_executor(),
                                     conn->run(),
                                     [self, conn, remote_endp](std::exception_ptr e)
                                     {
@@ -605,7 +478,7 @@ namespace httplib::server
         {
             return;
         }
-        auto& core = *cores_[s.core_index_];
+        auto& core = workers_.core(s.core_index_);
         core.sessions.erase(core.sessions.iterator_to(s));
         if (active_sessions_.fetch_sub(1, std::memory_order_acq_rel) == 1)
         {
@@ -747,7 +620,7 @@ namespace httplib::server
                                          std::shared_ptr<upstream_provider> provider,
                                          http_server::proxy_interceptor_factory factory)
     {
-        auto proxy_pool = std::make_shared<client::http_client_pool>(strand_.get_inner_executor(),
+        auto proxy_pool = std::make_shared<client::http_client_pool>(workers_.executor(),
                                                                      detail::make_proxy_pool_params());
 
         std::string prefix = detail::strip_proxy_prefix(location);
@@ -821,25 +694,13 @@ namespace httplib::server
     bool
     http_server::impl::is_open() const
     {
-        return accept_->listening.load(std::memory_order_acquire);
+        return workers_.accept().listening.load(std::memory_order_acquire);
     }
 
     bool
     http_server::impl::on_internal_thread() const noexcept
     {
-        auto const id = std::this_thread::get_id();
-        if (accept_thread_.joinable() && accept_thread_.get_id() == id)
-        {
-            return true;
-        }
-        for (auto const& worker : worker_threads_)
-        {
-            if (worker.joinable() && worker.get_id() == id)
-            {
-                return true;
-            }
-        }
-        return false;
+        return workers_.on_internal_thread();
     }
 
     http_server::http_server(std::size_t io_threads) : impl_(std::make_shared<impl>(io_threads)) {}

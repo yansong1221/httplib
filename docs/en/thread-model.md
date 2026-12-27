@@ -78,7 +78,9 @@ available CPU count. `co_accept()` accepts on the accept thread, releases the na
 constructs the `session` and `co_spawn(conn->run())`. Each worker `io_context` is driven by
 exactly one thread, so reads, writes and `abort()` for connections on the same core are
 serialized with no per-connection strand, while different cores run in parallel. `executor()` /
-`executors()` only borrow worker executors.
+`executors()` only borrow worker executors. The control coroutines (`run()` / `stop()`) and
+`stop_event_` / `session_event_` use core 0's executor directly: that core is driven by a single
+thread, so handlers never run concurrently and no extra strand is needed.
 
 ### 2.2 `sessions` belongs only to its core thread
 
@@ -93,7 +95,7 @@ internal mutex).
 ### 2.3 Shutdown sequence
 
 `http_server::stop()` / `async_stop()` can be called from any thread; internally they `co_spawn`
-onto `strand_`:
+onto core 0's executor:
 
 1. `post` to the accept thread to cancel and close the acceptor — no new connections afterwards
 2. `post` to every core to set `stopping` and abort in-flight sessions; any pending handoff that
@@ -265,7 +267,7 @@ network coroutine only does `co_await disk_.write(...)` and never touches the fi
 
 | Component | strand | mutex | atomic | Notes |
 | --- | --- | --- | --- | --- |
-| `server::impl` | `strand_` (global, run control) | — | timeouts / compression / form / trusted proxies | one `io_context` and timing wheel per core; session lists are lock-free and core-thread-owned, while `strand_` only coordinates start/stop and drain |
+| `server::impl` | — (control coroutines on core 0's single-threaded executor) | — | timeouts / compression / form / trusted proxies | one `io_context` and timing wheel per core; session lists are lock-free and core-thread-owned; control coroutines share core 0's single-threaded executor, so they never run concurrently |
 | `session` | — | — | `abort_` | runs on its core's executor; `abort()` posts back to that executor |
 | `websocket_conn` | — | `write_mutex_` | — | backpressure-serialized writes; idle expiry callback hops back to its core's executor |
 | `client::impl` | `strand_` | `stream_mutex_` (lazy pairing only) | timeouts / limits / SSL / `stream_` | single-flight is a hard contract |

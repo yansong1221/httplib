@@ -127,7 +127,7 @@ namespace httplib::server
         std::unique_ptr<Node> root_;
 
         // 这里刻意不加锁：路由表只在配置阶段（run 之前）写入，stop 时框架会在
-        // 排空所有会话之后从 strand 上调用 reset()。请求期只读，且每次请求的
+        // 排空所有会话之后由控制协程调用 reset()。请求期只读，且每次请求的
         // pre_routing -> dispatch 之间不持有任何同步原语。详见
         // httplib::server::sub_router 的线程安全说明。
         coro_http_handler_type post_routing_handler_;

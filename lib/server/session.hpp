@@ -275,6 +275,7 @@ namespace httplib::server
         boost::intrusive::list_member_hook<> sessions_hook_;
 
         friend class http_server::impl;
+        friend class worker_group;
     };
 
 } // namespace httplib::server
