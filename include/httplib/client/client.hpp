@@ -124,16 +124,16 @@ namespace httplib::client
 
         /// \brief Cap the response-body (download) throughput for this connection, in
         /// bytes per second. A value of 0 means unlimited. Backed by the stream's
-        /// Beast read rate limit.
+        /// read rate limit.
         ///
         /// Contract: must not be called while a request is in flight on the same
-        /// client（写活连接的 rate_policy，与在途读写并发不安全）。空闲时设置，
+        /// client（更新活连接的 rate_policy，与在途读写并发不安全）。空闲时设置，
         /// 或在对连接发起请求之前设置。
         void set_download_rate_limit(std::uint64_t bytes_per_second);
 
         /// \brief Cap the request-body (upload) throughput for this connection, in bytes
-        /// per second. A value of 0 means unlimited. Backed by the stream's Beast
-        /// write rate limit.
+        /// per second. A value of 0 means unlimited. Backed by the stream's write
+        /// rate limit.
         ///
         /// Contract: 同 set_download_rate_limit，请求在途时调用不安全。
         void set_upload_rate_limit(std::uint64_t bytes_per_second);

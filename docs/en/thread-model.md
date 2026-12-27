@@ -32,7 +32,7 @@ the target executor and holds **no mutex** during the underlying socket operatio
 read/write templates `co_spawn` onto the connection strand internally; the server's `session`
 read/write helpers require the caller to already be on the executor of the core owning the
 connection (that core's `io_context` is driven by a single thread, so connections on the same
-core are naturally serialized) and directly `co_await` the Beast I/O without an extra `co_spawn`
+core are naturally serialized) and directly `co_await` the underlying I/O without an extra `co_spawn`
 layer. The benefit is no lock contention on the I/O path, and a `close()` posted from any thread
 is queued behind the in-flight I/O by the owning executor rather than tearing it apart.
 
@@ -131,7 +131,7 @@ so it can touch the connection's resources directly.
 
 `session`'s `read_*` / `write_*` helpers run directly on the caller's current coroutine and
 require the caller to already be on its core's executor. This **only serializes I/O** and does
-not protect in-memory object state: the headers, Beast messages, and serializers of `request` /
+not protect in-memory object state: the headers, the private HTTP message, and serializers of `request` /
 `response`, as well as the `mode_` of `stream_writer` / `sse_writer` / `ndjson_writer`, have no
 synchronization.
 
@@ -207,7 +207,7 @@ the connection to be idle (no request in flight, no unread lazy response) and mu
 | --- | --- |
 | `is_alive()` / `async_is_alive()` | Synchronous `MSG_PEEK` probe for TCP-level FIN/RST; running it concurrently with in-flight async I/O on the same socket is not allowed |
 | `is_open()` | Reads the socket open flag. `stream_` is an atomic snapshot, but the probe itself is not thread-safe (Asio shared socket rule); at worst it returns a stale value and does not crash |
-| `set_download_rate_limit()` / `set_upload_rate_limit()` | Internally dispatched to the strand to serialize with Beast rate-policy accounting, but changing semantics while a request is in flight is not safe |
+| `set_download_rate_limit()` / `set_upload_rate_limit()` | Internally dispatched to the strand to serialize with the `plain_stream` rate-policy accounting, but changing semantics while a request is in flight is not safe |
 
 `close()` / `async_close()` can be called from any thread (internally dispatched to the strand),
 but **do not call `.get()` on the future returned by `close()` from an io-thread handler** — it
@@ -240,7 +240,10 @@ and **each client has its own separate strand**. The pool strand only manages po
 
 Writes are serialized by `util::async_mutex write_mutex_` (`lib/server/websocket_conn_impl.hpp:66`).
 This is **backpressure**, not an unbounded queue: concurrent writes wait on each other rather than
-piling into an ever-growing queue.
+piling into an ever-growing queue. The underlying `httplib::websocket::stream`
+(`lib/websocket/stream.cpp`) additionally uses internal `write_mutex` / `read_mutex` to serialize
+frame writes and the two kinds of read operations (the read loop and `async_close()` waiting for the
+peer's close frame).
 
 ### 5.2 Client `ws_client`
 

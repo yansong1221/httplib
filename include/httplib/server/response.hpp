@@ -29,7 +29,7 @@ namespace httplib::server
     /// 非线程安全。response 及其 writer（stream_writer / sse_writer / ndjson_writer）
     /// 只能在处理该请求的连接所属核执行器上访问。需要跨线程写入时，调用方必须自行
     /// post/dispatch 回该执行器，不能并发调用。socket I/O 直接在该执行器上执行，
-    /// 不代做跨线程投递，也不保护 headers / Beast message / serializer 等对象状态。
+    /// 不代做跨线程投递，也不保护 headers / 私有 HTTP message / serializer 等对象状态。
     class HTTPLIB_API response
     {
       public:

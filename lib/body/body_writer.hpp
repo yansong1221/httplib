@@ -255,13 +255,13 @@ namespace httplib::detail
         // ---- 分帧 ----
 
         /// 分帧：优先采用 source 已知长度；source 报不出长度（multipart / 未知）时保留调用方
-        /// 显式设的 Content-Length，否则交给 Beast 分帧；完全没有 source（HEAD 丢 body 后或
+        /// 显式设的 Content-Length，否则由序列化器分帧；完全没有 source（HEAD 丢 body 后或
         /// 未设过 body）时保留已有 Content-Length，没有才记 CL:0。
         void
         prepare_payload()
         {
             // 转换编码（gzip/br/...）会改写字节长度，明文 Content-Length 不再成立。
-            // 分帧交给 Beast 的 prepare_payload()：它只在 HTTP/1.1 上选 chunked，
+            // 分帧由 msg_.prepare_payload() 完成：只在 HTTP/1.1 上选 chunked，
             // 而 HTTP/1.0 没有 chunked 传输编码，只能不写 Content-Length、靠关连接定界 body。
             // 空 body（长度已知为 0）无需编码，交给下面的长度分支记 CL:0。
             if (!message_get(msg_, httplib::field::content_encoding).empty() && source_
@@ -279,7 +279,7 @@ namespace httplib::detail
                     msg_.chunked(false);
                     msg_.content_length(*length);
                 }
-                // source 报不出长度：调用方显式设了 Content-Length 就沿用，否则交给 Beast 分帧。
+                // source 报不出长度：调用方显式设了 Content-Length 就沿用，否则由序列化器分帧。
                 else if (msg_.has_content_length())
                 {
                     msg_.chunked(false);
@@ -421,8 +421,8 @@ namespace httplib::detail
             // 有正长度才合并：长度未知（流式/压缩）与空 body 交给两步写；正长度且不超过
             // 阈值的消息中，source 一次 next() 即可产出全部 body（阈值即 file_source
             // 单块大小），header 与 body 可一次写出。
-            // 空 body 不能走这条快路径：empty_source 不产块，且 Beast 从初始状态一次
-            // async_write 时不会把 serializer 驱动到 done，204 响应会让客户端一直等下去。
+            // 空 body 不能走这条快路径：empty_source 不产块，且序列化器从初始状态一次
+            // async_write 时不会驱动到 done，204 响应会让客户端一直等下去。
             auto const body_length = source_->content_length();
             if (!body_length || *body_length == 0 || *body_length > coalesce_limit_)
             {
@@ -587,7 +587,7 @@ namespace httplib::detail
             //     string_source("") 之类。empty_source::content_length() 就返回 0。
             // Content-Encoding 不影响这个判断：空 body 照样可能带它（session.cpp 协商时不看 body
             // 是否为空），而正因为没有字节可编码，才更不能凭空造出一个压缩流。
-            // 注意不能靠 sr.is_done() 判断——实测头写完后它仍是 false，Beast 要再 consume 一次
+            // 注意不能靠 sr.is_done() 判断——实测头写完后它仍是 false，还需再 consume 一次
             // 才认到 body 结束。
             if (!source_ || source_->content_length() == 0)
             {
@@ -762,7 +762,7 @@ namespace httplib::detail
         /// header 写出成功事实闩锁，见 @ref header_sent。
         bool header_sent_ = false;
 
-        // Beast serializer 的 is_header_done() / is_done() 不是 const 成员，但
+        // 序列化器的 is_header_done() / is_done() 不是 const 成员，但
         // header_done() / body_done() 要作为只读查询使用；与原先 unique_ptr 在
         // const 成员函数里返回非 const 指针的语义保持一致。
         mutable std::optional<serializer_t> sr_;

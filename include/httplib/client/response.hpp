@@ -79,7 +79,7 @@ namespace httplib::client
         httplib::headers_view base() const;
         httplib::headers base();
 
-        /// \brief \c Content-Length（由 Beast 解析所得），无该字段或非法时为空。
+        /// \brief \c Content-Length（由 llhttp 响应解析器所得），无该字段或非法时为空。
         std::optional<std::uint64_t> content_length() const;
 
         /// \name 已读完 body（eager）：同步转换

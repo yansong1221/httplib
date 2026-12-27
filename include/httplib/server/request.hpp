@@ -38,7 +38,7 @@ namespace httplib::server
     /// 同一 `session::buffer_` / parser；跨窗口读取会与下一请求竞争缓冲。
     /// \par 线程安全
     /// 非线程安全；只能在处理该请求的连接所属核执行器上访问。socket I/O 直接在该
-    /// 执行器上执行，不代做跨线程投递，也不保护 headers / Beast message 等对象状态。
+    /// 执行器上执行，不代做跨线程投递，也不保护 headers / 私有 HTTP message 等对象状态。
     class HTTPLIB_API request
     {
       public:

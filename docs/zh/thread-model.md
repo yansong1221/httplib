@@ -110,7 +110,7 @@ accept 循环结束
 
 `session` 的 `read_*` / `write_*` 直接在调用方当前协程上执行，要求调用方本身就在所属核
 执行器上；这**只串行化 I/O**，不保护对象内存状态：`request` / `response` 的 headers、
-Beast message、serializer，以及 `stream_writer` / `sse_writer` / `ndjson_writer` 的
+私有 HTTP message、serializer，以及 `stream_writer` / `sse_writer` / `ndjson_writer` 的
 `mode_` 都没有同步。
 
 契约：
@@ -172,7 +172,7 @@ lazy 响应），且不得与 `close()` 并发：
 | --- | --- |
 | `is_alive()` / `async_is_alive()` | 同步 `MSG_PEEK` 探测 TCP 层 FIN/RST，与在途 async I/O 并发操作同一 socket 不允许 |
 | `is_open()` | 读 socket open 标志。`stream_` 是原子快照，但探测本身不是线程安全的（Asio shared socket 约定）；最坏返回过期值、不会崩溃 |
-| `set_download_rate_limit()` / `set_upload_rate_limit()` | 内部投递到 strand 与 Beast 限速记账串行化，但请求在途时改语义上不安全 |
+| `set_download_rate_limit()` / `set_upload_rate_limit()` | 内部投递到 strand 与 `plain_stream` 的限速记账串行化，但请求在途时改语义上不安全 |
 
 `close()` / `async_close()` 可从任意线程调用（内部投递到 strand），但**不要在 io 线程的处理
 函数里对 `close()` 返回的 future `.get()`**——会死锁，用 `async_close()`。
@@ -199,7 +199,9 @@ lazy 响应），且不得与 `close()` 并发：
 ### 5.1 服务端 `websocket_conn`
 
 写入用 `util::async_mutex write_mutex_` 串行化（`lib/server/websocket_conn_impl.hpp:66`）。
-这是**背压**而非无界队列：并发写会互相等待，而不是排进一个无限增长的队列。
+这是**背压**而非无界队列：并发写会互相等待，而不是排进一个无限增长的队列。底层
+`httplib::websocket::stream`（`lib/websocket/stream.cpp`）另有内部的 `write_mutex` /
+`read_mutex`，用于串行帧写出与「读循环 / `async_close()` 等待对端 close 帧」两类读操作。
 
 ### 5.2 客户端 `ws_client`
 

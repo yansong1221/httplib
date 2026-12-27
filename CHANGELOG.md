@@ -461,6 +461,12 @@
 
 ### 内部结构
 
+- **移除 Boost.Beast 依赖**：HTTP 请求/响应分别由 llhttp 与私有 message/serializer 承担，
+  连接层自写 `plain_stream` / `http_stream` / `ssl_stream` 与 TLS 探测；WebSocket 改为自写
+  RFC 6455 实现（`lib/websocket/`，命名空间 `httplib::websocket`，协议工具在
+  `httplib::websocket::detail`），错误码与 error_condition 复刻 Beast 语义。删除
+  `lib/beast_alias.hpp`、`lib/stream/plain_stream_ws.hpp`，PCH 与 CMake 不再包含/查找
+  Beast。WebSocket 暂不支持 permessage-deflate 扩展（不协商，`rsv1` 置位按协议错误拒绝）。
 - **`lib/html/` 按语义拆开**：其余内容与 HTML 无关 —— `cookie.hpp`、`accept_content.*`、
   `http_ranges.*` 移到新增的 `lib/http/`（纯 HTTP 语义），`format_http_gmt_date` /
   `parse_http_gmt_date` 拆到 `lib/http/http_date.{hpp,cpp}`；`lib/html/` 只剩
