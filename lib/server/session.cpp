@@ -80,19 +80,28 @@ namespace httplib::server
     session::state_t
     session::make_initial_state(tcp::socket&& stream, http_server::impl const& server_impl)
     {
+        using protocol = http_server::impl::listen_protocol;
+
 #ifdef HTTPLIB_ENABLED_SSL
-        if (server_impl.ssl_context())
+        if (server_impl.protocol() == protocol::tls)
         {
-            return state_t { std::in_place_type<detect_state>, std::move(stream) };
+            // 专用 TLS 监听：直接进入握手阶段，不存在 detect_state 与协议探测。
+            auto const& ssl_ctx = server_impl.ssl_context();
+            return state_t { std::in_place_type<tls_handshake_state>,
+                             httplib::detail::http_stream::tls_stream(
+                                 httplib::detail::http_stream::plain_stream(std::move(stream)),
+                                 ssl_ctx) };
         }
-#else
-        (void)server_impl;
 #endif
-        // 未启用 TLS 服务端配置时直接进入 HTTP 阶段，省去每个明文连接一次
-        // detect_state 的协程切换与状态搬迁。
-        return state_t { std::in_place_type<http_state>,
-                         httplib::detail::http_stream(
-                             httplib::detail::http_stream::plain_stream(std::move(stream))) };
+        if (server_impl.protocol() == protocol::plain)
+        {
+            // 明文监听直接进入 HTTP 阶段，省去每个连接一次 detect_state。
+            return state_t { std::in_place_type<http_state>,
+                             httplib::detail::http_stream(
+                                 httplib::detail::http_stream::plain_stream(std::move(stream))) };
+        }
+        // 混合监听（配置证书后调用 listen）：每个连接探测一次明文/TLS。
+        return state_t { std::in_place_type<detect_state>, std::move(stream) };
     }
 
     session::session(net::any_io_executor ex,

@@ -266,6 +266,34 @@ namespace httplib::server
     void
     http_server::impl::listen(std::string_view host, uint16_t port)
     {
+#ifdef HTTPLIB_ENABLED_SSL
+        listen_impl(host, port, ssl_context_ ? listen_protocol::detect : listen_protocol::plain);
+#else
+        listen_impl(host, port, listen_protocol::plain);
+#endif
+    }
+
+    void
+    http_server::impl::listen_tls(std::string_view host, uint16_t port)
+    {
+#ifdef HTTPLIB_ENABLED_SSL
+        if (!ssl_context_)
+        {
+            throw boost::system::system_error(
+                boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
+        }
+        listen_impl(host, port, listen_protocol::tls);
+#else
+        (void)host;
+        (void)port;
+        throw boost::system::system_error(
+            boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
+#endif
+    }
+
+    void
+    http_server::impl::listen_impl(std::string_view host, uint16_t port, listen_protocol protocol)
+    {
         tcp::resolver resolver(accept_->executor);
         auto results = resolver.resolve(host, std::to_string(port));
         auto endp = tcp::endpoint(*results.begin());
@@ -277,6 +305,7 @@ namespace httplib::server
         ac->bind(endp);
         ac->listen(net::socket_base::max_listen_connections);
         accept_->acceptor = std::move(ac);
+        protocol_ = protocol;
         boost::system::error_code ec;
         local_endpoint_ = accept_->acceptor->local_endpoint(ec);
         accept_->listening.store(true, std::memory_order_release);
@@ -661,6 +690,15 @@ namespace httplib::server
         auto ssl_ctx = std::make_shared<ssl::context>(ssl::context::sslv23);
         ssl_ctx->set_options(ssl_options);
 
+        // 握手之外释放 SSL 内部读写缓冲，降低大量空闲 TLS 连接的常驻内存。
+        SSL_CTX_set_mode(ssl_ctx->native_handle(), SSL_MODE_RELEASE_BUFFERS);
+        // 开启服务端会话复用：会话缓存与 TLS 1.3 tickets 减少重复握手开销。
+        SSL_CTX_set_session_cache_mode(ssl_ctx->native_handle(), SSL_SESS_CACHE_SERVER);
+        SSL_CTX_sess_set_cache_size(ssl_ctx->native_handle(), 1024);
+#if OPENSSL_VERSION_NUMBER >= 0x1010100fL
+        SSL_CTX_set_num_tickets(ssl_ctx->native_handle(), 2);
+#endif
+
         if (!passwd.empty())
         {
             ssl_ctx->set_password_callback(
@@ -1021,6 +1059,19 @@ namespace httplib::server
     http_server::set_ssl_file(fs::path const& cert_file, fs::path const& key_file, std::string passwd /*= {}*/)
     {
         set_ssl(detail::read_file_fast(cert_file), detail::read_file_fast(key_file), passwd);
+    }
+
+    http_server&
+    http_server::listen_tls(std::string_view host, uint16_t port)
+    {
+        impl_->listen_tls(host, port);
+        return *this;
+    }
+
+    http_server&
+    http_server::listen_tls(uint16_t port)
+    {
+        return listen_tls("0.0.0.0", port);
     }
 
     net::awaitable<void>

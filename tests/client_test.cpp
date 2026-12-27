@@ -107,7 +107,7 @@ namespace
 #ifdef HTTPLIB_ENABLED_SSL
     template <typename Setup, typename Test>
     void
-    run_ssl(Setup&& setup, Test&& test)
+    run_ssl(Setup&& setup, Test&& test, bool tls_only = false)
     {
         net::thread_pool pool { 2 };
         std::exception_ptr err;
@@ -120,7 +120,14 @@ namespace
                 setup_logger(server);
                 setup(server);
                 server.set_ssl(kTestCert, kTestKey, "test");
-                server.listen("127.0.0.1", 0);
+                if (tls_only)
+                {
+                    server.listen_tls("127.0.0.1", 0);
+                }
+                else
+                {
+                    server.listen("127.0.0.1", 0);
+                }
                 auto ep = server.local_endpoint();
                 server.run();
 
@@ -1588,6 +1595,27 @@ TEST_CASE("client: SSL verify enabled by default", "[client]")
             REQUIRE(resp.has_value());
             REQUIRE(resp->result() == httplib::status::ok);
         });
+}
+
+TEST_CASE("client: dedicated TLS listener skips protocol detection", "[client]")
+{
+    run_ssl(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::method::get>(
+                "/tls-only",
+                [](httplib::server::request&, httplib::server::response& resp)
+                { resp.set_string_content("tls-only-ok"sv, "text/plain"); });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            client.set_ca_cert(kTestCert);
+            auto resp = co_await client.async_get("/tls-only");
+            REQUIRE(resp.has_value());
+            REQUIRE(resp->result() == httplib::status::ok);
+            REQUIRE(resp->as_string() == "tls-only-ok");
+        },
+        true);
 }
 
 #endif

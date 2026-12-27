@@ -32,11 +32,20 @@ namespace httplib::server
     class http_server::impl : public std::enable_shared_from_this<http_server::impl>
     {
       public:
+        /// 监听端口的协议模式：明文、专用 TLS、或混合探测。
+        enum class listen_protocol { plain, tls, detect };
+
         explicit impl(std::size_t io_threads);
         ~impl();
 
       public:
         void listen(std::string_view host, uint16_t port);
+        void listen_tls(std::string_view host, uint16_t port);
+
+      private:
+        void listen_impl(std::string_view host, uint16_t port, listen_protocol protocol);
+
+      public:
 
         std::future<boost::system::error_code> run();
         net::awaitable<void> async_run(boost::system::error_code& ec);
@@ -80,6 +89,12 @@ namespace httplib::server
         scheduler_for(std::size_t core_index) const noexcept
         {
             return *cores_[core_index]->scheduler;
+        }
+
+        listen_protocol
+        protocol() const noexcept
+        {
+            return protocol_;
         }
 
         net::any_io_executor
@@ -281,6 +296,8 @@ namespace httplib::server
         /// 仅配置期写（set_ssl / use_ssl），连接期只读。
         std::shared_ptr<ssl::context> ssl_context_;
 #endif
+        /// 仅配置期写（listen / listen_tls），连接期只读。
+        listen_protocol protocol_ = listen_protocol::plain;
 
         friend class websocket_conn_impl;
         friend class session;

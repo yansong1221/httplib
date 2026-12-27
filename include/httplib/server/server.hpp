@@ -158,6 +158,29 @@ namespace httplib::server
          * 配置阶段。必须在服务器启动前调用。
          */
         http_server& listen(uint16_t port);
+        /**
+         * @brief 绑定到本地端点并监听专用 TLS 连接，跳过协议探测。
+         *
+         * 必须先调用 @ref set_ssl 或 @ref set_ssl_file 配置证书；该端口从接受连接
+         * 起直接进入 TLS 握手，不执行 async_detect_ssl，明文连接会在握手阶段失败。
+         * 需要同一端口同时服务明文与 TLS 时仍使用 @ref listen。
+         *
+         * @throws boost::system::system_error 若库未启用 SSL 支持或尚未配置证书。
+         *
+         * @par 线程安全
+         * 配置阶段。必须在服务器启动前调用。
+         */
+        http_server& listen_tls(std::string_view host, uint16_t port);
+        /**
+         * @brief 绑定到全部接口并监听专用 TLS 连接。
+         *
+         * 等价于以 @c "0.0.0.0" 作为 host 的 @ref listen_tls(std::string_view
+         * "listen_tls()", uint16_t)。
+         *
+         * @par 线程安全
+         * 配置阶段。必须在服务器启动前调用。
+         */
+        http_server& listen_tls(uint16_t port);
 
         /**
          * @brief 启动服务器并返回停止时就绪的 future。
