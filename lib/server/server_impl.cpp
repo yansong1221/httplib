@@ -17,7 +17,6 @@
 #include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio/async_result.hpp>
-#include <boost/asio/dispatch.hpp>
 #include <boost/asio/socket_base.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
@@ -116,8 +115,8 @@ namespace httplib::server
         , workers_(io_threads)
         , router_backend_(std::make_shared<router_impl>())
         , router_(sub_router::impl::make_root(router_backend_))
-        , stop_event_(workers_.executor())
-        , session_event_(workers_.executor())
+        , stop_event_(workers_.accept().ioc.get_executor())
+        , session_event_(workers_.accept().ioc.get_executor())
     {
     }
 
@@ -191,7 +190,7 @@ namespace httplib::server
     {
         workers_.start();
         return net::co_spawn(
-            workers_.executor(),
+            workers_.accept().ioc,
             [self = shared_from_this(), this]() -> net::awaitable<boost::system::error_code>
             {
                 boost::system::error_code ec;
@@ -212,7 +211,7 @@ namespace httplib::server
             return ready.get_future();
         }
         return net::co_spawn(
-            workers_.executor(),
+            workers_.accept().ioc,
             [self = shared_from_this(), this]() -> net::awaitable<void>
             {
                 co_await async_stop();
@@ -224,26 +223,22 @@ namespace httplib::server
     http_server::impl::async_stop()
     {
         co_return co_await net::co_spawn(
-            workers_.executor(),
+            workers_.accept().ioc,
             [self = shared_from_this(), this]() -> net::awaitable<void>
             {
                 if (!running_)
                 {
                     co_return;
                 }
-                // acceptor 只在 accept 线程操作，取消/关闭投递到该线程串行执行。
-                net::post(workers_.accept().ioc.get_executor(),
-                          [self]()
-                          {
-                              auto& accept = self->workers_.accept();
-                              if (accept.acceptor)
-                              {
-                                  boost::system::error_code ec;
-                                  accept.acceptor->cancel(ec);
-                                  accept.acceptor->close(ec);
-                              }
-                              accept.listening.store(false, std::memory_order_release);
-                          });
+                // 控制协程与 accept 循环同在 accept 线程，直接取消/关闭 acceptor 即可打断挂起的 accept。
+                auto& accept = workers_.accept();
+                if (accept.acceptor)
+                {
+                    boost::system::error_code ec;
+                    accept.acceptor->cancel(ec);
+                    accept.acceptor->close(ec);
+                }
+                accept.listening.store(false, std::memory_order_release);
                 // 各核的 stopping 标志与会话链表只在核线程访问：投递过去设置标志并
                 // 中止在途会话，任何尚未处理的连接移交也会因 stopping 被直接关闭。
                 for (auto& core : workers_.cores())
@@ -289,7 +284,7 @@ namespace httplib::server
     {
         workers_.start();
         co_return co_await net::co_spawn(
-            workers_.executor(),
+            workers_.accept().ioc,
             [self = shared_from_this(), &ec, this]() -> net::awaitable<void>
             {
                 if (running_.exchange(true))
@@ -311,9 +306,51 @@ namespace httplib::server
                 }
                 workers_.reset_next_core();
 
-                auto const ac_ec = co_await net::co_spawn(workers_.accept().ioc,
-                                                          co_accept(),
-                                                          net::use_awaitable);
+                // 本协程就运行在 accept 线程上：串行取连接并轮转投递到各核。
+                boost::system::error_code accept_err;
+                boost::system::error_code err;
+                for (;;)
+                {
+                    tcp::socket sock(workers_.accept().ioc.get_executor());
+                    co_await workers_.accept().acceptor->async_accept(sock, util::net_awaitable[err]);
+                    if (err)
+                    {
+                        if (err == boost::system::errc::too_many_files_open
+                            || err == boost::system::errc::too_many_files_open_in_system)
+                        {
+                            err = {};
+                            using namespace std::chrono_literals;
+                            net::steady_timer retry_timer(co_await net::this_coro::executor);
+                            retry_timer.expires_after(100ms);
+                            co_await retry_timer.async_wait(util::net_awaitable[err]);
+                            if (!err)
+                            {
+                                continue;
+                            }
+                        }
+                        else if (detail::is_transient_accept_error(err))
+                        {
+                            // 单次 accept 失败不应永久减少 acceptor；继续等待下一条连接。
+                            LOG_TRACE(get_logger(), "accept transient error: {}", err.message());
+                            err = {};
+                            continue;
+                        }
+                        else if (err != net::error::operation_aborted)
+                        {
+                            LOG_ERROR(get_logger(), "accept failed: {}", err.message());
+                        }
+                        accept_err = err;
+                        break;
+                    }
+                    boost::system::error_code ep_ec;
+                    auto remote_endp = sock.remote_endpoint(ep_ec);
+                    LOG_TRACE(get_logger(),
+                              "accept new connection [{}:{}]",
+                              remote_endp.address().to_string(),
+                              remote_endp.port());
+                    handoff_accepted(sock.release(), workers_.next_core_index(), remote_endp);
+                }
+                LOG_TRACE(get_logger(), "async_accept: {}", err.message());
 
                 // accept 循环退出后不再有新会话；等待各核活跃会话排空。
                 // `unlink_session()` 在活跃总数归零时通知 `session_event_`，无需轮询。
@@ -336,67 +373,13 @@ namespace httplib::server
                 stop_event_.close();
                 // acceptor 被 cancel()/close() 时挂起的 async_accept 以
                 // operation_aborted 完成，这是正常停机路径。
-                if (ac_ec && ac_ec != boost::asio::error::operation_aborted)
+                if (accept_err && accept_err != boost::asio::error::operation_aborted)
                 {
-                    ec = ac_ec;
+                    ec = accept_err;
                 }
             },
             net::use_awaitable);
     }
-    net::awaitable<boost::system::error_code>
-    http_server::impl::co_accept()
-    {
-        boost::system::error_code ec;
-        for (;;)
-        {
-            tcp::socket sock(workers_.accept().ioc.get_executor());
-            auto token = util::net_awaitable[ec];
-            co_await net::async_initiate<decltype(token), void(boost::system::error_code)>(
-                [this, &sock](auto handler)
-                {
-                    workers_.accept().acceptor->async_accept(sock, std::move(handler));
-                },
-                token);
-            if (ec)
-            {
-                if (ec == boost::system::errc::too_many_files_open
-                    || ec == boost::system::errc::too_many_files_open_in_system)
-                {
-                    ec = {};
-                    using namespace std::chrono_literals;
-                    net::steady_timer retry_timer(co_await net::this_coro::executor);
-                    retry_timer.expires_after(100ms);
-                    co_await retry_timer.async_wait(util::net_awaitable[ec]);
-                    if (!ec)
-                    {
-                        continue;
-                    }
-                }
-                else if (detail::is_transient_accept_error(ec))
-                {
-                    // 单次 accept 失败不应永久减少 acceptor；继续等待下一条连接。
-                    LOG_TRACE(get_logger(), "accept transient error: {}", ec.message());
-                    ec = {};
-                    continue;
-                }
-                else if (ec != net::error::operation_aborted)
-                {
-                    LOG_ERROR(get_logger(), "accept failed: {}", ec.message());
-                }
-                break;
-            }
-            boost::system::error_code ep_ec;
-            auto remote_endp = sock.remote_endpoint(ep_ec);
-            LOG_TRACE(get_logger(),
-                      "accept new connection [{}:{}]",
-                      remote_endp.address().to_string(),
-                      remote_endp.port());
-            handoff_accepted(sock.release(), workers_.next_core_index(), remote_endp);
-        }
-        LOG_TRACE(get_logger(), "async_accept: {}", ec.message());
-        co_return ec;
-    }
-
     void
     http_server::impl::handoff_accepted(tcp::socket::native_handle_type fd,
                                         std::size_t core_index,
@@ -426,10 +409,7 @@ namespace httplib::server
 
                       // socket 的构造、注册与 co_spawn 都在核线程完成，会话链表无锁。
                       // 注册在 co_spawn 之前，停机排空一定能看到所有已接受会话。
-                      auto conn = std::make_shared<session>(core.ioc.get_executor(),
-                                                            std::move(sock),
-                                                            self,
-                                                            core_index);
+                      auto conn = std::make_shared<session>(std::move(sock), self, core_index);
                       core.sessions.push_front(*conn);
                       self->active_sessions_.fetch_add(1, std::memory_order_relaxed);
                       LOG_TRACE(self->get_logger(),

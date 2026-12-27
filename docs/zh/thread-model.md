@@ -52,7 +52,7 @@ strand；服务端 `session` 的读写入口要求调用方已经在连接所属
 ### 2.1 独立 accept 线程 + 每核单线程 worker
 
 ```
-accept io_context（1 个线程）：acceptor / co_accept / 轮转分发 fd
+accept io_context（1 个线程）：acceptor / accept 循环 / 轮转分发 fd
     │  net::post(fd, core_index)
     ├── core 0: io_context（1 个线程）── sessions / timeout_scheduler
     ├── core 1: io_context（1 个线程）── sessions / timeout_scheduler
@@ -60,13 +60,14 @@ accept io_context（1 个线程）：acceptor / co_accept / 轮转分发 fd
 ```
 
 `http_server(std::size_t io_threads = 1)` 自行创建并拥有独立的 accept `io_context` 与每核
-worker `io_context`，不接受外部执行器；`0` 自动探测可用 CPU 数。`co_accept()` 在 accept
-线程里接受连接后释放原生句柄，`net::post` 到按轮转选出的核；核线程用 `assign()` 重建
+worker `io_context`，不接受外部执行器；`0` 自动探测可用 CPU 数。`async_run()` 在 accept
+线程上串行跑 accept 循环，接受连接后释放原生句柄，`net::post` 到按轮转选出的核；核线程用
+`assign()` 重建
 socket、构造 `session` 并 `co_spawn(conn->run())`。每核的 `io_context` 只由自己的一个线程
 驱动，因此同一核上的连接读写、abort 天然串行，不同核之间完全并行，不需要每连接 strand。
 `executor()` / `executors()` 只借用 worker 执行器，不转移所有权。控制协程（`run()` /
-`stop()`）与 `stop_event_` / `session_event_` 直接使用 core 0 的执行器：该核由单线程驱动，
-处理器不会并发执行，无需再包一层 strand。
+`stop()`）与 `stop_event_` / `session_event_` 直接挂在 accept `io_context` 上：accept
+线程单线程驱动，控制逻辑与 accept 循环串行，无需再包一层 strand。
 
 ### 2.2 `sessions` 只归所属核线程
 
@@ -78,14 +79,14 @@ socket、构造 `session` 并 `co_spawn(conn->run())`。每核的 `io_context` �
 
 ### 2.3 停机时序
 
-`http_server::stop()` / `async_stop()` 可从任意线程调用，内部 `co_spawn` 到 core 0 的执行器：
+`http_server::stop()` / `async_stop()` 可从任意线程调用，内部 `co_spawn` 到 accept `io_context`（accept 线程）：
 
-1. 向 accept 线程 `post` 取消并关闭 acceptor，之后不再有新连接
+1. 控制协程已在 accept 线程，直接取消并关闭 acceptor，之后不再有新连接
 2. 向每核 `post` 设置 `stopping` 并中止在途会话；尚未处理的移交会因 `stopping` 直接关闭 fd
 3. `co_await stop_event_.wait()` —— `async_run()` 退出时关闭
 
 `async_run()` 侧在启动阶段对每核依次 `co_await core->scheduler->async_start()`
-（`single_threaded` 时间轮的无锁分片操作必须回到所属核线程执行并等待完成）；`co_accept()`
+（`single_threaded` 时间轮的无锁分片操作必须回到所属核线程执行并等待完成）；accept 循环
 返回后按顺序做：
 
 ```
@@ -102,8 +103,8 @@ accept 循环结束
 ### 2.4 `session::abort()` 不跨线程碰 socket
 
 `session::abort()`（`lib/server/session.cpp`）先 `abort_.exchange(true)` 做幂等门闩，
-再 `net::post` 回**所属核执行器**才按当前 state 分支关闭对应 socket / 取消任务。
-不能从调用线程直接 `cancel`/`close` 别人的连接对象。
+再按当前 state 分支关闭对应 socket / 取消任务。它只在所属核线程上被调用
+（`async_stop` 投递到核线程的停机回调），因此可直接操作连接资源。
 
 ### 2.5 request / response / writer 的线程与使用窗口
 
@@ -226,8 +227,8 @@ lazy 响应），且不得与 `close()` 并发：
 
 | 组件 | strand | mutex | atomic | 备注 |
 | --- | --- | --- | --- | --- |
-| `server::impl` | —（控制协程在 core 0 单线程执行器上） | — | 超时/压缩/表单/可信代理 | 每核独立 `io_context` 与时间轮；会话链表按核线程独占、无锁，控制协程与 core 0 共享单线程执行器，不并发 |
-| `session` | — | — | `abort_` | 运行在所属核执行器上；`abort()` post 回所属核执行器 |
+| `server::impl` | —（控制协程在 accept 线程上） | — | 超时/压缩/表单/可信代理 | 每核独立 `io_context` 与时间轮；会话链表按核线程独占、无锁，控制协程与 accept 循环同在 accept 线程，不并发 |
+| `session` | — | — | — | 运行在所属核线程上；`abort()` 由核线程停机回调调用 |
 | `websocket_conn` | — | `write_mutex_` | — | 背压式串行写；idle 到期回调切回所属核执行器 |
 | `client::impl` | `strand_` | `stream_mutex_`（仅 lazy 配对） | 超时/limits/SSL/`stream_` | 单飞行为硬约束 |
 | `client_pool` | 池 strand | — | 计数 | 不碰 socket |

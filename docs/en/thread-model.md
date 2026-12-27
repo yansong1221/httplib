@@ -64,7 +64,7 @@ code; it never dereferences a null pointer.
 ### 2.1 Dedicated accept thread + one single-threaded worker per core
 
 ```
-accept io_context (1 thread): acceptor / co_accept / round-robin fd handoff
+accept io_context (1 thread): acceptor / accept loop / round-robin fd handoff
     │  net::post(fd, core_index)
     ├── core 0: io_context (1 thread) ── sessions / timeout_scheduler
     ├── core 1: io_context (1 thread) ── sessions / timeout_scheduler
@@ -73,14 +73,16 @@ accept io_context (1 thread): acceptor / co_accept / round-robin fd handoff
 
 `http_server(std::size_t io_threads = 1)` creates and owns a separate accept `io_context` plus
 one worker `io_context` per core; it does not accept an external executor. `0` auto-detects the
-available CPU count. `co_accept()` accepts on the accept thread, releases the native handle and
+available CPU count. The accept loop inside `async_run()` runs serially on the accept thread,
+releases the native handle and
 `net::post`s it to the round-robin selected core; that core's thread `assign()`s the socket,
 constructs the `session` and `co_spawn(conn->run())`. Each worker `io_context` is driven by
 exactly one thread, so reads, writes and `abort()` for connections on the same core are
 serialized with no per-connection strand, while different cores run in parallel. `executor()` /
 `executors()` only borrow worker executors. The control coroutines (`run()` / `stop()`) and
-`stop_event_` / `session_event_` use core 0's executor directly: that core is driven by a single
-thread, so handlers never run concurrently and no extra strand is needed.
+`stop_event_` / `session_event_` are attached to the accept `io_context`: that thread is driven by
+a single thread, so control logic and the accept loop never run concurrently and no extra strand is
+needed.
 
 ### 2.2 `sessions` belongs only to its core thread
 
@@ -95,16 +97,16 @@ internal mutex).
 ### 2.3 Shutdown sequence
 
 `http_server::stop()` / `async_stop()` can be called from any thread; internally they `co_spawn`
-onto core 0's executor:
+onto the accept `io_context` (the accept thread):
 
-1. `post` to the accept thread to cancel and close the acceptor — no new connections afterwards
+1. the control coroutine already runs on the accept thread, so it cancels and closes the acceptor directly — no new connections afterwards
 2. `post` to every core to set `stopping` and abort in-flight sessions; any pending handoff that
    sees `stopping` closes its fd directly
 3. `co_await stop_event_.wait()` — closed when `async_run()` exits
 
 On the `async_run()` side, startup awaits `core->scheduler->async_start()` for each core in turn
 (a `single_threaded` timing wheel must run lock-free shard changes, including start/stop, on its
-own core's thread and wait for completion). After `co_accept()` returns, it runs in order:
+own core's thread and wait for completion). After the accept loop returns, it runs in order:
 
 ```
 accept loop finished
@@ -121,9 +123,9 @@ that lets the router run without internal locking.
 ### 2.4 `session::abort()` never touches the socket from another thread
 
 `session::abort()` (`lib/server/session.cpp`) first uses `abort_.exchange(true)` as an idempotent
-latch, then `net::post`s back to **its core's executor** to close the resource for the current
-state (socket / cancel the pending operation). It must never `cancel`/`close` another
-connection's object directly from the calling thread.
+latch, then closes the resource for the current state (socket / cancel the pending operation). It
+is only called on its core's thread (from the stop handler posted to that core by `async_stop`),
+so it can touch the connection's resources directly.
 
 ### 2.5 Request / response / writer threads and usage window
 
@@ -267,8 +269,8 @@ network coroutine only does `co_await disk_.write(...)` and never touches the fi
 
 | Component | strand | mutex | atomic | Notes |
 | --- | --- | --- | --- | --- |
-| `server::impl` | — (control coroutines on core 0's single-threaded executor) | — | timeouts / compression / form / trusted proxies | one `io_context` and timing wheel per core; session lists are lock-free and core-thread-owned; control coroutines share core 0's single-threaded executor, so they never run concurrently |
-| `session` | — | — | `abort_` | runs on its core's executor; `abort()` posts back to that executor |
+| `server::impl` | — (control coroutines on the accept thread) | — | timeouts / compression / form / trusted proxies | one `io_context` and timing wheel per core; session lists are lock-free and core-thread-owned; control coroutines share the accept thread with the accept loop, so they never run concurrently |
+| `session` | — | — | — | runs on its core's thread; `abort()` is called by the core's stop handler |
 | `websocket_conn` | — | `write_mutex_` | — | backpressure-serialized writes; idle expiry callback hops back to its core's executor |
 | `client::impl` | `strand_` | `stream_mutex_` (lazy pairing only) | timeouts / limits / SSL / `stream_` | single-flight is a hard contract |
 | `client_pool` | pool strand | — | counters | never touches sockets |

@@ -179,7 +179,6 @@ namespace httplib::server
                               std::size_t core_index,
                               tcp::endpoint const& remote_endp);
 
-        net::awaitable<boost::system::error_code> co_accept();
         void unlink_session(session& s);
 
       private:
