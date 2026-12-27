@@ -152,7 +152,7 @@ namespace httplib::server
         void abort();
         net::awaitable<void> run();
 
-        /// 本连接绑定的 strand executor；连接的启动与中止都投递到它上面执行。
+        /// 本连接所属核的执行器；连接的启动与中止都投递到它上面执行。
         net::any_io_executor
         executor() const noexcept
         {
@@ -161,10 +161,10 @@ namespace httplib::server
 
         // 连接级读取接口（对照 client 的 http_client::impl::async_read_some）
         // session 拥有当前协议阶段与本连接的读取超时；request::impl 的 lazy body
-        // 读取与 header/body 解析都经由这里完成。调用方必须已经在连接 strand 上
+        // 读取与 header/body 解析都经由这里完成。调用方必须已经在所属核执行器上
         // （handler / session::step 的协程），这里直接执行 Beast I/O，不再额外
         // co_spawn，避免每次读写都分配一层协程帧；debug 构建下入口会断言当前
-        // 协程 executor 与 executor_ 一致，跨 strand 调用会直接触发断言。
+        // 协程 executor 与 executor_ 一致，跨执行器调用会直接触发断言。
         //
         // 参数类型固定（header 用 empty_body、body 用 buffer_body），实现放在
         // session.cpp：Beast 的 async_read/write 操作链按 Stream×Parser 类型实例化，
@@ -177,7 +177,7 @@ namespace httplib::server
         // ---- 连接级写入接口（与读取接口对称，内部统一带写超时）----
         // response 的 stream_writer 与 connection 的全量回写都经由这里调用。
         // 实现同样在 session.cpp（serializer 恒为 serializer<false, buffer_body>）；
-        // 与读取接口一样要求调用方位于连接 strand 上，debug 构建下入口有断言。
+        // 与读取接口一样要求调用方位于所属核执行器上，debug 构建下入口有断言。
         net::awaitable<void> write_header(httplib::detail::response_serializer<http::buffer_body>& sr,
                                           boost::system::error_code& ec);
         net::awaitable<void> write_some(httplib::detail::response_serializer<http::buffer_body>& sr,
@@ -242,7 +242,7 @@ namespace httplib::server
             write,
         };
 
-        // ---- 时间轮到期回调：在分片 strand 上触发，投递回连接 strand 后再处理 ----
+        // ---- 时间轮到期回调：在分片 strand 上触发，投递回所属核执行器后再处理 ----
         static void on_read_timeout(void* owner, std::uint64_t token);
         static void on_write_timeout(void* owner, std::uint64_t token);
         void handle_timeout(std::uint64_t token, timeout_kind kind);
@@ -268,10 +268,10 @@ namespace httplib::server
         beast::basic_flat_buffer<httplib::detail::inline_buffer_allocator<char>> buffer_;
         std::optional<httplib::detail::request_parser<http::empty_body>> header_parser_;
 
-        /// 仅在 executor_（strand）上访问；abort_ 可能来自任意线程。
+        /// 仅在 executor_（所属核执行器）上访问；abort_ 可能来自任意线程。
         state_t state_;
 
-        /// 用于挂入 http_server::impl 所属核的活跃会话侵入式链表，由 core_state::sessions_mutex 保护。
+        /// 用于挂入所属核的活跃会话侵入式链表；链表只在该核线程访问，无锁。
         boost::intrusive::list_member_hook<> sessions_hook_;
 
         friend class http_server::impl;

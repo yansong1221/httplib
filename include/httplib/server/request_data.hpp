@@ -20,8 +20,8 @@ namespace httplib::server
      * 存取两侧都用 `decay_t<T>`，因此引用 / cv 限定不会造成 miss。
      *
      * \par 线程模型
-     * 只在处理该请求的会话 strand 上访问，内部不加锁。跨线程使用必须自行
-     * `post` / `dispatch` 回该 strand；不要用外部锁绕过这个约定。
+     * 只在处理该请求的连接所属核执行器上访问，内部不加锁。跨线程使用必须自行
+     * `post` / `dispatch` 回该执行器；不要用外部锁绕过这个约定。
      */
     class request_data
     {

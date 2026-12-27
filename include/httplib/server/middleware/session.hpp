@@ -107,7 +107,7 @@ namespace httplib::server::middleware
          * \details
          * 按值返回：调用方拿到的是副本，无法与存量共享可变状态。实现不得返回内部
          * 对象的引用或指针 —— 两个携带同一 session_id 的并发请求会同时拿到它，
-         * 随后在各自的 strand 上无锁改同一份数据。
+         * 随后在各自的执行器上无锁改同一份数据。
          * \param id 会话 ID。
          * \return 会话快照；不存在或已过期时为空。
          */

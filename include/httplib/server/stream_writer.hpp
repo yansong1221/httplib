@@ -20,9 +20,9 @@ namespace httplib::server
     /// 让 chunked 终止块 / Content-Length 正常收尾；否则 session 会在 handler 返回时
     /// 把连接标脏并关闭，不再复用。
     /// \par 线程安全
-    /// 非线程安全。只能在处理该请求的连接 strand 上调用；需要跨线程写入时，调用方
-    /// 必须自行 post/dispatch 回该 strand，不能并发调用 write_header / write_body。
-    /// 底层 socket I/O 直接在该 strand 上执行，不代做跨线程投递，也不保护
+    /// 非线程安全。只能在处理该请求的连接所属核执行器上调用；需要跨线程写入时，调用方
+    /// 必须自行 post/dispatch 回该执行器，不能并发调用 write_header / write_body。
+    /// 底层 socket I/O 直接在该执行器上执行，不代做跨线程投递，也不保护
     /// headers / serializer / 写状态。
     class HTTPLIB_API stream_writer
     {

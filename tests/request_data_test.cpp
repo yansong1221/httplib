@@ -105,5 +105,5 @@ TEST_CASE("request_data fetch sees stores that happen after a failed lookup", "[
     REQUIRE(!data.fetch<int>().has_value());
 }
 
-// 并发删改测试已移除：request_data 现在按会话 strand 独占使用，内部不再加锁；
-// 跨线程访问必须由调用方 post/dispatch 回会话 strand，见 request_data.hpp 文档。
+// 并发删改测试已移除：request_data 现在按连接所属核执行器独占使用，内部不再加锁；
+// 跨线程访问必须由调用方 post/dispatch 回该执行器，见 request_data.hpp 文档。

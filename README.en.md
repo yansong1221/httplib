@@ -192,10 +192,11 @@ This library is built on Boost.Asio coroutines. The constraints most easily trip
   interleave at every `co_await`. strand guarantees "never simultaneously", not
   "never interleaved". Invariants that span an `co_await` must be protected by a mutex or
   atomic; strand alone is not enough.
-- **Socket I/O is serialized by strand, not by mutex.** Every `async_read` / `async_write`
-  entry point hops onto the target strand first and holds no mutex during the socket
-  operation. Re-snapshot `stream_` before each operation: a concurrent `async_close()` only
-  makes in-flight operations return an error code, never a null dereference.
+- **Socket I/O is serialized by the owning executor, not by mutex.** Client entry points hop
+  onto the connection strand; server helpers run directly on the core's single-threaded
+  executor. Neither holds a mutex during the socket operation. Re-snapshot `stream_` before each
+  operation: a concurrent `async_close()` only makes in-flight operations return an error code,
+  never a null dereference.
 - **At most one request in flight per client** (single-flight). This is not enforced at
   runtime; violating it interleaves reads and writes on the same socket, which is undefined.
 - **Routes are configuration-time only.** `httplib::server::router` has no internal locking;
@@ -204,7 +205,7 @@ This library is built on Boost.Asio coroutines. The constraints most easily trip
   configuration is grouped into an immutable `runtime_config` snapshot captured once per request,
   with the write side replacing it and retaining old versions.
 
-For the full picture (per-component strand topology, `sessions_` ownership, the shutdown
+For the full picture (per-component executor / strand topology, `sessions_` ownership, the shutdown
 sequence that makes `router_.reset()` lock-free, and the list of APIs that require an idle
 connection) see [docs/en/thread-model.md](docs/en/thread-model.md) (also available in Chinese at
 [docs/zh/thread-model.md](docs/zh/thread-model.md)).

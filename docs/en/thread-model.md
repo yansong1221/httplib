@@ -22,17 +22,19 @@ not "never interleaved".
 
 Therefore any state that must be updated contiguously without interruption is protected by a
 mutex or an atomic, not by relying on the strand. Conversely, state that may interleave but must
-not run simultaneously (such as socket reads and writes) only needs the strand.
+not run simultaneously (such as socket reads and writes) only needs a strand or a single-threaded
+executor.
 
-### 1.2 Socket operations are serialized by the strand, not by a mutex
+### 1.2 Socket operations are serialized by executor ordering, not by a mutex
 
 Every `async_read` / `async_write` / `async_read_some` / `async_write_some` operation runs on
-the target strand and holds **no mutex** during the underlying socket operation. The client's
+the target executor and holds **no mutex** during the underlying socket operation. The client's
 read/write templates `co_spawn` onto the connection strand internally; the server's `session`
-read/write helpers require the caller to already be on the connection strand and directly
-`co_await` the Beast I/O without an extra `co_spawn` layer. The benefit is no lock contention on
-the I/O path, and a `close()` posted from any thread is queued behind the in-flight I/O by the
-strand rather than tearing it apart.
+read/write helpers require the caller to already be on the executor of the core owning the
+connection (that core's `io_context` is driven by a single thread, so connections on the same
+core are naturally serialized) and directly `co_await` the Beast I/O without an extra `co_spawn`
+layer. The benefit is no lock contention on the I/O path, and a `close()` posted from any thread
+is queued behind the in-flight I/O by the owning executor rather than tearing it apart.
 
 The matching hard rule: **re-snapshot `stream_->load()` before every socket operation**. A
 concurrent `async_close()` that nulls `stream_` only makes in-flight operations return an error
@@ -98,11 +100,14 @@ onto `strand_`:
    sees `stopping` closes its fd directly
 3. `co_await stop_event_.wait()` — closed when `async_run()` exits
 
-On the `async_run()` side, after `co_accept()` returns, it runs in order:
+On the `async_run()` side, startup awaits `core->scheduler->async_start()` for each core in turn
+(a `single_threaded` timing wheel must run lock-free shard changes, including start/stop, on its
+own core's thread and wait for completion). After `co_accept()` returns, it runs in order:
 
 ```
 accept loop finished
   → while (active_sessions_ != 0) co_await session_event_.wait();  // drain
+  → await core->scheduler->async_stop() for every core;            // on each core's own thread
   → router_backend_->reset();                                      // no concurrent readers
   → running_ = false;
 ```
@@ -260,9 +265,9 @@ network coroutine only does `co_await disk_.write(...)` and never touches the fi
 
 | Component | strand | mutex | atomic | Notes |
 | --- | --- | --- | --- | --- |
-| `server::impl` | `strand_` (global) | — | timeouts / compression / form / trusted proxies | `sessions_` belongs to `strand_` |
-| `session` | one per connection | — | `abort_` | `abort()` posts back to its connection strand |
-| `websocket_conn` | — | `write_mutex_` | — | backpressure-serialized writes |
+| `server::impl` | `strand_` (global, run control) | — | timeouts / compression / form / trusted proxies | one `io_context` and timing wheel per core; session lists are lock-free and core-thread-owned, while `strand_` only coordinates start/stop and drain |
+| `session` | — | — | `abort_` | runs on its core's executor; `abort()` posts back to that executor |
+| `websocket_conn` | — | `write_mutex_` | — | backpressure-serialized writes; idle expiry callback hops back to its core's executor |
 | `client::impl` | `strand_` | `stream_mutex_` (lazy pairing only) | timeouts / limits / SSL / `stream_` | single-flight is a hard contract |
 | `client_pool` | pool strand | — | counters | never touches sockets |
 | `ws_client::impl` | `strand_` | — | `stream_` | send and receive share the strand |

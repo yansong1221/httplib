@@ -18,15 +18,16 @@ executor 上跑、哪些状态归谁独占、哪些操作必须串行」有一�
 它们在 `co_await` 点互相穿插。strand 提供的保证是「不会同时执行」，不是「不会交错」。
 
 因此本项目里凡是「必须连续执行、不能被打断」的状态，都用 mutex 或 atomic 保护，而不是依赖
-strand。反过来，凡是「可以交错、但不能同时」的（如 socket 读写），用 strand 就够了。
+strand。反过来，凡是「可以交错、但不能同时」的（如 socket 读写），用 strand 或单线程执行器串行就够了。
 
-### 1.2 socket 操作的串行化靠 strand，不靠 mutex
+### 1.2 socket 操作的串行化靠执行器串行，不靠 mutex
 
-所有 `async_read` / `async_write` / `async_read_some` / `async_write_some` 都在目标 strand
+所有 `async_read` / `async_write` / `async_read_some` / `async_write_some` 都在目标执行器
 上执行，底层 socket 操作期间**不持有任何 mutex**。客户端的读写模板内部 `co_spawn` 到连接
-strand；服务端 `session` 的读写入口要求调用方已经在连接 strand 上，直接 `co_await` 底层 I/O，
-不再额外 `co_spawn` 一层。这样做的收益是：读写路径上没有锁竞争，且 `close()` 从任意线程投递
-进来时会被 strand 排队到当前 I/O 之后，不会撕裂。
+strand；服务端 `session` 的读写入口要求调用方已经在连接所属核的执行器上（该核的
+`io_context` 由单线程驱动，同一核上的连接天然串行），直接 `co_await` 底层 I/O，不再额外
+`co_spawn` 一层。这样做的收益是：读写路径上没有锁竞争，且 `close()` 从任意线程投递进来时
+会被所属执行器排队到当前 I/O 之后，不会撕裂。
 
 配套的硬性约定：**每个 socket 操作前都要重新 `stream_->load()` 取快照**。并发
 `async_close()` 把 `stream_` 置空只会让在途操作以错误码返回，不会空指针解引用。
@@ -81,11 +82,14 @@ socket、构造 `session` 并 `co_spawn(conn->run())`。每核的 `io_context` �
 2. 向每核 `post` 设置 `stopping` 并中止在途会话；尚未处理的移交会因 `stopping` 直接关闭 fd
 3. `co_await stop_event_.wait()` —— `async_run()` 退出时关闭
 
-`async_run()` 侧在 `co_accept()` 返回后按顺序做：
+`async_run()` 侧在启动阶段对每核依次 `co_await core->scheduler->async_start()`
+（`single_threaded` 时间轮的无锁分片操作必须回到所属核线程执行并等待完成）；`co_accept()`
+返回后按顺序做：
 
 ```
 accept 循环结束
   → while (active_sessions_ != 0) co_await session_event_.wait();  // 排空在途会话
+  → 每核 co_await core->scheduler->async_stop();                    // 同样回到所属核线程执行
   → router_backend_->reset();                                      // 此时确无并发读者
   → running_ = false;
 ```
@@ -220,9 +224,9 @@ lazy 响应），且不得与 `close()` 并发：
 
 | 组件 | strand | mutex | atomic | 备注 |
 | --- | --- | --- | --- | --- |
-| `server::impl` | `strand_`（全局） | — | 超时/压缩/表单/可信代理 | `sessions_` 归 `strand_` |
-| `session` | 每连接一个 | — | `abort_` | `abort()` post 回本连接 strand |
-| `websocket_conn` | — | `write_mutex_` | — | 背压式串行写 |
+| `server::impl` | `strand_`（全局，运行控制） | — | 超时/压缩/表单/可信代理 | 每核独立 `io_context` 与时间轮；会话链表按核线程独占、无锁，`strand_` 只协调启停与排空 |
+| `session` | — | — | `abort_` | 运行在所属核执行器上；`abort()` post 回所属核执行器 |
+| `websocket_conn` | — | `write_mutex_` | — | 背压式串行写；idle 到期回调切回所属核执行器 |
 | `client::impl` | `strand_` | `stream_mutex_`（仅 lazy 配对） | 超时/limits/SSL/`stream_` | 单飞行为硬约束 |
 | `client_pool` | 池 strand | — | 计数 | 不碰 socket |
 | `ws_client::impl` | `strand_` | — | `stream_` | 收发同 strand |

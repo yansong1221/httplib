@@ -241,7 +241,7 @@ namespace httplib::server
         idle_entry_.schedule_after(idle_timeout_, ++idle_timeout_token_);
     }
 
-    // 到期回调在时间轮分片 strand 上执行：切回连接 strand 后再访问 idle_* 状态。
+    // 到期回调在时间轮分片 strand 上执行：切回连接所属核执行器后再访问 idle_* 状态。
     void
     websocket_conn_impl::on_idle_timeout(void* owner, std::uint64_t token)
     {

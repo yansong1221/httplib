@@ -132,7 +132,7 @@ namespace httplib::server
         {
             return;
         }
-        // 不能从调用线程直接 cancel/close 连接对象；投递回本连接的 strand，
+        // 不能从调用线程直接 cancel/close 连接对象；投递回本连接所属核执行器，
         // 与 run()/step() 的 I/O 串行执行，避免跨线程竞争。
         net::post(executor_,
                   [self = shared_from_this()]()
@@ -181,7 +181,7 @@ namespace httplib::server
         read_timeout_entry_.bind(weak_from_this(), &session::on_read_timeout);
         write_timeout_entry_.bind(weak_from_this(), &session::on_write_timeout);
 
-        // run() 在 executor_（strand）上执行，state_ 只在此处和 abort() 投递的回调中访问。
+        // run() 在 executor_（所属核执行器）上执行，state_ 只在此处和 abort() 投递的回调中访问。
         for (;;)
         {
             if (abort_)
@@ -586,9 +586,9 @@ namespace httplib::server
     session::read_header(httplib::detail::request_parser<http::empty_body>& parser, boost::system::error_code& ec)
     {
 #ifndef NDEBUG
-        // socket I/O 直接在调用方协程上执行，必须在连接 strand 上。
+        // socket I/O 直接在调用方协程上执行，必须在连接所属核执行器上。
         auto const current_executor = co_await net::this_coro::executor;
-        assert(current_executor == executor_ && "session::read_header must run on the connection strand");
+        assert(current_executor == executor_ && "session::read_header must run on the connection's core executor");
 #endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
@@ -620,7 +620,7 @@ namespace httplib::server
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
-        assert(current_executor == executor_ && "session::read_some must run on the connection strand");
+        assert(current_executor == executor_ && "session::read_some must run on the connection's core executor");
 #endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
@@ -639,7 +639,7 @@ namespace httplib::server
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
-        assert(current_executor == executor_ && "session::write_header must run on the connection strand");
+        assert(current_executor == executor_ && "session::write_header must run on the connection's core executor");
 #endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
@@ -658,7 +658,7 @@ namespace httplib::server
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
-        assert(current_executor == executor_ && "session::write_some must run on the connection strand");
+        assert(current_executor == executor_ && "session::write_some must run on the connection's core executor");
 #endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
@@ -677,7 +677,7 @@ namespace httplib::server
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
-        assert(current_executor == executor_ && "session::write must run on the connection strand");
+        assert(current_executor == executor_ && "session::write must run on the connection's core executor");
 #endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
@@ -739,7 +739,7 @@ namespace httplib::server
         co_return true;
     }
 
-    // 时间轮到期回调在分片 strand 上执行：投递回连接 strand 后，再在 run() 的串行
+    // 时间轮到期回调在分片 strand 上执行：投递回连接所属核执行器后，再在 run() 的串行
     // 上下文里访问 state_ 并关闭 socket。
     void
     session::on_read_timeout(void* owner, std::uint64_t token)

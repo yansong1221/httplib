@@ -37,8 +37,8 @@ namespace httplib::server
     /// detached / 延迟协程带出 handler。handler 返回后连接会继续解析下一请求，二者共享
     /// 同一 `session::buffer_` / parser；跨窗口读取会与下一请求竞争缓冲。
     /// \par 线程安全
-    /// 非线程安全；只能在处理该请求的连接 strand 上访问。socket I/O 直接在该 strand
-    /// 上执行，不代做跨线程投递，也不保护 headers / Beast message 等对象状态。
+    /// 非线程安全；只能在处理该请求的连接所属核执行器上访问。socket I/O 直接在该
+    /// 执行器上执行，不代做跨线程投递，也不保护 headers / Beast message 等对象状态。
     class HTTPLIB_API request
     {
       public:
@@ -109,7 +109,7 @@ namespace httplib::server
         /// \brief 本请求是否经 TLS 传输。
         bool is_ssl() const;
 
-        /// \brief 请求级类型化数据槽；只能在会话 strand 上访问，内部不加锁。
+        /// \brief 请求级类型化数据槽；只能在连接所属核执行器上访问，内部不加锁。
         request_data& data();
         request_data const& data() const;
 

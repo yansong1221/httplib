@@ -263,7 +263,7 @@ namespace httplib::server
         /**
          * @brief 设置应用于在途连接的读超时。
          *
-         * 超时由服务端共享的时间轮统一调度，以约 10ms 的粒度生效；实际触发
+         * 超时由连接所属 worker 核的独立时间轮调度，以约 10ms 的粒度生效；实际触发
          * 时刻落在 [dur, dur + 10ms) 内。dur <= 0 等价于在下一个调度 tick 内
          * 超时。超时触发时关闭底层连接，不等待当前读取完成。
          *
@@ -274,7 +274,7 @@ namespace httplib::server
         /**
          * @brief 设置应用于在途连接的写超时。
          *
-         * 与 @ref set_read_timeout 共用同一时间轮，粒度与 dur <= 0 语义相同。
+         * 与 @ref set_read_timeout 共用所属核的同一时间轮，粒度与 dur <= 0 语义相同。
          * 该超时同时约束 WebSocket 握手响应的写入；握手完成后改由
          * @ref set_websocket_idle_timeout 管理连接空闲。
          *
