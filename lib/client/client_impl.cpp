@@ -3,6 +3,7 @@
 #include "body/codec.hpp"
 #include "compress/compressor.hpp"
 #include "headers_impl.hpp"
+#include "http/field_names.hpp"
 #include "httplib/client/error.hpp"
 #include "httplib/fs.hpp"
 #include "httplib/url/url.hpp"
@@ -17,15 +18,6 @@
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/use_future.hpp>
 #include <boost/asio/write.hpp>
-#include <boost/beast/http/buffer_body.hpp>
-#include <boost/beast/http/empty_body.hpp>
-#include <boost/beast/http/message.hpp>
-#include <boost/beast/http/parser.hpp>
-#include <boost/beast/http/read.hpp>
-#include <boost/beast/http/serializer.hpp>
-#include <boost/beast/http/string_body.hpp>
-#include <boost/beast/http/write.hpp>
-#include <boost/beast/version.hpp>
 #include <boost/system/system_error.hpp>
 #include <fmt/format.h>
 #include <limits>
@@ -136,6 +128,267 @@ namespace httplib::client
     }
 
     net::awaitable<void>
+    http_client::impl::write_header(httplib::detail::request_serializer& sr, boost::system::error_code& ec)
+    {
+        co_await async_write(sr, true, ec);
+    }
+
+    net::awaitable<void>
+    http_client::impl::write_some(httplib::detail::request_serializer& sr, boost::system::error_code& ec)
+    {
+        co_await async_write_some(sr, ec);
+    }
+
+    net::awaitable<void>
+    http_client::impl::write(httplib::detail::request_serializer& sr, boost::system::error_code& ec)
+    {
+        co_await async_write(sr, false, ec);
+        if (ec == http::error::need_buffer)
+        {
+            ec = {};
+        }
+    }
+
+    net::awaitable<void>
+    http_client::impl::async_write(httplib::detail::request_serializer& serializer,
+                                   bool headers_only,
+                                   boost::system::error_code& ec)
+    {
+        co_return co_await net::co_spawn(
+            strand_,
+            [&]() -> net::awaitable<void>
+            {
+                bool header_done = serializer.is_header_done();
+                if (!header_done)
+                {
+                    co_await co_connect(ec);
+                    if (ec)
+                    {
+                        co_return;
+                    }
+                }
+                bool retry = !header_done;
+
+                serializer.split(headers_only);
+                while (headers_only ? !serializer.is_header_done() : !serializer.is_done())
+                {
+                    co_await async_write_some(serializer, ec);
+                    if (ec)
+                    {
+                        if (is_retryable(ec) && retry)
+                        {
+                            ec = {};
+                            co_await async_close();
+                            get_logger()->trace("retrying request...");
+                            co_await co_connect(ec);
+                            if (ec)
+                            {
+                                co_return;
+                            }
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+                    retry = false;
+                }
+            },
+            net::use_awaitable);
+    }
+
+    net::awaitable<void>
+    http_client::impl::async_write_some(httplib::detail::request_serializer& serializer, boost::system::error_code& ec)
+    {
+        co_return co_await net::co_spawn(
+            strand_,
+            [&]() -> net::awaitable<void>
+            {
+                auto s = stream_.load();
+                if (!s)
+                {
+                    ec = net::error::make_error_code(net::error::not_connected);
+                    co_return;
+                }
+
+                begin_io();
+                co_await httplib::detail::async_write_request_some(*s, serializer, ec);
+                if (ec)
+                {
+                    if (ec != http::error::need_buffer)
+                    {
+                        co_await async_close();
+                    }
+                }
+                end_io();
+            },
+            net::use_awaitable);
+    }
+
+    net::awaitable<void>
+    http_client::impl::async_read(httplib::detail::response_parser& parser,
+                                  bool headers_only,
+                                  boost::system::error_code& ec)
+    {
+        co_return co_await net::co_spawn(
+            strand_,
+            [&]() -> net::awaitable<void>
+            {
+                while (headers_only ? !parser.is_header_done() : !parser.is_done())
+                {
+                    co_await async_read_some(parser, ec);
+                    if (ec)
+                    {
+                        break;
+                    }
+                }
+            },
+            net::use_awaitable);
+    }
+
+    net::awaitable<void>
+    http_client::impl::async_read_some(httplib::detail::response_parser& parser, boost::system::error_code& ec)
+    {
+        co_return co_await net::co_spawn(
+            strand_,
+            [&]() -> net::awaitable<void>
+            {
+                auto s = stream_.load();
+                if (!s)
+                {
+                    ec = net::error::make_error_code(net::error::not_connected);
+                    co_return;
+                }
+                begin_io();
+                ec.clear();
+                bool const header_done_at_entry = parser.is_header_done();
+
+                auto pump_buffer = [&]() -> bool
+                {
+                    bool progressed = false;
+                    while (buffer_.size() > 0 && !parser.is_done())
+                    {
+                        auto const data = static_cast<char const*>(buffer_.data().data());
+                        auto const avail = buffer_.size();
+                        if (!parser.is_header_done())
+                        {
+                            auto const n = parser.feed_head(data, avail, ec);
+                            buffer_.consume(n);
+                            if (n > 0)
+                            {
+                                progressed = true;
+                            }
+                            if (ec)
+                            {
+                                return progressed;
+                            }
+                            if (parser.is_header_done())
+                            {
+                                // 头部阶段只解析到头部结束；body 字节留在读缓冲里交给后续读取。
+                                break;
+                            }
+                            if (n == 0)
+                            {
+                                ec = make_error_code(http::error::bad_line_ending);
+                                return progressed;
+                            }
+                        }
+                        else
+                        {
+                            auto const n = parser.feed_body(data, avail, ec);
+                            buffer_.consume(n);
+                            if (n > 0)
+                            {
+                                progressed = true;
+                            }
+                            if (ec)
+                            {
+                                return progressed;
+                            }
+                            if (n == 0)
+                            {
+                                if (!parser.is_done())
+                                {
+                                    ec = http::error::need_buffer;
+                                }
+                                return progressed;
+                            }
+                        }
+                    }
+                    return progressed;
+                };
+
+                for (;;)
+                {
+                    auto const progressed = pump_buffer();
+                    if (ec || parser.is_done())
+                    {
+                        break;
+                    }
+                    if (!header_done_at_entry && parser.is_header_done())
+                    {
+                        // 本次调用只负责把头部解析完；body 留在缓冲区/连接上。
+                        break;
+                    }
+                    if (progressed)
+                    {
+                        if (buffer_.size() == 0)
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+
+                    auto mb = buffer_.prepare(httplib::detail::fixed_read_buffer::capacity_value);
+                    if (mb.size() == 0)
+                    {
+                        ec = make_error_code(http::error::buffer_overflow);
+                        break;
+                    }
+                    boost::system::error_code rd_ec;
+                    auto const n = co_await s->async_read_some(mb, util::net_awaitable[rd_ec]);
+                    if (rd_ec)
+                    {
+                        if (rd_ec == net::error::eof)
+                        {
+                            ec.clear();
+                            parser.finish_eof(ec);
+                        }
+                        else
+                        {
+                            ec = rd_ec;
+                        }
+                        break;
+                    }
+                    if (n == 0)
+                    {
+                        ec = make_error_code(http::error::end_of_stream);
+                        break;
+                    }
+                    buffer_.commit(n);
+                }
+
+                if (ec)
+                {
+                    if (ec != http::error::need_buffer)
+                    {
+                        co_await async_close();
+                    }
+                }
+                end_io();
+                if (parser.is_done())
+                {
+                    finish_io();
+                    if (!parser.keep_alive())
+                    {
+                        co_await async_close();
+                    }
+                }
+            },
+            net::use_awaitable);
+    }
+
+    net::awaitable<void>
     http_client::impl::write_request(request::impl& req, boost::system::error_code& ec)
     {
         co_await co_connect(ec);
@@ -170,7 +423,7 @@ namespace httplib::client
         co_return co_await read_response_lazy(req.base().method());
     }
     net::awaitable<httplib::client::http_client::response_result>
-    http_client::impl::read_response_lazy(http::verb method)
+    http_client::impl::read_response_lazy(httplib::method method)
     {
         co_return co_await net::co_spawn(
             strand_,
@@ -179,8 +432,8 @@ namespace httplib::client
                 // 新响应从干净的缓冲区开始（上一连接/上一响应可能残留字节）。
                 buffer_.clear();
 
-                auto header_parser = std::make_unique<httplib::detail::beast_response_parser<http::empty_body>>();
-                header_parser->skip(method == http::verb::head);
+                auto header_parser = std::make_unique<httplib::detail::response_parser>();
+                header_parser->skip(method == httplib::method::head);
                 header_parser->header_limit(header_limit_.load());
                 header_parser->body_limit(body_limit_.load());
 
@@ -338,13 +591,12 @@ namespace httplib::client
             // s 来自 resp.result()，是 httplib::status
             if (s == status::see_other
                 || ((s == status::moved_permanently || s == status::found)
-                    // req_msg.base() 是 beast message，这里保留 beast 枚举
-                    && req_msg.base().method() != http::verb::head))
+                    && req_msg.base().method() != httplib::method::head))
             {
-                req_msg.base().method(http::verb::get);
+                req_msg.base().method(httplib::method::get);
                 req.reset();
-                req_msg.base().erase(http::field::content_type);
-                req_msg.base().erase(http::field::content_length);
+                req_msg.base().erase(httplib::field::content_type);
+                req_msg.base().erase(httplib::field::content_length);
                 req_msg.content_length(0);
             }
 
@@ -413,19 +665,19 @@ namespace httplib::client
     http_client::impl::prepare_request(request::impl& req)
     {
         auto& msg = req.base();
-        if (msg.find(http::field::host) == msg.end())
+        if (msg.find(httplib::detail::field_name(httplib::field::host)) == msg.end())
         {
-            msg.set(http::field::host, host_value_);
+            msg.set(httplib::field::host, host_value_);
         }
         // 声明了不支持的 Content-Encoding：不会被真正压缩，头却留在线上会让对端误判，
         // 这里删掉头并告警。identity 表示不转换，保留头即可。
-        auto content_encoding = msg[http::field::content_encoding];
+        auto content_encoding = msg[httplib::field::content_encoding];
         if (!httplib::detail::is_identity_encoding(content_encoding)
             && !compress::compressor_factory::instance().is_supported_encoding(content_encoding))
         {
             get_logger()->warn("unsupported request content-encoding '{}', remove the header",
                                std::string(content_encoding));
-            msg.erase(http::field::content_encoding);
+            msg.erase(httplib::field::content_encoding);
         }
     }
     net::awaitable<void>

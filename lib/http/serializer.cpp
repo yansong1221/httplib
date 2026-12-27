@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <boost/beast/http/error.hpp>
 #include <charconv>
+#include <type_traits>
 
 namespace httplib::detail
 {
@@ -15,10 +16,15 @@ namespace httplib::detail
         constexpr std::size_t kLastChunkLen = 5;
     } // namespace
 
-    response_serializer::response_serializer(response_message& msg) : msg_(msg), header_buf_(msg.resource()) {}
+    template <class Message>
+    basic_serializer<Message>::basic_serializer(Message& msg) : msg_(msg)
+                                                              , header_buf_(msg.resource())
+    {
+    }
 
+    template <class Message>
     void
-    response_serializer::ensure_header_built()
+    basic_serializer<Message>::ensure_header_built()
     {
         if (header_built_)
         {
@@ -29,8 +35,9 @@ namespace httplib::detail
         header_built_ = true;
     }
 
+    template <class Message>
     void
-    response_serializer::build_header()
+    basic_serializer<Message>::build_header()
     {
         header_buf_.clear();
         char num[16];
@@ -41,16 +48,32 @@ namespace httplib::detail
         };
 
         unsigned const version = msg_.version();
-        header_buf_.append("HTTP/");
-        append_unsigned(version / 10);
-        header_buf_.push_back('.');
-        append_unsigned(version % 10);
-        header_buf_.push_back(' ');
-        append_unsigned(msg_.result_int());
-        header_buf_.push_back(' ');
-        auto const phrase = msg_.reason();
-        header_buf_.append(phrase.data(), phrase.size());
-        header_buf_.append(kCrlf, kCrlfLen);
+        if constexpr (std::is_same_v<Message, response_message>)
+        {
+            header_buf_.append("HTTP/");
+            append_unsigned(version / 10);
+            header_buf_.push_back('.');
+            append_unsigned(version % 10);
+            header_buf_.push_back(' ');
+            append_unsigned(msg_.result_int());
+            header_buf_.push_back(' ');
+            auto const phrase = msg_.reason();
+            header_buf_.append(phrase.data(), phrase.size());
+            header_buf_.append(kCrlf, kCrlfLen);
+        }
+        else
+        {
+            auto const method = msg_.method_string();
+            header_buf_.append(method.data(), method.size());
+            header_buf_.push_back(' ');
+            auto const target = msg_.target();
+            header_buf_.append(target.data(), target.size());
+            header_buf_.append(" HTTP/");
+            append_unsigned(version / 10);
+            header_buf_.push_back('.');
+            append_unsigned(version % 10);
+            header_buf_.append(kCrlf, kCrlfLen);
+        }
 
         for (auto const& e : msg_)
         {
@@ -64,16 +87,18 @@ namespace httplib::detail
         header_buf_.append(kCrlf, kCrlfLen);
     }
 
+    template <class Message>
     void
-    response_serializer::add_piece(net::const_buffer buf, piece_kind kind)
+    basic_serializer<Message>::add_piece(net::const_buffer buf, piece_kind kind)
     {
         bufs_[piece_count_] = buf;
         kinds_[piece_count_] = kind;
         ++piece_count_;
     }
 
+    template <class Message>
     void
-    response_serializer::format_chunk_prefix(std::size_t size)
+    basic_serializer<Message>::format_chunk_prefix(std::size_t size)
     {
         auto const r = std::to_chars(chunk_prefix_, chunk_prefix_ + sizeof(chunk_prefix_), size, 16);
         chunk_prefix_len_ = static_cast<std::size_t>(r.ptr - chunk_prefix_);
@@ -81,8 +106,9 @@ namespace httplib::detail
         chunk_prefix_[chunk_prefix_len_++] = '\n';
     }
 
+    template <class Message>
     void
-    response_serializer::prepare_header()
+    basic_serializer<Message>::prepare_header()
     {
         if (piece_head_ < piece_count_)
         {
@@ -105,8 +131,9 @@ namespace httplib::detail
         }
     }
 
+    template <class Message>
     void
-    response_serializer::prepare(boost::system::error_code& ec)
+    basic_serializer<Message>::prepare(boost::system::error_code& ec)
     {
         ec = {};
         if (piece_head_ < piece_count_)
@@ -124,6 +151,10 @@ namespace httplib::detail
         {
             add_piece(net::const_buffer(header_buf_.data() + header_off_, header_buf_.size() - header_off_),
                       piece_kind::header);
+        }
+        if (split_ && !header_done_)
+        {
+            return;
         }
 
         auto& body = msg_.body();
@@ -183,14 +214,16 @@ namespace httplib::detail
         }
     }
 
+    template <class Message>
     std::span<net::const_buffer const>
-    response_serializer::buffers() const noexcept
+    basic_serializer<Message>::buffers() const noexcept
     {
         return { bufs_.data() + piece_head_, piece_count_ - piece_head_ };
     }
 
+    template <class Message>
     void
-    response_serializer::consume(std::size_t n)
+    basic_serializer<Message>::consume(std::size_t n)
     {
         while (n > 0 && piece_head_ < piece_count_)
         {
@@ -233,57 +266,119 @@ namespace httplib::detail
         }
     }
 
+    template class basic_serializer<message>;
+    template class basic_serializer<response_message>;
+
+    namespace
+    {
+        template <class Serializer>
+        net::awaitable<void>
+        write_header_impl(http_stream& stream, Serializer& sr, boost::system::error_code& ec)
+        {
+            ec.clear();
+            while (!sr.is_header_done())
+            {
+                sr.prepare_header();
+                auto const bufs = sr.buffers();
+                if (bufs.empty())
+                {
+                    co_return;
+                }
+                auto const n = co_await stream.async_write_some(bufs, util::net_awaitable[ec]);
+                if (ec)
+                {
+                    co_return;
+                }
+                sr.consume(n);
+            }
+        }
+
+        template <class Serializer>
+        net::awaitable<void>
+        write_message_impl(http_stream& stream, Serializer& sr, boost::system::error_code& ec)
+        {
+            ec.clear();
+            for (;;)
+            {
+                if (sr.is_done())
+                {
+                    co_return;
+                }
+                sr.prepare(ec);
+                if (ec)
+                {
+                    co_return;
+                }
+                if (sr.is_done())
+                {
+                    co_return;
+                }
+                auto const bufs = sr.buffers();
+                if (bufs.empty())
+                {
+                    co_return;
+                }
+                auto const n = co_await stream.async_write_some(bufs, util::net_awaitable[ec]);
+                if (ec)
+                {
+                    co_return;
+                }
+                sr.consume(n);
+            }
+        }
+    } // namespace
+
     net::awaitable<void>
     async_write_response_header(http_stream& stream, response_serializer& sr, boost::system::error_code& ec)
     {
-        ec.clear();
-        while (!sr.is_header_done())
-        {
-            sr.prepare_header();
-            auto const bufs = sr.buffers();
-            if (bufs.empty())
-            {
-                co_return;
-            }
-            auto const n = co_await stream.async_write_some(bufs, util::net_awaitable[ec]);
-            if (ec)
-            {
-                co_return;
-            }
-            sr.consume(n);
-        }
+        co_await write_header_impl(stream, sr, ec);
     }
 
     net::awaitable<void>
     async_write_response(http_stream& stream, response_serializer& sr, boost::system::error_code& ec)
     {
+        co_await write_message_impl(stream, sr, ec);
+    }
+
+    net::awaitable<void>
+    async_write_request_header(http_stream& stream, request_serializer& sr, boost::system::error_code& ec)
+    {
+        co_await write_header_impl(stream, sr, ec);
+    }
+
+    net::awaitable<void>
+    async_write_request(http_stream& stream, request_serializer& sr, boost::system::error_code& ec)
+    {
+        co_await write_message_impl(stream, sr, ec);
+    }
+
+    net::awaitable<void>
+    async_write_request_some(http_stream& stream, request_serializer& sr, boost::system::error_code& ec)
+    {
         ec.clear();
-        for (;;)
+        if (sr.is_done())
         {
-            if (sr.is_done())
-            {
-                co_return;
-            }
-            sr.prepare(ec);
-            if (ec)
-            {
-                co_return;
-            }
-            if (sr.is_done())
-            {
-                co_return;
-            }
-            auto const bufs = sr.buffers();
-            if (bufs.empty())
-            {
-                co_return;
-            }
-            auto const n = co_await stream.async_write_some(bufs, util::net_awaitable[ec]);
-            if (ec)
-            {
-                co_return;
-            }
-            sr.consume(n);
+            co_return;
         }
+        sr.prepare(ec);
+        if (ec)
+        {
+            co_return;
+        }
+        if (sr.is_done())
+        {
+            co_return;
+        }
+        auto const bufs = sr.buffers();
+        if (bufs.empty())
+        {
+            co_return;
+        }
+        auto const n = co_await stream.async_write_some(bufs, util::net_awaitable[ec]);
+        if (ec)
+        {
+            co_return;
+        }
+        sr.consume(n);
     }
 } // namespace httplib::detail

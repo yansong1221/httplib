@@ -14,23 +14,24 @@ namespace httplib::detail
 {
     class http_stream;
 
-    /// 服务端响应的 HTTP/1.1 序列化器（替代 Beast message_serializer）。
+    /// HTTP/1.x 消息序列化器（Message 为 message 请求或 response_message 响应）。
     ///
     /// 一次 prepare() 准备「头剩余 + 分帧前缀 + body 数据 + 分帧后缀 + 终止块」
     /// 的 scatter-gather 缓冲序列，body 字节直接引用 message 的 buffer_body 数据
     /// 零拷贝落地；consume(n) 推进状态。write 驱动循环在头部与首块 body 同时就绪
-    /// 时（合并写路径）一次写出全部字节，与 Beast serializer 的合并写语义一致。
-    class response_serializer
+    /// 时（合并写路径）一次写出全部字节。
+    template <class Message>
+    class basic_serializer
     {
       public:
-        explicit response_serializer(response_message& msg);
+        explicit basic_serializer(Message& msg);
 
-        response_message&
+        Message&
         get() noexcept
         {
             return msg_;
         }
-        response_message const&
+        Message const&
         get() const noexcept
         {
             return msg_;
@@ -45,6 +46,13 @@ namespace httplib::detail
         is_done() const noexcept
         {
             return done_;
+        }
+
+        /// split(true) 时 prepare() 在头部写完前只产出头部字节（客户端头/体分步写）。
+        void
+        split(bool value) noexcept
+        {
+            split_ = value;
         }
 
         /// 只准备头部字节（供 write_header 使用）。
@@ -68,7 +76,7 @@ namespace httplib::detail
         void add_piece(net::const_buffer buf, piece_kind kind);
         void format_chunk_prefix(std::size_t size);
 
-        response_message& msg_;
+        Message& msg_;
         std::pmr::string header_buf_;
         std::size_t header_off_ = 0;
         bool header_built_ = false;
@@ -76,6 +84,7 @@ namespace httplib::detail
         bool done_ = false;
         bool chunked_ = false;
         bool complete_pending_ = false;
+        bool split_ = false;
 
         char chunk_prefix_[24] = {};
         std::size_t chunk_prefix_len_ = 0;
@@ -85,6 +94,9 @@ namespace httplib::detail
         std::size_t piece_head_ = 0;
         std::size_t piece_count_ = 0;
     };
+
+    using request_serializer = basic_serializer<message>;
+    using response_serializer = basic_serializer<response_message>;
 
     /// 驱动 response_serializer 把头部写完（等价 http::async_write_header）。
     net::awaitable<void> async_write_response_header(http_stream& stream,
@@ -96,4 +108,19 @@ namespace httplib::detail
     net::awaitable<void> async_write_response(http_stream& stream,
                                               response_serializer& sr,
                                               boost::system::error_code& ec);
+
+    /// 驱动 request_serializer 把头部写完。
+    net::awaitable<void> async_write_request_header(http_stream& stream,
+                                                    request_serializer& sr,
+                                                    boost::system::error_code& ec);
+
+    /// 驱动 request_serializer 写出直到完成或需要新的 body 输入。
+    net::awaitable<void> async_write_request(http_stream& stream,
+                                             request_serializer& sr,
+                                             boost::system::error_code& ec);
+
+    /// 单步写出（客户端 strand 驱动的一轮 prepare + write_some + consume）。
+    net::awaitable<void> async_write_request_some(http_stream& stream,
+                                                  request_serializer& sr,
+                                                  boost::system::error_code& ec);
 } // namespace httplib::detail

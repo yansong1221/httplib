@@ -13,7 +13,7 @@ using namespace httplib;
 
 namespace
 {
-#define HTTPLIB_COUNT_METHOD(N, V) +1
+#define HTTPLIB_COUNT_METHOD(N, V, S) +1
     constexpr unsigned kMethodCount = 0 HTTPLIB_METHOD_TABLE(HTTPLIB_COUNT_METHOD);
 #undef HTTPLIB_COUNT_METHOD
 
@@ -21,7 +21,7 @@ namespace
     constexpr unsigned kFieldCount = 0 HTTPLIB_FIELD_TABLE(HTTPLIB_COUNT_FIELD);
 #undef HTTPLIB_COUNT_FIELD
 
-#define HTTPLIB_STATUS_CODE(N, V) V,
+#define HTTPLIB_STATUS_CODE(N, V, S) V,
     constexpr unsigned kStatusCodes[] = { HTTPLIB_STATUS_TABLE(HTTPLIB_STATUS_CODE) };
 #undef HTTPLIB_STATUS_CODE
 

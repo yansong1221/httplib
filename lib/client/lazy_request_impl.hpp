@@ -1,17 +1,10 @@
 #pragma once
 
-#include "beast_alias.hpp"
 #include "body/body_writer.hpp"
 #include "client_impl.h"
-#include "enum_conv.hpp"
 #include "httplib/client/error.hpp"
 #include "httplib/client/lazy_request.hpp"
 #include "response_impl.h"
-#include <boost/beast/http/buffer_body.hpp>
-#include <boost/beast/http/empty_body.hpp>
-#include <boost/beast/http/message.hpp>
-#include <boost/beast/http/parser.hpp>
-#include <boost/beast/http/serializer.hpp>
 #include <boost/beast/version.hpp>
 #include <limits>
 #include <memory>
@@ -135,15 +128,15 @@ namespace httplib::client
 
             this->reset();
             this->base().clear();
-            this->base().method(httplib::detail::to_verb(method));
+            this->base().method(method);
             this->base().target(target);
             this->base().version(11);
-            this->base().set(http::field::user_agent, BOOST_BEAST_VERSION_STRING);
+            this->base().set(httplib::field::user_agent, BOOST_BEAST_VERSION_STRING);
             for (auto const& f : headers.fields())
             {
                 this->base().set(f.name_string(), f.value());
             }
-            this->base().set(http::field::host, parent_->host_value_);
+            this->base().set(httplib::field::host, parent_->host_value_);
             this->keep_alive(true);
             mode_ = m;
             // chunked 自带分帧；relay 保留调用方配置的分帧。

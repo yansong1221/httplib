@@ -74,6 +74,13 @@ namespace httplib::detail
             }
         }
 
+        void
+        clear() noexcept
+        {
+            head_ = 0;
+            size_ = 0;
+        }
+
       private:
         void
         compact() noexcept

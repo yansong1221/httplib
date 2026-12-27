@@ -102,6 +102,154 @@ namespace httplib::detail
             }
             return out;
         }
+
+        bool
+        chunked_of(fields const& f) noexcept
+        {
+            auto const tokens = split_tokens(f["Transfer-Encoding"]);
+            return !tokens.empty() && token_equals(tokens.back(), "chunked");
+        }
+
+        void
+        set_chunked_impl(fields& f, bool value)
+        {
+            auto const te = f["Transfer-Encoding"];
+            if (value)
+            {
+                if (te.empty())
+                {
+                    f.set("Transfer-Encoding", "chunked");
+                    return;
+                }
+                auto const tokens = split_tokens(te);
+                if (!tokens.empty() && token_equals(tokens.back(), "chunked"))
+                {
+                    return;
+                }
+                std::string next(te);
+                next.append(", chunked");
+                f.set("Transfer-Encoding", next);
+                return;
+            }
+            if (te.empty())
+            {
+                return;
+            }
+            auto const next = filter_last_token(te, "chunked");
+            if (next.empty())
+            {
+                f.erase("Transfer-Encoding");
+            }
+            else
+            {
+                f.set("Transfer-Encoding", next);
+            }
+        }
+
+        bool
+        has_content_length_of(fields const& f) noexcept
+        {
+            return f.find("Content-Length") != f.end();
+        }
+
+        void
+        set_content_length(fields& f, std::uint64_t value)
+        {
+            char buf[24];
+            auto const res = std::to_chars(buf, buf + sizeof(buf), value);
+            f.set("Content-Length", std::string_view(buf, static_cast<std::size_t>(res.ptr - buf)));
+            set_chunked_impl(f, false);
+        }
+
+        bool
+        keep_alive_of(fields const& f, unsigned version) noexcept
+        {
+            auto it = f.find("Connection");
+            if (version < 11)
+            {
+                if (it == f.end())
+                {
+                    return false;
+                }
+                return header_token_exists(it->value(), "keep-alive");
+            }
+            if (it == f.end())
+            {
+                return true;
+            }
+            return !header_token_exists(it->value(), "close");
+        }
+
+        void
+        set_keep_alive(fields& f, unsigned version, bool value)
+        {
+            std::string const old(f["Connection"]);
+            std::string out;
+            if (version < 11)
+            {
+                if (value)
+                {
+                    out = filter_tokens(old, [](std::string_view t) { return token_equals(t, "close"); });
+                    if (out.empty())
+                    {
+                        out = "keep-alive";
+                    }
+                    else if (!header_token_exists(old, "keep-alive"))
+                    {
+                        out.append(", keep-alive");
+                    }
+                }
+                else
+                {
+                    out = filter_tokens(old,
+                                        [](std::string_view t)
+                                        { return token_equals(t, "close") || token_equals(t, "keep-alive"); });
+                }
+            }
+            else
+            {
+                if (value)
+                {
+                    out = filter_tokens(old,
+                                        [](std::string_view t)
+                                        { return token_equals(t, "close") || token_equals(t, "keep-alive"); });
+                }
+                else
+                {
+                    out = filter_tokens(old, [](std::string_view t) { return token_equals(t, "keep-alive"); });
+                    if (out.empty())
+                    {
+                        out = "close";
+                    }
+                    else if (!header_token_exists(old, "close"))
+                    {
+                        out.append(", close");
+                    }
+                }
+            }
+            if (out.empty())
+            {
+                f.erase("Connection");
+            }
+            else
+            {
+                f.set("Connection", out);
+            }
+        }
+
+        std::string_view
+        method_name_text(httplib::method m) noexcept
+        {
+            switch (m)
+            {
+#define HTTPLIB_METHOD_CASE(N, V, S) \
+    case httplib::method::N:         \
+        return S;
+                HTTPLIB_METHOD_TABLE(HTTPLIB_METHOD_CASE)
+#undef HTTPLIB_METHOD_CASE
+            }
+            return {};
+        }
     } // namespace
 
     std::pmr::memory_resource*
@@ -127,6 +275,14 @@ namespace httplib::detail
     message::method() const noexcept
     {
         return method_;
+    }
+
+    void
+    message::method(httplib::method m) noexcept
+    {
+        method_ = m;
+        auto const name = method_name_text(m);
+        method_string_.assign(name.data(), name.size());
     }
 
     std::string_view
@@ -172,23 +328,90 @@ namespace httplib::detail
         version_ = v;
     }
 
+    void
+    message::set(httplib::field f, std::string_view v)
+    {
+        fields::set(field_name(f), v);
+    }
+
+    void
+    message::insert(httplib::field f, std::string_view v)
+    {
+        fields::insert(field_name(f), v);
+    }
+
+    void
+    message::erase(httplib::field f)
+    {
+        fields::erase(field_name(f));
+    }
+
+    std::size_t
+    message::count(httplib::field f) const noexcept
+    {
+        return fields::count(field_name(f));
+    }
+
+    std::string_view
+    message::at(httplib::field f) const
+    {
+        return fields::at(field_name(f));
+    }
+
+    std::string_view
+    message::operator[](httplib::field f) const noexcept
+    {
+        return fields::operator[](field_name(f));
+    }
+
+    bool
+    message::chunked() const noexcept
+    {
+        return chunked_of(*this);
+    }
+
+    void
+    message::chunked(bool value)
+    {
+        set_chunked_impl(*this, value);
+        fields::erase("Content-Length");
+    }
+
+    bool
+    message::has_content_length() const noexcept
+    {
+        return has_content_length_of(*this);
+    }
+
+    void
+    message::content_length(std::uint64_t value)
+    {
+        set_content_length(*this, value);
+    }
+
     bool
     message::keep_alive() const noexcept
     {
-        auto it = find("Connection");
-        if (version_ < 11)
+        return keep_alive_of(*this, version_);
+    }
+
+    void
+    message::keep_alive(bool value)
+    {
+        set_keep_alive(*this, version_, value);
+    }
+
+    void
+    message::prepare_payload()
+    {
+        if (version_ == 11)
         {
-            if (it == end())
-            {
-                return false;
-            }
-            return header_token_exists(it->value(), "keep-alive");
+            set_chunked_impl(*this, true);
         }
-        if (it == end())
+        else
         {
-            return true;
+            set_chunked_impl(*this, false);
         }
-        return !header_token_exists(it->value(), "close");
     }
 
     buffer_body::value_type&
@@ -364,106 +587,38 @@ namespace httplib::detail
     bool
     response_message::chunked() const noexcept
     {
-        auto const tokens = split_tokens(fields::operator[]("Transfer-Encoding"));
-        return !tokens.empty() && token_equals(tokens.back(), "chunked");
+        return chunked_of(*this);
     }
 
     void
     response_message::chunked(bool value)
     {
-        set_chunked_impl(value);
+        set_chunked_impl(*this, value);
         fields::erase("Content-Length");
     }
 
     bool
     response_message::has_content_length() const noexcept
     {
-        return find("Content-Length") != end();
+        return has_content_length_of(*this);
     }
 
     void
     response_message::content_length(std::uint64_t value)
     {
-        char buf[24];
-        auto const res = std::to_chars(buf, buf + sizeof(buf), value);
-        fields::set("Content-Length", std::string_view(buf, static_cast<std::size_t>(res.ptr - buf)));
-        set_chunked_impl(false);
+        set_content_length(*this, value);
     }
 
     bool
     response_message::keep_alive() const noexcept
     {
-        auto it = find("Connection");
-        if (version_ < 11)
-        {
-            if (it == end())
-            {
-                return false;
-            }
-            return header_token_exists(it->value(), "keep-alive");
-        }
-        if (it == end())
-        {
-            return true;
-        }
-        return !header_token_exists(it->value(), "close");
+        return keep_alive_of(*this, version_);
     }
 
     void
     response_message::keep_alive(bool value)
     {
-        std::string const old(fields::operator[]("Connection"));
-        std::string out;
-        if (version_ < 11)
-        {
-            if (value)
-            {
-                out = filter_tokens(old, [](std::string_view t) { return token_equals(t, "close"); });
-                if (out.empty())
-                {
-                    out = "keep-alive";
-                }
-                else if (!header_token_exists(old, "keep-alive"))
-                {
-                    out.append(", keep-alive");
-                }
-            }
-            else
-            {
-                out = filter_tokens(old,
-                                    [](std::string_view t)
-                                    { return token_equals(t, "close") || token_equals(t, "keep-alive"); });
-            }
-        }
-        else
-        {
-            if (value)
-            {
-                out = filter_tokens(old,
-                                    [](std::string_view t)
-                                    { return token_equals(t, "close") || token_equals(t, "keep-alive"); });
-            }
-            else
-            {
-                out = filter_tokens(old, [](std::string_view t) { return token_equals(t, "keep-alive"); });
-                if (out.empty())
-                {
-                    out = "close";
-                }
-                else if (!header_token_exists(old, "close"))
-                {
-                    out.append(", close");
-                }
-            }
-        }
-        if (out.empty())
-        {
-            fields::erase("Connection");
-        }
-        else
-        {
-            fields::set("Connection", out);
-        }
+        set_keep_alive(*this, version_, value);
     }
 
     void
@@ -476,11 +631,11 @@ namespace httplib::detail
         }
         if (version_ == 11)
         {
-            set_chunked_impl(true);
+            set_chunked_impl(*this, true);
         }
         else
         {
-            set_chunked_impl(false);
+            set_chunked_impl(*this, false);
         }
     }
 
@@ -496,182 +651,20 @@ namespace httplib::detail
         return body_;
     }
 
-    void
-    response_message::set_chunked_impl(bool value)
-    {
-        auto const te = fields::operator[]("Transfer-Encoding");
-        if (value)
-        {
-            if (te.empty())
-            {
-                fields::set("Transfer-Encoding", "chunked");
-                return;
-            }
-            auto const tokens = split_tokens(te);
-            if (!tokens.empty() && token_equals(tokens.back(), "chunked"))
-            {
-                return;
-            }
-            std::string next(te);
-            next.append(", chunked");
-            fields::set("Transfer-Encoding", next);
-            return;
-        }
-        if (te.empty())
-        {
-            return;
-        }
-        auto const next = filter_last_token(te, "chunked");
-        if (next.empty())
-        {
-            fields::erase("Transfer-Encoding");
-        }
-        else
-        {
-            fields::set("Transfer-Encoding", next);
-        }
-    }
-
     std::string_view
     status_reason(httplib::status s) noexcept
     {
+        if (s == httplib::status::unknown)
+        {
+            return "<unknown-status>";
+        }
         switch (s)
         {
-            // 1xx
-            case status::continue_:
-                return "Continue";
-            case status::switching_protocols:
-                return "Switching Protocols";
-            case status::processing:
-                return "Processing";
-            case status::early_hints:
-                return "Early Hints";
-
-            // 2xx
-            case status::ok:
-                return "OK";
-            case status::created:
-                return "Created";
-            case status::accepted:
-                return "Accepted";
-            case status::non_authoritative_information:
-                return "Non-Authoritative Information";
-            case status::no_content:
-                return "No Content";
-            case status::reset_content:
-                return "Reset Content";
-            case status::partial_content:
-                return "Partial Content";
-            case status::multi_status:
-                return "Multi-Status";
-            case status::already_reported:
-                return "Already Reported";
-            case status::im_used:
-                return "IM Used";
-
-            // 3xx
-            case status::multiple_choices:
-                return "Multiple Choices";
-            case status::moved_permanently:
-                return "Moved Permanently";
-            case status::found:
-                return "Found";
-            case status::see_other:
-                return "See Other";
-            case status::not_modified:
-                return "Not Modified";
-            case status::use_proxy:
-                return "Use Proxy";
-            case status::temporary_redirect:
-                return "Temporary Redirect";
-            case status::permanent_redirect:
-                return "Permanent Redirect";
-
-            // 4xx
-            case status::bad_request:
-                return "Bad Request";
-            case status::unauthorized:
-                return "Unauthorized";
-            case status::payment_required:
-                return "Payment Required";
-            case status::forbidden:
-                return "Forbidden";
-            case status::not_found:
-                return "Not Found";
-            case status::method_not_allowed:
-                return "Method Not Allowed";
-            case status::not_acceptable:
-                return "Not Acceptable";
-            case status::proxy_authentication_required:
-                return "Proxy Authentication Required";
-            case status::request_timeout:
-                return "Request Timeout";
-            case status::conflict:
-                return "Conflict";
-            case status::gone:
-                return "Gone";
-            case status::length_required:
-                return "Length Required";
-            case status::precondition_failed:
-                return "Precondition Failed";
-            case status::payload_too_large:
-                return "Payload Too Large";
-            case status::uri_too_long:
-                return "URI Too Long";
-            case status::unsupported_media_type:
-                return "Unsupported Media Type";
-            case status::range_not_satisfiable:
-                return "Range Not Satisfiable";
-            case status::expectation_failed:
-                return "Expectation Failed";
-            case status::i_am_a_teapot:
-                return "I'm a teapot";
-            case status::misdirected_request:
-                return "Misdirected Request";
-            case status::unprocessable_entity:
-                return "Unprocessable Entity";
-            case status::locked:
-                return "Locked";
-            case status::failed_dependency:
-                return "Failed Dependency";
-            case status::too_early:
-                return "Too Early";
-            case status::upgrade_required:
-                return "Upgrade Required";
-            case status::precondition_required:
-                return "Precondition Required";
-            case status::too_many_requests:
-                return "Too Many Requests";
-            case status::request_header_fields_too_large:
-                return "Request Header Fields Too Large";
-            case status::unavailable_for_legal_reasons:
-                return "Unavailable For Legal Reasons";
-
-            // 5xx
-            case status::internal_server_error:
-                return "Internal Server Error";
-            case status::not_implemented:
-                return "Not Implemented";
-            case status::bad_gateway:
-                return "Bad Gateway";
-            case status::service_unavailable:
-                return "Service Unavailable";
-            case status::gateway_timeout:
-                return "Gateway Timeout";
-            case status::http_version_not_supported:
-                return "HTTP Version Not Supported";
-            case status::variant_also_negotiates:
-                return "Variant Also Negotiates";
-            case status::insufficient_storage:
-                return "Insufficient Storage";
-            case status::loop_detected:
-                return "Loop Detected";
-            case status::not_extended:
-                return "Not Extended";
-            case status::network_authentication_required:
-                return "Network Authentication Required";
-            default:
-                break;
+#define HTTPLIB_STATUS_CASE(N, V, S) \
+    case status::N:                  \
+        return S;
+            HTTPLIB_STATUS_TABLE(HTTPLIB_STATUS_CASE)
+#undef HTTPLIB_STATUS_CASE
         }
         return "<unknown-status>";
     }

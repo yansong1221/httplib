@@ -203,8 +203,8 @@ TEST_CASE("body_writer: header write failure leaves source unconsumed for retry"
     using writer_t = httplib::detail::body_writer<true, recording_task>;
     writer_t writer;
     writer.attach(&task, ex);
-    writer.base().method(http::verb::post);
-    writer.base().target("/upload");
+    writer.base().method(httplib::method::post);
+    writer.base().target(std::string_view("/upload"));
     writer.base().version(11);
     writer.set_string("retry payload", "text/plain");
 
@@ -238,7 +238,7 @@ TEST_CASE("body_writer: header write failure leaves source unconsumed for retry"
     REQUIRE(task.body() == "retry payload");
     REQUIRE(task.more().size() == 1);
     REQUIRE_FALSE(task.more().front());
-    REQUIRE(writer.base()[http::field::content_length] == "13");
+    REQUIRE(writer.base()[httplib::field::content_length] == "13");
 }
 
 // 鍥炲綊锛氭崲 body 蹇呴』涓㈡帀涓婁竴涓?body 鐣欎笅鐨?Content-Length銆?
@@ -256,8 +256,8 @@ TEST_CASE("body_writer: reset drops the previous Content-Length", "[body_pipelin
     using writer_t = httplib::detail::body_writer<true, recording_task>;
     writer_t writer;
     writer.attach(&task, ex);
-    writer.base().method(http::verb::post);
-    writer.base().target("/submit");
+    writer.base().method(httplib::method::post);
+    writer.base().target(std::string_view("/submit"));
     writer.base().version(11);
 
     boost::system::error_code ec;
@@ -279,7 +279,7 @@ TEST_CASE("body_writer: reset drops the previous Content-Length", "[body_pipelin
     writer.set_string(std::string(40, 'a'), "text/plain");
     send();
     REQUIRE(task.body().size() == 40);
-    REQUIRE(writer.base()[http::field::content_length] == "40");
+    REQUIRE(writer.base()[httplib::field::content_length] == "40");
 
     // 绗簩杞細鎹㈢煭 body銆傚叧閿柇瑷€锛欳ontent-Length
     // 蹇呴』閲嶇畻锛屼笉鑳芥部鐢?40銆?
@@ -287,23 +287,23 @@ TEST_CASE("body_writer: reset drops the previous Content-Length", "[body_pipelin
     writer.set_string("hi", "text/plain");
     send();
     REQUIRE(task.body() == "hi");
-    REQUIRE(writer.base()[http::field::content_length] == "2");
+    REQUIRE(writer.base()[httplib::field::content_length] == "2");
 
     // 绗笁杞細鎹?body 鏃朵笂涓€杞殑 Content-Length 涓€寰嬩涪寮冿紱绌?body
     // 璧?empty_source锛岄暱搴﹀嵆 0銆?
     task.reset_record();
     writer.set_empty();
     send();
-    REQUIRE(writer.base()[http::field::content_length] == "0");
+    REQUIRE(writer.base()[httplib::field::content_length] == "0");
 
     // 绗洓杞細瑕佹寚瀹?Content-Length 鑰屽張涓嶅彂 body锛圚EAD 鍥炴樉 GET
     // 闀垮害锛夛紝鐢?discard_body() 璁?source 涓虹┖銆乭eader
     // 鍘熸牱淇濈暀锛岃€屼笉鏄?set_empty()锛堝悗鑰呬細甯﹀嚭闀垮害 0锛夈€?
     task.reset_record();
     writer.discard_body();
-    writer.base().set(http::field::content_length, "4");
+    writer.base().set(httplib::field::content_length, "4");
     send();
-    REQUIRE(writer.base()[http::field::content_length] == "4");
+    REQUIRE(writer.base()[httplib::field::content_length] == "4");
 }
 
 TEST_CASE("source: string_source once", "[body_pipeline]")

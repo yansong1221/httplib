@@ -11,110 +11,111 @@ namespace httplib
     // 本头不能包含任何 Boost 头。与 beast 的互转集中在 lib 私有头 enum_conv.hpp，
     // 按名字映射，勿用 static_cast。
     //
-    // 下面三张 X-macro 是枚举值、字段名、标准状态码的唯一事实来源；lib/enum_conv.hpp
-    // 与 tests/enum_conv_test.cpp 都从这里展开，新增枚举值只改这里一处。宏有意保留定义。
+    // 下面三张 X-macro 是枚举值、线上名字（方法名/原因短语/字段名）与标准状态码的
+    // 唯一事实来源；lib/enum_conv.hpp 与 tests/enum_conv_test.cpp 都从这里展开，新增
+    // 枚举值只改这里一处。宏有意保留定义。
 
     // clang-format off
 #define HTTPLIB_METHOD_TABLE(X) \
-    X(unknown, 0) \
-    X(delete_, 1) \
-    X(get, 2) \
-    X(head, 3) \
-    X(post, 4) \
-    X(put, 5) \
-    X(connect, 6) \
-    X(options, 7) \
-    X(trace, 8) \
-    X(copy, 9) \
-    X(lock, 10) \
-    X(mkcol, 11) \
-    X(move, 12) \
-    X(propfind, 13) \
-    X(proppatch, 14) \
-    X(search, 15) \
-    X(unlock, 16) \
-    X(bind, 17) \
-    X(rebind, 18) \
-    X(unbind, 19) \
-    X(acl, 20) \
-    X(report, 21) \
-    X(mkactivity, 22) \
-    X(checkout, 23) \
-    X(merge, 24) \
-    X(msearch, 25) \
-    X(notify, 26) \
-    X(subscribe, 27) \
-    X(unsubscribe, 28) \
-    X(patch, 29) \
-    X(purge, 30) \
-    X(mkcalendar, 31) \
-    X(link, 32) \
-    X(unlink, 33)
+    X(unknown, 0, "") \
+    X(delete_, 1, "DELETE") \
+    X(get, 2, "GET") \
+    X(head, 3, "HEAD") \
+    X(post, 4, "POST") \
+    X(put, 5, "PUT") \
+    X(connect, 6, "CONNECT") \
+    X(options, 7, "OPTIONS") \
+    X(trace, 8, "TRACE") \
+    X(copy, 9, "COPY") \
+    X(lock, 10, "LOCK") \
+    X(mkcol, 11, "MKCOL") \
+    X(move, 12, "MOVE") \
+    X(propfind, 13, "PROPFIND") \
+    X(proppatch, 14, "PROPPATCH") \
+    X(search, 15, "SEARCH") \
+    X(unlock, 16, "UNLOCK") \
+    X(bind, 17, "BIND") \
+    X(rebind, 18, "REBIND") \
+    X(unbind, 19, "UNBIND") \
+    X(acl, 20, "ACL") \
+    X(report, 21, "REPORT") \
+    X(mkactivity, 22, "MKACTIVITY") \
+    X(checkout, 23, "CHECKOUT") \
+    X(merge, 24, "MERGE") \
+    X(msearch, 25, "MSEARCH") \
+    X(notify, 26, "NOTIFY") \
+    X(subscribe, 27, "SUBSCRIBE") \
+    X(unsubscribe, 28, "UNSUBSCRIBE") \
+    X(patch, 29, "PATCH") \
+    X(purge, 30, "PURGE") \
+    X(mkcalendar, 31, "MKCALENDAR") \
+    X(link, 32, "LINK") \
+    X(unlink, 33, "UNLINK")
 
 #define HTTPLIB_STATUS_TABLE(X) \
-    X(unknown, 0) \
-    X(continue_, 100) \
-    X(switching_protocols, 101) \
-    X(processing, 102) \
-    X(early_hints, 103) \
-    X(ok, 200) \
-    X(created, 201) \
-    X(accepted, 202) \
-    X(non_authoritative_information, 203) \
-    X(no_content, 204) \
-    X(reset_content, 205) \
-    X(partial_content, 206) \
-    X(multi_status, 207) \
-    X(already_reported, 208) \
-    X(im_used, 226) \
-    X(multiple_choices, 300) \
-    X(moved_permanently, 301) \
-    X(found, 302) \
-    X(see_other, 303) \
-    X(not_modified, 304) \
-    X(use_proxy, 305) \
-    X(temporary_redirect, 307) \
-    X(permanent_redirect, 308) \
-    X(bad_request, 400) \
-    X(unauthorized, 401) \
-    X(payment_required, 402) \
-    X(forbidden, 403) \
-    X(not_found, 404) \
-    X(method_not_allowed, 405) \
-    X(not_acceptable, 406) \
-    X(proxy_authentication_required, 407) \
-    X(request_timeout, 408) \
-    X(conflict, 409) \
-    X(gone, 410) \
-    X(length_required, 411) \
-    X(precondition_failed, 412) \
-    X(payload_too_large, 413) \
-    X(uri_too_long, 414) \
-    X(unsupported_media_type, 415) \
-    X(range_not_satisfiable, 416) \
-    X(expectation_failed, 417) \
-    X(i_am_a_teapot, 418) \
-    X(misdirected_request, 421) \
-    X(unprocessable_entity, 422) \
-    X(locked, 423) \
-    X(failed_dependency, 424) \
-    X(too_early, 425) \
-    X(upgrade_required, 426) \
-    X(precondition_required, 428) \
-    X(too_many_requests, 429) \
-    X(request_header_fields_too_large, 431) \
-    X(unavailable_for_legal_reasons, 451) \
-    X(internal_server_error, 500) \
-    X(not_implemented, 501) \
-    X(bad_gateway, 502) \
-    X(service_unavailable, 503) \
-    X(gateway_timeout, 504) \
-    X(http_version_not_supported, 505) \
-    X(variant_also_negotiates, 506) \
-    X(insufficient_storage, 507) \
-    X(loop_detected, 508) \
-    X(not_extended, 510) \
-    X(network_authentication_required, 511)
+    X(unknown, 0, "") \
+    X(continue_, 100, "Continue") \
+    X(switching_protocols, 101, "Switching Protocols") \
+    X(processing, 102, "Processing") \
+    X(early_hints, 103, "Early Hints") \
+    X(ok, 200, "OK") \
+    X(created, 201, "Created") \
+    X(accepted, 202, "Accepted") \
+    X(non_authoritative_information, 203, "Non-Authoritative Information") \
+    X(no_content, 204, "No Content") \
+    X(reset_content, 205, "Reset Content") \
+    X(partial_content, 206, "Partial Content") \
+    X(multi_status, 207, "Multi-Status") \
+    X(already_reported, 208, "Already Reported") \
+    X(im_used, 226, "IM Used") \
+    X(multiple_choices, 300, "Multiple Choices") \
+    X(moved_permanently, 301, "Moved Permanently") \
+    X(found, 302, "Found") \
+    X(see_other, 303, "See Other") \
+    X(not_modified, 304, "Not Modified") \
+    X(use_proxy, 305, "Use Proxy") \
+    X(temporary_redirect, 307, "Temporary Redirect") \
+    X(permanent_redirect, 308, "Permanent Redirect") \
+    X(bad_request, 400, "Bad Request") \
+    X(unauthorized, 401, "Unauthorized") \
+    X(payment_required, 402, "Payment Required") \
+    X(forbidden, 403, "Forbidden") \
+    X(not_found, 404, "Not Found") \
+    X(method_not_allowed, 405, "Method Not Allowed") \
+    X(not_acceptable, 406, "Not Acceptable") \
+    X(proxy_authentication_required, 407, "Proxy Authentication Required") \
+    X(request_timeout, 408, "Request Timeout") \
+    X(conflict, 409, "Conflict") \
+    X(gone, 410, "Gone") \
+    X(length_required, 411, "Length Required") \
+    X(precondition_failed, 412, "Precondition Failed") \
+    X(payload_too_large, 413, "Payload Too Large") \
+    X(uri_too_long, 414, "URI Too Long") \
+    X(unsupported_media_type, 415, "Unsupported Media Type") \
+    X(range_not_satisfiable, 416, "Range Not Satisfiable") \
+    X(expectation_failed, 417, "Expectation Failed") \
+    X(i_am_a_teapot, 418, "I'm a teapot") \
+    X(misdirected_request, 421, "Misdirected Request") \
+    X(unprocessable_entity, 422, "Unprocessable Entity") \
+    X(locked, 423, "Locked") \
+    X(failed_dependency, 424, "Failed Dependency") \
+    X(too_early, 425, "Too Early") \
+    X(upgrade_required, 426, "Upgrade Required") \
+    X(precondition_required, 428, "Precondition Required") \
+    X(too_many_requests, 429, "Too Many Requests") \
+    X(request_header_fields_too_large, 431, "Request Header Fields Too Large") \
+    X(unavailable_for_legal_reasons, 451, "Unavailable For Legal Reasons") \
+    X(internal_server_error, 500, "Internal Server Error") \
+    X(not_implemented, 501, "Not Implemented") \
+    X(bad_gateway, 502, "Bad Gateway") \
+    X(service_unavailable, 503, "Service Unavailable") \
+    X(gateway_timeout, 504, "Gateway Timeout") \
+    X(http_version_not_supported, 505, "HTTP Version Not Supported") \
+    X(variant_also_negotiates, 506, "Variant Also Negotiates") \
+    X(insufficient_storage, 507, "Insufficient Storage") \
+    X(loop_detected, 508, "Loop Detected") \
+    X(not_extended, 510, "Not Extended") \
+    X(network_authentication_required, 511, "Network Authentication Required")
 
 #define HTTPLIB_FIELD_TABLE(X) \
     X(unknown, 0, "") \
@@ -252,7 +253,7 @@ namespace httplib
     /// HTTP 方法（GET/POST/...）。
     enum class method : unsigned
     {
-#define HTTPLIB_ENUM_VALUE(N, V) N = V,
+#define HTTPLIB_ENUM_VALUE(N, V, S) N = V,
         HTTPLIB_METHOD_TABLE(HTTPLIB_ENUM_VALUE)
 #undef HTTPLIB_ENUM_VALUE
     };
@@ -260,7 +261,7 @@ namespace httplib
     /// HTTP 状态码。未知/非标准码用 static_cast<status>(数字) 构造。
     enum class status : unsigned
     {
-#define HTTPLIB_ENUM_VALUE(N, V) N = V,
+#define HTTPLIB_ENUM_VALUE(N, V, S) N = V,
         HTTPLIB_STATUS_TABLE(HTTPLIB_ENUM_VALUE)
 #undef HTTPLIB_ENUM_VALUE
     };

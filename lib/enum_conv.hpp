@@ -33,8 +33,8 @@ namespace httplib::detail
     // ---- 方法 ----
 
     /// method -> http::verb
-#define HTTPLIB_FWD(N, V) \
-    case method::N:       \
+#define HTTPLIB_FWD(N, V, S) \
+    case method::N:          \
         return http::verb::N;
     constexpr http::verb
     to_verb(method v) noexcept
@@ -48,8 +48,8 @@ namespace httplib::detail
 #undef HTTPLIB_FWD
 
     /// http::verb -> method
-#define HTTPLIB_REV(N, V) \
-    case http::verb::N:   \
+#define HTTPLIB_REV(N, V, S) \
+    case http::verb::N:      \
         return method::N;
     constexpr method
     to_method(http::verb v) noexcept
@@ -65,8 +65,8 @@ namespace httplib::detail
     // ---- 状态码 ----
 
     /// status -> http::status
-#define HTTPLIB_FWD(N, V) \
-    case status::N:       \
+#define HTTPLIB_FWD(N, V, S) \
+    case status::N:          \
         return http::status::N;
     constexpr http::status
     to_status(status v) noexcept
@@ -80,8 +80,8 @@ namespace httplib::detail
 #undef HTTPLIB_FWD
 
     /// http::status -> status
-#define HTTPLIB_REV(N, V) \
-    case http::status::N: \
+#define HTTPLIB_REV(N, V, S) \
+    case http::status::N:    \
         return status::N;
     constexpr status
     to_status(http::status v) noexcept

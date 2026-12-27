@@ -30,16 +30,16 @@
 
 namespace httplib::detail
 {
-    /// body_writer 的消息/序列化器按方向选择：请求仍由 Beast 驱动（客户端路径），
-    /// 服务端响应走自有 response_message + response_serializer。
+    /// body_writer 的消息/序列化器按方向选择：请求走私有 message + request_serializer，
+    /// 响应走 response_message + response_serializer。
     template <bool IsRequest>
     struct body_writer_traits;
 
     template <>
     struct body_writer_traits<true>
     {
-        using message_type = httplib::detail::beast_message<true, http::buffer_body>;
-        using serializer_type = httplib::detail::beast_message_serializer<true, http::buffer_body>;
+        using message_type = httplib::detail::message;
+        using serializer_type = httplib::detail::request_serializer;
         using header_type = typename message_type::header_type;
     };
 
@@ -512,21 +512,10 @@ namespace httplib::detail
         /// 取 file_source 单块大小作为上界，保证有长度的 source 一次 next() 产出全部 body。
         static constexpr std::size_t coalesce_limit_ = file_source_chunk_size;
 
-        /// 按方向构造消息：请求消息（Beast）需要把字段分配器放进 piecewise 构造参数，
-        /// 响应消息（自有 response_message）直接接受 allocator_type。
         static message_t
         make_message(std::pmr::memory_resource* arena)
         {
-            if constexpr (IsRequest)
-            {
-                return message_t(std::piecewise_construct,
-                                 std::tuple {},
-                                 std::tuple { fields_allocator<char> { arena } });
-            }
-            else
-            {
-                return message_t(typename message_t::allocator_type { arena });
-            }
+            return message_t(typename message_t::allocator_type { arena });
         }
 
         /// 内容 source 在请求 arena 存在时从 arena 分配（响应路径），否则退回堆分配

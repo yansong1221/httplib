@@ -1,21 +1,16 @@
 #include "proxy_client_impl.h"
 #include "beast_alias.hpp"
-#include "enum_conv.hpp"
-#include "http/beast_fields.hpp"
+#include "http/response_parser.h"
+#include "http/serializer.h"
 #include "httplib/client/error.hpp"
 #include "httplib/util/misc.hpp"
 #include "httplib/util/use_awaitable.hpp"
+#include "server/read_buffer.hpp"
 #include "stream/http_stream.hpp"
 #include "util/logging.hpp"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
-#include <boost/beast/core/flat_buffer.hpp>
-#include <boost/beast/http/empty_body.hpp>
-#include <boost/beast/http/parser.hpp>
-#include <boost/beast/http/read.hpp>
-#include <boost/beast/http/serializer.hpp>
-#include <boost/beast/http/write.hpp>
 #include <spdlog/spdlog.h>
 
 namespace httplib::client
@@ -87,25 +82,56 @@ namespace httplib::client
                     co_return;
                 }
 
-                // req 是 beast request,要用 beast 枚举
-                httplib::detail::beast_request<http::empty_body> req { http::verb::connect, target, 11 };
-                req.set(http::field::host, target);
+                httplib::detail::message req;
+                req.method(httplib::method::connect);
+                req.target(target);
+                req.version(11);
+                req.set(httplib::field::host, target);
                 for (auto const& h : headers.fields())
                 {
                     req.set(h.name_string(), h.value());
                 }
 
-                httplib::detail::beast_request_serializer<http::empty_body> ser(req);
-                co_await http::async_write(*stream, ser, util::net_awaitable[ec]);
+                httplib::detail::request_serializer ser(req);
+                co_await httplib::detail::async_write_request_header(*stream, ser, ec);
                 if (ec)
                 {
                     get_logger()->error("proxy write CONNECT failed {}:{}: {}", host_, port_, ec.message());
                     co_return;
                 }
 
-                beast::flat_buffer resp_buf;
-                httplib::detail::beast_response_parser<http::empty_body> parser;
-                co_await http::async_read_header(*stream, resp_buf, parser, util::net_awaitable[ec]);
+                httplib::detail::fixed_read_buffer resp_buf;
+                httplib::detail::response_parser parser;
+                for (;;)
+                {
+                    if (resp_buf.size() > 0)
+                    {
+                        auto const data = static_cast<char const*>(resp_buf.data().data());
+                        auto const n = parser.feed_head(data, resp_buf.size(), ec);
+                        resp_buf.consume(n);
+                        if (ec || parser.is_header_done())
+                        {
+                            break;
+                        }
+                    }
+                    auto mb = resp_buf.prepare(httplib::detail::fixed_read_buffer::capacity_value);
+                    if (mb.size() == 0)
+                    {
+                        ec = make_error_code(http::error::buffer_overflow);
+                        break;
+                    }
+                    auto const n = co_await stream->async_read_some(mb, util::net_awaitable[ec]);
+                    if (ec)
+                    {
+                        break;
+                    }
+                    if (n == 0)
+                    {
+                        ec = make_error_code(http::error::end_of_stream);
+                        break;
+                    }
+                    resp_buf.commit(n);
+                }
                 if (ec)
                 {
                     get_logger()->error("proxy read CONNECT response failed {}:{}: {}", host_, port_, ec.message());
@@ -113,7 +139,7 @@ namespace httplib::client
                 }
 
                 auto const status = parser.get().result_int();
-                http_status_.store(httplib::detail::to_status(parser.get().result()), std::memory_order_relaxed);
+                http_status_.store(parser.get().result(), std::memory_order_relaxed);
                 if (status < 200 || status >= 300)
                 {
                     ec = make_error_code(error::http_status);

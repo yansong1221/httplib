@@ -1,7 +1,6 @@
 #include "httplib/client/request.hpp"
-#include "beast_alias.hpp"
-#include "enum_conv.hpp"
 #include "headers_impl.hpp"
+#include "http/field_names.hpp"
 #include "request_impl.h"
 #include "util/mime_types.hpp"
 #include <boost/json/value.hpp>
@@ -39,7 +38,7 @@ namespace httplib::client
     }
 
     request::request(httplib::method method, std::string_view target, httplib::headers const& headers)
-        : impl_(std::make_shared<impl>(httplib::detail::to_verb(method), target))
+        : impl_(std::make_shared<impl>(method, target))
     {
         replace(headers);
     }
@@ -62,13 +61,13 @@ namespace httplib::client
     httplib::method
     request::method() const
     {
-        return httplib::detail::to_method(impl_->base().method());
+        return impl_->base().method();
     }
 
     void
     request::method(httplib::method v)
     {
-        impl_->base().method(httplib::detail::to_verb(v));
+        impl_->base().method(v);
     }
 
     std::string_view

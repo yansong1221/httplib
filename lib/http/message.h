@@ -2,6 +2,7 @@
 #include "http/fields.h"
 #include "httplib/http/enums.hpp"
 #include <cstddef>
+#include <cstdint>
 #include <memory_resource>
 #include <string>
 #include <string_view>
@@ -26,7 +27,7 @@ namespace httplib::detail
     class message : public fields
     {
       public:
-        using header_type = fields;
+        using header_type = message;
         using allocator_type = fields::allocator_type;
         using body_value_type = buffer_body::value_type;
 
@@ -37,7 +38,32 @@ namespace httplib::detail
         message& operator=(message&&);
         ~message();
 
+        header_type&
+        base() noexcept
+        {
+            return *this;
+        }
+        header_type const&
+        base() const noexcept
+        {
+            return *this;
+        }
+
+        using fields::at;
+        using fields::count;
+        using fields::erase;
+        using fields::insert;
+        using fields::operator[];
+        using fields::set;
+        void set(httplib::field f, std::string_view v);
+        void insert(httplib::field f, std::string_view v);
+        void erase(httplib::field f);
+        std::size_t count(httplib::field f) const noexcept;
+        std::string_view at(httplib::field f) const;
+        std::string_view operator[](httplib::field f) const noexcept;
+
         httplib::method method() const noexcept;
+        void method(httplib::method m) noexcept;
         std::string_view method_string() const noexcept;
         void method_string(std::string_view s);
 
@@ -48,7 +74,21 @@ namespace httplib::detail
         unsigned version() const noexcept;
         void version(unsigned v) noexcept;
 
+        /// Transfer-Encoding 的最后一个 token 是否为 chunked。
+        bool chunked() const noexcept;
+        /// 设置/移除 chunked token（作为 Transfer-Encoding 最后一项），并清掉 Content-Length。
+        void chunked(bool value);
+
+        bool has_content_length() const noexcept;
+        /// 设置 Content-Length 并从 Transfer-Encoding 尾部移除 chunked。
+        void content_length(std::uint64_t value);
+
         bool keep_alive() const noexcept;
+        /// 按版本调整 Connection 头中的 close / keep-alive token。
+        void keep_alive(bool value);
+
+        /// buffer_body 无法预知长度：HTTP/1.1 选 chunked，HTTP/1.0 清掉分帧。
+        void prepare_payload();
 
         body_value_type& body() noexcept;
         body_value_type const& body() const noexcept;
@@ -137,7 +177,6 @@ namespace httplib::detail
 
       private:
         static std::pmr::memory_resource* resolve(std::pmr::memory_resource* r) noexcept;
-        void set_chunked_impl(bool value);
 
         httplib::status status_ = httplib::status::ok;
         std::pmr::string reason_;

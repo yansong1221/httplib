@@ -50,7 +50,7 @@ namespace httplib::client
     httplib::status
     response::result() const
     {
-        return impl_ ? httplib::detail::to_status(impl_->get().result()) : httplib::status::unknown;
+        return impl_ ? impl_->get().result() : httplib::status::unknown;
     }
 
     unsigned
