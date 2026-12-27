@@ -67,7 +67,7 @@ TEST_CASE("body_writer: arena-backed source is released with the writer", "[aren
         httplib::detail::body_writer<false, dummy_task> writer(&res);
         writer.set_string("hello arena", "text/plain");
         CHECK(res.allocated > 0);
-        CHECK(writer.base()[http::field::content_type] == "text/plain");
+        CHECK(writer.base()[httplib::field::content_type] == "text/plain");
     }
     CHECK(res.deallocated == res.allocated);
 }
@@ -77,7 +77,7 @@ TEST_CASE("body_reader: arena-backed read mutex is released with the reader", "[
     net::io_context ioc;
     counting_resource res;
     {
-        httplib::detail::response_parser<http::empty_body> parser;
+        httplib::detail::beast_response_parser<http::empty_body> parser;
         httplib::detail::body_reader<false, dummy_source> reader(ioc.get_executor(),
                                                                  nullptr,
                                                                  std::move(parser),

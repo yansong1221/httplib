@@ -1,5 +1,7 @@
 #include "websocket_conn_impl.hpp"
 #include "beast_alias.hpp"
+#include "enum_conv.hpp"
+#include "http/beast_fields.hpp"
 #include "httplib/client/ws_client.hpp"
 #include "request_impl.hpp"
 #include "response_impl.hpp"
@@ -291,7 +293,22 @@ namespace httplib::server
         // 握手响应写入遵循服务端的写超时；成功或失败后都立即清除过期定时，
         // 避免它继续约束后续 WebSocket 读写（此后由 idle timeout 监管）。
         ws_.expires_after(server_impl_->write_timeout());
-        co_await ws_.async_accept(get_impl(req_).get(), util::net_awaitable[ec]);
+        {
+            // 握手响应仍由 Beast WebSocket 生成，过渡期把私有消息转为 Beast 请求。
+            auto const& msg = get_impl(req_).get();
+            httplib::detail::beast_request<http::empty_body> handshake;
+            handshake.method(httplib::detail::to_verb(msg.method()));
+            handshake.target(beast::string_view(msg.target().data(), msg.target().size()));
+            handshake.version(msg.version());
+            for (auto it = msg.begin(), last = msg.end(); it != last; ++it)
+            {
+                auto const name = it->name_string();
+                auto const value = it->value();
+                handshake.insert(beast::string_view(name.data(), name.size()),
+                                 beast::string_view(value.data(), value.size()));
+            }
+            co_await ws_.async_accept(handshake, util::net_awaitable[ec]);
+        }
         ws_.expires_never();
         if (ec)
         {

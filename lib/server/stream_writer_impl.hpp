@@ -1,10 +1,7 @@
 #pragma once
-#include "beast_alias.hpp"
-#include "enum_conv.hpp"
 #include "httplib/server/stream_writer.hpp"
 #include "response_impl.hpp"
 #include <boost/asio/error.hpp>
-#include <boost/beast/http/field.hpp>
 #include <boost/system/error_code.hpp>
 #include <memory>
 #include <string>
@@ -74,7 +71,7 @@ namespace httplib::server
                 co_return;
             }
 
-            resp->base().result(httplib::detail::to_status(status));
+            resp->base().result(status);
             resp->replace_fields(headers);
 
             mode_ = m;

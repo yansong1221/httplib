@@ -3,7 +3,7 @@
 #include "body/body_state.hpp"
 #include "body/codec.hpp"
 #include "body/sink.hpp"
-#include "http/fields.hpp"
+#include "http/beast_fields.hpp"
 #include "httplib/fs.hpp"
 #include "httplib/http/body.hpp"
 #include "httplib/util/async_mutex.hpp"
@@ -49,11 +49,11 @@ namespace httplib::detail
     */
     template <bool IsRequest,
               typename Source,
-              typename RawParser = httplib::detail::message_parser<IsRequest, http::buffer_body>>
+              typename RawParser = httplib::detail::beast_message_parser<IsRequest, http::buffer_body>>
     class body_reader
     {
       public:
-        using header_parser_t = httplib::detail::message_parser<IsRequest, http::empty_body>;
+        using header_parser_t = httplib::detail::beast_message_parser<IsRequest, http::empty_body>;
         using raw_parser_t = RawParser;
         using state_t = httplib::detail::body_state;
 
@@ -236,7 +236,7 @@ namespace httplib::detail
         net::awaitable<boost::system::result<httplib::form_data>>
         read_form_data(httplib::form_data::param params = {})
         {
-            std::string content_type = raw_parser_.get()[http::field::content_type];
+            std::string content_type(detail::message_header(raw_parser_.get(), "Content-Type"));
             auto ec = co_await read_body_impl(httplib::detail::make_sink<httplib::detail::form_data_sink>(
                 arena_, std::move(content_type), std::move(params)));
             if (ec)
@@ -337,7 +337,7 @@ namespace httplib::detail
 
             if (!sink)
             {
-                auto content_type = raw_parser_.get()[http::field::content_type];
+                auto content_type = detail::message_header(raw_parser_.get(), "Content-Type");
                 sink = httplib::detail::make_sink_for(content_type, form_params_, arena_);
             }
 
@@ -348,7 +348,7 @@ namespace httplib::detail
                 co_return ec;
             }
 
-            auto const encoding = raw_parser_.get()[http::field::content_encoding];
+            auto const encoding = detail::message_header(raw_parser_.get(), "Content-Encoding");
             auto direct = is_identity_encoding(encoding) ? sink->direct_buffer(content_length)
                                                          : net::mutable_buffer {};
             if (direct.size() > 0)
@@ -491,7 +491,7 @@ namespace httplib::detail
             if (!decoder_checked_)
             {
                 decoder_checked_ = true;
-                auto const encoding = raw_parser_.get()[http::field::content_encoding];
+                auto const encoding = detail::message_header(raw_parser_.get(), "Content-Encoding");
                 if (!is_identity_encoding(encoding))
                 {
                     stream_decoder_ = std::make_unique<httplib::detail::stream_decoder>();

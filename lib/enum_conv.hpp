@@ -19,6 +19,7 @@
 // HTTPLIB_STATUS_TABLE / HTTPLIB_FIELD_TABLE），本文件只展开 switch/case，
 // 不再维护第二份清单。加枚举值只改 enums.hpp 一处。
 
+#include "http/field_names.hpp"
 #include "httplib/http/enums.hpp"
 
 #include "beast_alias.hpp"
@@ -95,21 +96,6 @@ namespace httplib::detail
 
     // ---- 头字段 ----
 
-    /// field -> 线上字段名；unknown 与枚举外值返回空。
-    constexpr std::string_view
-    field_name(field v) noexcept
-    {
-        switch (v)
-        {
-#define HTTPLIB_FIELD_CASE(N, V, S) \
-    case field::N:                  \
-        return S;
-            HTTPLIB_FIELD_TABLE(HTTPLIB_FIELD_CASE)
-#undef HTTPLIB_FIELD_CASE
-        }
-        return {};
-    }
-
     /// Beast 的 iequals 只做低 ASCII 大小写折叠，正是 HTTP 字段名语义。
     inline bool
     field_name_equals(std::string_view a, std::string_view b) noexcept
@@ -144,5 +130,4 @@ namespace httplib::detail
     static_assert(to_method(static_cast<http::verb>(9999)) == httplib::method::unknown);
     static_assert(to_status(static_cast<httplib::status>(9999)) == http::status::unknown);
     static_assert(to_status(static_cast<http::status>(9999)) == httplib::status::unknown);
-    static_assert(field_name(field::content_type) == "Content-Type");
 } // namespace httplib::detail

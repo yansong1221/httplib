@@ -1,9 +1,5 @@
 #pragma once
-#include "beast_alias.hpp"
-#include "http/fields.hpp"
-#include <boost/beast/core/string.hpp>
-#include <boost/beast/http/buffer_body.hpp>
-#include <boost/beast/http/error.hpp>
+#include "http/message.h"
 #include <boost/system/error_code.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -17,7 +13,7 @@ namespace httplib::server
 {
     /** 服务端请求解析器（llhttp 驱动）。
 
-        头部由 llhttp 解析并填充到 Beast 消息对象（字段集合仍从请求 arena 分配），
+        头部由 llhttp 解析并填充到私有 HTTP 消息模型（字段集合按请求 arena 分配），
         与既有 request 接口保持同一数据形态；body 不再经过 flat_buffer 中转：
           - Content-Length：由 session 直接从流读入调用方目标缓冲；
           - chunked：llhttp 只负责分帧，on_body 把负载直接写入调用方目标缓冲。
@@ -29,6 +25,8 @@ namespace httplib::server
     class server_request_parser
     {
       public:
+        using message_type = httplib::detail::message;
+
         enum class body_mode
         {
             none,
@@ -43,13 +41,13 @@ namespace httplib::server
         server_request_parser& operator=(server_request_parser const&) = delete;
         server_request_parser(server_request_parser&& other) noexcept;
 
-        httplib::detail::message<true, http::buffer_body>&
+        message_type&
         get() noexcept
         {
             return message_;
         }
 
-        httplib::detail::message<true, http::buffer_body> const&
+        message_type const&
         get() const noexcept
         {
             return message_;
@@ -147,7 +145,7 @@ namespace httplib::server
         std::size_t out_produced_ = 0;
 
         llhttp_t llhttp_ {};
-        httplib::detail::message<true, http::buffer_body> message_;
+        message_type message_;
         std::pmr::string url_;
         std::pmr::string field_;
         std::pmr::string value_;

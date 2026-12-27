@@ -35,7 +35,7 @@ namespace httplib::server
     httplib::method
     request::method() const
     {
-        return httplib::detail::to_method(impl_->get().method());
+        return impl_->get().method();
     }
 
     std::string_view

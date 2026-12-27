@@ -1,20 +1,17 @@
 #pragma once
-#include "beast_alias.hpp"
-#include <boost/beast/http/buffer_body.hpp>
-#include <boost/beast/http/empty_body.hpp>
-#include <boost/beast/http/fields.hpp>
-#include <boost/beast/http/message.hpp>
-#include <boost/beast/http/parser.hpp>
-#include <boost/beast/http/serializer.hpp>
 #include <cstddef>
 #include <memory>
 #include <memory_resource>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace httplib::detail
 {
-    /// Beast 字段集合的分配器：resource 非空时从请求级 arena 分配，空时退回
+    /// 字段集合的分配器：resource 非空时从请求级 arena 分配，空时退回
     /// std::allocator（客户端等没有 arena 的路径保持普通堆行为）。
     template <class T>
     class fields_allocator
@@ -102,33 +99,71 @@ namespace httplib::detail
         std::pmr::memory_resource* resource_ = nullptr;
     };
 
-    /// 全库内部统一使用的 Beast 字段集合类型。
-    using fields = http::basic_fields<fields_allocator<char>>;
+    /// 私有 HTTP 头字段集合：按线序保存（重复字段相邻），大小写不敏感匹配。
+    /// 语义与原先使用的 Beast basic_fields 一致，但不再依赖 Beast，并允许字段
+    /// 存储与值字符串统一落在外部分配的 arena 上。实现见 fields.cpp。
+    class fields
+    {
+      public:
+        using allocator_type = fields_allocator<char>;
 
-    template <bool IsRequest, class Body>
-    using message = http::message<IsRequest, Body, fields>;
+        struct entry
+        {
+            std::pmr::string name_text;
+            std::pmr::string value_text;
 
-    template <bool IsRequest, class Body>
-    using message_parser = http::parser<IsRequest, Body, fields_allocator<char>>;
+            entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v);
 
-    template <bool IsRequest, class Body>
-    using message_serializer = http::serializer<IsRequest, Body, fields>;
+            entry(entry const&) = delete;
+            entry& operator=(entry const&) = delete;
+            entry(entry&&) noexcept = default;
+            entry& operator=(entry&&) noexcept = default;
 
-    template <class Body>
-    using request = message<true, Body>;
+            std::string_view name_string() const noexcept;
+            std::string_view value() const noexcept;
+        };
 
-    template <class Body>
-    using response = message<false, Body>;
+        using const_iterator = std::vector<entry, fields_allocator<entry>>::const_iterator;
 
-    template <class Body>
-    using request_parser = message_parser<true, Body>;
+        fields();
+        explicit fields(allocator_type alloc);
 
-    template <class Body>
-    using response_parser = message_parser<false, Body>;
+        fields(fields const& other);
+        fields(fields&& other) noexcept;
+        fields& operator=(fields const& other);
+        fields& operator=(fields&& other);
+        ~fields();
 
-    template <class Body>
-    using request_serializer = message_serializer<true, Body>;
+        allocator_type get_allocator() const noexcept;
+        std::pmr::memory_resource* resource() const noexcept;
 
-    template <class Body>
-    using response_serializer = message_serializer<false, Body>;
+        const_iterator begin() const noexcept;
+        const_iterator end() const noexcept;
+        std::size_t size() const noexcept;
+        bool empty() const noexcept;
+
+        const_iterator find(std::string_view name) const noexcept;
+        std::pair<const_iterator, const_iterator> equal_range(std::string_view name) const noexcept;
+        std::size_t count(std::string_view name) const noexcept;
+
+        std::string_view operator[](std::string_view name) const noexcept;
+        std::string_view at(std::string_view name) const;
+
+        /// 追加一个字段；遵循「同名字段相邻」语义：插入到同名组的末尾，
+        /// 没有同名字段时追加到集合末尾。
+        void insert(std::string_view name, std::string_view value);
+
+        /// 覆盖写入：丢弃同名字段的全部旧值，把新值追加到集合末尾。
+        /// 先构造新条目再删除旧值，因此 value 可以指向集合内部的旧值。
+        void set(std::string_view name, std::string_view value);
+
+        void erase(std::string_view name);
+        void clear() noexcept;
+
+      private:
+        void erase_impl(std::string_view name);
+        void copy_entries(fields const& other);
+
+        std::vector<entry, fields_allocator<entry>> entries_;
+    };
 } // namespace httplib::detail

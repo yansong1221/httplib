@@ -310,7 +310,7 @@ namespace httplib::server
                                                    self.request_arena_.resource(),
                                                    &config->form_data);
 
-            if (websocket::is_upgrade(get_impl(req).get()))
+            if (httplib::detail::is_websocket_upgrade(get_impl(req).get()))
             {
                 LOG_TRACE(config->logger, "ws upgrade {}", req.target());
 
@@ -522,7 +522,7 @@ namespace httplib::server
                                            nullptr,
                                            self.request_arena_.resource());
         get_impl(resp).base().reason("Connection Established");
-        get_impl(resp).base().result(http::status::ok);
+        get_impl(resp).base().result(httplib::status::ok);
         get_impl(resp).content_length(0);
         httplib::detail::body_writer<false, proxy_state> writer(self.request_arena_.resource(),
                                                                self.shared_from_this());
@@ -755,8 +755,19 @@ namespace httplib::server
     }
 
     net::awaitable<void>
-    session::write_header(httplib::detail::response_serializer<http::buffer_body>& sr,
-                          boost::system::error_code& ec)
+    session::proxy_state::write_header(httplib::detail::response_serializer& sr, boost::system::error_code& ec)
+    {
+        co_await httplib::detail::async_write_response_header(stream, sr, ec);
+    }
+
+    net::awaitable<void>
+    session::proxy_state::write(httplib::detail::response_serializer& sr, boost::system::error_code& ec)
+    {
+        co_await httplib::detail::async_write_response(stream, sr, ec);
+    }
+
+    net::awaitable<void>
+    session::write_header(httplib::detail::response_serializer& sr, boost::system::error_code& ec)
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
@@ -770,31 +781,11 @@ namespace httplib::server
         }
         auto& stream = st->stream;
         timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
-        co_await http::async_write_header(stream, sr, util::net_awaitable[ec]);
+        co_await httplib::detail::async_write_response_header(stream, sr, ec);
     }
 
     net::awaitable<void>
-    session::write_some(httplib::detail::response_serializer<http::buffer_body>& sr,
-                        boost::system::error_code& ec)
-    {
-#ifndef NDEBUG
-        auto const current_executor = co_await net::this_coro::executor;
-        assert(current_executor == net::any_io_executor(executor()) && "session::write_some must run on the connection's core executor");
-#endif
-        auto* st = std::get_if<http_state>(&state_);
-        if (!st)
-        {
-            ec = net::error::operation_aborted;
-            co_return;
-        }
-        auto& stream = st->stream;
-        timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
-        co_await http::async_write_some(stream, sr, util::net_awaitable[ec]);
-    }
-
-    net::awaitable<void>
-    session::write(httplib::detail::response_serializer<http::buffer_body>& sr,
-                   boost::system::error_code& ec)
+    session::write(httplib::detail::response_serializer& sr, boost::system::error_code& ec)
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
@@ -808,7 +799,7 @@ namespace httplib::server
         }
         auto& stream = st->stream;
         timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
-        co_await http::async_write(stream, sr, util::net_awaitable[ec]);
+        co_await httplib::detail::async_write_response(stream, sr, ec);
     }
 
     net::awaitable<bool>

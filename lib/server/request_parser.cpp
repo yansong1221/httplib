@@ -1,7 +1,9 @@
 #include "request_parser.hpp"
+#include "beast_alias.hpp"
 #include <algorithm>
-#include <boost/beast/http/field.hpp>
+#include <boost/beast/http/error.hpp>
 #include <boost/system/error_code.hpp>
+#include <cstring>
 #include <utility>
 
 namespace httplib::server
@@ -13,11 +15,7 @@ namespace httplib::server
         : arena_(arena)
         , header_limit_(header_limit)
         , body_limit_(body_limit)
-        , message_(http::verb::unknown,
-                   beast::string_view {},
-                   11u,
-                   http::buffer_body::value_type {},
-                   httplib::detail::fields_allocator<char> { arena })
+        , message_(httplib::detail::fields_allocator<char> { arena })
         , url_(arena)
         , field_(arena)
         , value_(arena)
@@ -98,8 +96,8 @@ namespace httplib::server
     server_request_parser::on_header_value_complete(llhttp_t* p)
     {
         auto& self = from(p);
-        self.message_.insert(beast::string_view(self.field_.data(), self.field_.size()),
-                             beast::string_view(self.value_.data(), self.value_.size()));
+        self.message_.insert(std::string_view(self.field_.data(), self.field_.size()),
+                             std::string_view(self.value_.data(), self.value_.size()));
         self.field_.clear();
         self.value_.clear();
         return HPE_OK;
@@ -116,8 +114,8 @@ namespace httplib::server
         self.value_.clear();
 
         char const* method_name = llhttp_method_name(static_cast<llhttp_method_t>(p->method));
-        self.message_.method_string(beast::string_view(method_name, std::strlen(method_name)));
-        self.message_.target(beast::string_view(self.url_.data(), self.url_.size()));
+        self.message_.method_string(std::string_view(method_name, std::strlen(method_name)));
+        self.message_.target(std::move(self.url_));
         auto const version
             = static_cast<unsigned>(llhttp_get_http_major(p)) * 10u + static_cast<unsigned>(llhttp_get_http_minor(p));
         self.message_.version(version);

@@ -171,18 +171,25 @@ TEST_CASE("body_writer: exposes its serializer for external changes", "[body_pip
     using writer_t = httplib::detail::body_writer<false, task>;
 
     writer_t writer;
-    writer.base().result(http::status::ok);
+    writer.base().result(httplib::status::ok);
     writer.base().version(11);
     writer.content_length(0);
 
     auto& serializer = writer.serializer();
-    serializer.split(true);
-    serializer.limit(1024);
-
     REQUIRE(&writer.serializer() == &serializer);
     REQUIRE(&serializer.get() == &writer.message());
-    REQUIRE(serializer.split());
-    REQUIRE(serializer.limit() == 1024);
+    REQUIRE_FALSE(serializer.is_header_done());
+    REQUIRE_FALSE(serializer.is_done());
+
+    boost::system::error_code ec;
+    serializer.prepare(ec);
+    REQUIRE_FALSE(ec);
+    auto const bufs = serializer.buffers();
+    REQUIRE_FALSE(bufs.empty());
+    std::string const header(static_cast<char const*>(bufs.front().data()), bufs.front().size());
+    REQUIRE(header.starts_with("HTTP/1.1 200 OK\r\n"));
+    REQUIRE(header.find("Content-Length: 0\r\n") != std::string::npos);
+    REQUIRE(header.ends_with("\r\n\r\n"));
 }
 
 TEST_CASE("body_writer: header write failure leaves source unconsumed for retry", "[body_pipeline]")
@@ -781,7 +788,7 @@ TEST_CASE("body_writer: coalesced write falls back to two-step for large respons
     using writer_t = httplib::detail::body_writer<false, recording_task>;
     writer_t writer;
     writer.attach(&task, ex);
-    writer.base().result(http::status::ok);
+    writer.base().result(httplib::status::ok);
     writer.base().version(11);
 
     boost::system::error_code ec;
@@ -804,7 +811,7 @@ TEST_CASE("body_writer: coalesced write falls back to two-step for large respons
     REQUIRE(task.header_calls_ == 0);
     REQUIRE(task.write_calls_ == 1);
     REQUIRE(task.body() == small);
-    REQUIRE(writer.base()[http::field::content_length] == "1024");
+    REQUIRE(writer.base()[httplib::field::content_length] == "1024");
 
     // 阈值内的较大响应（60KB）仍一次写出。
     task.reset_record();
@@ -824,7 +831,7 @@ TEST_CASE("body_writer: coalesced write falls back to two-step for large respons
     REQUIRE(task.header_calls_ == 1);
     REQUIRE(task.write_calls_ >= 1);
     REQUIRE(task.body() == large);
-    REQUIRE(writer.base()[http::field::content_length] == "65536");
+    REQUIRE(writer.base()[httplib::field::content_length] == "65536");
 
     // HEAD：只写头，同样走两步路径，不产出任何 body 字节。
     task.reset_record();
@@ -839,5 +846,5 @@ TEST_CASE("body_writer: coalesced write falls back to two-step for large respons
     send();
     REQUIRE(task.header_calls_ == 1);
     REQUIRE(task.body().empty());
-    REQUIRE(writer.base()[http::field::content_length] == "0");
+    REQUIRE(writer.base()[httplib::field::content_length] == "0");
 }

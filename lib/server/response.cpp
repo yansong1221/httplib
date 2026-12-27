@@ -1,12 +1,10 @@
 #include "httplib/server/response.hpp"
-#include "beast_alias.hpp"
-#include "enum_conv.hpp"
 #include "headers_impl.hpp"
+#include "http/field_names.hpp"
 #include "ndjson_writer_impl.hpp"
 #include "response_impl.hpp"
 #include "sse_writer_impl.hpp"
 #include "stream_writer_impl.hpp"
-#include <boost/beast/version.hpp>
 #include <fmt/format.h>
 
 namespace httplib::server
@@ -128,13 +126,13 @@ namespace httplib::server
     httplib::status
     response::result() const
     {
-        return httplib::detail::to_status(impl_->base().result());
+        return impl_->base().result();
     }
 
     void
     response::result(httplib::status status)
     {
-        impl_->set_result(httplib::detail::to_status(status));
+        impl_->set_result(status);
     }
 
     unsigned
@@ -158,19 +156,19 @@ namespace httplib::server
     void
     response::set_empty_content(httplib::status status)
     {
-        impl_->set_empty_content(httplib::detail::to_status(status));
+        impl_->set_empty_content(status);
     }
 
     void
     response::set_error_content(httplib::status status)
     {
-        impl_->set_error_content(httplib::detail::to_status(status));
+        impl_->set_error_content(status);
     }
 
     void
     response::set_string_content(std::string&& data, std::string_view content_type, httplib::status status)
     {
-        impl_->set_string_content(std::move(data), content_type, httplib::detail::to_status(status));
+        impl_->set_string_content(std::move(data), content_type, status);
     }
 
     void
@@ -182,7 +180,7 @@ namespace httplib::server
     void
     response::set_json_content(boost::json::value&& data, httplib::status status)
     {
-        impl_->set_json_content(std::move(data), httplib::detail::to_status(status));
+        impl_->set_json_content(std::move(data), status);
     }
 
     void
@@ -200,7 +198,7 @@ namespace httplib::server
     void
     response::set_redirect(std::string_view url, httplib::status status)
     {
-        impl_->set_redirect(url, httplib::detail::to_status(status));
+        impl_->set_redirect(url, status);
     }
 
     std::unique_ptr<server::sse_writer>

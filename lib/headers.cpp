@@ -1,6 +1,7 @@
 #include "beast_alias.hpp"
 #include "enum_conv.hpp"
 #include "headers_impl.hpp"
+#include <boost/algorithm/string/predicate.hpp>
 #include <iterator>
 #include <memory>
 #include <new>
@@ -18,8 +19,9 @@ namespace httplib
     {
         // beast::string_view 与 std::string_view 在不同 Boost 配置下可能是同一类型，
         // 也可能是两个类，故双向显式转换，不依赖任何一种假设。
+        template <typename V>
         std::string_view
-        to_sv(beast::string_view v) noexcept
+        to_sv(V const& v) noexcept
         {
             return std::string_view(v.data(), v.size());
         }
@@ -29,19 +31,156 @@ namespace httplib
         {
             return beast::string_view(v.data(), v.size());
         }
-        // 同一个名字的全部值，顺序即线上顺序。http::field 查表，string_view 走
-        // beast 的大小写不敏感查找，故按 Key 分派。
-        template <typename Key>
+
+        template <typename F>
+        constexpr bool is_own_fields_v = std::is_same_v<std::decay_t<F>, detail::fields>;
+
+        template <typename F>
+        std::string_view
+        field_get(F const& f, std::string_view name)
+        {
+            if constexpr (is_own_fields_v<F>)
+            {
+                return f[name];
+            }
+            else
+            {
+                return to_sv(f[to_bsv(name)]);
+            }
+        }
+
+        template <typename F>
+        std::string_view
+        field_at(F const& f, std::string_view name)
+        {
+            if constexpr (is_own_fields_v<F>)
+            {
+                return f.at(name);
+            }
+            else
+            {
+                return to_sv(f.at(to_bsv(name)));
+            }
+        }
+
+        template <typename F>
+        void
+        field_set(F& f, std::string_view name, std::string_view value)
+        {
+            if constexpr (is_own_fields_v<F>)
+            {
+                f.set(name, value);
+            }
+            else
+            {
+                f.set(to_bsv(name), to_bsv(value));
+            }
+        }
+
+        template <typename F>
+        void
+        field_insert(F& f, std::string_view name, std::string_view value)
+        {
+            if constexpr (is_own_fields_v<F>)
+            {
+                f.insert(name, value);
+            }
+            else
+            {
+                f.insert(to_bsv(name), to_bsv(value));
+            }
+        }
+
+        template <typename F>
+        void
+        field_erase(F& f, std::string_view name)
+        {
+            if constexpr (is_own_fields_v<F>)
+            {
+                f.erase(name);
+            }
+            else
+            {
+                f.erase(to_bsv(name));
+            }
+        }
+
+        template <typename F>
+        bool
+        field_has(F const& f, std::string_view name)
+        {
+            if constexpr (is_own_fields_v<F>)
+            {
+                return f.find(name) != f.end();
+            }
+            else
+            {
+                return f.find(to_bsv(name)) != f.end();
+            }
+        }
+
+        template <typename F>
+        std::size_t
+        field_count(F const& f, std::string_view name)
+        {
+            if constexpr (is_own_fields_v<F>)
+            {
+                return f.count(name);
+            }
+            else
+            {
+                return f.count(to_bsv(name));
+            }
+        }
+
+        template <typename F>
+        std::size_t
+        field_size(F const& f)
+        {
+            return static_cast<std::size_t>(std::distance(f.begin(), f.end()));
+        }
+
+        template <typename F>
         std::vector<std::string_view>
-        collect(detail::fields const& f, Key name)
+        field_values(F const& f, std::string_view name)
         {
             std::vector<std::string_view> out;
-            auto const r = f.equal_range(name);
-            for (auto it = r.first; it != r.second; ++it)
+            for (auto it = f.begin(), last = f.end(); it != last; ++it)
             {
-                out.push_back(to_sv(it->value()));
+                if (boost::algorithm::iequals(to_sv(it->name_string()), name))
+                {
+                    out.push_back(to_sv(it->value()));
+                }
             }
             return out;
+        }
+
+        template <typename Dst, typename Src>
+        void
+        merge_from(Dst& dst, Src const& src)
+        {
+            if (static_cast<void const*>(std::addressof(dst)) == static_cast<void const*>(std::addressof(src)))
+            {
+                // 自合并必须先快照：插入新节点会让遍历再次访问到刚插入的同名字段。
+                std::vector<std::pair<std::string, std::string>> snapshot;
+                snapshot.reserve(static_cast<std::size_t>(std::distance(src.begin(), src.end())));
+                for (auto it = src.begin(), last = src.end(); it != last; ++it)
+                {
+                    snapshot.emplace_back(to_sv(it->name_string()), to_sv(it->value()));
+                }
+                for (auto const& [name, value] : snapshot)
+                {
+                    field_insert(dst, name, value);
+                }
+                return;
+            }
+
+            for (auto it = src.begin(), last = src.end(); it != last; ++it)
+            {
+                auto const name = to_sv(it->name_string());
+                auto const value = to_sv(it->value());
+                field_insert(dst, name, value);
+            }
         }
     } // namespace
 
@@ -50,12 +189,19 @@ namespace httplib
     // header 只借用一个字段节点指针；拷贝/移动都是指针级操作，没有堆分配。
     namespace
     {
-        using field_element = std::remove_reference_t<decltype(*std::declval<detail::fields::const_iterator>())>;
+        using beast_element = std::remove_cv_t<
+            std::remove_reference_t<decltype(*std::declval<detail::beast_fields::const_iterator>())>>;
 
-        field_element const*
-        element_of(void const* p) noexcept
+        detail::fields::entry const*
+        own_element_of(void const* p) noexcept
         {
-            return static_cast<field_element const*>(p);
+            return static_cast<detail::fields::entry const*>(p);
+        }
+
+        beast_element const*
+        beast_element_of(void const* p) noexcept
+        {
+            return static_cast<beast_element const*>(p);
         }
     } // namespace
 
@@ -70,9 +216,10 @@ namespace httplib
     header::~header() = default;
 
     void
-    header::rebind(void const* element) noexcept
+    header::rebind(void const* element, bool beast) noexcept
     {
         element_ = element;
+        beast_ = beast;
     }
 
     field
@@ -84,13 +231,21 @@ namespace httplib
     std::string_view
     header::name_string() const noexcept
     {
-        return to_sv(element_of(element_)->name_string());
+        if (beast_)
+        {
+            return to_sv(beast_element_of(element_)->name_string());
+        }
+        return own_element_of(element_)->name_string();
     }
 
     std::string_view
     header::value() const noexcept
     {
-        return to_sv(element_of(element_)->value());
+        if (beast_)
+        {
+            return to_sv(beast_element_of(element_)->value());
+        }
+        return own_element_of(element_)->value();
     }
 
     // ---- headers ----
@@ -107,12 +262,43 @@ namespace httplib
         return headers::impl::fields_of(self);
     }
 
-    headers::headers(borrowed_tag, void* borrowed) noexcept : p_(borrowed), owned_(nullptr) {}
+    namespace
+    {
+        template <typename Fn>
+        auto
+        with_const_fields(headers const& h, Fn&& fn) -> decltype(fn(std::declval<detail::fields const&>()))
+        {
+            if (headers::impl::is_beast(h))
+            {
+                return fn(headers::impl::beast_fields_of(h));
+            }
+            return fn(get_fields(h));
+        }
+
+        template <typename Fn>
+        void
+        with_mutable_fields(headers& h, Fn&& fn)
+        {
+            if (headers::impl::is_beast(h))
+            {
+                fn(headers::impl::beast_fields_of(h));
+                return;
+            }
+            fn(get_fields(h));
+        }
+    } // namespace
+
+    headers::headers(borrowed_tag, void* borrowed, bool beast_backed) noexcept
+        : p_(borrowed)
+        , owned_(nullptr)
+        , beast_backed_(beast_backed)
+    {
+    }
 
     headers
-    headers::borrow(void* borrowed) noexcept
+    headers::borrow(void* borrowed, bool beast_backed) noexcept
     {
-        return headers(borrowed_tag {}, borrowed);
+        return headers(borrowed_tag {}, borrowed, beast_backed);
     }
 
     headers::headers() : owned_(std::make_unique<impl>())
@@ -132,10 +318,18 @@ namespace httplib
         {
             // 借用 -> 借用：仍是同一集合的视图（string_view 语义）。
             p_ = other.p_;
+            beast_backed_ = other.beast_backed_;
         }
     }
 
-    headers::headers(headers&& other) noexcept : owned_(std::move(other.owned_)), p_(other.p_) { other.p_ = nullptr; }
+    headers::headers(headers&& other) noexcept
+        : p_(other.p_)
+        , owned_(std::move(other.owned_))
+        , beast_backed_(other.beast_backed_)
+    {
+        other.p_ = nullptr;
+        other.beast_backed_ = false;
+    }
 
     headers&
     headers::operator=(headers const& other)
@@ -155,7 +349,9 @@ namespace httplib
         {
             owned_ = std::move(other.owned_);
             p_ = other.p_;
+            beast_backed_ = other.beast_backed_;
             other.p_ = nullptr;
+            other.beast_backed_ = false;
         }
         return *this;
     }
@@ -165,107 +361,113 @@ namespace httplib
     void
     headers::clear()
     {
-        get_fields(*this).clear();
+        with_mutable_fields(*this, [](auto& f) { f.clear(); });
     }
 
-    // 两个 operator[] 直接转发给 beast：其 const 重载恰是「find → 无则空 view →
-    // 否则第一个匹配值」，与本库语义逐字一致，不必再包一层。
     std::string_view
     headers::operator[](field name) const
     {
-        return to_sv(get_fields(*this)[httplib::detail::field_name(name)]);
+        auto const n = httplib::detail::field_name(name);
+        return with_const_fields(*this, [&](auto const& f) -> std::string_view { return field_get(f, n); });
     }
 
     std::string_view
     headers::operator[](std::string_view name) const
     {
-        return to_sv(get_fields(*this)[name]);
+        return with_const_fields(*this, [&](auto const& f) -> std::string_view { return field_get(f, name); });
     }
 
     std::string_view
     headers::at(field name) const
     {
-        return to_sv(get_fields(*this).at(httplib::detail::field_name(name)));
+        auto const n = httplib::detail::field_name(name);
+        return with_const_fields(*this, [&](auto const& f) -> std::string_view { return field_at(f, n); });
     }
 
     std::string_view
     headers::at(std::string_view name) const
     {
-        return to_sv(get_fields(*this).at(name));
+        return with_const_fields(*this, [&](auto const& f) -> std::string_view { return field_at(f, name); });
     }
 
     void
     headers::set(field name, std::string_view value)
     {
-        get_fields(*this).set(httplib::detail::field_name(name), to_bsv(value));
+        auto const n = httplib::detail::field_name(name);
+        with_mutable_fields(*this, [&](auto& f) { field_set(f, n, value); });
     }
 
     void
     headers::set(std::string_view name, std::string_view value)
     {
-        get_fields(*this).set(name, to_bsv(value));
+        with_mutable_fields(*this, [&](auto& f) { field_set(f, name, value); });
     }
 
     void
     headers::insert(field name, std::string_view value)
     {
-        get_fields(*this).insert(httplib::detail::field_name(name), to_bsv(value));
+        auto const n = httplib::detail::field_name(name);
+        with_mutable_fields(*this, [&](auto& f) { field_insert(f, n, value); });
     }
 
     void
     headers::insert(std::string_view name, std::string_view value)
     {
-        get_fields(*this).insert(name, to_bsv(value));
+        with_mutable_fields(*this, [&](auto& f) { field_insert(f, name, value); });
     }
 
     void
     headers::erase(field name)
     {
-        get_fields(*this).erase(httplib::detail::field_name(name));
+        auto const n = httplib::detail::field_name(name);
+        with_mutable_fields(*this, [&](auto& f) { field_erase(f, n); });
     }
 
     void
     headers::erase(std::string_view name)
     {
-        get_fields(*this).erase(name);
+        with_mutable_fields(*this, [&](auto& f) { field_erase(f, name); });
     }
 
     bool
     headers::has(field name) const
     {
-        auto const& f = get_fields(*this);
-        return f.find(httplib::detail::field_name(name)) != f.end();
+        auto const n = httplib::detail::field_name(name);
+        return with_const_fields(*this, [&](auto const& f) -> bool { return field_has(f, n); });
     }
 
     bool
     headers::has(std::string_view name) const
     {
-        auto const& f = get_fields(*this);
-        return f.find(name) != f.end();
+        return with_const_fields(*this, [&](auto const& f) -> bool { return field_has(f, name); });
     }
 
     std::size_t
     headers::count(field name) const
     {
-        return get_fields(*this).count(httplib::detail::field_name(name));
+        auto const n = httplib::detail::field_name(name);
+        return with_const_fields(*this, [&](auto const& f) -> std::size_t { return field_count(f, n); });
     }
 
     std::size_t
     headers::count(std::string_view name) const
     {
-        return get_fields(*this).count(name);
+        return with_const_fields(*this, [&](auto const& f) -> std::size_t { return field_count(f, name); });
     }
 
     std::vector<std::string_view>
     headers::values(field name) const
     {
-        return collect(get_fields(*this), httplib::detail::field_name(name));
+        auto const n = httplib::detail::field_name(name);
+        return with_const_fields(*this,
+                                 [&](auto const& f) -> std::vector<std::string_view> { return field_values(f, n); });
     }
 
     std::vector<std::string_view>
     headers::values(std::string_view name) const
     {
-        return collect(get_fields(*this), name);
+        return with_const_fields(*this,
+                                 [&](auto const& f) -> std::vector<std::string_view> { return field_values(f, name); });
     }
 
     // 定义在 .cpp 的协程：帧在此实例化，公共头里就看不到任何 Boost 类型。帧只存引用
@@ -273,12 +475,23 @@ namespace httplib
     std::generator<header const&>
     headers::fields() const
     {
-        auto const& f = get_fields(*this);
-
         header h;
+
+        if (headers::impl::is_beast(*this))
+        {
+            auto const& f = headers::impl::beast_fields_of(*this);
+            for (auto it = f.begin(), last = f.end(); it != last; ++it)
+            {
+                h.rebind(std::addressof(*it), true);
+                co_yield h;
+            }
+            co_return;
+        }
+
+        auto const& f = get_fields(*this);
         for (auto it = f.begin(), last = f.end(); it != last; ++it)
         {
-            h.rebind(std::addressof(*it));
+            h.rebind(std::addressof(*it), false);
             co_yield h;
         }
     }
@@ -286,8 +499,7 @@ namespace httplib
     std::size_t
     headers::size() const
     {
-        auto const& f = get_fields(*this);
-        return static_cast<std::size_t>(std::distance(f.begin(), f.end()));
+        return with_const_fields(*this, [](auto const& f) -> std::size_t { return field_size(f); });
     }
 
     bool
@@ -299,33 +511,16 @@ namespace httplib
     void
     headers::merge(headers const& other)
     {
-        auto& dst = get_fields(*this);
-        auto const& src = get_fields(other);
-
-        // 自合并必须先快照：beast 的 insert 追加在 end 之前，遍历时 ++it 会再次走到
-        // 刚插入的节点，边遍历边追加会无限循环。
-        if (&dst == &src)
-        {
-            std::vector<std::pair<std::string, std::string>> snapshot;
-            snapshot.reserve(static_cast<std::size_t>(std::distance(src.begin(), src.end())));
-            for (auto it = src.begin(), last = src.end(); it != last; ++it)
-            {
-                snapshot.emplace_back(to_sv(it->name_string()), to_sv(it->value()));
-            }
-            for (auto const& [name, value] : snapshot)
-            {
-                dst.insert(name, value);
-            }
-            return;
-        }
-
-        for (auto it = src.begin(), last = src.end(); it != last; ++it)
-        {
-            // 必须用 name_string()：非标准头的 name() 是 field::unknown，传给
-            // insert(field, ...) 会被 beast 拒绝；标准头的 name_string() 就是该枚举的
-            // 规范拼写，故结果与 insert(field, ...) 一致。
-            dst.insert(to_sv(it->name_string()), to_sv(it->value()));
-        }
+        with_mutable_fields(*this,
+                            [&](auto& dst)
+                            {
+                                if (headers::impl::is_beast(other))
+                                {
+                                    merge_from(dst, headers::impl::beast_fields_of(other));
+                                    return;
+                                }
+                                merge_from(dst, get_fields(other));
+                            });
     }
 
     // ---- headers_view ----

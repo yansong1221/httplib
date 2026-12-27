@@ -1,6 +1,5 @@
 #pragma once
-#include "beast_alias.hpp"
-#include "http/fields.hpp"
+#include "http/serializer.h"
 #include "httplib/forward.hpp"
 #include "httplib/server/fwd.hpp"
 #include "httplib/server/request.hpp"
@@ -18,9 +17,6 @@
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
-#include <boost/beast/http/buffer_body.hpp>
-#include <boost/beast/http/empty_body.hpp>
-#include <boost/beast/http/write.hpp>
 #include <boost/intrusive/list_hook.hpp>
 #include <chrono>
 #include <cstddef>
@@ -104,26 +100,8 @@ namespace httplib::server
             }
 
             // CONNECT 隧道握手响应：body_writer<false, proxy_state> 调这里。
-            template <typename Serializer>
-            net::awaitable<void>
-            write_header(Serializer& sr, boost::system::error_code& ec)
-            {
-                co_await http::async_write_header(stream, sr, util::net_awaitable[ec]);
-            }
-
-            template <typename Serializer>
-            net::awaitable<void>
-            write_some(Serializer& sr, boost::system::error_code& ec)
-            {
-                co_await http::async_write_some(stream, sr, util::net_awaitable[ec]);
-            }
-
-            template <typename Serializer>
-            net::awaitable<void>
-            write(Serializer& sr, boost::system::error_code& ec)
-            {
-                co_await http::async_write(stream, sr, util::net_awaitable[ec]);
-            }
+            net::awaitable<void> write_header(httplib::detail::response_serializer& sr, boost::system::error_code& ec);
+            net::awaitable<void> write(httplib::detail::response_serializer& sr, boost::system::error_code& ec);
         };
 
         struct closed_state
@@ -169,14 +147,10 @@ namespace httplib::server
 
         // ---- 连接级写入接口（与读取接口对称，内部统一带写超时）----
         // response 的 stream_writer 与 connection 的全量回写都经由这里调用。
-        // 实现同样在 session.cpp（serializer 恒为 serializer<false, buffer_body>）；
+        // 实现同样在 session.cpp（serializer 恒为服务端 response_serializer）；
         // 与读取接口一样要求调用方位于所属核执行器上，debug 构建下入口有断言。
-        net::awaitable<void> write_header(httplib::detail::response_serializer<http::buffer_body>& sr,
-                                          boost::system::error_code& ec);
-        net::awaitable<void> write_some(httplib::detail::response_serializer<http::buffer_body>& sr,
-                                        boost::system::error_code& ec);
-        net::awaitable<void> write(httplib::detail::response_serializer<http::buffer_body>& sr,
-                                   boost::system::error_code& ec);
+        net::awaitable<void> write_header(httplib::detail::response_serializer& sr, boost::system::error_code& ec);
+        net::awaitable<void> write(httplib::detail::response_serializer& sr, boost::system::error_code& ec);
 
         // 读取/写入配置由本连接统一提供（request 的 reader_ / response 的 session_ 均经此取值）。
         std::uint64_t body_limit() const;

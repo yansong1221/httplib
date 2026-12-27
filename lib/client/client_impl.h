@@ -2,7 +2,7 @@
 
 #include "beast_alias.hpp"
 #include "body/source.hpp"
-#include "http/fields.hpp"
+#include "http/beast_fields.hpp"
 #include "httplib/client/client.hpp"
 #include "httplib/util/async_mutex.hpp"
 #include "httplib/util/use_awaitable.hpp"
@@ -158,7 +158,7 @@ namespace httplib::client
         // async_close() 置空 stream_ 不会造成空指针解引用，只会让在途操作以错误码返回。
         template <typename Body>
         net::awaitable<void>
-        async_write(httplib::detail::request_serializer<Body>& serializer,
+        async_write(httplib::detail::beast_request_serializer<Body>& serializer,
                     bool headers_only,
                     boost::system::error_code& ec)
         {
@@ -206,7 +206,7 @@ namespace httplib::client
         }
         template <typename Body>
         net::awaitable<void>
-        async_write_some(httplib::detail::request_serializer<Body>& serializer, boost::system::error_code& ec)
+        async_write_some(httplib::detail::beast_request_serializer<Body>& serializer, boost::system::error_code& ec)
         {
             co_return co_await net::co_spawn(
                 strand_,
@@ -235,7 +235,9 @@ namespace httplib::client
 
         template <typename Body>
         net::awaitable<void>
-        async_read(httplib::detail::response_parser<Body>& parser, bool headers_only, boost::system::error_code& ec)
+        async_read(httplib::detail::beast_response_parser<Body>& parser,
+                   bool headers_only,
+                   boost::system::error_code& ec)
         {
             co_return co_await net::co_spawn(
                 strand_,
@@ -254,7 +256,7 @@ namespace httplib::client
         }
         template <typename Body>
         net::awaitable<void>
-        async_read_some(httplib::detail::response_parser<Body>& parser, boost::system::error_code& ec)
+        async_read_some(httplib::detail::beast_response_parser<Body>& parser, boost::system::error_code& ec)
         {
             co_return co_await net::co_spawn(
                 strand_,
