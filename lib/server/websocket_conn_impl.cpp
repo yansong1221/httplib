@@ -9,6 +9,7 @@
 #include <boost/asio/post.hpp>
 #include <boost/asio/use_future.hpp>
 #include <spdlog/spdlog.h>
+#include <vector>
 
 namespace httplib::server
 {
@@ -52,29 +53,33 @@ namespace httplib::server
     net::awaitable<void>
     websocket_conn_impl::async_send(websocket_message const& msg, boost::system::error_code& ec)
     {
-        co_return co_await net::co_spawn(
-            ws_.get_executor(),
-            [&]() -> net::awaitable<void>
-            {
-                if (!ws_.is_open())
-                {
-                    ec = net::error::make_error_code(net::error::not_connected);
-                    co_return;
-                }
-
-                auto guard = co_await write_mutex_.lock();
-                if (!guard)
-                {
-                    ec = net::error::make_error_code(net::error::operation_aborted);
-                    co_return;
-                }
-                co_await ws_.async_write(msg.view(), msg.is_binary(), ec);
-                if (ec)
-                {
-                    co_await async_abort();
-                }
-            },
-            net::use_awaitable);
+        ec.clear();
+        // 已在连接执行器上时不额外 co_spawn：stream 内部已有写锁保证串行。
+        if (co_await net::this_coro::executor != ws_.get_executor())
+        {
+            co_return co_await net::co_spawn(
+                ws_.get_executor(),
+                [&]() -> net::awaitable<void> { co_await async_send(msg, ec); },
+                net::use_awaitable);
+        }
+        if (!ws_.is_open())
+        {
+            ec = net::error::make_error_code(net::error::not_connected);
+            co_return;
+        }
+        // 外层锁必须与 async_ping / async_close 共用，保证 send/ping/close
+        // 按调用顺序串行：否则 await 挂起期间 close 帧可越过已排队的数据帧。
+        auto guard = co_await write_mutex_.lock();
+        if (!guard)
+        {
+            ec = net::error::make_error_code(net::error::operation_aborted);
+            co_return;
+        }
+        co_await ws_.async_write(msg.view(), msg.is_binary(), ec);
+        if (ec)
+        {
+            co_await async_abort();
+        }
     }
 
     std::future<boost::system::error_code>
@@ -303,8 +308,23 @@ namespace httplib::server
             note_activity();
             for (;;)
             {
-                websocket_message msg;
-                co_await ws_.async_read(msg.data(), ec);
+                // 一次底层读解出当前缓冲中所有完整帧，逐条立即交给 handler，
+                // 不攒包、不延迟发送。
+                std::vector<httplib::websocket::batch_message> batch;
+                co_await ws_.async_read_batch(batch, ec);
+                for (auto& item : batch)
+                {
+                    note_activity();
+                    websocket_message msg(std::move(item.data), item.binary);
+                    try
+                    {
+                        co_await entry.message_handler(weak_from_this(), std::move(msg));
+                    }
+                    catch (std::exception const& e)
+                    {
+                        get_logger()->error("websocket message handler failed: {}", e.what());
+                    }
+                }
                 if (ec)
                 {
                     close_ec = ec;
@@ -313,16 +333,6 @@ namespace httplib::server
                                         remote_endp.port(),
                                         ec.message());
                     break;
-                }
-                note_activity();
-                msg.set_binary(ws_.got_binary());
-                try
-                {
-                    co_await entry.message_handler(weak_from_this(), std::move(msg));
-                }
-                catch (std::exception const& e)
-                {
-                    get_logger()->error("websocket message handler failed: {}", e.what());
                 }
             }
         }

@@ -18,6 +18,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace httplib::detail
 {
@@ -28,6 +29,13 @@ namespace httplib::websocket
 {
     using httplib::detail::http_stream;
     using httplib::detail::message;
+
+    /// 一次批量读取解出的消息。
+    struct batch_message
+    {
+        std::string data;
+        bool binary = false;
+    };
 
     class stream
     {
@@ -83,7 +91,12 @@ namespace httplib::websocket
         /// 读取一条完整消息（自动处理分片、ping/pong 与对端 close）。
         net::awaitable<void> async_read(std::string& out, boost::system::error_code& ec);
 
-        /// 发送一条完整消息（单帧）。
+        /// 读取当前已缓冲的全部完整消息（至少一条，除非出错或已关闭）。
+        /// 只消费底层读缓冲里已有的字节，不会为凑批而等待后续 TCP 段。
+        net::awaitable<void> async_read_batch(std::vector<batch_message>& out,
+                                              boost::system::error_code& ec);
+
+        /// 发送一条完整消息（单帧或自动分片）。
         net::awaitable<void> async_write(std::string_view data, bool binary, boost::system::error_code& ec);
 
         net::awaitable<void> async_ping(std::string_view payload, boost::system::error_code& ec);

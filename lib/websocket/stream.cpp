@@ -367,6 +367,9 @@ namespace httplib::websocket
         {
             return x > limit || y > limit - x;
         }
+
+        constexpr std::size_t batch_max_messages = 64;
+        constexpr std::size_t batch_max_bytes = 256 * 1024;
     } // namespace
 
     struct stream::impl
@@ -464,7 +467,7 @@ namespace httplib::websocket
         read_more(boost::system::error_code& ec)
         {
             compact_rx();
-            char buf[4096];
+            char buf[16384];
             auto const n = co_await http.async_read_some(net::buffer(buf, sizeof(buf)), util::net_awaitable[ec]);
             if (ec)
             {
@@ -586,8 +589,9 @@ namespace httplib::websocket
             return out;
         }
 
-        net::awaitable<void>
-        write_frame_payload(opcode op, bool fin, std::string_view payload, bool mask, boost::system::error_code& ec)
+        // 追加单帧到输出缓冲（不直接写 socket，便于一条消息的所有分片合成一次写出）。
+        void
+        append_frame(std::string& out, opcode op, bool fin, std::string_view payload, bool mask)
         {
             frame_header fh;
             fh.op = op;
@@ -601,21 +605,39 @@ namespace httplib::websocket
             {
                 fh.key = create_mask();
             }
-            std::string frame;
-            frame.reserve(14 + payload.size());
-            append_frame_header(frame, fh);
+            out.reserve(out.size() + 14 + payload.size());
+            append_frame_header(out, fh);
             if (!payload.empty())
             {
-                auto const start = frame.size();
-                frame.append(payload.data(), payload.size());
+                auto const start = out.size();
+                out.append(payload.data(), payload.size());
                 if (fh.mask)
                 {
                     prepared_key key;
                     prepare_key(key, fh.key);
-                    mask_inplace(frame.data() + start, payload.size(), key);
+                    mask_inplace(out.data() + start, payload.size(), key);
                 }
             }
-            co_await write_all(frame, ec);
+        }
+
+        void
+        append_message_frames(std::string& out, std::string_view data, bool binary)
+        {
+            bool const mask = !is_server_role;
+            opcode const op = binary ? opcode::binary : opcode::text;
+            if (!wr_frag_opt || data.size() <= wr_buf_opt)
+            {
+                append_frame(out, op, true, data, mask);
+                return;
+            }
+            std::size_t off = 0;
+            while (off < data.size())
+            {
+                auto const n = (std::min)(wr_buf_opt, data.size() - off);
+                auto const fin = (off + n == data.size());
+                append_frame(out, off == 0 ? op : opcode::cont, fin, data.substr(off, n), mask);
+                off += n;
+            }
         }
 
         // ---- 状态辅助 ----
@@ -874,6 +896,56 @@ namespace httplib::websocket
             return true;
         }
 
+        // 批量读提前返回判据：缓冲中是否已有一个完整帧（含头、扩展长度、掩码键与负载）。
+        bool
+        has_complete_frame_buffered() const noexcept
+        {
+            auto const v = unread();
+            if (v.size() < 2)
+            {
+                return false;
+            }
+            auto const b1 = static_cast<unsigned char>(v[1]);
+            auto const len7 = b1 & 0x7f;
+            std::size_t need = 0;
+            if (len7 == 126)
+            {
+                need = 2;
+            }
+            else if (len7 == 127)
+            {
+                need = 8;
+            }
+            if ((b1 & 0x80) != 0)
+            {
+                need += 4;
+            }
+            if (v.size() - 2 < need)
+            {
+                return false;
+            }
+            std::uint64_t len = len7;
+            if (len7 == 126)
+            {
+                len = (static_cast<std::uint64_t>(static_cast<unsigned char>(v[2])) << 8)
+                      | static_cast<unsigned char>(v[3]);
+            }
+            else if (len7 == 127)
+            {
+                len = 0;
+                for (int i = 0; i < 8; ++i)
+                {
+                    len = (len << 8) | static_cast<unsigned char>(v[2 + i]);
+                }
+                if (len >> 63)
+                {
+                    // 非法长度：下一次 parse_fh 会报协议错误。
+                    return true;
+                }
+            }
+            return v.size() - 2 - need >= len;
+        }
+
         // ---- 发送控制帧（ping/pong） ----
 
         net::awaitable<void>
@@ -929,39 +1001,16 @@ namespace httplib::websocket
                 ec = net::error::make_error_code(net::error::operation_aborted);
                 co_return;
             }
-            bool const mask = !is_server_role;
-            opcode const op = binary ? opcode::binary : opcode::text;
-            if (!wr_frag_opt || data.size() <= wr_buf_opt)
+            std::string out;
+            auto const frames = (!wr_frag_opt || data.size() <= wr_buf_opt)
+                                    ? std::size_t { 1 }
+                                    : (data.size() + wr_buf_opt - 1) / wr_buf_opt;
+            out.reserve(data.size() + frames * 14);
+            append_message_frames(out, data, binary);
+            co_await write_all(out, ec);
+            if (ec && status_ != status::closed)
             {
-                // 单帧
-                co_await write_frame_payload(op, true, data, mask, ec);
-            }
-            else
-            {
-                // 按 wr_buf_opt 自动分片（Beast 默认 4096）
-                std::size_t off = 0;
-                while (off < data.size())
-                {
-                    auto const n = (std::min)(wr_buf_opt, data.size() - off);
-                    auto const fin = (off + n == data.size());
-                    co_await write_frame_payload(off == 0 ? op : opcode::cont,
-                                                 fin,
-                                                 data.substr(off, n),
-                                                 mask,
-                                                 ec);
-                    if (ec)
-                    {
-                        break;
-                    }
-                    off += n;
-                }
-            }
-            if (ec)
-            {
-                if (status_ != status::closed)
-                {
-                    status_ = status::failed;
-                }
+                status_ = status::failed;
             }
         }
 
@@ -1178,6 +1227,215 @@ namespace httplib::websocket
                 }
             }
         }
+
+        // 单条 / 批量读取共用的消息状态机。batch == nullptr 时为单条模式。
+        net::awaitable<void>
+        read_messages(std::vector<batch_message>* batch,
+                      std::string& single_out,
+                      boost::system::error_code& ec)
+    {
+        ec.clear();
+        single_out.clear();
+        std::string msg;
+        auto const is_batch = batch != nullptr;
+        std::size_t batch_bytes = 0;
+        if (status_ == impl::status::closed || status_ == impl::status::failed)
+        {
+            ec = net::error::make_error_code(net::error::operation_aborted);
+            co_return;
+        }
+        auto read_guard = co_await read_mutex.lock();
+        if (!read_guard)
+        {
+            ec = net::error::make_error_code(net::error::operation_aborted);
+            co_return;
+        }
+        if (status_ == impl::status::closed || status_ == impl::status::failed)
+        {
+            ec = net::error::make_error_code(net::error::operation_aborted);
+            co_return;
+        }
+
+        for (;;)
+        {
+            if (status_ == impl::status::closing)
+            {
+                // close 已启动：本读循环接手丢弃后续帧直到对端 close 帧并 teardown。
+                co_await wait_for_close_frame(make_error_code(error::closed), ec);
+                co_return;
+            }
+
+            if (is_batch && !batch->empty() && rd_remain == 0 && rd_done
+                && !has_complete_frame_buffered())
+            {
+                co_return;
+            }
+            if (is_batch
+                && (batch->size() >= batch_max_messages || batch_bytes >= batch_max_bytes))
+            {
+                co_return;
+            }
+            auto& dest = is_batch ? msg : single_out;
+
+            // 需要解析新帧头？
+            if (rd_remain == 0 && (!rd_fh.fin || rd_done))
+            {
+                boost::system::error_code result;
+                if (!parse_fh(rd_fh, result))
+                {
+                    if (result)
+                    {
+                        // 已解出的消息先交给调用方，协议错误留给下一次读取上报。
+                        if (is_batch && !batch->empty())
+                        {
+                            co_return;
+                        }
+                        // _Fail the WebSocket Connection_
+                        auto const code = (result == make_error_code(error::message_too_big))
+                                              ? close_code::too_big
+                                              : close_code::protocol_error;
+                        co_await finish_close(code, result, ec);
+                        co_return;
+                    }
+                    co_await read_more(ec);
+                    if (ec)
+                    {
+                        on_io_error();
+                        co_return;
+                    }
+                    continue;
+                }
+                if (is_control(rd_fh.op))
+                {
+                    // Clear this otherwise the next frame will be considered final.
+                    rd_fh.fin = false;
+                    auto const len = static_cast<std::size_t>(rd_fh.len);
+                    std::string payload(unread().substr(0, len));
+                    if (rd_fh.mask)
+                    {
+                        prepared_key key = rd_key;
+                        mask_inplace(payload.data(), payload.size(), key);
+                    }
+                    consume(len);
+
+                    if (rd_fh.op == opcode::ping)
+                    {
+                        if (wr_close)
+                        {
+                            // Ignore ping when closing
+                            continue;
+                        }
+                        notify_control(control_kind::ping);
+                        co_await send_control(opcode::pong, payload, ec);
+                        if (ec)
+                        {
+                            if (ec == net::error::make_error_code(net::error::operation_aborted)
+                                && status_ == impl::status::closing)
+                            {
+                                continue;
+                            }
+                            if (status_ != impl::status::closed)
+                            {
+                                status_ = impl::status::failed;
+                            }
+                            co_return;
+                        }
+                        continue;
+                    }
+                    if (rd_fh.op == opcode::pong)
+                    {
+                        if (!wr_close)
+                        {
+                            notify_control(control_kind::pong);
+                        }
+                        continue;
+                    }
+
+                    // Handle close frame
+                    rd_close = true;
+                    close_reason c;
+                    boost::system::error_code r;
+                    read_close(c, payload.data(), payload.size(), r);
+                    if (r)
+                    {
+                        // _Fail the WebSocket Connection_
+                        co_await finish_close(close_code::protocol_error, r, ec);
+                        co_return;
+                    }
+                    cr = c;
+                    auto const code = (c.code == close_code::none)
+                                          ? static_cast<std::uint16_t>(close_code::normal)
+                                          : c.code;
+                    // _Start the WebSocket Closing Handshake_
+                    co_await finish_close(code, make_error_code(error::closed), ec);
+                    co_return;
+                }
+                if (rd_fh.len == 0 && !rd_fh.fin)
+                {
+                    // Empty non-final frame
+                    continue;
+                }
+                rd_done = false;
+            }
+
+            if (rd_remain > 0)
+            {
+                auto const v = unread();
+                if (v.empty())
+                {
+                    co_await read_more(ec);
+                    if (ec)
+                    {
+                        on_io_error();
+                        co_return;
+                    }
+                    continue;
+                }
+                auto const take = static_cast<std::size_t>(
+                    (std::min)(rd_remain, static_cast<std::uint64_t>(v.size())));
+                auto const old = dest.size();
+                dest.append(v.data(), take);
+                if (rd_fh.mask)
+                {
+                    prepared_key key = rd_key;
+                    mask_inplace(dest.data() + old, take, key);
+                    rd_key = key;
+                }
+                consume(take);
+                rd_remain -= take;
+                if (rd_op == opcode::text)
+                {
+                    if (!rd_utf8.write(reinterpret_cast<std::uint8_t const*>(dest.data() + old), take)
+                        || (rd_remain == 0 && rd_fh.fin && !rd_utf8.finish()))
+                    {
+                        // _Fail the WebSocket Connection_
+                        co_await finish_close(close_code::bad_payload,
+                                                   make_error_code(error::bad_frame_payload),
+                                                   ec);
+                        co_return;
+                    }
+                }
+                rd_size += take;
+                continue;
+            }
+
+            if (rd_fh.fin)
+            {
+                rd_done = true;
+                if (is_batch)
+                {
+                    batch_bytes += msg.size();
+                    batch->push_back(batch_message { std::move(msg), rd_op == opcode::binary });
+                    msg.clear();
+                    continue;
+                }
+                co_return;
+            }
+            // 非最终帧消费完毕：回到循环顶部解析下一帧（continuation）。
+        }
+    }
+
+
     };
 
     stream::stream(http_stream&& s, std::string_view prebuffer)
@@ -1375,178 +1633,16 @@ namespace httplib::websocket
     stream::async_read(std::string& out, boost::system::error_code& ec)
     {
         ec.clear();
+        co_await impl_->read_messages(nullptr, out, ec);
+    }
+
+    net::awaitable<void>
+    stream::async_read_batch(std::vector<batch_message>& out, boost::system::error_code& ec)
+    {
+        ec.clear();
         out.clear();
-        auto& self = *impl_;
-        if (self.status_ == impl::status::closed || self.status_ == impl::status::failed)
-        {
-            ec = net::error::make_error_code(net::error::operation_aborted);
-            co_return;
-        }
-        auto read_guard = co_await self.read_mutex.lock();
-        if (!read_guard)
-        {
-            ec = net::error::make_error_code(net::error::operation_aborted);
-            co_return;
-        }
-        if (self.status_ == impl::status::closed || self.status_ == impl::status::failed)
-        {
-            ec = net::error::make_error_code(net::error::operation_aborted);
-            co_return;
-        }
-
-        for (;;)
-        {
-            if (self.status_ == impl::status::closing)
-            {
-                // close 已启动：本读循环接手丢弃后续帧直到对端 close 帧并 teardown。
-                co_await self.wait_for_close_frame(make_error_code(error::closed), ec);
-                co_return;
-            }
-
-            // 需要解析新帧头？
-            if (self.rd_remain == 0 && (!self.rd_fh.fin || self.rd_done))
-            {
-                boost::system::error_code result;
-                if (!self.parse_fh(self.rd_fh, result))
-                {
-                    if (result)
-                    {
-                        // _Fail the WebSocket Connection_
-                        auto const code = (result == make_error_code(error::message_too_big))
-                                              ? close_code::too_big
-                                              : close_code::protocol_error;
-                        co_await self.finish_close(code, result, ec);
-                        co_return;
-                    }
-                    co_await self.read_more(ec);
-                    if (ec)
-                    {
-                        self.on_io_error();
-                        co_return;
-                    }
-                    continue;
-                }
-                if (is_control(self.rd_fh.op))
-                {
-                    // Clear this otherwise the next frame will be considered final.
-                    self.rd_fh.fin = false;
-                    auto const len = static_cast<std::size_t>(self.rd_fh.len);
-                    std::string payload(self.unread().substr(0, len));
-                    if (self.rd_fh.mask)
-                    {
-                        prepared_key key = self.rd_key;
-                        mask_inplace(payload.data(), payload.size(), key);
-                    }
-                    self.consume(len);
-
-                    if (self.rd_fh.op == opcode::ping)
-                    {
-                        if (self.wr_close)
-                        {
-                            // Ignore ping when closing
-                            continue;
-                        }
-                        self.notify_control(control_kind::ping);
-                        co_await self.send_control(opcode::pong, payload, ec);
-                        if (ec)
-                        {
-                            if (ec == net::error::make_error_code(net::error::operation_aborted)
-                                && self.status_ == impl::status::closing)
-                            {
-                                continue;
-                            }
-                            if (self.status_ != impl::status::closed)
-                            {
-                                self.status_ = impl::status::failed;
-                            }
-                            co_return;
-                        }
-                        continue;
-                    }
-                    if (self.rd_fh.op == opcode::pong)
-                    {
-                        if (!self.wr_close)
-                        {
-                            self.notify_control(control_kind::pong);
-                        }
-                        continue;
-                    }
-
-                    // Handle close frame
-                    self.rd_close = true;
-                    close_reason c;
-                    boost::system::error_code r;
-                    read_close(c, payload.data(), payload.size(), r);
-                    if (r)
-                    {
-                        // _Fail the WebSocket Connection_
-                        co_await self.finish_close(close_code::protocol_error, r, ec);
-                        co_return;
-                    }
-                    self.cr = c;
-                    auto const code = (c.code == close_code::none)
-                                          ? static_cast<std::uint16_t>(close_code::normal)
-                                          : c.code;
-                    // _Start the WebSocket Closing Handshake_
-                    co_await self.finish_close(code, make_error_code(error::closed), ec);
-                    co_return;
-                }
-                if (self.rd_fh.len == 0 && !self.rd_fh.fin)
-                {
-                    // Empty non-final frame
-                    continue;
-                }
-                self.rd_done = false;
-            }
-
-            if (self.rd_remain > 0)
-            {
-                auto const v = self.unread();
-                if (v.empty())
-                {
-                    co_await self.read_more(ec);
-                    if (ec)
-                    {
-                        self.on_io_error();
-                        co_return;
-                    }
-                    continue;
-                }
-                auto const take = static_cast<std::size_t>(
-                    (std::min)(self.rd_remain, static_cast<std::uint64_t>(v.size())));
-                auto const old = out.size();
-                out.append(v.data(), take);
-                if (self.rd_fh.mask)
-                {
-                    prepared_key key = self.rd_key;
-                    mask_inplace(out.data() + old, take, key);
-                    self.rd_key = key;
-                }
-                self.consume(take);
-                self.rd_remain -= take;
-                if (self.rd_op == opcode::text)
-                {
-                    if (!self.rd_utf8.write(reinterpret_cast<std::uint8_t const*>(out.data() + old), take)
-                        || (self.rd_remain == 0 && self.rd_fh.fin && !self.rd_utf8.finish()))
-                    {
-                        // _Fail the WebSocket Connection_
-                        co_await self.finish_close(close_code::bad_payload,
-                                                   make_error_code(error::bad_frame_payload),
-                                                   ec);
-                        co_return;
-                    }
-                }
-                self.rd_size += take;
-                continue;
-            }
-
-            if (self.rd_fh.fin)
-            {
-                self.rd_done = true;
-                co_return;
-            }
-            // 非最终帧消费完毕：回到循环顶部解析下一帧（continuation）。
-        }
+        std::string unused;
+        co_await impl_->read_messages(&out, unused, ec);
     }
 
     net::awaitable<void>
