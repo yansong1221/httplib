@@ -8,7 +8,6 @@
 ///          `misc.hpp` 仍包含本头，原有包含关系保持兼容。
 
 #include "httplib/export.hpp"
-#include <boost/algorithm/string/trim.hpp>
 #include <charconv>
 #include <concepts>
 #include <stdexcept>
@@ -18,6 +17,27 @@
 
 namespace httplib::util
 {
+    namespace detail
+    {
+        /// 与 boost::trim_copy 默认判定一致的 ASCII 空白裁剪：直接返回原串的子视图，
+        /// 不构造 std::locale（boost::trim 的默认分类器每次都会构造/析构 locale）。
+        inline std::string_view
+        trim_ascii_space(std::string_view s) noexcept
+        {
+            auto const is_space = [](char c) noexcept
+            { return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r'; };
+            while (!s.empty() && is_space(s.front()))
+            {
+                s.remove_prefix(1);
+            }
+            while (!s.empty() && is_space(s.back()))
+            {
+                s.remove_suffix(1);
+            }
+            return s;
+        }
+    } // namespace detail
+
     /// \brief util::split 的回调版本：逐段交给 \c fn，回调返回 false 时提前结束。
     /// \details 分段、trim、空段处理与 util::split 完全一致，避免调用方为一次遍历
     ///          额外构造临时 vector；util::split 自身也复用这套实现以保持语义同步。
@@ -47,7 +67,7 @@ namespace httplib::util
             auto s = str.substr(pos, pos_found - pos);
             if (compress)
             {
-                s = boost::trim_copy(s);
+                s = detail::trim_ascii_space(s);
             }
             if (!fn(s))
             {

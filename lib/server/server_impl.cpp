@@ -602,18 +602,6 @@ namespace httplib::server
     }
 
     std::chrono::steady_clock::duration
-    http_server::impl::read_timeout() const
-    {
-        return read_timeout_.load();
-    }
-
-    std::chrono::steady_clock::duration
-    http_server::impl::write_timeout() const
-    {
-        return write_timeout_.load();
-    }
-
-    std::chrono::steady_clock::duration
     http_server::impl::websocket_idle_timeout() const
     {
         return websocket_idle_timeout_.load();

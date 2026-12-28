@@ -130,6 +130,12 @@ namespace httplib::server
 
         static boost::system::error_code map_error(llhttp_errno_t err);
 
+        /// 整块规范化请求头直写快路径；成功时更新状态并返回 true，否则不改任何状态。
+        bool try_parse_head_fast(char const* data,
+                                 std::size_t len,
+                                 std::size_t& consumed,
+                                 boost::system::error_code& ec);
+
         std::pmr::memory_resource* arena_ = nullptr;
         std::uint64_t header_limit_ = 0;
         std::uint64_t body_limit_ = 0;
@@ -142,6 +148,7 @@ namespace httplib::server
         bool body_done_ = false;
         bool chunk_resumed_ = false;
         bool body_limit_exceeded_ = false;
+        bool llhttp_used_ = false;
         body_mode body_mode_ = body_mode::none;
 
         // feed_chunked() 期间有效：on_body 回调的目标缓冲。

@@ -63,9 +63,10 @@ namespace httplib::server
         impl& operator=(impl&& other) noexcept = delete;
 
         /// 连接级复用：原地重启解析器与读取状态，保留 header/path_params 的桶容量。
+        /// 连接对象（conn_ 与 body_reader 的 arena_owner_）在首次构造时已持有，同连接复用
+        /// 无需每请求再 shared_from_this 重新挂接。
         void
-        restart(std::shared_ptr<session> conn,
-                tcp::endpoint const& local_endpoint,
+        restart(tcp::endpoint const& local_endpoint,
                 tcp::endpoint const& remote_endpoint,
                 bool is_ssl,
                 std::pmr::memory_resource* arena,
@@ -73,7 +74,6 @@ namespace httplib::server
                 std::uint64_t body_limit,
                 httplib::form_data::param const* form_data_params)
         {
-            conn_ = std::move(conn);
             local_endpoint_ = local_endpoint;
             remote_endpoint_ = remote_endpoint;
             is_ssl_ = is_ssl;

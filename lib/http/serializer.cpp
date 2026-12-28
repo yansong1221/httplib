@@ -19,6 +19,8 @@ namespace httplib::http
     serializer<Message>::serializer(Message& msg) : msg_(msg)
                                                               , header_buf_(msg.resource())
     {
+        // 典型响应头约 150~250 字节：预留一次，避免首个请求在 arena 上多次扩容。
+        header_buf_.reserve(256);
     }
 
     template <class Message>
@@ -49,11 +51,18 @@ namespace httplib::http
         unsigned const version = msg_.version();
         if constexpr (std::is_same_v<Message, response>)
         {
-            header_buf_.append("HTTP/");
-            append_unsigned(version / 10);
-            header_buf_.push_back('.');
-            append_unsigned(version % 10);
-            header_buf_.push_back(' ');
+            if (version == 11)
+            {
+                header_buf_.append("HTTP/1.1 ", 9);
+            }
+            else
+            {
+                header_buf_.append("HTTP/");
+                append_unsigned(version / 10);
+                header_buf_.push_back('.');
+                append_unsigned(version % 10);
+                header_buf_.push_back(' ');
+            }
             append_unsigned(msg_.result_int());
             header_buf_.push_back(' ');
             auto const phrase = msg_.reason();
@@ -67,17 +76,24 @@ namespace httplib::http
             header_buf_.push_back(' ');
             auto const target = msg_.target();
             header_buf_.append(target.data(), target.size());
-            header_buf_.append(" HTTP/");
-            append_unsigned(version / 10);
-            header_buf_.push_back('.');
-            append_unsigned(version % 10);
-            header_buf_.append(kCrlf, kCrlfLen);
+            if (version == 11)
+            {
+                header_buf_.append(" HTTP/1.1\r\n", 11);
+            }
+            else
+            {
+                header_buf_.append(" HTTP/");
+                append_unsigned(version / 10);
+                header_buf_.push_back('.');
+                append_unsigned(version % 10);
+                header_buf_.append(kCrlf, kCrlfLen);
+            }
         }
 
         for (auto const& e : msg_)
         {
-            auto const name = e.name_string();
             auto const value = e.value();
+            auto const name = e.name_string();
             header_buf_.append(name.data(), name.size());
             header_buf_.append(": ");
             header_buf_.append(value.data(), value.size());
@@ -330,25 +346,25 @@ namespace httplib::http
     net::awaitable<void>
     async_write_response_header(http_stream& stream, response_serializer& sr, boost::system::error_code& ec)
     {
-        co_await write_header_impl(stream, sr, ec);
+        return write_header_impl(stream, sr, ec);
     }
 
     net::awaitable<void>
     async_write_response(http_stream& stream, response_serializer& sr, boost::system::error_code& ec)
     {
-        co_await write_message_impl(stream, sr, ec);
+        return write_message_impl(stream, sr, ec);
     }
 
     net::awaitable<void>
     async_write_request_header(http_stream& stream, request_serializer& sr, boost::system::error_code& ec)
     {
-        co_await write_header_impl(stream, sr, ec);
+        return write_header_impl(stream, sr, ec);
     }
 
     net::awaitable<void>
     async_write_request(http_stream& stream, request_serializer& sr, boost::system::error_code& ec)
     {
-        co_await write_message_impl(stream, sr, ec);
+        return write_message_impl(stream, sr, ec);
     }
 
     net::awaitable<void>

@@ -973,6 +973,13 @@ namespace httplib::detail
         auto
         async_read_some(MutableBufferSequence const& buffers, ReadHandler&& handler)
         {
+            // 无限速且未设流级超时（服务端连接走自身的时间轮超时）：直接落到 socket，
+            // 省掉 transfer_op 的 shared_ptr 引用计数与一层 async_compose 状态机。
+            if (impl_->policy.available_read_bytes() == rate_policy_type::all
+                && impl_->read.timer.expiry() == never_point())
+            {
+                return impl_->socket.async_read_some(buffers, std::forward<ReadHandler>(handler));
+            }
             using buffers_t = std::decay_t<MutableBufferSequence>;
             return net::async_compose<ReadHandler, void(boost::system::error_code, std::size_t)>(
                 transfer_op<true, buffers_t> { impl_, buffers }, handler, impl_->socket);
@@ -982,6 +989,11 @@ namespace httplib::detail
         auto
         async_write_some(ConstBufferSequence const& buffers, WriteHandler&& handler)
         {
+            if (impl_->policy.available_write_bytes() == rate_policy_type::all
+                && impl_->write.timer.expiry() == never_point())
+            {
+                return impl_->socket.async_write_some(buffers, std::forward<WriteHandler>(handler));
+            }
             using buffers_t = std::decay_t<ConstBufferSequence>;
             return net::async_compose<WriteHandler, void(boost::system::error_code, std::size_t)>(
                 transfer_op<false, buffers_t> { impl_, buffers }, handler, impl_->socket);

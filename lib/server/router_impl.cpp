@@ -122,7 +122,7 @@ namespace httplib::server
             // 下标 0 是 unknown，没有线上方法名，跳过。
             for (std::size_t i = 1; i < node->handlers.size(); ++i)
             {
-                if (node->handlers[i].handler)
+                if (static_cast<bool>(node->handlers[i]))
                 {
                     mask |= router_impl::method_mask { 1 } << i;
                 }
@@ -155,6 +155,120 @@ namespace httplib::server
             }
         }
 
+        /// 路由匹配的递归主体。Handler 按模板参数直接内联调用，请求期不再经
+        /// std::function 的间接调用与类型擦除。
+        template <typename Handler>
+        router_impl::Node const*
+        match_nodes_impl(router_impl::Node const* parent,
+                         std::span<std::string_view const> segments,
+                         size_t index,
+                         router_impl::param_map& params,
+                         Handler const& handler,
+                         router_impl::match_context& ctx)
+        {
+            if (!parent || ctx.exhausted)
+            {
+                return nullptr;
+            }
+
+            if (++ctx.steps > ctx.max_steps)
+            {
+                ctx.exhausted = true;
+                return nullptr;
+            }
+
+            if (index == segments.size())
+            {
+                if (handler(parent))
+                {
+                    return parent;
+                }
+                if (ctx.allow_mask)
+                {
+                    collect_allows(parent, *ctx.allow_mask);
+                }
+                return nullptr;
+            }
+
+            auto const& seg = segments[index];
+            router_impl::Node const* matched = nullptr;
+
+            // 1) static
+            if (auto iter = parent->static_children.find(seg); iter != parent->static_children.end())
+            {
+                matched = match_nodes_impl(iter->second.get(), segments, index + 1, params, handler, ctx);
+            }
+
+            // 2) regex
+            if (!matched && !ctx.exhausted && seg.size() <= regex_subject_max)
+            {
+                for (auto& child : parent->regex_children)
+                {
+                    if (std::regex_match(seg.data(), seg.data() + seg.length(), child->regex))
+                    {
+                        set_param(params, child->param_name, seg);
+                        matched = match_nodes_impl(child.get(), segments, index + 1, params, handler, ctx);
+                        if (matched || ctx.exhausted)
+                        {
+                            if (!matched)
+                            {
+                                erase_param(params, child->param_name);
+                            }
+                            break;
+                        }
+                        erase_param(params, child->param_name);
+                    }
+                }
+            }
+
+            // 3) param
+            if (!matched && !ctx.exhausted)
+            {
+                for (auto& child : parent->param_children)
+                {
+                    set_param(params, child->param_name, seg);
+                    matched = match_nodes_impl(child.get(), segments, index + 1, params, handler, ctx);
+                    if (matched || ctx.exhausted)
+                    {
+                        if (!matched)
+                        {
+                            erase_param(params, child->param_name);
+                        }
+                        break;
+                    }
+                    erase_param(params, child->param_name);
+                }
+            }
+
+            // 4) wildcard
+            if (!matched && !ctx.exhausted && parent->wildcard_children)
+            {
+                auto* resource = params.get_allocator().resource();
+                auto rest = httplib::detail::make_pmr_string({}, resource);
+                for (size_t i = index; i < segments.size(); ++i)
+                {
+                    if (i != index)
+                    {
+                        rest.push_back('/');
+                    }
+                    rest.append(segments[i].data(), segments[i].size());
+                }
+                params.insert_or_assign(httplib::detail::make_pmr_string("*", resource), std::move(rest));
+                matched = match_nodes_impl(parent->wildcard_children.get(),
+                                           segments,
+                                           segments.size(),
+                                           params,
+                                           handler,
+                                           ctx);
+                if (!matched || ctx.exhausted)
+                {
+                    erase_param(params, "*");
+                }
+            }
+
+            return matched;
+        }
+
     } // namespace detail
 
     router_impl::router_impl() : root_(std::make_unique<Node>()) {}
@@ -164,7 +278,24 @@ namespace httplib::server
     {
         auto segments = detail::split_path_segments(key);
         auto node = insert(root_.get(), segments, 0);
-        node->handler_slot(m) = http_handler_entry { std::move(handler), false };
+        auto& slot = node->handler_slot(m);
+        slot.handler = std::move(handler);
+        slot.sync_handler = nullptr;
+        slot.lazy = false;
+    }
+
+    void
+    router_impl::set_sync_http_handler_impl(httplib::http::method m,
+                                            std::string_view key,
+                                            std::function<void(request&, response&)>&& handler,
+                                            bool lazy)
+    {
+        auto segments = detail::split_path_segments(key);
+        auto node = insert(root_.get(), segments, 0);
+        auto& slot = node->handler_slot(m);
+        slot.handler = nullptr;
+        slot.sync_handler = std::move(handler);
+        slot.lazy = lazy;
     }
 
     router_impl::Node*
@@ -277,7 +408,26 @@ namespace httplib::server
                 {
                     if (auto* entry = match.node->find_handler(req.method()))
                     {
-                        co_await entry->handler(req, resp);
+                        if (entry->sync_handler)
+                        {
+                            std::exception_ptr inner;
+                            try
+                            {
+                                entry->sync_handler(req, resp);
+                            }
+                            catch (...)
+                            {
+                                inner = std::current_exception();
+                            }
+                            if (inner && !co_await handle_exception(req, resp, inner))
+                            {
+                                std::rethrow_exception(inner);
+                            }
+                        }
+                        else
+                        {
+                            co_await entry->handler(req, resp);
+                        }
                     }
                 }
                 else
@@ -368,6 +518,24 @@ namespace httplib::server
         co_return executed;
     }
 
+    bool
+    router_impl::try_dispatch_sync(route_match const& match, request& req, response& resp) const
+    {
+        // 有任何全局钩子或异常处理器时仍走协程 dispatch，保持切面/异常收口语义一致。
+        if (!match.node || not_found_handler_ || post_routing_handler_ || exception_handler_ || !global_before_.empty()
+            || !global_after_.empty())
+        {
+            return false;
+        }
+        auto* entry = match.node->find_handler(req.method());
+        if (!entry || !entry->sync_handler)
+        {
+            return false;
+        }
+        entry->sync_handler(req, resp);
+        return true;
+    }
+
     void
     router_impl::use_impl(coro_mw_handler_type&& before, coro_mw_handler_type&& after)
     {
@@ -388,7 +556,7 @@ namespace httplib::server
     }
 
     net::awaitable<bool>
-    router_impl::handle_exception(request& req, response& resp, std::exception_ptr eptr)
+    router_impl::handle_exception(request& req, response& resp, std::exception_ptr eptr) const
     {
         // 无论是否注册了用户处理器，都先收口成 500 并关闭 keep-alive：
         // after aspect 与之后上行的异常都能看到一个确定的错误响应。
@@ -428,12 +596,13 @@ namespace httplib::server
 
         auto params = httplib::detail::make_pmr_string_map<std::pmr::string>(get_impl(req).arena_resource());
         match_context ctx;
-        auto node = match_nodes(root_.get(),
-                                segments.view(),
-                                0,
-                                params,
-                                [&](Node const* node) { return node->ws_handler.has_value(); },
-                                ctx);
+        auto node = detail::match_nodes_impl(
+            root_.get(),
+            segments.view(),
+            0,
+            params,
+            [](Node const* n) { return n->ws_handler.has_value(); },
+            ctx);
 
         if (!node)
         {
@@ -447,7 +616,7 @@ namespace httplib::server
     {
         route_match result;
 
-        detail::path_segment_view segments(get_impl(req).path());
+        detail::fast_path_segments segments(get_impl(req).path());
 
         // allows 与命中判定合并为一遍：每个被访问的叶子先尝试命中，未命中时才顺带
         // 收集 method 位掩码。命中时掩码不再被使用，未命中时则已完整收集。
@@ -455,20 +624,22 @@ namespace httplib::server
         ctx.allow_mask = &result.allow_mask;
         auto& params = get_impl(req).path_params();
         params.clear();
-        result.node = match_nodes(root_.get(),
-                                  segments.view(),
-                                  0,
-                                  params,
-                                  [&](Node const* node)
-                                  {
-                                      if (auto const* entry = node->find_handler(req.method()))
-                                      {
-                                          result.lazy = entry->lazy;
-                                          return true;
-                                      }
-                                      return false;
-                                  },
-                                  ctx);
+        auto const method = req.method();
+        result.node = detail::match_nodes_impl(
+            root_.get(),
+            segments.view(),
+            0,
+            params,
+            [&](Node const* node)
+            {
+                if (auto const* entry = node->find_handler(method))
+                {
+                    result.lazy = entry->lazy;
+                    return true;
+                }
+                return false;
+            },
+            ctx);
 
         return result;
     }
@@ -481,102 +652,7 @@ namespace httplib::server
                              MatchHandlerType const& handler,
                              match_context& ctx)
     {
-        if (!parent || ctx.exhausted)
-        {
-            return nullptr;
-        }
-
-        if (++ctx.steps > ctx.max_steps)
-        {
-            ctx.exhausted = true;
-            return nullptr;
-        }
-
-        if (index == segments.size())
-        {
-            if (handler(parent))
-            {
-                return parent;
-            }
-            if (ctx.allow_mask)
-            {
-                detail::collect_allows(parent, *ctx.allow_mask);
-            }
-            return nullptr;
-        }
-
-        auto const& seg = segments[index];
-        Node const* matched = nullptr;
-
-        // 1) static
-        if (auto iter = parent->static_children.find(seg); iter != parent->static_children.end())
-        {
-            matched = match_nodes(iter->second.get(), segments, index + 1, params, handler, ctx);
-        }
-
-        // 2) regex
-        if (!matched && !ctx.exhausted && seg.size() <= detail::regex_subject_max)
-        {
-            for (auto& child : parent->regex_children)
-            {
-                if (std::regex_match(seg.data(), seg.data() + seg.length(), child->regex))
-                {
-                    detail::set_param(params, child->param_name, seg);
-                    matched = match_nodes(child.get(), segments, index + 1, params, handler, ctx);
-                    if (matched || ctx.exhausted)
-                    {
-                        if (!matched)
-                        {
-                            detail::erase_param(params, child->param_name);
-                        }
-                        break;
-                    }
-                    detail::erase_param(params, child->param_name);
-                }
-            }
-        }
-
-        // 3) param
-        if (!matched && !ctx.exhausted)
-        {
-            for (auto& child : parent->param_children)
-            {
-                detail::set_param(params, child->param_name, seg);
-                matched = match_nodes(child.get(), segments, index + 1, params, handler, ctx);
-                if (matched || ctx.exhausted)
-                {
-                    if (!matched)
-                    {
-                        detail::erase_param(params, child->param_name);
-                    }
-                    break;
-                }
-                detail::erase_param(params, child->param_name);
-            }
-        }
-
-        // 4) wildcard
-        if (!matched && !ctx.exhausted && parent->wildcard_children)
-        {
-            auto* resource = params.get_allocator().resource();
-            auto rest = httplib::detail::make_pmr_string({}, resource);
-            for (size_t i = index; i < segments.size(); ++i)
-            {
-                if (i != index)
-                {
-                    rest.push_back('/');
-                }
-                rest.append(segments[i].data(), segments[i].size());
-            }
-            params.insert_or_assign(httplib::detail::make_pmr_string("*", resource), std::move(rest));
-            matched = match_nodes(parent->wildcard_children.get(), segments, segments.size(), params, handler, ctx);
-            if (!matched || ctx.exhausted)
-            {
-                detail::erase_param(params, "*");
-            }
-        }
-
-        return matched;
+        return detail::match_nodes_impl(parent, segments, index, params, handler, ctx);
     }
 
     void
@@ -602,7 +678,10 @@ namespace httplib::server
     {
         auto segments = detail::split_path_segments(key);
         auto node = insert(root_.get(), segments, 0);
-        node->handler_slot(m) = http_handler_entry { std::move(handler), true };
+        auto& slot = node->handler_slot(m);
+        slot.handler = std::move(handler);
+        slot.sync_handler = nullptr;
+        slot.lazy = true;
     }
 
 } // namespace httplib::server

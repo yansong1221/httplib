@@ -6,9 +6,10 @@
 #include "http/date.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/server/stream_writer.hpp"
+#include "httplib/version.hpp"
 #include "session.hpp"
 #include "util/mime_types.hpp"
-#include "httplib/version.hpp"
+#include <ctime>
 #include <fmt/format.h>
 #include <memory>
 #include <memory_resource>
@@ -16,18 +17,36 @@
 #include <string_view>
 #include <utility>
 #include <vector>
+#if defined(__linux__)
+#include <time.h>
+#endif
 
 namespace httplib::server
 {
     namespace detail
     {
+        inline std::time_t
+        current_time_seconds() noexcept
+        {
+#if defined(__linux__)
+            // 粗粒度实时时钟走 vDSO 共享页，比 time() 更便宜；精度到毫秒级，
+            // 对只精确到秒的 HTTP Date 足够。
+            timespec ts {};
+            if (::clock_gettime(CLOCK_REALTIME_COARSE, &ts) == 0)
+            {
+                return static_cast<std::time_t>(ts.tv_sec);
+            }
+#endif
+            return ::time(nullptr);
+        }
+
         static std::string const&
         get_current_gmt_date()
         {
             static thread_local std::time_t last_time = 0;
             static thread_local std::string cache;
 
-            auto now = time(nullptr);
+            auto now = current_time_seconds();
             if (last_time != now)
             {
                 cache = httplib::http::format_date(now);
@@ -248,8 +267,9 @@ namespace httplib::server
 
         /// 连接级复用：原地重置消息/分帧/序列化器与默认头，保留字段集合与 header_buf_ 容量。
         /// 递增 epoch 让旧 stream_writer 的弱引用失效，不会写进下一条响应。
+        /// 连接对象与写锁在首次构造/attach 时已就绪，同连接复用无需每请求重新挂接。
         void
-        restart(unsigned int version, bool keep_alive, std::shared_ptr<session> conn)
+        restart(unsigned int version, bool keep_alive)
         {
             ++epoch_;
             stream_writer_.reset();
@@ -260,8 +280,6 @@ namespace httplib::server
             this->base().set(httplib::http::field::server, "httplib/" HTTPLIB_VERSION_STRING);
             this->base().set(httplib::http::field::date, detail::get_current_gmt_date());
             this->keep_alive(keep_alive);
-            conn_ = std::move(conn);
-            this->attach(conn_.get(), conn_ ? conn_->executor() : net::any_io_executor {});
         }
 
         static response

@@ -113,32 +113,59 @@ namespace httplib::http
             return out;
         }
 
+        /// 逗号分隔的 token 列表里最后一个非空 token 是否等于给定 token（忽略大小写与 OWS）。
+        /// 从尾部反向扫描，不构造容器；chunked 判定是每响应都会走的热路径。
+        bool
+        last_header_token_iequals(std::string_view value, std::string_view token) noexcept
+        {
+            for (;;)
+            {
+                auto const comma = value.rfind(',');
+                auto part = comma == std::string_view::npos ? value : value.substr(comma + 1);
+                while (!part.empty() && (part.front() == ' ' || part.front() == '\t'))
+                {
+                    part.remove_prefix(1);
+                }
+                while (!part.empty() && (part.back() == ' ' || part.back() == '\t'))
+                {
+                    part.remove_suffix(1);
+                }
+                if (!part.empty())
+                {
+                    return httplib::util::iequals(part, token);
+                }
+                if (comma == std::string_view::npos)
+                {
+                    return false;
+                }
+                value = value.substr(0, comma);
+            }
+        }
+
         bool
         chunked_of(fields const& f) noexcept
         {
-            auto const tokens = split_tokens(f["Transfer-Encoding"]);
-            return !tokens.empty() && httplib::util::iequals(tokens.back(), "chunked");
+            return last_header_token_iequals(f[field::transfer_encoding], "chunked");
         }
 
         void
         set_chunked_impl(fields& f, bool value)
         {
-            auto const te = f["Transfer-Encoding"];
+            auto const te = f[field::transfer_encoding];
             if (value)
             {
                 if (te.empty())
                 {
-                    f.set("Transfer-Encoding", "chunked");
+                    f.set(field::transfer_encoding, "chunked");
                     return;
                 }
-                auto const tokens = split_tokens(te);
-                if (!tokens.empty() && httplib::util::iequals(tokens.back(), "chunked"))
+                if (last_header_token_iequals(te, "chunked"))
                 {
                     return;
                 }
                 std::string next(te);
                 next.append(", chunked");
-                f.set("Transfer-Encoding", next);
+                f.set(field::transfer_encoding, next);
                 return;
             }
             if (te.empty())
@@ -148,18 +175,18 @@ namespace httplib::http
             auto const next = filter_last_token(te, "chunked");
             if (next.empty())
             {
-                f.erase("Transfer-Encoding");
+                f.erase(field::transfer_encoding);
             }
             else
             {
-                f.set("Transfer-Encoding", next);
+                f.set(field::transfer_encoding, next);
             }
         }
 
         bool
         has_content_length_of(fields const& f) noexcept
         {
-            return f.find("Content-Length") != f.end();
+            return f.find(field::content_length) != f.end();
         }
 
         void
@@ -167,14 +194,14 @@ namespace httplib::http
         {
             char buf[24];
             auto const res = std::to_chars(buf, buf + sizeof(buf), value);
-            f.set("Content-Length", std::string_view(buf, static_cast<std::size_t>(res.ptr - buf)));
+            f.set(field::content_length, std::string_view(buf, static_cast<std::size_t>(res.ptr - buf)));
             set_chunked_impl(f, false);
         }
 
         bool
         keep_alive_of(fields const& f, unsigned version) noexcept
         {
-            auto it = f.find("Connection");
+            auto it = f.find(field::connection);
             if (version < 11)
             {
                 if (it == f.end())
@@ -193,7 +220,13 @@ namespace httplib::http
         void
         set_keep_alive(fields& f, unsigned version, bool value)
         {
-            std::string const old(f["Connection"]);
+            // 热路径：HTTP/1.1 keep-alive 且响应里没有 Connection 头时结果为空操作，
+            // 直接返回避免构造临时字符串与 filter 容器。
+            if (version >= 11 && value && f.find(field::connection) == f.end())
+            {
+                return;
+            }
+            std::string const old(f[field::connection]);
             std::string out;
             if (version < 11)
             {
@@ -242,11 +275,11 @@ namespace httplib::http
             }
             if (out.empty())
             {
-                f.erase("Connection");
+                f.erase(field::connection);
             }
             else
             {
-                f.set("Connection", out);
+                f.set(field::connection, out);
             }
         }
     } // namespace
@@ -282,42 +315,42 @@ namespace httplib::http
     void
     message_base<Derived>::set(field f, std::string_view v)
     {
-        fields::set(field_name(f), v);
+        fields::set(f, v);
     }
 
     template <class Derived>
     void
     message_base<Derived>::insert(field f, std::string_view v)
     {
-        fields::insert(field_name(f), v);
+        fields::insert(f, v);
     }
 
     template <class Derived>
     void
     message_base<Derived>::erase(field f)
     {
-        fields::erase(field_name(f));
+        fields::erase(f);
     }
 
     template <class Derived>
     std::size_t
     message_base<Derived>::count(field f) const noexcept
     {
-        return fields::count(field_name(f));
+        return fields::count(f);
     }
 
     template <class Derived>
     std::string_view
     message_base<Derived>::at(field f) const
     {
-        return fields::at(field_name(f));
+        return fields::at(f);
     }
 
     template <class Derived>
     std::string_view
     message_base<Derived>::operator[](field f) const noexcept
     {
-        return fields::operator[](field_name(f));
+        return fields::operator[](f);
     }
 
     template <class Derived>
@@ -332,7 +365,7 @@ namespace httplib::http
     message_base<Derived>::chunked(bool value)
     {
         set_chunked_impl(*this, value);
-        fields::erase("Content-Length");
+        fields::erase(field::content_length);
     }
 
     template <class Derived>
@@ -458,11 +491,11 @@ namespace httplib::http
         {
             return false;
         }
-        if (!header_token_exists(req["Connection"], "upgrade"))
+        if (!header_token_exists(req[field::connection], "upgrade"))
         {
             return false;
         }
-        if (!header_token_exists(req["Upgrade"], "websocket"))
+        if (!header_token_exists(req[field::upgrade], "websocket"))
         {
             return false;
         }

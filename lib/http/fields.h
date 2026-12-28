@@ -1,5 +1,8 @@
 #pragma once
+#include "httplib/http/enums.hpp"
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <memory_resource>
 #include <stdexcept>
@@ -110,19 +113,36 @@ namespace httplib::http
 
         struct entry
         {
+            // 标准头字段的枚举标签；未知头为 unknown，靠 name_ 做大小写不敏感比较。
+            // 标准头之间的查找/覆盖/删除只比较这个整数，免去逐条 iequals 与 variant visit。
+            httplib::http::field field_ = httplib::http::field::unknown;
             // 标准头名指向静态字面量，未知头名落在 arena 上，避免每个头都为名字分配。
             std::variant<std::string_view, std::pmr::string> name_;
             std::pmr::string value_text;
 
             entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v);
+            entry(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view v);
 
             entry(entry const&) = delete;
             entry& operator=(entry const&) = delete;
             entry(entry&&) noexcept = default;
             entry& operator=(entry&&) noexcept = default;
 
-            std::string_view name_string() const noexcept;
-            std::string_view value() const noexcept;
+            std::string_view
+            name_string() const noexcept
+            {
+                if (name_.index() == 0)
+                {
+                    return std::get<0>(name_);
+                }
+                return std::get<1>(name_);
+            }
+
+            std::string_view
+            value() const noexcept
+            {
+                return { value_text.data(), value_text.size() };
+            }
         };
 
         using entries_type = std::vector<entry, allocator<entry>>;
@@ -146,15 +166,20 @@ namespace httplib::http
         bool empty() const noexcept;
 
         const_iterator find(std::string_view name) const noexcept;
+        const_iterator find(httplib::http::field f) const noexcept;
         std::pair<const_iterator, const_iterator> equal_range(std::string_view name) const noexcept;
         std::size_t count(std::string_view name) const noexcept;
+        std::size_t count(httplib::http::field f) const noexcept;
 
         std::string_view operator[](std::string_view name) const noexcept;
+        std::string_view operator[](httplib::http::field f) const noexcept;
         std::string_view at(std::string_view name) const;
+        std::string_view at(httplib::http::field f) const;
 
         /// 追加一个字段；遵循「同名字段相邻」语义：插入到同名组的末尾，
         /// 没有同名字段时追加到集合末尾。
         void insert(std::string_view name, std::string_view value);
+        void insert(httplib::http::field f, std::string_view value);
 
         /// 流式写入一个字段：在同名组末尾插入空值 entry，返回其值缓冲供逐块追加。
         /// 指针仅在下一次修改本集合（begin_header / insert / set / erase / clear）前有效。
@@ -164,15 +189,59 @@ namespace httplib::http
         /// 覆盖写入：丢弃同名字段的全部旧值，只保留首个同名字段并在原位替换其值
         /// （保留它在集合中的位置）。value 可以指向集合内部的旧值。
         void set(std::string_view name, std::string_view value);
+        void set(httplib::http::field f, std::string_view value);
 
         void erase(std::string_view name);
+        void erase(httplib::http::field f);
         void clear() noexcept;
 
       private:
+        /// 标准字段枚举的取值个数（用于按位索引存在性位图）。
+        static constexpr std::size_t field_enum_count = []() constexpr
+        {
+            std::size_t n = 0;
+#define HTTPLIB_FIELD_COUNT_ONE(N, V, S) ++n;
+            HTTPLIB_FIELD_TABLE(HTTPLIB_FIELD_COUNT_ONE)
+#undef HTTPLIB_FIELD_COUNT_ONE
+            return n;
+        }();
+        static constexpr std::size_t field_mask_words = (field_enum_count + 63) / 64;
+
+        /// 存在性位图：标准字段是否存在只查对应位，缺失时 find/insert_position/set
+        /// 直接 O(1) 返回，不必逐个比较条目。
+        bool
+        has_field(httplib::http::field f) const noexcept
+        {
+            auto const i = static_cast<unsigned>(f);
+            return (present_[i >> 6] & (std::uint64_t { 1 } << (i & 63))) != 0;
+        }
+
+        void
+        mark_field(httplib::http::field f) noexcept
+        {
+            if (f != httplib::http::field::unknown)
+            {
+                auto const i = static_cast<unsigned>(f);
+                present_[i >> 6] |= std::uint64_t { 1 } << (i & 63);
+            }
+        }
+
+        void
+        unmark_field(httplib::http::field f) noexcept
+        {
+            if (f != httplib::http::field::unknown)
+            {
+                auto const i = static_cast<unsigned>(f);
+                present_[i >> 6] &= ~(std::uint64_t { 1 } << (i & 63));
+            }
+        }
+
         entries_type::iterator insert_position(std::string_view name);
+        entries_type::iterator insert_position(httplib::http::field f);
         void erase_impl(std::string_view name);
         void copy_entries(fields const& other);
 
         entries_type entries_;
+        std::array<std::uint64_t, field_mask_words> present_ {};
     };
 } // namespace httplib::http

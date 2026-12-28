@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <memory_resource>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -108,6 +109,13 @@ namespace httplib::server::detail
             , decoded_(std::pmr::polymorphic_allocator<std::string> { &resource_ })
             , segments_(std::pmr::polymorphic_allocator<std::string_view> { &resource_ })
         {
+            // 常见路径不含 '%'：单遍收集视图即可，跳过解码数组与第二遍分段。
+            if (path.find('%') == std::string_view::npos)
+            {
+                for_each_path_segment(path, [&](std::string_view seg) { segments_.push_back(seg); });
+                return;
+            }
+
             // 先收集全部解码段，待 decoded_ 不再扩容后再建立视图，避免引用失效。
             for_each_path_segment(path,
                                   [&](std::string_view seg)
@@ -140,10 +148,57 @@ namespace httplib::server::detail
         }
 
       private:
-        std::array<char, 512> inline_storage_ {};
+        // 不零初始化：单调缓冲只写入实际分配区域，省掉每请求 512 字节 memset。
+        std::array<char, 512> inline_storage_;
         std::pmr::monotonic_buffer_resource resource_;
         std::pmr::vector<std::string> decoded_;
         std::pmr::vector<std::string_view> segments_;
+    };
+
+    /** 路由热路径的短路分段：无 '%' 且段数不超过内联容量时只把视图填进栈上数组，
+     *  完全不构造单调缓冲与 pmr 容器；其余情况退回 path_segment_view。 */
+    class fast_path_segments
+    {
+      public:
+        explicit fast_path_segments(std::string_view path)
+        {
+            if (path.find('%') == std::string_view::npos)
+            {
+                bool overflow = false;
+                for_each_path_segment(path,
+                                      [&](std::string_view seg)
+                                      {
+                                          if (count_ < kInline)
+                                          {
+                                              inline_segments_[count_++] = seg;
+                                          }
+                                          else
+                                          {
+                                              overflow = true;
+                                          }
+                                      });
+                if (!overflow)
+                {
+                    span_ = { inline_segments_.data(), count_ };
+                    return;
+                }
+            }
+            fallback_.emplace(path);
+            span_ = fallback_->view();
+        }
+
+        std::span<std::string_view const>
+        view() const noexcept
+        {
+            return span_;
+        }
+
+      private:
+        static constexpr std::size_t kInline = 8;
+        std::array<std::string_view, kInline> inline_segments_;
+        std::size_t count_ = 0;
+        std::optional<path_segment_view> fallback_;
+        std::span<std::string_view const> span_;
     };
 
 } // namespace httplib::server::detail

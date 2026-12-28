@@ -8,10 +8,10 @@ namespace httplib::http
     namespace
     {
         std::variant<std::string_view, std::pmr::string>
-        make_name(std::pmr::memory_resource* mr, std::string_view n)
+        make_name(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view n)
         {
             // 标准头名直接使用公共字段表的静态字面量，省掉每头的名字分配与复制。
-            if (auto const f = field_from_name(n); f != field::unknown)
+            if (f != httplib::http::field::unknown)
             {
                 return std::variant<std::string_view, std::pmr::string> { std::in_place_type<std::string_view>,
                                                                           field_name(f) };
@@ -21,27 +21,19 @@ namespace httplib::http
     } // namespace
 
     fields::entry::entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v)
-        : name_(make_name(mr, n))
+        : field_(httplib::http::field_from_name(n))
+        , name_(make_name(mr, field_, n))
         , value_text(mr)
     {
         value_text.assign(v.data(), v.size());
     }
 
-    std::string_view
-    fields::entry::name_string() const noexcept
+    fields::entry::entry(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view v)
+        : field_(f)
+        , name_(std::in_place_type<std::string_view>, field_name(f))
+        , value_text(mr)
     {
-        return std::visit(
-            [](auto const& n) noexcept -> std::string_view
-            {
-                return { n.data(), n.size() };
-            },
-            name_);
-    }
-
-    std::string_view
-    fields::entry::value() const noexcept
-    {
-        return { value_text.data(), value_text.size() };
+        value_text.assign(v.data(), v.size());
     }
 
     fields::fields() = default;
@@ -50,7 +42,11 @@ namespace httplib::http
 
     fields::fields(fields const& other) : entries_(other.entries_.get_allocator()) { copy_entries(other); }
 
-    fields::fields(fields&& other) noexcept = default;
+    fields::fields(fields&& other) noexcept : entries_(std::move(other.entries_))
+    {
+        present_ = other.present_;
+        other.present_.fill(0);
+    }
 
     fields&
     fields::operator=(fields const& other)
@@ -71,6 +67,8 @@ namespace httplib::http
             if (entries_.get_allocator() == other.entries_.get_allocator())
             {
                 entries_ = std::move(other.entries_);
+                present_ = other.present_;
+                other.present_.fill(0);
             }
             else
             {
@@ -78,6 +76,7 @@ namespace httplib::http
                 entries_.clear();
                 copy_entries(other);
                 other.entries_.clear();
+                other.present_.fill(0);
             }
         }
         return *this;
@@ -125,9 +124,35 @@ namespace httplib::http
     fields::const_iterator
     fields::find(std::string_view name) const noexcept
     {
+        auto const f = httplib::http::field_from_name(name);
+        if (f != httplib::http::field::unknown)
+        {
+            return find(f);
+        }
         for (auto it = entries_.begin(), last = entries_.end(); it != last; ++it)
         {
-            if (httplib::util::iequals(it->name_string(), name))
+            if (it->field_ == httplib::http::field::unknown && httplib::util::iequals(it->name_string(), name))
+            {
+                return it;
+            }
+        }
+        return entries_.end();
+    }
+
+    fields::const_iterator
+    fields::find(httplib::http::field f) const noexcept
+    {
+        if (f == httplib::http::field::unknown)
+        {
+            return find(std::string_view(field_name(f)));
+        }
+        if (!has_field(f))
+        {
+            return entries_.end();
+        }
+        for (auto it = entries_.begin(), last = entries_.end(); it != last; ++it)
+        {
+            if (it->field_ == f)
             {
                 return it;
             }
@@ -155,10 +180,37 @@ namespace httplib::http
     std::size_t
     fields::count(std::string_view name) const noexcept
     {
+        auto const f = httplib::http::field_from_name(name);
+        if (f != httplib::http::field::unknown)
+        {
+            return count(f);
+        }
         std::size_t n = 0;
         for (auto const& e : entries_)
         {
-            if (httplib::util::iequals(e.name_string(), name))
+            if (e.field_ == httplib::http::field::unknown && httplib::util::iequals(e.name_string(), name))
+            {
+                ++n;
+            }
+        }
+        return n;
+    }
+
+    std::size_t
+    fields::count(httplib::http::field f) const noexcept
+    {
+        if (f == httplib::http::field::unknown)
+        {
+            return count(std::string_view(field_name(f)));
+        }
+        if (!has_field(f))
+        {
+            return 0;
+        }
+        std::size_t n = 0;
+        for (auto const& e : entries_)
+        {
+            if (e.field_ == f)
             {
                 ++n;
             }
@@ -174,9 +226,27 @@ namespace httplib::http
     }
 
     std::string_view
+    fields::operator[](httplib::http::field f) const noexcept
+    {
+        auto it = find(f);
+        return it == entries_.end() ? std::string_view {} : it->value();
+    }
+
+    std::string_view
     fields::at(std::string_view name) const
     {
         auto it = find(name);
+        if (it == entries_.end())
+        {
+            throw std::out_of_range("httplib::fields: field not found");
+        }
+        return it->value();
+    }
+
+    std::string_view
+    fields::at(httplib::http::field f) const
+    {
+        auto it = find(f);
         if (it == entries_.end())
         {
             throw std::out_of_range("httplib::fields: field not found");
@@ -198,16 +268,78 @@ namespace httplib::http
         return pos;
     }
 
+    fields::entries_type::iterator
+    fields::insert_position(httplib::http::field f)
+    {
+        if (f == httplib::http::field::unknown)
+        {
+            return insert_position(std::string_view(field_name(f)));
+        }
+        if (!has_field(f))
+        {
+            return entries_.end();
+        }
+        // 同名字段相邻：找到首个后越过整组即可（插入点即组尾）。
+        auto it = entries_.begin();
+        auto const last = entries_.end();
+        for (; it != last; ++it)
+        {
+            if (it->field_ == f)
+            {
+                break;
+            }
+        }
+        if (it == last)
+        {
+            return last;
+        }
+        auto pos = std::next(it);
+        while (pos != last && pos->field_ == f)
+        {
+            ++pos;
+        }
+        return pos;
+    }
+
     void
     fields::insert(std::string_view name, std::string_view value)
     {
+        auto const f = httplib::http::field_from_name(name);
+        if (f != httplib::http::field::unknown)
+        {
+            insert(f, value);
+            return;
+        }
         entry e(resource(), name, value);
         entries_.insert(insert_position(e.name_string()), std::move(e));
+    }
+
+    void
+    fields::insert(httplib::http::field f, std::string_view value)
+    {
+        if (f == httplib::http::field::unknown)
+        {
+            insert(std::string_view(field_name(f)), value);
+            return;
+        }
+        auto pos = insert_position(f);
+        entries_.emplace(pos, resource(), f, value);
+        mark_field(f);
     }
 
     std::pmr::string*
     fields::begin_header(std::string_view name)
     {
+        // 标准头名走枚举快路径：插入位置只比较 field_ 整数，并直接在目标位置就地
+        // 构造 entry，省掉逐条 iequals 扫描与临时 entry 的移动。
+        auto const f = httplib::http::field_from_name(name);
+        if (f != httplib::http::field::unknown)
+        {
+            auto pos = insert_position(f);
+            auto inserted = entries_.emplace(pos, resource(), f, std::string_view {});
+            mark_field(f);
+            return &inserted->value_text;
+        }
         entry e(resource(), name, {});
         return &entries_.insert(insert_position(e.name_string()), std::move(e))->value_text;
     }
@@ -215,10 +347,16 @@ namespace httplib::http
     void
     fields::set(std::string_view name, std::string_view value)
     {
+        auto const f = httplib::http::field_from_name(name);
+        if (f != httplib::http::field::unknown)
+        {
+            set(f, value);
+            return;
+        }
         auto it = entries_.begin();
         for (auto last = entries_.end(); it != last; ++it)
         {
-            if (httplib::util::iequals(it->name_string(), name))
+            if (it->field_ == httplib::http::field::unknown && httplib::util::iequals(it->name_string(), name))
             {
                 break;
             }
@@ -268,17 +406,112 @@ namespace httplib::http
     }
 
     void
+    fields::set(httplib::http::field f, std::string_view value)
+    {
+        if (f == httplib::http::field::unknown)
+        {
+            set(std::string_view(field_name(f)), value);
+            return;
+        }
+        if (!has_field(f))
+        {
+            entries_.emplace_back(resource(), f, value);
+            mark_field(f);
+            return;
+        }
+        auto it = entries_.begin();
+        for (auto last = entries_.end(); it != last; ++it)
+        {
+            if (it->field_ == f)
+            {
+                break;
+            }
+        }
+
+        if (it == entries_.end())
+        {
+            entries_.emplace_back(resource(), f, value);
+            mark_field(f);
+            return;
+        }
+
+        auto& dst = it->value_text;
+        auto const* const src = value.data();
+        auto const* const dst_begin = dst.data();
+        auto const* const dst_end = dst_begin + dst.size() + 1;
+        bool const self_alias = !value.empty() && src >= dst_begin && src < dst_end;
+        if (self_alias)
+        {
+            std::pmr::string tmp(resource());
+            tmp.assign(value.data(), value.size());
+            dst = std::move(tmp);
+        }
+        else
+        {
+            dst.assign(value.data(), value.size());
+        }
+
+        auto write = it + 1;
+        for (auto cur = write, last = entries_.end(); cur != last; ++cur)
+        {
+            if (cur->field_ == f)
+            {
+                continue;
+            }
+            if (cur != write)
+            {
+                *write = std::move(*cur);
+            }
+            ++write;
+        }
+        entries_.erase(write, entries_.end());
+    }
+
+    void
     fields::erase(std::string_view name)
     {
+        auto const f = httplib::http::field_from_name(name);
+        if (f != httplib::http::field::unknown)
+        {
+            erase(f);
+            return;
+        }
         // 先复制 key：name 可能指向集合内即将被删掉的旧值。
         std::string key(name.data(), name.size());
         erase_impl(key);
     }
 
     void
+    fields::erase(httplib::http::field f)
+    {
+        if (f == httplib::http::field::unknown)
+        {
+            erase(std::string_view(field_name(f)));
+            return;
+        }
+        if (!has_field(f))
+        {
+            return;
+        }
+        for (auto it = entries_.begin(); it != entries_.end();)
+        {
+            if (it->field_ == f)
+            {
+                it = entries_.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        unmark_field(f);
+    }
+
+    void
     fields::clear() noexcept
     {
         entries_.clear();
+        present_.fill(0);
     }
 
     void
@@ -301,10 +534,12 @@ namespace httplib::http
     fields::copy_entries(fields const& other)
     {
         auto* mr = resource();
+        present_.fill(0);
         entries_.reserve(other.entries_.size());
         for (auto const& e : other.entries_)
         {
             entries_.emplace_back(mr, e.name_string(), e.value());
+            mark_field(e.field_);
         }
     }
 } // namespace httplib::http

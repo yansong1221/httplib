@@ -128,6 +128,12 @@ namespace httplib::server
         (void)get_impl(*this).require_backend();
     }
 
+    bool
+    sub_router::is_root_scope() const
+    {
+        return !get_impl(*this).scope_;
+    }
+
     void
     sub_router::append_middleware(coro_mw_handler_type before, coro_mw_handler_type after)
     {
@@ -267,6 +273,16 @@ namespace httplib::server
         {
             backend->set_http_handler_impl(method, route, std::move(handler));
         }
+    }
+
+    void
+    sub_router::register_sync_http_handler(httplib::http::method method,
+                                           std::string_view route,
+                                           sync_http_handler_type handler,
+                                           bool lazy)
+    {
+        auto backend = get_impl(*this).require_backend();
+        backend->set_sync_http_handler_impl(method, route, std::move(handler), lazy);
     }
 
     void

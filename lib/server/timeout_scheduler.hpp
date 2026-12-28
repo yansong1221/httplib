@@ -1,11 +1,12 @@
 #pragma once
 #include "httplib/forward.hpp"
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/intrusive/list.hpp>
-#include <array>
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -246,5 +247,124 @@ namespace httplib::server
     timeout_scheduler::entry::cancel() noexcept
     {
         scheduler_->cancel(*this);
+    }
+
+    // 排程/取消是每请求热路径：定义留在头文件里，让调用方 TU 能内联掉
+    // 跨 TU 调用、分片散列与（单线程模式下的）空锁分支。
+    inline void
+    timeout_scheduler::schedule(entry& e, time_point deadline, std::uint64_t token)
+    {
+        schedule_after(e, deadline - clock::now(), token);
+    }
+
+    inline void
+    timeout_scheduler::schedule_after(entry& e, duration delay, std::uint64_t token)
+    {
+        auto const deadline = clock::now() + delay;
+        auto const want_tick = ceil_tick(deadline);
+        auto const index = shard_for(e);
+        auto& s = *shards_[index];
+
+        bool wake = false;
+        {
+            std::lock_guard lock(s.mutex);
+            // 同一 tick 内重复排程且节点仍在轮中：只更新 token，省掉摘插链表。
+            // 必须在分片锁内完成：on_tick 摘除节点时也在同一把锁下读 token，
+            // 若无锁先写 token、再发现 expire_tick_ 已被清零并退回重排，旧 tick
+            // 的到期回调会带着新 token 触发，误杀刚刚刷新过超时的连接。
+            if (want_tick != 0 && e.hook_.is_linked() && e.expire_tick_.load(std::memory_order_relaxed) == want_tick)
+            {
+                e.token_.store(token, std::memory_order_relaxed);
+                return;
+            }
+            if (e.hook_.is_linked())
+            {
+                e.hook_.unlink();
+            }
+            else
+            {
+                ++s.pending;
+                wake = (s.pending == 1);
+            }
+            // 至少排到下一个待处理 tick，避免 deadline 落在已处理 tick 后错过一圈。
+            auto const target_tick = std::max(want_tick, s.now_tick + 1);
+            auto const delta = target_tick - s.now_tick;
+
+            e.token_.store(token, std::memory_order_relaxed);
+            e.expire_tick_.store(target_tick, std::memory_order_relaxed);
+            e.rounds_ = static_cast<std::uint32_t>((delta - 1) / opt_.slot_count);
+            // 与 timeout_scheduler.cpp 的 slot_index 一致；slot_count 构造时已校验为 2 的幂。
+            s.buckets[static_cast<std::size_t>(target_tick & (opt_.slot_count - 1))].push_back(e);
+        }
+
+        // 分片由空闲变为有排程时按需唤醒；已在运行的 tick 会自然扫到新节点。
+        if (wake && running())
+        {
+            if (opt_.single_threaded)
+            {
+                // single_threaded 模式下排程本身就在调度器所属线程上执行，
+                // 直接挂载计时器，避免 net::post 的多余分配与投递。
+                arm(index);
+            }
+            else if (auto self = weak_from_this().lock())
+            {
+                net::post(s.strand, [self, index]() { self->arm(index); });
+            }
+        }
+    }
+
+    inline void
+    timeout_scheduler::cancel(entry& e) noexcept
+    {
+        auto& s = *shards_[shard_for(e)];
+        std::lock_guard lock(s.mutex);
+        if (e.hook_.is_linked())
+        {
+            e.expire_tick_.store(0, std::memory_order_relaxed);
+            e.hook_.unlink();
+            --s.pending;
+        }
+    }
+
+    inline std::uint64_t
+    timeout_scheduler::floor_tick(time_point tp) const noexcept
+    {
+        if (tp <= epoch_)
+        {
+            return 0;
+        }
+        return static_cast<std::uint64_t>((tp - epoch_) / opt_.tick_duration);
+    }
+
+    inline std::uint64_t
+    timeout_scheduler::ceil_tick(time_point tp) const noexcept
+    {
+        if (tp <= epoch_)
+        {
+            return 0;
+        }
+        auto const elapsed = tp - epoch_;
+        auto ticks = elapsed / opt_.tick_duration;
+        if (ticks * opt_.tick_duration < elapsed)
+        {
+            ++ticks;
+        }
+        return static_cast<std::uint64_t>(ticks);
+    }
+
+    inline timeout_scheduler::time_point
+    timeout_scheduler::tick_time(std::uint64_t tick) const noexcept
+    {
+        return epoch_ + opt_.tick_duration * tick;
+    }
+
+    inline std::size_t
+    timeout_scheduler::shard_for(entry const& e) const noexcept
+    {
+        auto x = reinterpret_cast<std::uintptr_t>(&e);
+        x ^= x >> 16;
+        x *= 0x7feb352dU;
+        x ^= x >> 15;
+        return static_cast<std::size_t>(x) & (shard_count - 1);
     }
 } // namespace httplib::server

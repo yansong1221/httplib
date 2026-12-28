@@ -141,8 +141,7 @@ namespace httplib::server
         // 请求解析由 llhttp 驱动的 server_request_parser 完成：头部读完后停在头部
         // 结束处，body 由这里按分帧模式直接写入调用方目标缓冲（Content-Length 直读，
         // chunked 只经 llhttp 解帧），未消费字节留在连接级固定读缓冲中供下一请求复用。
-        // 实现放在 session.cpp：避免每个包含本头的 TU 各展开一遍 Beast/llhttp I/O 链。
-        net::awaitable<void> read_header(server_request_parser& parser, boost::system::error_code& ec);
+        // 头部读取在 step(http_state&) 内原地展开，不再每请求多套一层协程帧。
         net::awaitable<void> read_some(server_request_parser& parser, boost::system::error_code& ec);
 
         // ---- 连接级写入接口（与读取接口对称，内部统一带写超时）----
@@ -151,6 +150,27 @@ namespace httplib::server
         // 与读取接口一样要求调用方位于所属核执行器上，debug 构建下入口有断言。
         net::awaitable<void> write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec);
         net::awaitable<void> write(httplib::http::response_serializer& sr, boost::system::error_code& ec);
+
+        /// 同步写快路径：非阻塞 socket 一次 write_some 能写完（绝大多数小响应）时直接完成，
+        /// 跳过协程帧、async_compose 包装与写超时排程。返回 false 表示需要回退异步写
+        /// （EAGAIN/部分写出，或 TLS 流）；此时已写出的字节已计入序列化器状态。
+        bool try_write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec);
+        bool try_write(httplib::http::response_serializer& sr, boost::system::error_code& ec);
+
+        /// 整响应同步写尝试：非 TLS 且走合并写快路径时直接同步完成，返回 done；需要异步
+        /// 续写返回 resume（由 resume_write_response 补完）；无法走快路径返回 fallback，
+        /// 调用方回退 async_write。
+        enum class sync_write_status
+        {
+            fallback,
+            done,
+            resume,
+        };
+        sync_write_status try_write_response(request const& req,
+                                             response& resp,
+                                             runtime_config const* config,
+                                             boost::system::error_code& ec);
+        net::awaitable<boost::system::error_code> resume_write_response(response& resp, runtime_config const* config);
 
         // 读取/写入配置由本连接统一提供（request 的 reader_ / response 的 session_ 均经此取值）。
         std::uint64_t body_limit() const;

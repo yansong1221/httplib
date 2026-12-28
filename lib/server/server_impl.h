@@ -57,8 +57,16 @@ namespace httplib::server
         void set_write_timeout(std::chrono::steady_clock::duration const& dur);
         void set_websocket_idle_timeout(std::chrono::steady_clock::duration const& dur);
 
-        std::chrono::steady_clock::duration read_timeout() const;
-        std::chrono::steady_clock::duration write_timeout() const;
+        std::chrono::steady_clock::duration
+        read_timeout() const noexcept
+        {
+            return read_timeout_.load(std::memory_order_relaxed);
+        }
+        std::chrono::steady_clock::duration
+        write_timeout() const noexcept
+        {
+            return write_timeout_.load(std::memory_order_relaxed);
+        }
         std::chrono::steady_clock::duration websocket_idle_timeout() const;
 
         tcp::endpoint const& local_endpoint() const;

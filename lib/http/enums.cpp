@@ -32,6 +32,28 @@ namespace httplib::http
 
         inline constexpr auto kMethodTable = ::httplib::util::make_lookup_table<kMethodBuckets, false>(kMethodRows);
         inline constexpr auto kFieldTable = ::httplib::util::make_lookup_table<kFieldBuckets, true>(kFieldRows);
+
+        inline constexpr std::size_t kMaxFieldValue = []() constexpr
+        {
+            std::size_t max_value = 0;
+#define HTTPLIB_FIELD_MAX_ONE(N, V, S)                                         \
+    if constexpr ((V) > 0)                                                     \
+    {                                                                          \
+        max_value = (V) > max_value ? static_cast<std::size_t>(V) : max_value; \
+    }
+            HTTPLIB_FIELD_TABLE(HTTPLIB_FIELD_MAX_ONE)
+#undef HTTPLIB_FIELD_MAX_ONE
+            return max_value;
+        }();
+
+        inline constexpr auto kFieldNames = []() constexpr
+        {
+            std::array<std::string_view, kMaxFieldValue + 1> names {};
+#define HTTPLIB_FIELD_NAME_ONE(N, V, S) names[V] = S;
+            HTTPLIB_FIELD_TABLE(HTTPLIB_FIELD_NAME_ONE)
+#undef HTTPLIB_FIELD_NAME_ONE
+            return names;
+        }();
     } // namespace
 
     method
@@ -63,13 +85,10 @@ namespace httplib::http
     std::string_view
     field_name(field v) noexcept
     {
-        switch (v)
+        auto const index = static_cast<std::size_t>(v);
+        if (index <= kMaxFieldValue)
         {
-#define HTTPLIB_FIELD_CASE(N, V, S) \
-    case field::N:                  \
-        return S;
-            HTTPLIB_FIELD_TABLE(HTTPLIB_FIELD_CASE)
-#undef HTTPLIB_FIELD_CASE
+            return kFieldNames[index];
         }
         return {};
     }
