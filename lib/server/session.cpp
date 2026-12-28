@@ -1,7 +1,6 @@
 #include "session.hpp"
 #include "server_impl.h"
 #include "body/source.hpp"
-#include "compress/compressor.hpp"
 #include "http/accept_content.hpp"
 #include "http/error.h"
 #include "httplib/server/response.hpp"
@@ -38,6 +37,45 @@ namespace httplib::server
         {
             return resp.result() == status::partial_content || !resp[field::content_range].empty();
         }
+
+        /// 仅 debug 日志启用时才计时的 RAII 计时器；stop() 可提前定格，析构兜底。
+        /// 日志级别关闭时构造、stop 与析构都不读时钟。
+        class debug_timer
+        {
+          public:
+            explicit debug_timer(spdlog::logger const* logger) noexcept
+                : active_(logger && logger->should_log(spdlog::level::debug))
+            {
+                if (active_)
+                {
+                    start_ = std::chrono::steady_clock::now();
+                }
+            }
+
+            debug_timer(debug_timer const&) = delete;
+            debug_timer& operator=(debug_timer const&) = delete;
+
+            ~debug_timer() noexcept
+            {
+                (void) stop();
+            }
+
+            std::chrono::milliseconds
+            stop() noexcept
+            {
+                if (!active_)
+                {
+                    return {};
+                }
+                active_ = false;
+                return std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - start_);
+            }
+
+          private:
+            std::chrono::steady_clock::time_point start_ {};
+            bool active_ = false;
+        };
 
         template <typename S1, typename S2>
         net::awaitable<void>
@@ -360,7 +398,6 @@ namespace httplib::server
                 LOG_TRACE(config->logger, "read http header failed: {}", ec.message());
                 co_return state_t { std::in_place_type<closed_state> };
             }
-            auto start_time = std::chrono::steady_clock::now();
             auto self_ptr = self.shared_from_this();
 
             if (httplib::detail::is_websocket_upgrade(get_impl(req).get()))
@@ -397,8 +434,7 @@ namespace httplib::server
             }
             auto& resp = self.acquire_response(get_impl(req).get().version(),
                                                 get_impl(req).get().keep_alive());
-
-            auto h_start = std::chrono::steady_clock::time_point {};
+            detail::debug_timer total_timer(config->logger.get());
             auto handler_ms = std::chrono::milliseconds::zero();
 
             try
@@ -450,10 +486,9 @@ namespace httplib::server
 
                 // 全局切面、路由处理器（或 404/405）、not-found / post-routing handler
                 // 统一由 dispatch 收口，未命中路由也走同一条管线。
-                h_start = std::chrono::steady_clock::now();
+                detail::debug_timer handler_timer(config->logger.get());
                 bool const executed = co_await _router.dispatch(std::move(match), req, resp);
-                handler_ms
-                    = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - h_start);
+                handler_ms = handler_timer.stop();
 
                 if (!executed && resp.result() == httplib::status::not_found && !get_impl(resp).header_sent())
                 {
@@ -525,8 +560,7 @@ namespace httplib::server
                 co_return state_t { std::in_place_type<closed_state> };
             }
 
-            auto total_ms
-                = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time);
+            auto const total_ms = total_timer.stop();
             using namespace std::chrono_literals;
             LOG_DEBUG(config->logger,
                       "{} {} {} {} handler={}ms total={}ms",
@@ -884,25 +918,24 @@ namespace httplib::server
             co_return true;
         }
 
+#ifdef HTTPLIB_ENABLED_COMPRESS
         // 内容协商：命中可压缩类型时设置 Content-Encoding，body_writer 写 body 时自动压缩。
         // Range 响应（见 detail::is_range_response）必须跳过，否则传输字节与 Content-Range 不再对应。
         if (!detail::is_range_response(resp))
         {
             if (auto accept_encoding = req[field::accept_encoding]; !accept_encoding.empty())
             {
-                httplib::detail::accept_encoding_content encoding_content;
-                if (encoding_content.parse(accept_encoding))
+                if (auto encoding = httplib::detail::accept_encoding_content::select_encoding(accept_encoding);
+                    !encoding.empty())
                 {
-                    if (auto encoding = encoding_content.server_apply_encoding(); !encoding.empty())
+                    if (auto content_type = resp[field::content_type]; config->compress(content_type))
                     {
-                        if (auto content_type = resp[field::content_type]; config->compress(content_type))
-                        {
-                            resp.set(field::content_encoding, encoding);
-                        }
+                        resp.set(field::content_encoding, encoding);
                     }
                 }
             }
         }
+#endif
         auto& writer = get_impl(resp).writer();
 
         // HEAD 只写头，一个 body 字节都不写。body 仍留在 source_ 里不消费——这样

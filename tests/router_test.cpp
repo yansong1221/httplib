@@ -1200,7 +1200,9 @@ TEST_CASE("Router: match_nodes respects the step budget", "[router]")
     auto n1 = std::make_unique<node_type>();
     auto n2 = std::make_unique<node_type>();
     auto n3 = std::make_unique<node_type>();
-    n3->handlers[httplib::method::get] = {};
+    n3->handler_slot(httplib::method::get).handler = [](httplib::server::request&,
+                                                       httplib::server::response&) -> httplib::net::awaitable<void>
+    { co_return; };
     n2->static_children.emplace("c", std::move(n3));
     n1->static_children.emplace("b", std::move(n2));
     root.static_children.emplace("a", std::move(n1));
@@ -1223,7 +1225,7 @@ TEST_CASE("Router: match_nodes respects the step budget", "[router]")
         segments,
         0,
         ok_params,
-        [](node_type const* node) { return node->handlers.contains(httplib::method::get); },
+        [](node_type const* node) { return node->find_handler(httplib::method::get) != nullptr; },
         ok_ctx);
     REQUIRE(hit != nullptr);
     REQUIRE_FALSE(ok_ctx.exhausted);

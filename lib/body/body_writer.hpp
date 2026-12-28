@@ -459,9 +459,8 @@ namespace httplib::detail
             msg_.body().data = const_cast<void*>(chunk->first.data());
             msg_.body().size = chunk->first.size();
             msg_.body().more = false;
-            sr_.emplace(msg_);
-
-            co_await task_->write(*sr_, ec);
+            reset_serializer();
+            co_await task_->write(serializer(), ec);
             header_sent_ = true;
             if (ec == httplib::detail::http_error::need_buffer)
             {

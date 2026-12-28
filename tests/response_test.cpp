@@ -1379,6 +1379,34 @@ TEST_CASE("response: HEAD headers match GET exactly, with no body", "[response]"
 }
 #endif
 
+TEST_CASE("response: Accept-Encoding fast path and q-value fallback", "[response]")
+{
+    SKIP_WITHOUT_COMPRESS();
+
+    test_common::test_scaffold sc;
+    sc.server.router().set_http_handler<httplib::method::get>(
+        "/enc",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content(std::string(64, 'a'), "text/plain"); });
+    sc.start();
+
+    auto encoding_for = [&](std::string_view accept)
+    {
+        auto raw = test_common::raw_request(sc.endpoint,
+                                            std::string("GET /enc HTTP/1.1\r\nHost: x\r\nAccept-Encoding: ")
+                                                + std::string(accept) + "\r\nConnection: close\r\n\r\n");
+        return test_common::raw_header(raw, "Content-Encoding");
+    };
+
+    // 无 q 参数快路径：按声明顺序选首个支持的编码，跳过 identity 与未知编码。
+    REQUIRE(encoding_for("identity, deflate, gzip") == "deflate");
+    REQUIRE(encoding_for("br, gzip") == "br");
+    // 含 q 参数回退完整解析：按 q 值择优，q=0 排除。
+    REQUIRE(encoding_for("gzip;q=0.1, deflate;q=0.9") == "deflate");
+    REQUIRE(encoding_for("gzip;q=0, deflate;q=0.5") == "deflate");
+    REQUIRE(encoding_for("identity").empty());
+}
+
 // 回归：HEAD + multipart/byteranges。file_source 在多段 Range 时报不出长度（帧开销未计入），
 // 于是旧实现落进 prepare_payload() 的"无 body"兜底写成 Content-Length: 0 —— 而 GET 实际
 // 返回的是一份 multipart 文档，报 0 等于断言资源为空。HEAD 只写头后不再丢 source，

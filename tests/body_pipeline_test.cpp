@@ -31,8 +31,9 @@ namespace json = boost::json;
 
 namespace
 {
+    template <typename Source>
     std::string
-    pull(body::source& src)
+    pull(Source& src)
     {
         std::string out;
         boost::system::error_code ec;

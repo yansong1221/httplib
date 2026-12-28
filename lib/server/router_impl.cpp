@@ -119,9 +119,12 @@ namespace httplib::server
             auto add = [&](std::string_view name)
             { allows.insert(httplib::detail::make_pmr_string(name, resource)); };
 
-            for (auto const& entry : node->handlers)
+            for (std::size_t i = 0; i < node->handlers.size(); ++i)
             {
-                add(httplib::detail::method_name_text(entry.first));
+                if (node->handlers[i].handler)
+                {
+                    add(httplib::detail::method_name_text(static_cast<method>(i)));
+                }
             }
             if (node->ws_handler)
             {
@@ -160,7 +163,7 @@ namespace httplib::server
     {
         auto segments = detail::split_path_segments(key);
         auto node = insert(root_.get(), segments, 0);
-        node->handlers[m] = http_handler_entry { std::move(handler), false };
+        node->handler_slot(m) = http_handler_entry { std::move(handler), false };
     }
 
     router_impl::Node*
@@ -272,10 +275,9 @@ namespace httplib::server
                 if (match.node)
                 {
                     get_impl(req).set_path_param(std::move(match.params));
-                    auto iter = match.node->handlers.find(req.method());
-                    if (iter != match.node->handlers.end())
+                    if (auto* entry = match.node->find_handler(req.method()))
                     {
-                        co_await iter->second.handler(req, resp);
+                        co_await entry->handler(req, resp);
                     }
                 }
                 else
@@ -441,11 +443,9 @@ namespace httplib::server
                                   result.params,
                                   [&](Node const* node)
                                   {
-                                      auto iter = node->handlers.find(req.method());
-
-                                      if (iter != node->handlers.end())
+                                      if (auto const* entry = node->find_handler(req.method()))
                                       {
-                                          result.lazy = iter->second.lazy;
+                                          result.lazy = entry->lazy;
                                           return true;
                                       }
                                       return false;
@@ -578,7 +578,7 @@ namespace httplib::server
     {
         auto segments = detail::split_path_segments(key);
         auto node = insert(root_.get(), segments, 0);
-        node->handlers[m] = http_handler_entry { std::move(handler), true };
+        node->handler_slot(m) = http_handler_entry { std::move(handler), true };
     }
 
 } // namespace httplib::server

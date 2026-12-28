@@ -1,6 +1,7 @@
 #include "accept_content.hpp"
 #include "compress/compressor.hpp"
 #include "httplib/util/misc.hpp"
+#include "httplib/util/string_util.hpp"
 #include <boost/algorithm/string/trim.hpp>
 #include <charconv>
 
@@ -60,6 +61,35 @@ namespace httplib::detail
                               return true;
                           });
         return elem;
+    }
+
+    std::string
+    accept_encoding_content::select_encoding(std::string_view header_value)
+    {
+        if (header_value.find(';') != std::string_view::npos)
+        {
+            accept_encoding_content content;
+            content.parse(header_value);
+            return content.server_apply_encoding();
+        }
+
+        // 无 q 参数时全部权重为 1，按声明顺序取首个支持的编码。
+        auto& factory = httplib::compress::compressor_factory::instance();
+        std::string selected;
+        util::split_visit(header_value,
+                          ",",
+                          [&](std::string_view token)
+                          {
+                              token = boost::trim_copy(token);
+                              if (factory.is_supported_encoding(token))
+                              {
+                                  selected.assign(token);
+                                  return false;
+                              }
+                              return true;
+                          },
+                          false);
+        return selected;
     }
 
     std::string

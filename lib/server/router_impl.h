@@ -1,7 +1,9 @@
 #pragma once
+#include "httplib/http/enums.hpp"
 #include "httplib/server/router.hpp"
 #include "httplib/util/string_hash.hpp"
 #include "util/pmr_string_map.hpp"
+#include <array>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -9,6 +11,7 @@
 #include <regex>
 #include <set>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -21,6 +24,16 @@ namespace httplib::server
         /// 单次路由匹配的步数上界。树结构本身保证状态有限，该上界只兜底异常庞大的
         /// 路由表 / 病态重叠分支，避免请求期出现无界递归。
         constexpr std::size_t match_step_limit = 1u << 20;
+
+        /// method 枚举的取值个数，供路由表按方法下标直接索引。
+        inline constexpr std::size_t method_count = []() constexpr
+        {
+            std::size_t n = 0;
+#define HTTPLIB_METHOD_COUNT(N, V, S) ++n;
+            HTTPLIB_METHOD_TABLE(HTTPLIB_METHOD_COUNT)
+#undef HTTPLIB_METHOD_COUNT
+            return n;
+        }();
     } // namespace detail
 
     class router_impl
@@ -72,8 +85,31 @@ namespace httplib::server
             std::string param_name;
             std::regex regex;
 
-            std::unordered_map<method, http_handler_entry> handlers;
+            /// 按 method 枚举下标直接索引，省掉每请求一次哈希查找。
+            std::array<http_handler_entry, detail::method_count> handlers {};
             std::optional<ws_handler_entry> ws_handler;
+
+            http_handler_entry&
+            handler_slot(method m)
+            {
+                auto const idx = static_cast<std::size_t>(m);
+                if (idx >= handlers.size())
+                {
+                    throw std::out_of_range("invalid HTTP method");
+                }
+                return handlers[idx];
+            }
+
+            http_handler_entry const*
+            find_handler(method m) const
+            {
+                auto const idx = static_cast<std::size_t>(m);
+                if (idx >= handlers.size() || !handlers[idx].handler)
+                {
+                    return nullptr;
+                }
+                return &handlers[idx];
+            }
 
             util::string_map<std::unique_ptr<Node>> static_children;
             std::vector<std::unique_ptr<Node>> param_children;
