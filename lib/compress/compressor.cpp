@@ -119,10 +119,11 @@ namespace httplib::compress
             }
         }
 
-        // decode 侧分发：rethrow exception_ptr 后按算法多 catch；算法异常无继承关系，
-        // 顺序无关；末尾 catch(...) 兜底，任何异常都不外抛。
+        // 异常→error_code 唯一分发口：按 mode 区分 decode 的协议错误细化与
+        // encode 的参数/配置非法判定；算法异常无继承关系，catch 顺序无关，
+        // 末尾 catch(...) 兜底，任何异常都不外抛。
         boost::system::error_code
-        map_decode_error(std::exception_ptr ep)
+        map_error(compressor::mode m, std::exception_ptr ep)
         {
             try
             {
@@ -130,14 +131,43 @@ namespace httplib::compress
             }
             catch (io::gzip_error const& e)
             {
+                if (m == compressor::mode::encode)
+                {
+                    // gzip 内层 zlib 错误：Z_STREAM_ERROR = 参数/状态非法。
+                    return e.error() == io::gzip::zlib_error && e.zlib_error_code() == Z_STREAM_ERROR
+                               ? make_error_code(error::invalid_parameter)
+                               : make_error_code(error::encode_error);
+                }
                 return map_gzip_error(e);
             }
             catch (io::zlib_error const& e)
             {
+                if (m == compressor::mode::encode)
+                {
+                    return e.error() == Z_STREAM_ERROR ? make_error_code(error::invalid_parameter)
+                                                       : make_error_code(error::encode_error);
+                }
                 return map_zlib_error(e);
             }
             catch (io::zstd_error const& e)
             {
+                if (m == compressor::mode::encode)
+                {
+                    switch (e.error())
+                    {
+                        case -static_cast<int>(ZSTD_error_parameter_unsupported):
+                        case -static_cast<int>(ZSTD_error_parameter_combination_unsupported):
+                        case -static_cast<int>(ZSTD_error_parameter_outOfBound):
+                        case -static_cast<int>(ZSTD_error_tableLog_tooLarge):
+                        case -static_cast<int>(ZSTD_error_maxSymbolValue_tooLarge):
+                        case -static_cast<int>(ZSTD_error_maxSymbolValue_tooSmall):
+                        case -static_cast<int>(ZSTD_error_stage_wrong):
+                        case -static_cast<int>(ZSTD_error_init_missing):
+                            return make_error_code(error::invalid_parameter);
+                        default:
+                            return make_error_code(error::encode_error);
+                    }
+                }
                 return map_zstd_error(e);
             }
             catch (brotli_error const& e)
@@ -146,66 +176,11 @@ namespace httplib::compress
             }
             catch (...)
             {
-                return make_error_code(error::decode_error);
-            }
-        }
-
-        // encode 侧分发：参数/配置非法 → invalid_parameter，其余 → encode_error。
-        boost::system::error_code
-        map_encode_error(std::exception_ptr ep)
-        {
-            try
-            {
-                std::rethrow_exception(ep);
-            }
-            catch (io::gzip_error const& e)
-            {
-                // gzip 内层 zlib 错误：Z_STREAM_ERROR = 参数/状态非法。
-                return e.error() == io::gzip::zlib_error && e.zlib_error_code() == Z_STREAM_ERROR
-                           ? make_error_code(error::invalid_parameter)
-                           : make_error_code(error::encode_error);
-            }
-            catch (io::zlib_error const& e)
-            {
-                return e.error() == Z_STREAM_ERROR ? make_error_code(error::invalid_parameter)
-                                                   : make_error_code(error::encode_error);
-            }
-            catch (io::zstd_error const& e)
-            {
-                switch (e.error())
-                {
-                    case -static_cast<int>(ZSTD_error_parameter_unsupported):
-                    case -static_cast<int>(ZSTD_error_parameter_combination_unsupported):
-                    case -static_cast<int>(ZSTD_error_parameter_outOfBound):
-                    case -static_cast<int>(ZSTD_error_tableLog_tooLarge):
-                    case -static_cast<int>(ZSTD_error_maxSymbolValue_tooLarge):
-                    case -static_cast<int>(ZSTD_error_maxSymbolValue_tooSmall):
-                    case -static_cast<int>(ZSTD_error_stage_wrong):
-                    case -static_cast<int>(ZSTD_error_init_missing):
-                        return make_error_code(error::invalid_parameter);
-                    default:
-                        return make_error_code(error::encode_error);
-                }
-            }
-            catch (brotli_error const& e)
-            {
-                return map_brotli_error(e);
-            }
-            catch (...)
-            {
-                return make_error_code(error::encode_error);
+                return make_error_code(m == compressor::mode::decode ? error::decode_error
+                                                                     : error::encode_error);
             }
         }
     } // namespace
-
-    namespace detail
-    {
-        inline static boost::system::error_code
-        map_error(compressor::mode m, std::exception_ptr ep)
-        {
-            return m == compressor::mode::decode ? map_decode_error(ep) : map_encode_error(ep);
-        }
-    } // namespace detail
 
     // 四种编码只是「推入哪个 filter」的差别：用标签联合 + std::visit 静态分派，
     // 不再需要虚基类 / basic_compressor / 四个 adapter。
@@ -229,7 +204,7 @@ namespace httplib::compress
                 }
                 catch (...)
                 {
-                    ec = detail::map_error(m, std::current_exception());
+                    ec = map_error(m, std::current_exception());
                 }
             }
 
@@ -246,7 +221,7 @@ namespace httplib::compress
                 }
                 catch (...)
                 {
-                    ec = detail::map_error(mode, std::current_exception());
+                    ec = map_error(mode, std::current_exception());
                 }
             }
 
@@ -259,7 +234,7 @@ namespace httplib::compress
                 }
                 catch (...)
                 {
-                    ec = detail::map_error(mode, std::current_exception());
+                    ec = map_error(mode, std::current_exception());
                 }
             }
 

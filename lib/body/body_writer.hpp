@@ -4,7 +4,6 @@
 #include "body/source.hpp"
 #include "compress/compressor.hpp"
 #include "http/error.h"
-#include "http/ops.hpp"
 #include "http/message.h"
 #include "http/serializer.h"
 #include "httplib/forward.hpp"
@@ -165,7 +164,7 @@ namespace httplib::detail
         set_string(std::string data, std::string_view content_type)
         {
             reset();
-            httplib::http::message_set(msg_, httplib::field::content_type, content_type);
+            msg_.set(httplib::field::content_type, content_type);
             source_.emplace<httplib::detail::string_source>(arena_, std::move(data));
         }
 
@@ -173,8 +172,8 @@ namespace httplib::detail
         set_json(boost::json::value data)
         {
             reset();
-            httplib::http::message_set(msg_, httplib::field::content_type, "application/json; charset=utf-8");
-            httplib::http::message_set(msg_, httplib::field::cache_control, "no-store");
+            msg_.set(httplib::field::content_type, "application/json; charset=utf-8");
+            msg_.set(httplib::field::cache_control, "no-store");
 
             source_.emplace<httplib::detail::json_source>(arena_, std::move(data));
         }
@@ -183,7 +182,7 @@ namespace httplib::detail
         set_query_params(httplib::query::params data)
         {
             reset();
-            httplib::http::message_set(msg_, httplib::field::content_type, "application/x-www-form-urlencoded");
+            msg_.set(httplib::field::content_type, "application/x-www-form-urlencoded");
             source_.emplace<httplib::detail::query_params_source>(arena_, std::move(data));
         }
 
@@ -191,7 +190,7 @@ namespace httplib::detail
         set_form_data(httplib::form_data data)
         {
             reset();
-            httplib::http::message_set(msg_, httplib::field::content_type, "multipart/form-data; boundary=" + data.boundary);
+            msg_.set(httplib::field::content_type, "multipart/form-data; boundary=" + data.boundary);
             source_.emplace<httplib::detail::form_data_source>(arena_, std::move(data));
         }
 
@@ -201,7 +200,7 @@ namespace httplib::detail
             reset();
             if (ranges.empty() || ranges.size() == 1)
             {
-                httplib::http::message_set(msg_, httplib::field::content_type, content_type);
+                msg_.set(httplib::field::content_type, content_type);
                 source_.emplace<httplib::detail::file_source>(arena_,
                                                               std::move(file),
                                                               std::move(ranges),
@@ -211,9 +210,8 @@ namespace httplib::detail
             else
             {
                 std::string boundary = httplib::detail::generate_boundary();
-                httplib::http::message_set(msg_,
-                            httplib::field::content_type,
-                            std::format("multipart/byteranges; boundary={}", boundary));
+                msg_.set(httplib::field::content_type,
+                         std::format("multipart/byteranges; boundary={}", boundary));
                 source_.emplace<httplib::detail::file_source>(arena_,
                                                               std::move(file),
                                                               std::move(ranges),
@@ -255,7 +253,7 @@ namespace httplib::detail
         reset()
         {
             discard_body();
-            httplib::http::message_erase(msg_, httplib::field::content_length);
+            msg_.erase(httplib::field::content_length);
         }
 
         // ---- 分帧 ----
@@ -271,10 +269,10 @@ namespace httplib::detail
             // 分帧由 msg_.prepare_payload() 完成：只在 HTTP/1.1 上选 chunked，
             // 而 HTTP/1.0 没有 chunked 传输编码，只能不写 Content-Length、靠关连接定界 body。
             // 空 body（长度已知为 0）无需编码，交给下面的长度分支记 CL:0。
-            if (!httplib::http::message_get(msg_, httplib::field::content_encoding).empty() && source_
+            if (!msg_[httplib::field::content_encoding].empty() && source_
                 && source_.content_length() != 0)
             {
-                httplib::http::message_erase(msg_, httplib::field::content_length);
+                msg_.erase(httplib::field::content_length);
                 msg_.body() = {};
                 msg_.prepare_payload();
             }
@@ -663,7 +661,7 @@ namespace httplib::detail
         void
         refresh_encoding()
         {
-            auto encoding = httplib::http::message_get(msg_, httplib::field::content_encoding);
+            auto encoding = msg_[httplib::field::content_encoding];
             transforms_encoding_ = !encoding.empty()
                                    && compress::compressor_factory::instance().is_supported_encoding(encoding);
         }
@@ -708,7 +706,7 @@ namespace httplib::detail
             if (!encoder_)
             {
                 encoder_.emplace();
-                encoder_->reset(httplib::http::message_get(msg_, httplib::field::content_encoding), ec);
+                encoder_->reset(msg_[httplib::field::content_encoding], ec);
                 if (ec)
                 {
                     msg_.keep_alive(false);

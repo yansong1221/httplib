@@ -3,7 +3,6 @@
 #include "body/codec.hpp"
 #include "body/sink.hpp"
 #include "http/error.h"
-#include "http/ops.hpp"
 #include "httplib/fs.hpp"
 #include "httplib/http/body.hpp"
 #include "httplib/util/async_mutex.hpp"
@@ -256,7 +255,7 @@ namespace httplib::detail
         net::awaitable<boost::system::result<httplib::form_data>>
         read_form_data(httplib::form_data::param params = {})
         {
-            std::string content_type(httplib::http::message_header(raw_parser_.get(), "Content-Type"));
+            std::string content_type(raw_parser_.get()["Content-Type"]);
             auto ec = co_await read_body_impl(httplib::detail::make_sink<httplib::detail::form_data_sink>(
                 arena_, std::move(content_type), std::move(params)));
             if (ec)
@@ -357,7 +356,7 @@ namespace httplib::detail
 
             if (!sink)
             {
-                auto content_type = httplib::http::message_header(raw_parser_.get(), "Content-Type");
+                auto content_type = raw_parser_.get()["Content-Type"];
                 sink = httplib::detail::make_sink_for(content_type, form_params_, arena_);
             }
 
@@ -368,7 +367,7 @@ namespace httplib::detail
                 co_return ec;
             }
 
-            auto const encoding = httplib::http::message_header(raw_parser_.get(), "Content-Encoding");
+            auto const encoding = raw_parser_.get()["Content-Encoding"];
             auto direct = is_identity_encoding(encoding) ? sink.direct_buffer(content_length)
                                                          : net::mutable_buffer {};
             if (direct.size() > 0)
@@ -511,7 +510,7 @@ namespace httplib::detail
             if (!decoder_checked_)
             {
                 decoder_checked_ = true;
-                auto const encoding = httplib::http::message_header(raw_parser_.get(), "Content-Encoding");
+                auto const encoding = raw_parser_.get()["Content-Encoding"];
                 if (!is_identity_encoding(encoding))
                 {
                     stream_decoder_ = std::make_unique<httplib::detail::stream_decoder>();

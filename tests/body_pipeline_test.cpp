@@ -482,12 +482,7 @@ TEST_CASE("httplib::http::ranges: parses lists and rejects malformed ranges", "[
 
 TEST_CASE("accept_content: parses comma lists and attributes", "[body_pipeline]")
 {
-    struct probe : httplib::http::accept_content
-    {
-        using httplib::http::accept_content::elements_;
-    };
-
-    probe parsed;
+    httplib::http::encoding_content parsed;
     REQUIRE(parsed.parse(" , gzip ; q=\"0.8\" ; level=2 , deflate , br ; q=0.5 , "));
     REQUIRE(parsed.elements_.size() == 3);
     REQUIRE(parsed.elements_[0].value == "gzip");

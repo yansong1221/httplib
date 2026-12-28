@@ -9,7 +9,7 @@ namespace httplib::http
 {
 
     bool
-    accept_content ::parse(std::string_view header_value)
+    encoding_content::parse(std::string_view header_value)
     {
         elements_.clear();
 
@@ -27,8 +27,8 @@ namespace httplib::http
         return true;
     }
 
-    accept_content::header_element
-    accept_content ::parse_element(std::string_view element_str)
+    encoding_content::header_element
+    encoding_content::parse_element(std::string_view element_str)
     {
         header_element elem;
         bool first = true;
