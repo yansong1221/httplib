@@ -10,7 +10,9 @@
 #include <boost/iostreams/filter/zlib.hpp>
 #include <boost/iostreams/filter/zstd.hpp>
 #include <boost/iostreams/filtering_stream.hpp>
+#include <array>
 #include <exception>
+#include <stdexcept>
 #include <variant>
 #include <zlib.h>
 #include <zstd_errors.h>
@@ -350,22 +352,41 @@ namespace httplib::compress
 
         using codec_variant = std::variant<gzip_tag, deflate_tag, zstd_tag, br_tag>;
 
+        struct codec_entry
+        {
+            std::string_view name;
+            codec_variant codec;
+        };
+
+        // 编码名与标签的唯一映射；工厂查询、supported_encoding() 与 compressor 构造都来源于此。
+        constexpr std::array<codec_entry, 4> codecs { {
+            { "gzip", codec_variant { std::in_place_type<gzip_tag> } },
+            { "deflate", codec_variant { std::in_place_type<deflate_tag> } },
+            { "zstd", codec_variant { std::in_place_type<zstd_tag> } },
+            { "br", codec_variant { std::in_place_type<br_tag> } },
+        } };
+
+        codec_variant const*
+        find_codec(std::string_view encoding)
+        {
+            for (auto const& entry : codecs)
+            {
+                if (entry.name == encoding)
+                {
+                    return &entry.codec;
+                }
+            }
+            return nullptr;
+        }
+
         codec_variant
         make_codec(std::string_view encoding)
         {
-            if (encoding == "deflate")
+            if (auto const* codec = find_codec(encoding))
             {
-                return codec_variant { std::in_place_index<1> };
+                return *codec;
             }
-            if (encoding == "zstd")
-            {
-                return codec_variant { std::in_place_index<2> };
-            }
-            if (encoding == "br")
-            {
-                return codec_variant { std::in_place_index<3> };
-            }
-            return codec_variant { std::in_place_index<0> };
+            throw std::invalid_argument("httplib: unsupported content encoding");
         }
     } // namespace
 
@@ -491,7 +512,13 @@ namespace httplib::compress
         static std::vector<std::string> const result = []()
         {
 #ifdef HTTPLIB_ENABLED_COMPRESS
-            return std::vector<std::string> { "gzip", "deflate", "zstd", "br" };
+            std::vector<std::string> names;
+            names.reserve(codecs.size());
+            for (auto const& entry : codecs)
+            {
+                names.emplace_back(entry.name);
+            }
+            return names;
 #else
             return std::vector<std::string> {};
 #endif
@@ -512,14 +539,12 @@ namespace httplib::compress
     bool
     compressor_factory::is_supported_encoding(std::string_view encoding) const
     {
-        for (auto const& name : supported_encoding())
-        {
-            if (name == encoding)
-            {
-                return true;
-            }
-        }
+#ifdef HTTPLIB_ENABLED_COMPRESS
+        return find_codec(encoding) != nullptr;
+#else
+        (void) encoding;
         return false;
+#endif
     }
 
 } // namespace httplib::compress
