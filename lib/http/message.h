@@ -22,31 +22,32 @@ namespace httplib::detail
         };
     };
 
-    /// 私有 HTTP 消息模型（替代 Beast message）：字段集合继承自 fields，其余
-    /// start-line / 版本 / body 均为自有状态。实现见 message.cpp。
-    class message : public fields
+    /// 请求/响应消息共有的字段、版本与 body 状态。实现见 message.cpp，
+    /// 复用其中的内部辅助函数，避免两份同构实现。
+    template <class Derived>
+    class message_base : public fields
     {
       public:
-        using header_type = message;
+        using header_type = Derived;
         using allocator_type = fields::allocator_type;
         using body_value_type = buffer_body::value_type;
 
-        explicit message(allocator_type alloc = {});
-        message(message const&) = delete;
-        message& operator=(message const&) = delete;
-        message(message&&) noexcept;
-        message& operator=(message&&);
-        ~message();
+        explicit message_base(allocator_type alloc = {});
+        message_base(message_base const&) = default;
+        message_base& operator=(message_base const&) = default;
+        message_base(message_base&&) noexcept = default;
+        message_base& operator=(message_base&&) = default;
+        ~message_base() = default;
 
         header_type&
         base() noexcept
         {
-            return *this;
+            return static_cast<Derived&>(*this);
         }
         header_type const&
         base() const noexcept
         {
-            return *this;
+            return static_cast<Derived const&>(*this);
         }
 
         using fields::at;
@@ -61,15 +62,6 @@ namespace httplib::detail
         std::size_t count(httplib::field f) const noexcept;
         std::string_view at(httplib::field f) const;
         std::string_view operator[](httplib::field f) const noexcept;
-
-        httplib::method method() const noexcept;
-        void method(httplib::method m) noexcept;
-        std::string_view method_string() const noexcept;
-        void method_string(std::string_view s);
-
-        std::string_view target() const noexcept;
-        void target(std::string_view s);
-        void target(std::pmr::string&& s) noexcept;
 
         unsigned version() const noexcept;
         void version(unsigned v) noexcept;
@@ -93,25 +85,49 @@ namespace httplib::detail
         body_value_type& body() noexcept;
         body_value_type const& body() const noexcept;
 
-      private:
+      protected:
         static std::pmr::memory_resource* resolve(std::pmr::memory_resource* r) noexcept;
 
-        httplib::method method_ = httplib::method::unknown;
-        std::pmr::string method_string_;
-        std::pmr::string target_;
+      private:
         unsigned version_ = 11;
         body_value_type body_;
     };
 
-    /// 私有 HTTP 响应消息模型（替代 Beast response message）：字段集合继承自 fields，
-    /// 状态码 / 原因短语 / 版本 / body 状态均为自有成员；API 形状对齐 body_writer 与
-    /// 响应路径使用的 Beast message 子集。实现见 message.cpp。
-    class response_message : public fields
+    /// 私有 HTTP 请求消息模型：在 message_base 上补 start-line 状态。
+    class message : public message_base<message>
+    {
+      public:
+        using header_type = message;
+        using allocator_type = message_base<message>::allocator_type;
+
+        explicit message(allocator_type alloc = {});
+        message(message const&) = delete;
+        message& operator=(message const&) = delete;
+        message(message&&) noexcept;
+        message& operator=(message&&);
+        ~message();
+
+        httplib::method method() const noexcept;
+        void method(httplib::method m) noexcept;
+        std::string_view method_string() const noexcept;
+        void method_string(std::string_view s);
+
+        std::string_view target() const noexcept;
+        void target(std::string_view s);
+        void target(std::pmr::string&& s) noexcept;
+
+      private:
+        httplib::method method_ = httplib::method::unknown;
+        std::pmr::string method_string_;
+        std::pmr::string target_;
+    };
+
+    /// 私有 HTTP 响应消息模型：在 message_base 上补状态码与原因短语。
+    class response_message : public message_base<response_message>
     {
       public:
         using header_type = response_message;
-        using allocator_type = fields::allocator_type;
-        using body_value_type = buffer_body::value_type;
+        using allocator_type = message_base<response_message>::allocator_type;
 
         explicit response_message(allocator_type alloc = {});
         response_message(response_message const& other);
@@ -120,30 +136,6 @@ namespace httplib::detail
         response_message& operator=(response_message&& other) noexcept;
         ~response_message();
 
-        header_type&
-        base() noexcept
-        {
-            return *this;
-        }
-        header_type const&
-        base() const noexcept
-        {
-            return *this;
-        }
-
-        using fields::at;
-        using fields::count;
-        using fields::erase;
-        using fields::insert;
-        using fields::operator[];
-        using fields::set;
-        void set(httplib::field f, std::string_view v);
-        void insert(httplib::field f, std::string_view v);
-        void erase(httplib::field f);
-        std::size_t count(httplib::field f) const noexcept;
-        std::string_view at(httplib::field f) const;
-        std::string_view operator[](httplib::field f) const noexcept;
-
         httplib::status result() const noexcept;
         void result(httplib::status s) noexcept;
         unsigned result_int() const noexcept;
@@ -151,37 +143,12 @@ namespace httplib::detail
         std::string_view reason() const noexcept;
         void reason(std::string_view s);
 
-        unsigned version() const noexcept;
-        void version(unsigned v) noexcept;
-
-        /// Transfer-Encoding 的最后一个 token 是否为 chunked。
-        bool chunked() const noexcept;
-        /// 设置/移除 chunked token（作为 Transfer-Encoding 最后一项），并无条件清掉
-        /// Content-Length（与 Beast message::chunked 一致）。
-        void chunked(bool value);
-
-        bool has_content_length() const noexcept;
-        /// 设置 Content-Length 并从 Transfer-Encoding 尾部移除 chunked。
-        void content_length(std::uint64_t value);
-
-        bool keep_alive() const noexcept;
-        /// 按版本调整 Connection 头中的 close / keep-alive token（与 Beast 规则一致）。
-        void keep_alive(bool value);
-
-        /// buffer_body 无法预知长度：HTTP/1.1 选 chunked，HTTP/1.0 清掉分帧。
-        /// 无 body 的状态码（1xx/204/304）调用会抛 std::invalid_argument（与 Beast 一致）。
+        /// 无 body 的状态码（1xx/204/304）调用会抛 std::invalid_argument。
         void prepare_payload();
 
-        body_value_type& body() noexcept;
-        body_value_type const& body() const noexcept;
-
       private:
-        static std::pmr::memory_resource* resolve(std::pmr::memory_resource* r) noexcept;
-
         httplib::status status_ = httplib::status::ok;
         std::pmr::string reason_;
-        unsigned version_ = 11;
-        body_value_type body_;
     };
 
     /// 方法码 -> 线上方法名（HTTPLIB_METHOD_TABLE 的字面值）；未知返回空串。

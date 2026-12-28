@@ -1,14 +1,17 @@
 #pragma once
 #include "httplib/forward.hpp"
-#include "httplib/util/string_hash.hpp"
 #include <boost/asio/buffer.hpp>
 #include <boost/system/error_code.hpp>
-#include <functional>
+#include <cstddef>
+#include <memory>
+#include <string>
 #include <string_view>
-#include <unordered_map>
+#include <vector>
 
 namespace httplib::compress
 {
+    /// Content-Encoding 编解码器。非虚 PIMPL：重实现只在 compressor.cpp 里，
+    /// 不让 Boost.Iostreams / Brotli 头扩散到包含 codec.hpp 的十几个 TU。
     class compressor
     {
       public:
@@ -19,34 +22,38 @@ namespace httplib::compress
             encode,
             decode,
         };
-        virtual ~compressor() = default;
 
-        virtual void init(mode m, boost::system::error_code& ec) = 0;
+        explicit compressor(std::string_view encoding);
+        ~compressor();
+        compressor(compressor&&) noexcept;
+        compressor& operator=(compressor&&) noexcept;
 
-        virtual net::const_buffer buffer() const = 0;
-        virtual void write(net::const_buffer const& buffer, bool more, boost::system::error_code& ec) = 0;
-        virtual void finish(boost::system::error_code& ec) = 0;
-        virtual void consume_all() = 0;
-        virtual void consume(std::size_t bytes) = 0;
+        void init(mode m, boost::system::error_code& ec);
+        net::const_buffer buffer() const;
+        void write(net::const_buffer const& buffer, bool more, boost::system::error_code& ec);
+        void finish(boost::system::error_code& ec);
+        void consume_all();
+        void consume(std::size_t bytes);
+
+      private:
+        struct impl;
+        std::unique_ptr<impl> impl_;
     };
 
+    /// 固定的编码表（gzip / deflate / zstd / br）。未启用压缩时表为空，
+    /// create() 返回 nullptr，编解码按 identity 透传。
     class compressor_factory
     {
       public:
-        using create_function = std::function<compressor::ptr()>;
-
         std::vector<std::string> const& supported_encoding() const;
 
         compressor::ptr create(std::string_view encoding);
 
         bool is_supported_encoding(std::string_view encoding) const;
 
-      public:
         static compressor_factory& instance();
 
       private:
-        compressor_factory();
-        void register_compressor(std::string const& encoding, create_function&& func);
-        util::string_map<create_function> creators_;
+        compressor_factory() = default;
     };
 } // namespace httplib::compress

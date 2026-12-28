@@ -66,6 +66,7 @@ namespace httplib::detail
             done_ = false;
             chunked_ = false;
             complete_pending_ = false;
+            split_ = false;
             chunk_prefix_len_ = 0;
             piece_head_ = 0;
             piece_count_ = 0;

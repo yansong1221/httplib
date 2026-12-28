@@ -252,14 +252,150 @@ namespace httplib::detail
         return {};
     }
 
+    template <class Derived>
     std::pmr::memory_resource*
-    message::resolve(std::pmr::memory_resource* r) noexcept
+    message_base<Derived>::resolve(std::pmr::memory_resource* r) noexcept
     {
         return r ? r : std::pmr::get_default_resource();
     }
 
-    message::message(allocator_type alloc)
+    template <class Derived>
+    message_base<Derived>::message_base(allocator_type alloc)
         : fields(alloc)
+    {
+    }
+
+    template <class Derived>
+    unsigned
+    message_base<Derived>::version() const noexcept
+    {
+        return version_;
+    }
+
+    template <class Derived>
+    void
+    message_base<Derived>::version(unsigned v) noexcept
+    {
+        version_ = v;
+    }
+
+    template <class Derived>
+    void
+    message_base<Derived>::set(httplib::field f, std::string_view v)
+    {
+        fields::set(field_name(f), v);
+    }
+
+    template <class Derived>
+    void
+    message_base<Derived>::insert(httplib::field f, std::string_view v)
+    {
+        fields::insert(field_name(f), v);
+    }
+
+    template <class Derived>
+    void
+    message_base<Derived>::erase(httplib::field f)
+    {
+        fields::erase(field_name(f));
+    }
+
+    template <class Derived>
+    std::size_t
+    message_base<Derived>::count(httplib::field f) const noexcept
+    {
+        return fields::count(field_name(f));
+    }
+
+    template <class Derived>
+    std::string_view
+    message_base<Derived>::at(httplib::field f) const
+    {
+        return fields::at(field_name(f));
+    }
+
+    template <class Derived>
+    std::string_view
+    message_base<Derived>::operator[](httplib::field f) const noexcept
+    {
+        return fields::operator[](field_name(f));
+    }
+
+    template <class Derived>
+    bool
+    message_base<Derived>::chunked() const noexcept
+    {
+        return chunked_of(*this);
+    }
+
+    template <class Derived>
+    void
+    message_base<Derived>::chunked(bool value)
+    {
+        set_chunked_impl(*this, value);
+        fields::erase("Content-Length");
+    }
+
+    template <class Derived>
+    bool
+    message_base<Derived>::has_content_length() const noexcept
+    {
+        return has_content_length_of(*this);
+    }
+
+    template <class Derived>
+    void
+    message_base<Derived>::content_length(std::uint64_t value)
+    {
+        set_content_length(*this, value);
+    }
+
+    template <class Derived>
+    bool
+    message_base<Derived>::keep_alive() const noexcept
+    {
+        return keep_alive_of(*this, version_);
+    }
+
+    template <class Derived>
+    void
+    message_base<Derived>::keep_alive(bool value)
+    {
+        set_keep_alive(*this, version_, value);
+    }
+
+    template <class Derived>
+    void
+    message_base<Derived>::prepare_payload()
+    {
+        if (version_ == 11)
+        {
+            set_chunked_impl(*this, true);
+        }
+        else
+        {
+            set_chunked_impl(*this, false);
+        }
+    }
+
+    template <class Derived>
+    buffer_body::value_type&
+    message_base<Derived>::body() noexcept
+    {
+        return body_;
+    }
+
+    template <class Derived>
+    buffer_body::value_type const&
+    message_base<Derived>::body() const noexcept
+    {
+        return body_;
+    }
+
+    // ---- message ----
+
+    message::message(allocator_type alloc)
+        : message_base(alloc)
         , method_string_(resolve(alloc.resource()))
         , target_(resolve(alloc.resource()))
     {
@@ -316,116 +452,6 @@ namespace httplib::detail
         target_ = std::move(s);
     }
 
-    unsigned
-    message::version() const noexcept
-    {
-        return version_;
-    }
-
-    void
-    message::version(unsigned v) noexcept
-    {
-        version_ = v;
-    }
-
-    void
-    message::set(httplib::field f, std::string_view v)
-    {
-        fields::set(field_name(f), v);
-    }
-
-    void
-    message::insert(httplib::field f, std::string_view v)
-    {
-        fields::insert(field_name(f), v);
-    }
-
-    void
-    message::erase(httplib::field f)
-    {
-        fields::erase(field_name(f));
-    }
-
-    std::size_t
-    message::count(httplib::field f) const noexcept
-    {
-        return fields::count(field_name(f));
-    }
-
-    std::string_view
-    message::at(httplib::field f) const
-    {
-        return fields::at(field_name(f));
-    }
-
-    std::string_view
-    message::operator[](httplib::field f) const noexcept
-    {
-        return fields::operator[](field_name(f));
-    }
-
-    bool
-    message::chunked() const noexcept
-    {
-        return chunked_of(*this);
-    }
-
-    void
-    message::chunked(bool value)
-    {
-        set_chunked_impl(*this, value);
-        fields::erase("Content-Length");
-    }
-
-    bool
-    message::has_content_length() const noexcept
-    {
-        return has_content_length_of(*this);
-    }
-
-    void
-    message::content_length(std::uint64_t value)
-    {
-        set_content_length(*this, value);
-    }
-
-    bool
-    message::keep_alive() const noexcept
-    {
-        return keep_alive_of(*this, version_);
-    }
-
-    void
-    message::keep_alive(bool value)
-    {
-        set_keep_alive(*this, version_, value);
-    }
-
-    void
-    message::prepare_payload()
-    {
-        if (version_ == 11)
-        {
-            set_chunked_impl(*this, true);
-        }
-        else
-        {
-            set_chunked_impl(*this, false);
-        }
-    }
-
-    buffer_body::value_type&
-    message::body() noexcept
-    {
-        return body_;
-    }
-
-    buffer_body::value_type const&
-    message::body() const noexcept
-    {
-        return body_;
-    }
-
     bool
     is_websocket_upgrade(message const& req) noexcept
     {
@@ -446,29 +472,23 @@ namespace httplib::detail
 
     // ---- response_message ----
 
-    std::pmr::memory_resource*
-    response_message::resolve(std::pmr::memory_resource* r) noexcept
+    response_message::response_message(allocator_type alloc)
+        : message_base(alloc)
+        , reason_(resolve(alloc.resource()))
     {
-        return r ? r : std::pmr::get_default_resource();
     }
 
-    response_message::response_message(allocator_type alloc) : fields(alloc), reason_(resolve(alloc.resource())) {}
-
     response_message::response_message(response_message const& other)
-        : fields(other)
+        : message_base(other)
         , status_(other.status_)
         , reason_(other.reason_, other.reason_.get_allocator())
-        , version_(other.version_)
-        , body_(other.body_)
     {
     }
 
     response_message::response_message(response_message&& other) noexcept
-        : fields(std::move(other))
+        : message_base(std::move(other))
         , status_(other.status_)
         , reason_(std::move(other.reason_))
-        , version_(other.version_)
-        , body_(other.body_)
     {
     }
 
@@ -477,11 +497,9 @@ namespace httplib::detail
     {
         if (this != &other)
         {
-            fields::operator=(other);
+            message_base::operator=(other);
             status_ = other.status_;
             reason_.assign(other.reason_.data(), other.reason_.size());
-            version_ = other.version_;
-            body_ = other.body_;
         }
         return *this;
     }
@@ -491,52 +509,14 @@ namespace httplib::detail
     {
         if (this != &other)
         {
-            fields::operator=(std::move(other));
+            message_base::operator=(std::move(other));
             status_ = other.status_;
             reason_ = std::move(other.reason_);
-            version_ = other.version_;
-            body_ = other.body_;
         }
         return *this;
     }
 
     response_message::~response_message() = default;
-
-    void
-    response_message::set(httplib::field f, std::string_view v)
-    {
-        fields::set(field_name(f), v);
-    }
-
-    void
-    response_message::insert(httplib::field f, std::string_view v)
-    {
-        fields::insert(field_name(f), v);
-    }
-
-    void
-    response_message::erase(httplib::field f)
-    {
-        fields::erase(field_name(f));
-    }
-
-    std::size_t
-    response_message::count(httplib::field f) const noexcept
-    {
-        return fields::count(field_name(f));
-    }
-
-    std::string_view
-    response_message::at(httplib::field f) const
-    {
-        return fields::at(field_name(f));
-    }
-
-    std::string_view
-    response_message::operator[](httplib::field f) const noexcept
-    {
-        return fields::operator[](field_name(f));
-    }
 
     httplib::status
     response_message::result() const noexcept
@@ -572,55 +552,6 @@ namespace httplib::detail
         reason_.assign(s.data(), s.size());
     }
 
-    unsigned
-    response_message::version() const noexcept
-    {
-        return version_;
-    }
-
-    void
-    response_message::version(unsigned v) noexcept
-    {
-        version_ = v;
-    }
-
-    bool
-    response_message::chunked() const noexcept
-    {
-        return chunked_of(*this);
-    }
-
-    void
-    response_message::chunked(bool value)
-    {
-        set_chunked_impl(*this, value);
-        fields::erase("Content-Length");
-    }
-
-    bool
-    response_message::has_content_length() const noexcept
-    {
-        return has_content_length_of(*this);
-    }
-
-    void
-    response_message::content_length(std::uint64_t value)
-    {
-        set_content_length(*this, value);
-    }
-
-    bool
-    response_message::keep_alive() const noexcept
-    {
-        return keep_alive_of(*this, version_);
-    }
-
-    void
-    response_message::keep_alive(bool value)
-    {
-        set_keep_alive(*this, version_, value);
-    }
-
     void
     response_message::prepare_payload()
     {
@@ -629,26 +560,7 @@ namespace httplib::detail
         {
             throw std::invalid_argument("httplib: response status does not allow a body");
         }
-        if (version_ == 11)
-        {
-            set_chunked_impl(*this, true);
-        }
-        else
-        {
-            set_chunked_impl(*this, false);
-        }
-    }
-
-    buffer_body::value_type&
-    response_message::body() noexcept
-    {
-        return body_;
-    }
-
-    buffer_body::value_type const&
-    response_message::body() const noexcept
-    {
-        return body_;
+        message_base<response_message>::prepare_payload();
     }
 
     std::string_view
@@ -668,4 +580,7 @@ namespace httplib::detail
         }
         return "<unknown-status>";
     }
+
+    template class message_base<message>;
+    template class message_base<response_message>;
 } // namespace httplib::detail

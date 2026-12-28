@@ -50,8 +50,9 @@ namespace
         return out;
     }
 
+    template <typename Sink>
     body::body_state
-    push(body::sink& s, std::string_view data, std::size_t chunk_size = 0)
+    push(Sink& s, std::string_view data, std::size_t chunk_size = 0)
     {
         boost::system::error_code ec;
         s.init(std::nullopt, ec);

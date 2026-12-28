@@ -172,7 +172,7 @@ TEST_CASE("body_reader: materialize string body via fake source", "[body-reader]
     auto fut = net::co_spawn(
         ioc,
         [&]() -> net::awaitable<void>
-        { read_ec = co_await reader.read_body(std::make_unique<httplib::detail::string_sink>()); },
+        { read_ec = co_await reader.read_body(httplib::detail::make_sink<httplib::detail::string_sink>(nullptr)); },
         net::use_future);
     ioc.run();
     fut.get();
@@ -350,7 +350,7 @@ TEST_CASE("body_reader: read_body is idempotent and keeps materialized reference
         ioc,
         [&]() -> net::awaitable<void>
         {
-            ec1 = co_await reader.read_body(std::make_unique<httplib::detail::json_sink>());
+            ec1 = co_await reader.read_body(httplib::detail::make_sink<httplib::detail::json_sink>(nullptr));
             REQUIRE_FALSE(ec1);
             auto const& body = reader.state().as<boost::json::value>();
             auto const* addr = &body;

@@ -1,6 +1,7 @@
 #include "body/codec.hpp"
 #include "compress/compressor.hpp"
 #include "compress/compressor_error.hpp"
+#include "feature_flags.hpp"
 #include <boost/asio/buffer.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <string>
@@ -25,17 +26,15 @@ TEST_CASE("Compressor: unsupported encoding returns null", "[compressor]")
 TEST_CASE("Compressor: supported_encoding returns known list", "[compressor]")
 {
     auto& factory = httplib::compress::compressor_factory::instance();
+    SKIP_WITHOUT_COMPRESS();
     auto encodings = factory.supported_encoding();
-#ifdef HTTPLIB_ENABLED_COMPRESS
     REQUIRE_FALSE(encodings.empty());
-#else
-    REQUIRE(encodings.empty());
-#endif
 }
 
-#ifdef HTTPLIB_ENABLED_COMPRESS
 TEST_CASE("Compressor: gzip encode/decode roundtrip", "[compressor]")
 {
+    SKIP_WITHOUT_COMPRESS();
+
     auto& factory = httplib::compress::compressor_factory::instance();
     REQUIRE(factory.is_supported_encoding("gzip"));
 
@@ -111,6 +110,8 @@ namespace
 
 TEST_CASE("Compressor: truncated gzip body maps to incomplete, not exception", "[compressor]")
 {
+    SKIP_WITHOUT_COMPRESS();
+
     auto compressed = gzip_encode(std::string(4096, 'A'));
     REQUIRE(compressed.size() >= 4);
     feed_corrupt(compressed.substr(0, compressed.size() / 2), httplib::compress::error::incomplete);
@@ -119,11 +120,15 @@ TEST_CASE("Compressor: truncated gzip body maps to incomplete, not exception", "
 // boost 把"非 gzip 流/无进展"统一报为 Z_BUF_ERROR，与截断同码，无法区分。
 TEST_CASE("Compressor: corrupt gzip body maps to error_code, not exception", "[compressor]")
 {
+    SKIP_WITHOUT_COMPRESS();
+
     feed_corrupt(std::string("this is definitely not a gzip stream at all", 48), httplib::compress::error::incomplete);
 }
 
 TEST_CASE("Compressor: gzip checksum mismatch maps to bad_checksum", "[compressor]")
 {
+    SKIP_WITHOUT_COMPRESS();
+
     auto compressed = gzip_encode(std::string(4096, 'A'));
     REQUIRE(compressed.size() >= 8);
     std::string corrupt = compressed;
@@ -133,6 +138,8 @@ TEST_CASE("Compressor: gzip checksum mismatch maps to bad_checksum", "[compresso
 
 TEST_CASE("Compressor: zstd bad magic maps to bad_header", "[compressor]")
 {
+    SKIP_WITHOUT_COMPRESS();
+
     // zstd 帧魔数错误对应 ZSTD_error_prefix_unknown（-10）→ bad_header。
     std::string wire(32, 0);
     wire[0] ^= 0xFF;
@@ -141,6 +148,8 @@ TEST_CASE("Compressor: zstd bad magic maps to bad_header", "[compressor]")
 
 TEST_CASE("Compressor: brotli roundtrip via stream_decoder", "[compressor]")
 {
+    SKIP_WITHOUT_COMPRESS();
+
     std::string original = "brotli roundtrip payload 0123456789";
     auto wire = encode("br", original);
     REQUIRE_FALSE(wire.empty());
@@ -173,6 +182,8 @@ TEST_CASE("Compressor: brotli roundtrip via stream_decoder", "[compressor]")
 
 TEST_CASE("Compressor: brotli corrupt input maps to error_code, not exception", "[compressor]")
 {
+    SKIP_WITHOUT_COMPRESS();
+
     // 非 brotli 数据：开头即无效 → bad_header。
     feed_corrupt(std::string(64, '\0'), httplib::compress::error::bad_header, "br");
     // 合法流截断 → incomplete。
@@ -180,4 +191,3 @@ TEST_CASE("Compressor: brotli corrupt input maps to error_code, not exception", 
     REQUIRE_FALSE(wire.empty());
     feed_corrupt(wire.substr(0, wire.size() / 2), httplib::compress::error::incomplete, "br");
 }
-#endif

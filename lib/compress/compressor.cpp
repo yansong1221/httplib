@@ -11,6 +11,7 @@
 #include <boost/iostreams/filter/zstd.hpp>
 #include <boost/iostreams/filtering_stream.hpp>
 #include <exception>
+#include <variant>
 #include <zlib.h>
 #include <zstd_errors.h>
 #endif
@@ -204,170 +205,279 @@ namespace httplib::compress
         }
     } // namespace detail
 
-    class basic_compressor : public compressor
+    // 四种编码只是「推入哪个 filter」的差别：用标签联合 + std::visit 静态分派，
+    // 不再需要虚基类 / basic_compressor / 四个 adapter。
+    namespace
     {
-      public:
-        explicit basic_compressor() {}
+        struct codec_state
+        {
+            compressor::mode mode = compressor::mode::decode;
+            net::streambuf buffer_;
+            io::filtering_ostreambuf stream_;
+
+            template <typename Codec>
+            void
+            init(compressor::mode m, boost::system::error_code& ec)
+            {
+                mode = m;
+                try
+                {
+                    Codec::push_filter(m, stream_);
+                    stream_.push(buffer_);
+                }
+                catch (...)
+                {
+                    ec = detail::map_error(m, std::current_exception());
+                }
+            }
+
+            void
+            write(net::const_buffer const& buffer, bool more, boost::system::error_code& ec)
+            {
+                try
+                {
+                    io::write(stream_, static_cast<char const*>(buffer.data()), buffer.size());
+                    if (!more)
+                    {
+                        io::close(stream_);
+                    }
+                }
+                catch (...)
+                {
+                    ec = detail::map_error(mode, std::current_exception());
+                }
+            }
+
+            void
+            finish(boost::system::error_code& ec)
+            {
+                try
+                {
+                    io::close(stream_);
+                }
+                catch (...)
+                {
+                    ec = detail::map_error(mode, std::current_exception());
+                }
+            }
+
+            net::const_buffer
+            buffer() const
+            {
+                return buffer_.data();
+            }
+
+            void
+            consume_all()
+            {
+                buffer_.consume(buffer_.size());
+            }
+
+            void
+            consume(std::size_t bytes)
+            {
+                buffer_.consume(bytes);
+            }
+        };
+
+        struct gzip_tag
+        {
+            static void
+            push_filter(compressor::mode m, io::filtering_ostreambuf& stream)
+            {
+                switch (m)
+                {
+                    case compressor::mode::encode:
+                        stream.push(io::gzip_compressor(io::gzip_params(4, io::zlib::deflated, 15, 8, Z_FILTERED)));
+                        break;
+                    case compressor::mode::decode:
+                        stream.push(io::gzip_decompressor());
+                        break;
+                }
+            }
+        };
+
+        struct deflate_tag
+        {
+            static void
+            push_filter(compressor::mode m, io::filtering_ostreambuf& stream)
+            {
+                switch (m)
+                {
+                    case compressor::mode::encode:
+                        stream.push(io::zlib_compressor(io::zlib_params(Z_BEST_SPEED)));
+                        break;
+                    case compressor::mode::decode:
+                        stream.push(io::zlib_decompressor());
+                        break;
+                }
+            }
+        };
+
+        struct zstd_tag
+        {
+            static void
+            push_filter(compressor::mode m, io::filtering_ostreambuf& stream)
+            {
+                switch (m)
+                {
+                    case compressor::mode::encode:
+                        stream.push(io::zstd_compressor());
+                        break;
+                    case compressor::mode::decode:
+                        stream.push(io::zstd_decompressor());
+                        break;
+                }
+            }
+        };
+
+        struct br_tag
+        {
+            static void
+            push_filter(compressor::mode m, io::filtering_ostreambuf& stream)
+            {
+                switch (m)
+                {
+                    case compressor::mode::encode:
+                        stream.push(brotli_compressor(5));
+                        break;
+                    case compressor::mode::decode:
+                        stream.push(brotli_decompressor());
+                        break;
+                }
+            }
+        };
+
+        using codec_variant = std::variant<gzip_tag, deflate_tag, zstd_tag, br_tag>;
+
+        codec_variant
+        make_codec(std::string_view encoding)
+        {
+            if (encoding == "deflate")
+            {
+                return codec_variant { std::in_place_index<1> };
+            }
+            if (encoding == "zstd")
+            {
+                return codec_variant { std::in_place_index<2> };
+            }
+            if (encoding == "br")
+            {
+                return codec_variant { std::in_place_index<3> };
+            }
+            return codec_variant { std::in_place_index<0> };
+        }
+    } // namespace
+
+    struct compressor::impl
+    {
+        explicit impl(std::string_view encoding)
+            : codec_(make_codec(encoding))
+        {
+        }
 
         void
-        init(mode m, boost::system::error_code& ec) override
+        init(mode m, boost::system::error_code& ec)
         {
-            mode_ = m;
-            try
-            {
-                init_filtering_ostreambuf(m, stream_);
-                stream_.push(buffer_);
-            }
-            catch (...)
-            {
-                auto ep = std::current_exception();
-                ec = detail::map_error(m, ep);
-            }
+            std::visit([&](auto codec) { state_.init<decltype(codec)>(m, ec); }, codec_);
         }
 
         net::const_buffer
         buffer() const
         {
-            return buffer_.data();
+            return state_.buffer();
         }
+
         void
-        write(net::const_buffer const& buffer, bool more, boost::system::error_code& ec) override
+        write(net::const_buffer const& buffer, bool more, boost::system::error_code& ec)
         {
-            try
-            {
-                io::write(stream_, (char const*)buffer.data(), buffer.size());
-                if (!more)
-                {
-                    io::close(stream_);
-                }
-            }
-            catch (...)
-            {
-                auto ep = std::current_exception();
-                ec = detail::map_error(mode_, ep);
-            }
+            state_.write(buffer, more, ec);
         }
+
         void
-        finish(boost::system::error_code& ec) override
+        finish(boost::system::error_code& ec)
         {
-            try
-            {
-                io::close(stream_);
-            }
-            catch (...)
-            {
-                auto ep = std::current_exception();
-                ec = detail::map_error(mode_, ep);
-            }
+            state_.finish(ec);
         }
+
         void
         consume_all()
         {
-            buffer_.consume(buffer_.size());
+            state_.consume_all();
         }
+
         void
         consume(std::size_t bytes)
         {
-            buffer_.consume(bytes);
+            state_.consume(bytes);
         }
-
-      protected:
-        virtual void init_filtering_ostreambuf(mode m, io::filtering_ostreambuf& stream) = 0;
 
       private:
-        mode mode_ = mode::decode;
-        net::streambuf buffer_;
-        io::filtering_ostreambuf stream_;
+        codec_state state_;
+        codec_variant codec_;
     };
 
-    class gzip_compressor_adapter : public basic_compressor
+#else
+
+    // 未启用压缩：factory 不会构造 compressor，这里只为保持 impl 完整定义。
+    struct compressor::impl
     {
-      protected:
-        void
-        init_filtering_ostreambuf(mode m, io::filtering_ostreambuf& stream) override
-        {
-            switch (m)
-            {
-                case mode::encode:
-                    stream.push(io::gzip_compressor(io::gzip_params(4, io::zlib::deflated, 15, 8, Z_FILTERED)));
-                    break;
-                case mode::decode:
-                    stream.push(io::gzip_decompressor());
-                    break;
-                default:
-                    break;
-            }
-        }
-    };
-    class zlib_compressor_adapter : public basic_compressor
-    {
-      protected:
-        void
-        init_filtering_ostreambuf(mode m, io::filtering_ostreambuf& stream) override
-        {
-            switch (m)
-            {
-                case mode::encode:
-                    stream.push(io::zlib_compressor(io::zlib_params(Z_BEST_SPEED)));
-                    break;
-                case mode::decode:
-                    stream.push(io::zlib_decompressor());
-                    break;
-                default:
-                    break;
-            }
-        }
-    };
-    class zstd_compressor_adapter : public basic_compressor
-    {
-      protected:
-        void
-        init_filtering_ostreambuf(mode m, io::filtering_ostreambuf& stream) override
-        {
-            switch (m)
-            {
-                case mode::encode:
-                    stream.push(io::zstd_compressor());
-                    break;
-                case mode::decode:
-                    stream.push(io::zstd_decompressor());
-                    break;
-                default:
-                    break;
-            }
-        }
-    };
-    class brotli_compressor_adapter : public basic_compressor
-    {
-      protected:
-        void
-        init_filtering_ostreambuf(mode m, io::filtering_ostreambuf& stream) override
-        {
-            switch (m)
-            {
-                case mode::encode:
-                    stream.push(brotli_compressor(5));
-                    break;
-                case mode::decode:
-                    stream.push(brotli_decompressor());
-                    break;
-                default:
-                    break;
-            }
-        }
+        explicit impl(std::string_view) {}
+        void init(mode, boost::system::error_code& ec) { ec = {}; }
+        net::const_buffer buffer() const { return {}; }
+        void write(net::const_buffer const&, bool, boost::system::error_code& ec) { ec = {}; }
+        void finish(boost::system::error_code& ec) { ec = {}; }
+        void consume_all() {}
+        void consume(std::size_t) {}
     };
 
 #endif
 
-    compressor_factory::compressor_factory()
+    compressor::compressor(std::string_view encoding)
+        : impl_(std::make_unique<impl>(encoding))
     {
-#ifdef HTTPLIB_ENABLED_COMPRESS
-        register_compressor("gzip", []() { return std::make_unique<gzip_compressor_adapter>(); });
-        register_compressor("deflate", []() { return std::make_unique<zlib_compressor_adapter>(); });
-        register_compressor("zstd", []() { return std::make_unique<zstd_compressor_adapter>(); });
-        register_compressor("br", []() { return std::make_unique<brotli_compressor_adapter>(); });
-#endif
     }
+
+    compressor::~compressor() = default;
+    compressor::compressor(compressor&&) noexcept = default;
+    compressor& compressor::operator=(compressor&&) noexcept = default;
+
+    void
+    compressor::init(mode m, boost::system::error_code& ec)
+    {
+        impl_->init(m, ec);
+    }
+
+    net::const_buffer
+    compressor::buffer() const
+    {
+        return impl_->buffer();
+    }
+
+    void
+    compressor::write(net::const_buffer const& buffer, bool more, boost::system::error_code& ec)
+    {
+        impl_->write(buffer, more, ec);
+    }
+
+    void
+    compressor::finish(boost::system::error_code& ec)
+    {
+        impl_->finish(ec);
+    }
+
+    void
+    compressor::consume_all()
+    {
+        impl_->consume_all();
+    }
+
+    void
+    compressor::consume(std::size_t bytes)
+    {
+        impl_->consume(bytes);
+    }
+
     compressor_factory&
     compressor_factory::instance()
     {
@@ -378,40 +488,38 @@ namespace httplib::compress
     std::vector<std::string> const&
     compressor_factory::supported_encoding() const
     {
-        static std::vector<std::string> result = [this]()
+        static std::vector<std::string> const result = []()
         {
-            std::vector<std::string> result;
-            for (auto const& v : creators_)
-            {
-                result.push_back(v.first);
-            }
-            return result;
+#ifdef HTTPLIB_ENABLED_COMPRESS
+            return std::vector<std::string> { "gzip", "deflate", "zstd", "br" };
+#else
+            return std::vector<std::string> {};
+#endif
         }();
         return result;
-    }
-
-    void
-    compressor_factory::register_compressor(std::string const& encoding, create_function&& func)
-    {
-        creators_[encoding] = std::move(func);
     }
 
     compressor::ptr
     compressor_factory::create(std::string_view encoding)
     {
-        auto iter = creators_.find(encoding);
-        if (iter == creators_.end())
+        if (!is_supported_encoding(encoding))
         {
             return nullptr;
         }
-        return iter->second();
+        return std::make_unique<compressor>(encoding);
     }
 
     bool
     compressor_factory::is_supported_encoding(std::string_view encoding) const
     {
-        auto iter = creators_.find(encoding);
-        return iter != creators_.end();
+        for (auto const& name : supported_encoding())
+        {
+            if (name == encoding)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
 } // namespace httplib::compress

@@ -266,6 +266,7 @@ namespace httplib::detail
         void
         prepare_payload()
         {
+            refresh_encoding();
             // 转换编码（gzip/br/...）会改写字节长度，明文 Content-Length 不再成立。
             // 分帧由 msg_.prepare_payload() 完成：只在 HTTP/1.1 上选 chunked，
             // 而 HTTP/1.0 没有 chunked 传输编码，只能不写 Content-Length、靠关连接定界 body。
@@ -373,6 +374,7 @@ namespace httplib::detail
         reset_header_sent() noexcept
         {
             header_sent_ = false;
+            transforms_encoding_ = false;
             msg_.clear();
         }
 
@@ -397,17 +399,7 @@ namespace httplib::detail
         net::awaitable<boost::system::error_code>
         write_message(bool headers_only = false)
         {
-            auto lock = co_await lock_write();
-            if (!lock)
-            {
-                co_return aborted();
-            }
-            if (sr_ && sr_->is_header_done())
-            {
-                co_return invalid_argument();
-            }
-            prepare_payload();
-            co_return co_await write_message_locked(headers_only);
+            co_return co_await write_message_impl(headers_only, false);
         }
 
         /// 合并写快路径：小消息的 header 与单块 body 一次写出，省掉一次 sendmsg、一次超时排程
@@ -420,57 +412,7 @@ namespace httplib::detail
         net::awaitable<boost::system::error_code>
         write_message_coalesced(bool headers_only = false)
         {
-            auto lock = co_await lock_write();
-            if (!lock)
-            {
-                co_return aborted();
-            }
-            if (sr_ && sr_->is_header_done())
-            {
-                co_return invalid_argument();
-            }
-            prepare_payload();
-            if (headers_only || transforms_encoding() || !source_ || msg_.chunked())
-            {
-                co_return co_await write_message_locked(headers_only);
-            }
-
-            // 有正长度才合并：长度未知（流式/压缩）与空 body 交给两步写；正长度且不超过
-            // 阈值的消息中，source 一次 next() 即可产出全部 body（阈值即 file_source
-            // 单块大小），header 与 body 可一次写出。
-            // 空 body 不能走这条快路径：empty_source 不产块，且序列化器从初始状态一次
-            // async_write 时不会驱动到 done，204 响应会让客户端一直等下去。
-            auto const body_length = source_.content_length();
-            if (!body_length || *body_length == 0 || *body_length > coalesce_limit_)
-            {
-                co_return co_await write_message_locked(headers_only);
-            }
-
-            boost::system::error_code ec;
-            auto chunk = source_.next(ec);
-            // 已知正长度且未超阈值，内置 source 一次 next() 必然产出全部 body；
-            // 违约（无块或仍有后续块）时不能写出残缺响应，直接关闭连接。
-            if (ec || !chunk || chunk->second)
-            {
-                msg_.keep_alive(false);
-                co_return ec ? ec : invalid_argument();
-            }
-
-            msg_.body().data = const_cast<void*>(chunk->first.data());
-            msg_.body().size = chunk->first.size();
-            msg_.body().more = false;
-            reset_serializer();
-            co_await task_->write(serializer(), ec);
-            header_sent_ = true;
-            if (ec == httplib::detail::http_error::need_buffer)
-            {
-                ec = {};
-            }
-            else if (ec)
-            {
-                msg_.keep_alive(false);
-            }
-            co_return ec;
+            co_return co_await write_message_impl(headers_only, true);
         }
 
         // ---- 流式写 ----
@@ -540,6 +482,62 @@ namespace httplib::detail
                 co_return util::async_mutex::guard {};
             }
             co_return co_await write_mutex_->lock();
+        }
+
+        net::awaitable<boost::system::error_code>
+        write_message_impl(bool headers_only, bool allow_coalesce)
+        {
+            auto lock = co_await lock_write();
+            if (!lock)
+            {
+                co_return aborted();
+            }
+            if (sr_ && sr_->is_header_done())
+            {
+                co_return invalid_argument();
+            }
+            prepare_payload();
+            if (!allow_coalesce || headers_only || transforms_encoding() || !source_ || msg_.chunked())
+            {
+                co_return co_await write_message_locked(headers_only);
+            }
+
+            // 有正长度才合并：长度未知（流式/压缩）与空 body 交给两步写；正长度且不超过
+            // 阈值的消息中，source 一次 next() 即可产出全部 body（阈值即 file_source
+            // 单块大小），header 与 body 可一次写出。
+            // 空 body 不能走这条快路径：empty_source 不产块，且序列化器从初始状态一次
+            // async_write 时不会驱动到 done，204 响应会让客户端一直等下去。
+            auto const body_length = source_.content_length();
+            if (!body_length || *body_length == 0 || *body_length > coalesce_limit_)
+            {
+                co_return co_await write_message_locked(headers_only);
+            }
+
+            boost::system::error_code ec;
+            auto chunk = source_.next(ec);
+            // 已知正长度且未超阈值，内置 source 一次 next() 必然产出全部 body；
+            // 违约（无块或仍有后续块）时不能写出残缺响应，直接关闭连接。
+            if (ec || !chunk || chunk->second)
+            {
+                msg_.keep_alive(false);
+                co_return ec ? ec : invalid_argument();
+            }
+
+            msg_.body().data = const_cast<void*>(chunk->first.data());
+            msg_.body().size = chunk->first.size();
+            msg_.body().more = false;
+            reset_serializer();
+            co_await task_->write(serializer(), ec);
+            header_sent_ = true;
+            if (ec == httplib::detail::http_error::need_buffer)
+            {
+                ec = {};
+            }
+            else if (ec)
+            {
+                msg_.keep_alive(false);
+            }
+            co_return ec;
         }
 
         net::awaitable<boost::system::error_code>
@@ -642,6 +640,7 @@ namespace httplib::detail
             // 只重置 body 与编码器状态；chunked / content-length 由调用方事先在 base() 上配置
             // （relay 透传上游头、chunked 由调用方置位），故这里不能动 header。
             discard_body();
+            refresh_encoding();
             auto& sr = serializer();
             co_await task_->write_header(sr, ec);
             if (ec)
@@ -655,10 +654,18 @@ namespace httplib::detail
 
         /// 当前 message 是否配置了转换编码（gzip/br/...）；identity / 未设置时为否。
         bool
-        transforms_encoding() const
+        transforms_encoding() const noexcept
+        {
+            return transforms_encoding_;
+        }
+
+        /// 在分帧/开始流式写时刷新缓存，避免逐块查压缩工厂。
+        void
+        refresh_encoding()
         {
             auto encoding = message_get(msg_, httplib::field::content_encoding);
-            return !encoding.empty() && compress::compressor_factory::instance().is_supported_encoding(encoding);
+            transforms_encoding_ = !encoding.empty()
+                                   && compress::compressor_factory::instance().is_supported_encoding(encoding);
         }
 
         // ---- body 写原语（所有 body 字节最终由这两个函数落到序列化器）----
@@ -763,6 +770,8 @@ namespace httplib::detail
 
         /// header 写出成功事实闩锁，见 @ref header_sent。
         bool header_sent_ = false;
+        /// Content-Encoding 是否为受支持的转换编码，见 @ref refresh_encoding。
+        bool transforms_encoding_ = false;
 
         // 序列化器的 is_header_done() / is_done() 不是 const 成员，但
         // header_done() / body_done() 要作为只读查询使用；与原先 unique_ptr 在

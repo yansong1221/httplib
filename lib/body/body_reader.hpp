@@ -209,12 +209,12 @@ namespace httplib::detail
         net::awaitable<boost::system::error_code>
         read_body()
         {
-            co_return co_await read_body_impl(nullptr);
+            co_return co_await read_body_impl(httplib::detail::sink_variant {});
         }
 
         /// 读剩余 body 进指定 sink 并物化（强制类型，即使无 body 也产出该类型）。
         net::awaitable<boost::system::error_code>
-        read_body(httplib::detail::sink_ptr sink)
+        read_body(httplib::detail::sink_variant sink)
         {
             co_return co_await read_body_impl(std::move(sink));
         }
@@ -308,7 +308,7 @@ namespace httplib::detail
         }
 
         net::awaitable<boost::system::error_code>
-        read_body_impl(httplib::detail::sink_ptr sink)
+        read_body_impl(httplib::detail::sink_variant sink)
         {
             // body 已经物化。
             if (state_.has())
@@ -362,34 +362,34 @@ namespace httplib::detail
             }
 
             boost::system::error_code ec;
-            sink->init(content_length, ec);
+            sink.init(content_length, ec);
             if (ec)
             {
                 co_return ec;
             }
 
             auto const encoding = detail::message_header(raw_parser_.get(), "Content-Encoding");
-            auto direct = is_identity_encoding(encoding) ? sink->direct_buffer(content_length)
+            auto direct = is_identity_encoding(encoding) ? sink.direct_buffer(content_length)
                                                          : net::mutable_buffer {};
             if (direct.size() > 0)
             {
                 // 明文且已知长度：直接写入 sink 提供的缓冲，省掉 staging 拷贝与 64KB 协程帧。
                 auto const n = co_await read_direct_locked(direct, ec);
-                sink->commit_direct(n);
+                sink.commit_direct(n);
             }
             else
             {
-                ec = co_await read_to_sink_locked(*sink);
+                ec = co_await read_to_sink_locked(sink);
             }
             if (ec)
             {
                 co_return ec;
             }
-            co_return finish_materialized_locked(*sink);
+            co_return finish_materialized_locked(sink);
         }
 
         boost::system::error_code
-        finish_materialized_locked(sink& target)
+        finish_materialized_locked(httplib::detail::sink_variant& target)
         {
             boost::system::error_code ec;
             target.finish(ec);
@@ -428,7 +428,7 @@ namespace httplib::detail
         // 通用路径：逐块取解压结果喂给 sink。64KB 暂存数组放在独立协程帧里，
         // 只有真正走 staging 的 body 才承担这份栈帧分配。
         net::awaitable<boost::system::error_code>
-        read_to_sink_locked(sink& target)
+        read_to_sink_locked(httplib::detail::sink_variant& target)
         {
             boost::system::error_code ec;
             std::array<char, staging_size> out_buf;
