@@ -175,16 +175,23 @@ namespace httplib::detail
             if (n == 0)
             {
                 ec = {};
+                close();
                 return std::nullopt;
             }
             auto const nread = read(buf_, n);
             if (nread == 0)
             {
                 ec = httplib::detail::http_error::short_read;
+                close();
                 return std::nullopt;
             }
             *pos_ += nread;
-            return std::make_pair(net::const_buffer(buf_, nread), *pos_ < static_cast<std::uint64_t>(range.second));
+            bool const more = *pos_ < static_cast<std::uint64_t>(range.second);
+            if (!more)
+            {
+                close();
+            }
+            return std::make_pair(net::const_buffer(buf_, nread), more);
         }
 
         if (!range_index_)
@@ -196,6 +203,7 @@ namespace httplib::detail
         if (*range_index_ >= static_cast<int>(ranges_.size()))
         {
             ec = {};
+            close();
             return std::nullopt;
         }
         auto const& range = ranges_.at(static_cast<std::size_t>(*range_index_));
@@ -231,6 +239,7 @@ namespace httplib::detail
                 if (nread == 0)
                 {
                     ec = httplib::detail::http_error::short_read;
+                    close();
                     return std::nullopt;
                 }
                 *pos_ += nread;
@@ -244,6 +253,7 @@ namespace httplib::detail
                 {
                     end += fmt::format("--{}--\r\n", boundary_);
                     step_ = step::eof;
+                    close();
                 }
                 else
                 {
@@ -256,6 +266,7 @@ namespace httplib::detail
             default:
                 break;
         }
+        close();
         return std::nullopt;
     }
 

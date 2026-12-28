@@ -55,6 +55,22 @@ namespace httplib::detail
             split_ = value;
         }
 
+        /// 原地重置到下一条消息；保留 header_buf_ 容量供连接级复用。
+        void
+        reset() noexcept
+        {
+            header_buf_.clear();
+            header_off_ = 0;
+            header_built_ = false;
+            header_done_ = false;
+            done_ = false;
+            chunked_ = false;
+            complete_pending_ = false;
+            chunk_prefix_len_ = 0;
+            piece_head_ = 0;
+            piece_count_ = 0;
+        }
+
         /// 只准备头部字节（供 write_header 使用）。
         void prepare_header();
         /// 准备下一批待写字节；需要新的 body 输入时 ec 置为 need_buffer。

@@ -10,11 +10,11 @@
 namespace httplib::query
 {
     std::optional<std::string_view>
-    params::find_raw(std::string const& key) const
+    params::find_raw(std::string_view key) const
     {
         for (auto const& item : params_)
         {
-            if (item.first == key)
+            if (std::string_view(item.first) == key)
             {
                 return std::string_view(item.second);
             }
@@ -23,23 +23,23 @@ namespace httplib::query
     }
 
     std::string_view
-    params::at_raw(std::string const& key) const
+    params::at_raw(std::string_view key) const
     {
         auto value = find_raw(key);
         if (!value)
         {
-            throw std::runtime_error("Key not found: " + key);
+            throw std::runtime_error("Key not found: " + std::string(key));
         }
         return *value;
     }
 
     std::vector<std::string_view>
-    params::all_raw(std::string const& key) const
+    params::all_raw(std::string_view key) const
     {
         std::vector<std::string_view> values;
         for (auto const& item : params_)
         {
-            if (item.first == key)
+            if (std::string_view(item.first) == key)
             {
                 values.push_back(item.second);
             }
@@ -48,7 +48,7 @@ namespace httplib::query
     }
 
     bool
-    params::has(std::string const& key) const
+    params::has(std::string_view key) const
     {
         return find_raw(key).has_value();
     }
@@ -132,9 +132,9 @@ namespace httplib::query
     }
 
     void
-    params::add_raw(std::string const& key, std::string const& val)
+    params::add_raw(std::string_view key, std::string_view val)
     {
-        params_.emplace_back(key, val);
+        params_.emplace_back(std::string(key), std::string(val));
     }
 
 } // namespace httplib::query

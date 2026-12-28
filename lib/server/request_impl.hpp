@@ -30,15 +30,21 @@ namespace httplib::server
         using body_reader_t = httplib::detail::body_reader<true, session, server_request_parser>;
         using param_map = httplib::detail::pmr_string_map<std::pmr::string>;
 
-        impl(tcp::endpoint const& local_endpoint,
+        impl(std::shared_ptr<session> conn,
+             tcp::endpoint const& local_endpoint,
              tcp::endpoint const& remote_endpoint,
-             server_request_parser&& header_parser,
-             std::shared_ptr<session> conn,
              bool is_ssl,
              std::pmr::memory_resource* arena,
+             std::uint64_t header_limit,
+             std::uint64_t body_limit,
              httplib::form_data::param const* form_data_params)
-            : body_reader_t(
-                  conn->executor(), conn.get(), std::move(header_parser), conn->body_limit(), {}, arena, conn)
+            : body_reader_t(conn->executor(),
+                            conn.get(),
+                            server_request_parser(arena, header_limit, body_limit),
+                            body_limit,
+                            {},
+                            arena,
+                            conn)
             , conn_(std::move(conn))
             , local_endpoint_(local_endpoint)
             , remote_endpoint_(remote_endpoint)
@@ -46,33 +52,57 @@ namespace httplib::server
             , arena_(arena)
             , path_params_(httplib::detail::make_pmr_string_map<std::pmr::string>(arena))
         {
-            auto const target = get().target();
-            auto const pos = target.find('?');
-
-            raw_path_ = target.substr(0, pos);
-
-            if (pos != std::string_view::npos)
-            {
-                query_view_ = target.substr(pos + 1);
-            }
             set_form_data_params(form_data_params);
         }
 
         // server_request_parser 的移动构造会重绑定 llhttp 回调的 this 指针；
         // impl 自身只在 make_unique 后整体移入 request，不移动。
+        // 注意：WS 升级时 request 移交给 websocket_conn_impl，可能比 session 活得更久，
+        // 因此 request::impl 自身不能从连接级 arena 分配。
         impl(impl&& other) noexcept = delete;
         impl& operator=(impl&& other) noexcept = delete;
+
+        /// 连接级复用：原地重启解析器与读取状态，保留 header/path_params 的桶容量。
+        void
+        restart(std::shared_ptr<session> conn,
+                tcp::endpoint const& local_endpoint,
+                tcp::endpoint const& remote_endpoint,
+                bool is_ssl,
+                std::pmr::memory_resource* arena,
+                std::uint64_t header_limit,
+                std::uint64_t body_limit,
+                httplib::form_data::param const* form_data_params)
+        {
+            conn_ = std::move(conn);
+            local_endpoint_ = local_endpoint;
+            remote_endpoint_ = remote_endpoint;
+            is_ssl_ = is_ssl;
+            arena_ = arena;
+            decoded_segments_.reset();
+            path_params_.clear();
+            query_params_loaded_ = false;
+            data_.clear();
+            this->restart_parser(arena, header_limit, body_limit);
+            this->reset_for_reuse(body_limit, arena, form_data_params);
+        }
+
+        server_request_parser&
+        parser() noexcept
+        {
+            return this->raw_parser();
+        }
 
         std::string_view
         path() const
         {
-            return raw_path_;
+            auto const target = get().target();
+            return target.substr(0, target.find('?'));
         }
 
         std::string
         decoded_path() const
         {
-            return url::url_decode(raw_path_);
+            return url::url_decode(path());
         }
 
         std::span<std::string const>
@@ -83,7 +113,7 @@ namespace httplib::server
             if (!decoded_segments_)
             {
                 decoded_segments_.emplace(std::pmr::polymorphic_allocator<std::string> { arena_ });
-                *decoded_segments_ = detail::decode_path_segments(raw_path_, arena_);
+                *decoded_segments_ = detail::decode_path_segments(path(), arena_);
             }
             return *decoded_segments_;
         }
@@ -95,13 +125,17 @@ namespace httplib::server
         httplib::query::params const&
         query_params() const
         {
-            // 按需解码：未使用 query_params() 的请求不解析查询参数。
-            if (!query_params_)
+            // 按需解码：未使用 query_params() 的请求不解析查询参数；
+            // params 随 request::impl 连接级复用，decode() 保留 vector 容量。
+            if (!query_params_loaded_)
             {
-                query_params_.emplace();
-                query_params_->decode(query_view_);
+                auto const target = get().target();
+                auto const pos = target.find('?');
+                query_params_.decode(pos == std::string_view::npos ? std::string_view {}
+                                                                  : target.substr(pos + 1));
+                query_params_loaded_ = true;
             }
-            return *query_params_;
+            return query_params_;
         }
 
         net::ip::address
@@ -214,17 +248,19 @@ namespace httplib::server
         make_request(std::shared_ptr<session> conn,
                      tcp::endpoint const& local_endpoint,
                      tcp::endpoint const& remote_endpoint,
-                     server_request_parser&& header_parser,
                      bool is_ssl,
                      std::pmr::memory_resource* arena,
+                     std::uint64_t header_limit,
+                     std::uint64_t body_limit,
                      httplib::form_data::param const* form_data_params)
         {
-            auto _impl = std::make_unique<request::impl>(local_endpoint,
+            auto _impl = std::make_unique<request::impl>(std::move(conn),
+                                                         local_endpoint,
                                                          remote_endpoint,
-                                                         std::move(header_parser),
-                                                         std::move(conn),
                                                          is_ssl,
                                                          arena,
+                                                         header_limit,
+                                                         body_limit,
                                                          form_data_params);
             return request(std::move(_impl));
         }
@@ -239,11 +275,10 @@ namespace httplib::server
         std::shared_ptr<session> conn_;
 
         /// 按字面 '/' 分段后逐段解码的结果；段边界不会因 %2F 丢失。
-        /// decoded_path() 不缓存：它只用于展示，按需解码即可。
-        std::string_view raw_path_;
-        std::string_view query_view_;
+        /// path() 直接从 parser 的 target 切分；decoded_path() 不缓存，按需解码即可。
         mutable std::optional<std::pmr::vector<std::string>> decoded_segments_;
-        mutable std::optional<httplib::query::params> query_params_;
+        mutable httplib::query::params query_params_;
+        mutable bool query_params_loaded_ = false;
 
         tcp::endpoint local_endpoint_;
         tcp::endpoint remote_endpoint_;

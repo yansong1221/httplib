@@ -19,7 +19,11 @@ namespace httplib::server
         };
 
       public:
-        explicit stream_writer_impl(std::shared_ptr<response::impl> resp) : resp_(std::move(resp)) {}
+        explicit stream_writer_impl(std::shared_ptr<response::impl> resp)
+            : resp_(resp)
+            , epoch_(resp ? resp->epoch() : 0)
+        {
+        }
 
         net::awaitable<void>
         write_header(httplib::status status, httplib::headers const& headers, boost::system::error_code& ec) override
@@ -38,7 +42,7 @@ namespace httplib::server
         write_body(net::const_buffer const& data, bool more, boost::system::error_code& ec) override
         {
             auto resp = resp_.lock();
-            if (!resp)
+            if (!resp || resp->epoch() != epoch_)
             {
                 ec = net::error::operation_aborted;
                 co_return;
@@ -65,7 +69,7 @@ namespace httplib::server
             // 整个 co_await 期间持有 impl：即使 response 在挂起期间析构，begin_stream
             // 也不会踩到已释放对象；连接关闭由 task/stream 侧以 ec 收口。
             auto resp = resp_.lock();
-            if (!resp)
+            if (!resp || resp->epoch() != epoch_)
             {
                 ec = net::error::operation_aborted;
                 co_return;
@@ -87,6 +91,7 @@ namespace httplib::server
         // 只弱持有 response：writer 被带出 handler 时不会悬垂，越界写返回
         // operation_aborted，而不是踩已释放的 response::impl。
         std::weak_ptr<response::impl> resp_;
+        std::uint64_t epoch_ = 0;
         mode mode_ = mode::chunked;
     };
 

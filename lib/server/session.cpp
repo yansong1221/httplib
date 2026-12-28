@@ -203,9 +203,65 @@ namespace httplib::server
             }
         }
 
-        // 退出前无条件收敛到 closed_state：释放 state 中持有的 stream / conn / request。
+        // 释放连接级复用的槽位（打破 request::impl::conn_ -> session 的引用环），
+        // 再无条件收敛到 closed_state：释放 state 中持有的 stream / conn / request。
+        req_slot_.reset();
+        resp_slot_.reset();
         state_.emplace<closed_state>();
         co_return;
+    }
+
+    request&
+    session::acquire_request(tcp::endpoint const& local_endp,
+                             tcp::endpoint const& remote_endp,
+                             bool is_ssl,
+                             std::uint64_t header_limit,
+                             std::uint64_t body_limit,
+                             httplib::form_data::param const* form_data_params)
+    {
+        auto self_ptr = shared_from_this();
+        auto* arena = connection_arena_.resource();
+        if (!req_slot_)
+        {
+            req_slot_ = std::make_unique<request>(request::impl::make_request(self_ptr,
+                                                                             local_endp,
+                                                                             remote_endp,
+                                                                             is_ssl,
+                                                                             arena,
+                                                                             header_limit,
+                                                                             body_limit,
+                                                                             form_data_params));
+        }
+        else
+        {
+            get_impl(*req_slot_).restart(std::move(self_ptr),
+                                         local_endp,
+                                         remote_endp,
+                                         is_ssl,
+                                         arena,
+                                         header_limit,
+                                         body_limit,
+                                         form_data_params);
+        }
+        return *req_slot_;
+    }
+
+    response&
+    session::acquire_response(unsigned int version, bool keep_alive)
+    {
+        auto self_ptr = shared_from_this();
+        auto* arena = connection_arena_.resource();
+        if (!resp_slot_)
+        {
+            // response 未声明移动构造，直接 new 出对象交给 unique_ptr（无额外分配）。
+            resp_slot_ = std::unique_ptr<response>(
+                new response(response::impl::create(version, keep_alive, std::move(self_ptr), arena)));
+        }
+        else
+        {
+            get_impl(*resp_slot_).restart(version, keep_alive, std::move(self_ptr));
+        }
+        return *resp_slot_;
     }
 
     net::awaitable<session::state_t>
@@ -279,19 +335,26 @@ namespace httplib::server
 
         for (;;)
         {
-            // 上一轮的 request / response（含 header 字段、body source、async_mutex
-            // impl 等）已在本循环体末尾析构；此处 reset 回收其 arena 分配供本次请求复用。
-            // 若仍有对象越过请求生命周期持有 arena 分配，debug 下由 request_arena::reset()
-            // 的活跃分配断言拦截。
-            self.request_arena_.reset();
             auto const* config = server_impl->config();
-            // 解析器字段集合分配自请求 arena：由 arena 资源构造消息的字段集合，
-            // 头部经 llhttp 填充，body 由 session 读取直接写入目标缓冲。
-            server_request_parser parser(self.request_arena_.resource(),
-                                         server_impl->header_limit(),
-                                         server_impl->body_limit());
+            // 每 512 次请求在边界重建连接级槽位并 reset arena，限制长连接内存高水位；
+            // 其余请求直接原地复用 request / response，保留 header map 与序列化器容量。
+            if (self.http_requests_ != 0 && self.http_requests_ % 512 == 0)
+            {
+                self.req_slot_.reset();
+                self.resp_slot_.reset();
+                self.connection_arena_.reset();
+            }
+            ++self.http_requests_;
 
-            co_await self.read_header(parser, ec);
+            // 解析器随 request::impl 连接级复用；头部字段由 llhttp 填充到其消息字段集合。
+            auto& req = self.acquire_request(local_endp,
+                                             remote_endp,
+                                             stream.is_ssl(),
+                                             server_impl->header_limit(),
+                                             server_impl->body_limit(),
+                                             &config->form_data);
+
+            co_await self.read_header(get_impl(req).parser(), ec);
             if (ec)
             {
                 LOG_TRACE(config->logger, "read http header failed: {}", ec.message());
@@ -299,14 +362,6 @@ namespace httplib::server
             }
             auto start_time = std::chrono::steady_clock::now();
             auto self_ptr = self.shared_from_this();
-
-            auto req = request::impl::make_request(self_ptr,
-                                                   local_endp,
-                                                   remote_endp,
-                                                   std::move(parser),
-                                                   stream.is_ssl(),
-                                                   self.request_arena_.resource(),
-                                                   &config->form_data);
 
             if (httplib::detail::is_websocket_upgrade(get_impl(req).get()))
             {
@@ -326,20 +381,22 @@ namespace httplib::server
                         ws_prebuffer.assign(static_cast<char const*>(data.data()), data.size());
                         self.read_buffer_.clear();
                     }
+                    // 移交 request 的所有权，作废本连接的复用槽位（此连接不再解析 HTTP）。
+                    auto req_owned = std::move(req);
+                    self.req_slot_.reset();
+                    self.resp_slot_.reset();
                     auto conn = std::make_shared<websocket_conn_impl>(
                         server_impl,
                         httplib::websocket::stream(std::move(stream), ws_prebuffer),
-                        std::move(req),
+                        std::move(req_owned),
                         std::move(*ws_entry),
                         self.core_index_);
                     co_return state_t { std::in_place_type<websocket_state>, std::move(conn) };
                 }
                 LOG_DEBUG(config->logger, "ws upgrade miss ws routes, downgrade to http {}", req.target());
             }
-            auto resp = response::impl::create(get_impl(req).get().version(),
-                                               get_impl(req).get().keep_alive(),
-                                               self_ptr,
-                                               self.request_arena_.resource());
+            auto& resp = self.acquire_response(get_impl(req).get().version(),
+                                                get_impl(req).get().keep_alive());
 
             auto h_start = std::chrono::steady_clock::time_point {};
             auto handler_ms = std::chrono::milliseconds::zero();
@@ -368,7 +425,7 @@ namespace httplib::server
                         auto cont_resp = response::impl::create(get_impl(req).get().version(),
                                                                 true,
                                                                 self_ptr,
-                                                                self.request_arena_.resource());
+                                                                self.connection_arena_.resource());
                         cont_resp.set_empty_content(status::continue_);
                         if (!co_await self.async_write(req, cont_resp, config))
                         {
@@ -451,9 +508,13 @@ namespace httplib::server
                 // 放行(<300)进入隧道；否则回写拒绝响应后结束本会话（不再继续读下一个请求）。
                 if (resp.result_int() < 300)
                 {
+                    // CONNECT 升级：移交 request 所有权并作废复用槽位。
+                    auto req_owned = std::move(req);
+                    self.req_slot_.reset();
+                    self.resp_slot_.reset();
                     co_return state_t { std::in_place_type<proxy_state>,
                                         std::move(stream),
-                                        std::move(req),
+                                        std::move(req_owned),
                                         self.executor() };
                 }
                 resp.keep_alive(false);
@@ -527,11 +588,11 @@ namespace httplib::server
         auto resp = response::impl::create(get_impl(req).get().version(),
                                            get_impl(req).get().keep_alive(),
                                            nullptr,
-                                           self.request_arena_.resource());
+                                           self.connection_arena_.resource());
         get_impl(resp).base().reason("Connection Established");
         get_impl(resp).base().result(httplib::status::ok);
         get_impl(resp).content_length(0);
-        httplib::detail::body_writer<false, proxy_state> writer(self.request_arena_.resource(),
+        httplib::detail::body_writer<false, proxy_state> writer(self.connection_arena_.resource(),
                                                                self.shared_from_this());
         writer.attach(&st, st.stream.get_executor());
         writer.base() = get_impl(resp).base();

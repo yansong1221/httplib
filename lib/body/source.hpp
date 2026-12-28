@@ -213,6 +213,16 @@ namespace httplib::detail
 
         chunk_t next(boost::system::error_code& ec);
 
+        /// 读完或出错后立即释放底层文件句柄（Windows 下别让复用槽位继续锁住文件）。
+        void
+        close()
+        {
+            if (file_.is_open())
+            {
+                file_.close();
+            }
+        }
+
       private:
         std::size_t read(char* dest, std::size_t n);
 

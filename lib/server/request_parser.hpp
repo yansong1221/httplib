@@ -41,6 +41,10 @@ namespace httplib::server
         server_request_parser& operator=(server_request_parser const&) = delete;
         server_request_parser(server_request_parser&& other) noexcept;
 
+        /// 原地重置到下一条请求；保留 message_ 字段集合与暂存字符串的容量。
+        void
+        restart(std::pmr::memory_resource* arena, std::uint64_t header_limit, std::uint64_t body_limit);
+
         message_type&
         get() noexcept
         {

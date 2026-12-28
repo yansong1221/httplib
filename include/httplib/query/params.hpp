@@ -55,7 +55,7 @@ namespace httplib::query
         template <typename T = std::string_view>
             requires scalar_or_view<T>
         T
-        at(std::string const& key) const
+        at(std::string_view key) const
         {
             return value_or_throw(convert<T>(at_raw(key)));
         }
@@ -70,7 +70,7 @@ namespace httplib::query
         template <typename T = std::string>
             requires scalar<T>
         T
-        at(std::string const& key, std::type_identity_t<T> const& fallback) const
+        at(std::string_view key, std::type_identity_t<T> const& fallback) const
         {
             auto value = find_raw(key);
             if (!value)
@@ -89,7 +89,7 @@ namespace httplib::query
         template <typename T = std::string_view>
             requires scalar_or_view<T>
         boost::system::result<T>
-        try_at(std::string const& key) const
+        try_at(std::string_view key) const
         {
             auto value = find_raw(key);
             if (!value)
@@ -108,7 +108,7 @@ namespace httplib::query
         template <typename T = std::string_view>
             requires scalar_or_view<T>
         std::vector<T>
-        all(std::string const& key) const
+        all(std::string_view key) const
         {
             return value_or_throw(try_all<T>(key));
         }
@@ -122,7 +122,7 @@ namespace httplib::query
         template <typename T = std::string_view>
             requires scalar_or_view<T>
         boost::system::result<std::vector<T>>
-        try_all(std::string const& key) const
+        try_all(std::string_view key) const
         {
             std::vector<T> result {};
             for (auto const& sv : all_raw(key))
@@ -144,7 +144,7 @@ namespace httplib::query
         template <typename T>
             requires scalar<T> || std::convertible_to<T, std::string_view>
         void
-        add(std::string const& key, T const& val)
+        add(std::string_view key, T const& val)
         {
             if constexpr (std::same_as<T, bool>)
             {
@@ -152,7 +152,7 @@ namespace httplib::query
             }
             else if constexpr (std::same_as<T, std::string>)
             {
-                add_raw(key, std::move(val));
+                add_raw(key, val);
             }
             else if constexpr (std::convertible_to<T, std::string_view>)
             {
@@ -167,7 +167,7 @@ namespace httplib::query
         /// \brief 是否存在该 key。
         /// \param key 键。
         /// \return 存在返回 \c true ，否则 \c false 。
-        bool has(std::string const& key) const;
+        bool has(std::string_view key) const;
 
         /// \brief 是否没有任何参数。
         /// \return 无参数时返回 \c true 。
@@ -189,17 +189,17 @@ namespace httplib::query
 
       private:
         /// \brief 追加原始 key/value，不做类型转换。
-        void add_raw(std::string const& key, std::string const& val);
+        void add_raw(std::string_view key, std::string_view val);
 
         /// \brief 取 key 的第一个原始值；未命中返回空。
-        std::optional<std::string_view> find_raw(std::string const& key) const;
+        std::optional<std::string_view> find_raw(std::string_view key) const;
 
         /// \brief 取 key 的第一个原始值。
         /// \throws std::runtime_error key 不存在时。
-        std::string_view at_raw(std::string const& key) const;
+        std::string_view at_raw(std::string_view key) const;
 
         /// \brief 取 key 的全部原始值，按插入顺序。
-        std::vector<std::string_view> all_raw(std::string const& key) const;
+        std::vector<std::string_view> all_raw(std::string_view key) const;
 
         /// \brief 取 result 中的值，失败时抛出带错误码的异常。
         /// \throws boost::system::system_error result 持有错误时。

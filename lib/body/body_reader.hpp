@@ -73,6 +73,12 @@ namespace httplib::detail
         body_reader(body_reader&&) noexcept = default;
         body_reader& operator=(body_reader&&) noexcept = default;
 
+        raw_parser_t&
+        raw_parser() noexcept
+        {
+            return raw_parser_;
+        }
+
         auto&
         get()
         {
@@ -97,6 +103,28 @@ namespace httplib::detail
         set_form_data_params(httplib::form_data::param const* params)
         {
             form_params_ = params;
+        }
+
+        /// 连接级复用：原地重启底层解析器（保留字段集合容量），并清空上一请求的读取状态。
+        template <typename... Args>
+        void
+        restart_parser(Args&&... args)
+        {
+            raw_parser_.restart(std::forward<Args>(args)...);
+        }
+
+        void
+        reset_for_reuse(std::uint64_t body_limit,
+                        std::pmr::memory_resource* arena,
+                        httplib::form_data::param const* form_params)
+        {
+            stream_started_ = false;
+            decoder_checked_ = false;
+            stream_decoder_.reset();
+            body_limit_ = body_limit;
+            arena_ = arena;
+            form_params_ = form_params;
+            state_ = state_t {};
         }
 
         /// 物化后的 body（方向无关的访问器）。

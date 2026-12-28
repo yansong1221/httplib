@@ -98,6 +98,13 @@ namespace httplib::server
             }
         }
 
+        /// 清空本请求存放的数据，但保留桶容量供连接级复用。
+        void
+        clear() noexcept
+        {
+            map_.clear();
+        }
+
       private:
         static consteval std::uint64_t
         fnv1a(std::string_view s) noexcept

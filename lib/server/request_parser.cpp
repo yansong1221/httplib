@@ -46,6 +46,32 @@ namespace httplib::server
         llhttp_.data = this;
     }
 
+    void
+    server_request_parser::restart(std::pmr::memory_resource* arena,
+                                   std::uint64_t header_limit,
+                                   std::uint64_t body_limit)
+    {
+        arena_ = arena;
+        header_limit_ = header_limit;
+        body_limit_ = body_limit;
+        header_bytes_ = 0;
+        body_bytes_ = 0;
+        remaining_ = 0;
+        content_length_value_ = 0;
+        content_length_.reset();
+        headers_done_ = false;
+        body_done_ = false;
+        chunk_resumed_ = false;
+        body_limit_exceeded_ = false;
+        body_mode_ = body_mode::none;
+        llhttp_reset(&llhttp_);
+        llhttp_.data = this;
+        message_.clear();
+        url_.clear();
+        field_.clear();
+        value_.clear();
+    }
+
     server_request_parser::~server_request_parser() = default;
 
     llhttp_settings_t const&

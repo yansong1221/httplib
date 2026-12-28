@@ -240,19 +240,53 @@ namespace httplib::server
             return stream_writer_ && header_sent() && !body_done();
         }
 
+        std::uint64_t
+        epoch() const noexcept
+        {
+            return epoch_;
+        }
+
+        /// 连接级复用：原地重置消息/分帧/序列化器与默认头，保留字段集合与 header_buf_ 容量。
+        /// 递增 epoch 让旧 stream_writer 的弱引用失效，不会写进下一条响应。
+        void
+        restart(unsigned int version, bool keep_alive, std::shared_ptr<session> conn)
+        {
+            ++epoch_;
+            stream_writer_.reset();
+            this->discard_body();
+            this->reset_header_sent();
+            this->base().result(httplib::status::not_found);
+            this->base().version(version);
+            this->base().set(httplib::field::server, "httplib/" HTTPLIB_VERSION_STRING);
+            this->base().set(httplib::field::date, detail::get_current_gmt_date());
+            this->keep_alive(keep_alive);
+            conn_ = std::move(conn);
+            this->attach(conn_.get(), conn_ ? conn_->executor() : net::any_io_executor {});
+        }
+
         static response
         create(unsigned int version,
                bool keep_alive,
                std::shared_ptr<session> conn,
                std::pmr::memory_resource* arena = nullptr)
         {
-            auto _impl = std::make_shared<response::impl>(version, keep_alive, std::move(conn), arena);
-            return response(std::move(_impl));
+            if (arena)
+            {
+                return response(std::allocate_shared<response::impl>(
+                    std::pmr::polymorphic_allocator<response::impl> { arena },
+                    version,
+                    keep_alive,
+                    std::move(conn),
+                    arena));
+            }
+            return response(std::make_shared<response::impl>(version, keep_alive, std::move(conn), arena));
         }
 
         std::shared_ptr<stream_writer> stream_writer_;
         // 连接所有者（session）：提供写流与写超时，作用同 request 的 reader_。
         std::shared_ptr<session> conn_;
+        /// 复用代次：每次 restart 递增，旧 stream_writer 持有旧代次并返回 operation_aborted。
+        std::uint64_t epoch_ = 1;
     };
 
 } // namespace httplib::server

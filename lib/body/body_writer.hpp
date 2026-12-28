@@ -113,7 +113,10 @@ namespace httplib::detail
         attach(Task* task, net::any_io_executor ex)
         {
             task_ = task;
-            write_mutex_.emplace(std::move(ex), arena_);
+            if (!write_mutex_)
+            {
+                write_mutex_.emplace(std::move(ex), arena_);
+            }
         }
 
         // ---- header / message 元数据访问（body 保持私有） ----
@@ -332,7 +335,10 @@ namespace httplib::detail
         void
         reset_serializer()
         {
-            sr_.reset();
+            if (sr_)
+            {
+                sr_->reset();
+            }
         }
 
         void
@@ -360,6 +366,14 @@ namespace httplib::detail
         header_sent() const
         {
             return header_sent_;
+        }
+
+        /// 连接级对象复用时清除「头已写出」闩锁与消息头（保留字段集合容量）。
+        void
+        reset_header_sent() noexcept
+        {
+            header_sent_ = false;
+            msg_.clear();
         }
 
         /// 序列化器是否已驱动到消息结束。整消息写完、或流式最后一块 \c more == false

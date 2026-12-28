@@ -171,6 +171,15 @@ namespace httplib::server
 
         net::awaitable<bool> async_write(request const& req, response& resp, runtime_config const* config);
 
+        /// 取出/原地复用本连接的 request 与 response；每 512 次请求重建一次以限制 arena 高水位。
+        request& acquire_request(tcp::endpoint const& local_endp,
+                                 tcp::endpoint const& remote_endp,
+                                 bool is_ssl,
+                                 std::uint64_t header_limit,
+                                 std::uint64_t body_limit,
+                                 httplib::form_data::param const* form_data_params);
+        response& acquire_response(unsigned int version, bool keep_alive);
+
         // 超时配置仅供以上模板内部使用（server_impl_->xxx 定义见 session.cpp）。
         std::chrono::steady_clock::duration read_timeout() const;
         std::chrono::steady_clock::duration write_timeout() const;
@@ -223,10 +232,16 @@ namespace httplib::server
         std::uint64_t read_timeout_token_ = 0;
         std::uint64_t write_timeout_token_ = 0;
 
-        /// 请求级 arena，在 HTTP 请求循环每轮开始前 reset；必须声明在 state_ 之前
-        /// （先析构 state_ 里可能持有的请求对象），因为其字段集合/请求对象可能分配
-        /// 自该 arena。
-        httplib::detail::request_arena request_arena_;
+        /// 连接级 arena：供复用的 request/response 字段集合、序列化器缓存使用，
+        /// 跨 keep-alive 请求保留容量；每 512 次请求在请求边界重建槽位后 reset 一次，
+        /// 防止长连接累积无界内存。必须声明在 state_ 与槽位之前（它们析构在前）。
+        httplib::detail::request_arena connection_arena_;
+        std::size_t http_requests_ = 0;
+
+        /// 连接级复用的 request / response 槽位：首轮分配，后续 restart() 原地复用。
+        /// 声明在 arena 之后，确保析构顺序先释放槽位再释放 arena。
+        std::unique_ptr<request> req_slot_;
+        std::unique_ptr<response> resp_slot_;
 
         /// 连接级读缓冲：TLS 探测/握手与 HTTP 头部、chunked 分帧共用，固定容量，
         /// 跨 keep-alive 请求保留未消费的预读字节（管道化下一请求、body 前缀）。
