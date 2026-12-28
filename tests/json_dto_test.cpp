@@ -7,6 +7,7 @@
 #include <boost/json/value_to.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/system_error.hpp>
+#include <boost/version.hpp>
 #include <array>
 #include <cstdint>
 #include <map>
@@ -325,6 +326,7 @@ TEST_CASE("json(dto): value_from / value_to 往返", "[json][dto]")
     REQUIRE_FALSE(back.score.has_value());
 }
 
+#if BOOST_VERSION >= 108800
 TEST_CASE("json(dto): 继承成员的 JSON 别名", "[json][dto]")
 {
     json_dto::jderived d;
@@ -340,6 +342,8 @@ TEST_CASE("json(dto): 继承成员的 JSON 别名", "[json][dto]")
     REQUIRE(back.id == 11);
     REQUIRE(back.name == "frank");
 }
+
+#endif
 
 TEST_CASE("json(dto): 嵌套类型的 JSON 别名", "[json][dto]")
 {

@@ -124,15 +124,15 @@ TEST_CASE("Router group: prefix joins route keys and child handle is copyable", 
 
             auto api = root.group("api/");
             saved.emplace(api);
-            api.set_http_handler<httplib::http::method::get>(
+            api.template set_http_handler<httplib::http::method::get>(
                 "/users",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("users"sv, "text/plain"sv); });
-            api.set_http_handler<httplib::http::method::get>(
+            api.template set_http_handler<httplib::http::method::get>(
                 "/",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("slash"sv, "text/plain"sv); });
-            api.set_http_handler<httplib::http::method::get>(
+            api.template set_http_handler<httplib::http::method::get>(
                 "",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("bare"sv, "text/plain"sv); });
@@ -149,7 +149,7 @@ TEST_CASE("Router group: prefix joins route keys and child handle is copyable", 
 
             auto v1 = root.group("/v1");
             auto v2 = v1.group("/v2/");
-            v2.set_http_handler<httplib::http::method::get>(
+            v2.template set_http_handler<httplib::http::method::get>(
                 "/deep",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("deep"sv, "text/plain"sv); });
@@ -199,7 +199,7 @@ TEST_CASE("Router group: middleware order, scoping and registration-order indepe
         {
             server.router().use(named_mw { "global", events });
             auto api = server.router().group("/api", named_mw { "outer", events });
-            api.set_http_handler<httplib::http::method::get>(
+            api.template set_http_handler<httplib::http::method::get>(
                 "/flat",
                 [events](httplib::server::request&, httplib::server::response& resp)
                 {
@@ -212,7 +212,7 @@ TEST_CASE("Router group: middleware order, scoping and registration-order indepe
             api.use(named_mw { "scope", events });
 
             auto v1 = api.group("/v1", named_mw { "nested", events });
-            v1.set_http_handler<httplib::http::method::get>(
+            v1.template set_http_handler<httplib::http::method::get>(
                 "/deep",
                 [events](httplib::server::request&, httplib::server::response& resp)
                 {
@@ -222,7 +222,7 @@ TEST_CASE("Router group: middleware order, scoping and registration-order indepe
                 named_mw { "deep_route", events });
             v1.use(named_mw { "deep_scope", events });
 
-            server.router().set_http_handler<httplib::http::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/root",
                 [events](httplib::server::request&, httplib::server::response& resp)
                 {
@@ -285,7 +285,7 @@ TEST_CASE("Router group: middleware short-circuits nested group without entering
         {
             auto api = server.router().group("/api", short_circuit_mw { events });
             auto v1 = api.group("/v1", named_mw { "nested", events });
-            v1.set_http_handler<httplib::http::method::get>(
+            v1.template set_http_handler<httplib::http::method::get>(
                 "/blocked",
                 [events](httplib::server::request&, httplib::server::response& resp)
                 {
@@ -324,7 +324,7 @@ TEST_CASE("Router group: after sees exception handler result and runs after thro
                     }
                 });
             auto api = server.router().group("/api", status_recording_mw { events });
-            api.set_http_handler<httplib::http::method::get>(
+            api.template set_http_handler<httplib::http::method::get>(
                 "/boom",
                 [events](httplib::server::request&, httplib::server::response&)
                 {
@@ -358,7 +358,7 @@ TEST_CASE("Router group: invalid prefixes are rejected and root hooks are router
 
             // "/" 归一为空前缀，但仍然是独立作用域。
             auto all = root.group("/");
-            all.set_http_handler<httplib::http::method::get>(
+            all.template set_http_handler<httplib::http::method::get>(
                 "/ok",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); });
@@ -381,7 +381,7 @@ TEST_CASE("Router group: expired handle throws std::logic_error", "[router][grou
         httplib::server::http_server server;
         auto api = server.router().group("/api");
         saved.emplace(api);
-        api.set_http_handler<httplib::http::method::get>("/ok",
+        api.template set_http_handler<httplib::http::method::get>("/ok",
                                                          [](httplib::server::request&, httplib::server::response& resp)
                                                          { resp.set_string_content("ok"sv, "text/plain"sv); });
         REQUIRE(saved.has_value());

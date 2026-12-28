@@ -241,21 +241,21 @@ TEST_CASE("reflection: JSON DTO request/response eager and lazy", "[reflection]"
             REQUIRE(raw.as_object().find("hidden") == raw.as_object().end());
             REQUIRE(raw.at("server_only") == "server-default");
 
-            auto out = resp.as_json<echo_dto>();
+            auto out = resp.template as_json<echo_dto>();
             REQUIRE(out.id == 7);
             REQUIRE(out.name == "alice");
             REQUIRE(out.hidden == "hidden-default");
             REQUIRE(out.score == 9);
             REQUIRE(out.server_only == "server-default");
 
-            auto ok = resp.try_as_json<echo_dto>();
+            auto ok = resp.template try_as_json<echo_dto>();
             REQUIRE(ok.has_value());
             REQUIRE(ok->name == "alice");
 
             auto text_resp = UNWRAP(co_await client.async_get("/text"));
             try
             {
-                (void)text_resp.try_as_json<echo_dto>();
+                (void)text_resp.template try_as_json<echo_dto>();
                 FAIL("expected body_error::type_mismatch");
             }
             catch (boost::system::system_error const& e)
@@ -264,7 +264,7 @@ TEST_CASE("reflection: JSON DTO request/response eager and lazy", "[reflection]"
             }
 
             auto bad_resp = UNWRAP(co_await client.async_get("/bad-json"));
-            auto bad = bad_resp.try_as_json<echo_dto>();
+            auto bad = bad_resp.template try_as_json<echo_dto>();
             REQUIRE_FALSE(bad.has_value());
             REQUIRE(bad.error());
 
@@ -272,7 +272,7 @@ TEST_CASE("reflection: JSON DTO request/response eager and lazy", "[reflection]"
             lazy_req.set_json_body(input);
             auto lazy_resp = UNWRAP(co_await client.async_send_request(lazy_req,
                                                                      httplib::client::http_client::body_mode::lazy));
-            auto lazy_out = co_await lazy_resp.read_json<echo_dto>();
+            auto lazy_out = co_await lazy_resp.template read_json<echo_dto>();
             REQUIRE(lazy_out.id == 7);
             REQUIRE(lazy_out.name == "alice");
             REQUIRE(lazy_out.hidden == "hidden-default");
@@ -283,22 +283,22 @@ TEST_CASE("reflection: JSON DTO request/response eager and lazy", "[reflection]"
             REQUIRE(lazy_ec_resp.as_string() == "error");
 
             auto form_resp = UNWRAP(co_await client.async_get("/form-resp"));
-            auto form = form_resp.as_form_urlencoded<form_dto>();
+            auto form = form_resp.template as_form_urlencoded<form_dto>();
             REQUIRE(form.name == "bob");
             REQUIRE(form.count == 3);
-            auto form_try = form_resp.try_as_form_urlencoded<form_dto>();
+            auto form_try = form_resp.template try_as_form_urlencoded<form_dto>();
             REQUIRE(form_try.has_value());
             REQUIRE(form_try->count == 3);
 
             auto form_bad = UNWRAP(co_await client.async_get("/form-resp-bad"));
-            auto form_bad_try = form_bad.try_as_form_urlencoded<form_dto>();
+            auto form_bad_try = form_bad.template try_as_form_urlencoded<form_dto>();
             REQUIRE_FALSE(form_bad_try.has_value());
             REQUIRE(form_bad_try.error() == httplib::make_error_code(httplib::error::invalid_value));
 
             httplib::client::request form_lazy_req(httplib::http::method::get, "/form-resp");
             auto form_lazy_resp = UNWRAP(co_await client.async_send_request(
                 form_lazy_req, httplib::client::http_client::body_mode::lazy));
-            auto lazy_form = co_await form_lazy_resp.read_form_urlencoded<form_dto>();
+            auto lazy_form = co_await form_lazy_resp.template read_form_urlencoded<form_dto>();
             REQUIRE(lazy_form.name == "bob");
             REQUIRE(lazy_form.count == 3);
         });
