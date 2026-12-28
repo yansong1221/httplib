@@ -1,6 +1,6 @@
 #include "http/fields.h"
 #include "enum_conv.hpp"
-#include <boost/algorithm/string/predicate.hpp>
+#include "httplib/util/string_util.hpp"
 #include <variant>
 
 namespace httplib::http
@@ -127,7 +127,7 @@ namespace httplib::http
     {
         for (auto it = entries_.begin(), last = entries_.end(); it != last; ++it)
         {
-            if (boost::algorithm::iequals(it->name_string(), name))
+            if (httplib::util::iequals(it->name_string(), name))
             {
                 return it;
             }
@@ -145,7 +145,7 @@ namespace httplib::http
         }
         auto last = first;
         ++last;
-        while (last != entries_.end() && boost::algorithm::iequals(last->name_string(), name))
+        while (last != entries_.end() && httplib::util::iequals(last->name_string(), name))
         {
             ++last;
         }
@@ -158,7 +158,7 @@ namespace httplib::http
         std::size_t n = 0;
         for (auto const& e : entries_)
         {
-            if (boost::algorithm::iequals(e.name_string(), name))
+            if (httplib::util::iequals(e.name_string(), name))
             {
                 ++n;
             }
@@ -190,7 +190,7 @@ namespace httplib::http
         auto pos = entries_.end();
         for (auto it = entries_.begin(), last = entries_.end(); it != last; ++it)
         {
-            if (boost::algorithm::iequals(it->name_string(), name))
+            if (httplib::util::iequals(it->name_string(), name))
             {
                 pos = std::next(it);
             }
@@ -239,7 +239,7 @@ namespace httplib::http
     {
         for (auto it = entries_.begin(); it != entries_.end();)
         {
-            if (boost::algorithm::iequals(it->name_string(), name))
+            if (httplib::util::iequals(it->name_string(), name))
             {
                 it = entries_.erase(it);
             }

@@ -1,7 +1,7 @@
 #include "http/message.h"
 #include "http/field.hpp"
+#include "httplib/util/string_util.hpp"
 #include <algorithm>
-#include <boost/algorithm/string/predicate.hpp>
 #include <charconv>
 #include <stdexcept>
 #include <string>
@@ -42,23 +42,33 @@ namespace httplib::http
         }
 
         /// 逗号分隔的 token 列表里是否存在给定 token（忽略大小写与 OWS）。
+        /// 直接扫描不构造容器：这是每请求都会走的热路径。
         bool
         header_token_exists(std::string_view value, std::string_view token) noexcept
         {
-            for (auto part : split_tokens(value))
+            while (!value.empty())
             {
-                if (boost::algorithm::iequals(part, token))
+                auto const comma = value.find(',');
+                auto part = value.substr(0, comma);
+                while (!part.empty() && (part.front() == ' ' || part.front() == '\t'))
+                {
+                    part.remove_prefix(1);
+                }
+                while (!part.empty() && (part.back() == ' ' || part.back() == '\t'))
+                {
+                    part.remove_suffix(1);
+                }
+                if (!part.empty() && httplib::util::iequals(part, token))
                 {
                     return true;
                 }
+                if (comma == std::string_view::npos)
+                {
+                    break;
+                }
+                value.remove_prefix(comma + 1);
             }
             return false;
-        }
-
-        bool
-        token_equals(std::string_view token, std::string_view expected) noexcept
-        {
-            return boost::algorithm::iequals(token, expected);
         }
 
         /// 过滤掉 pred 命中的 token，剩余 token 以 ", " 连接（与 Beast filter_token_list 一致）。
@@ -87,7 +97,7 @@ namespace httplib::http
         filter_last_token(std::string_view value, std::string_view drop)
         {
             auto tokens = split_tokens(value);
-            if (!tokens.empty() && token_equals(tokens.back(), drop))
+            if (!tokens.empty() && httplib::util::iequals(tokens.back(), drop))
             {
                 tokens.pop_back();
             }
@@ -107,7 +117,7 @@ namespace httplib::http
         chunked_of(fields const& f) noexcept
         {
             auto const tokens = split_tokens(f["Transfer-Encoding"]);
-            return !tokens.empty() && token_equals(tokens.back(), "chunked");
+            return !tokens.empty() && httplib::util::iequals(tokens.back(), "chunked");
         }
 
         void
@@ -122,7 +132,7 @@ namespace httplib::http
                     return;
                 }
                 auto const tokens = split_tokens(te);
-                if (!tokens.empty() && token_equals(tokens.back(), "chunked"))
+                if (!tokens.empty() && httplib::util::iequals(tokens.back(), "chunked"))
                 {
                     return;
                 }
@@ -189,7 +199,7 @@ namespace httplib::http
             {
                 if (value)
                 {
-                    out = filter_tokens(old, [](std::string_view t) { return token_equals(t, "close"); });
+                    out = filter_tokens(old, [](std::string_view t) { return httplib::util::iequals(t, "close"); });
                     if (out.empty())
                     {
                         out = "keep-alive";
@@ -201,22 +211,25 @@ namespace httplib::http
                 }
                 else
                 {
-                    out = filter_tokens(old,
-                                        [](std::string_view t)
-                                        { return token_equals(t, "close") || token_equals(t, "keep-alive"); });
+                    out = filter_tokens(
+                        old,
+                        [](std::string_view t)
+                        { return httplib::util::iequals(t, "close") || httplib::util::iequals(t, "keep-alive"); });
                 }
             }
             else
             {
                 if (value)
                 {
-                    out = filter_tokens(old,
-                                        [](std::string_view t)
-                                        { return token_equals(t, "close") || token_equals(t, "keep-alive"); });
+                    out = filter_tokens(
+                        old,
+                        [](std::string_view t)
+                        { return httplib::util::iequals(t, "close") || httplib::util::iequals(t, "keep-alive"); });
                 }
                 else
                 {
-                    out = filter_tokens(old, [](std::string_view t) { return token_equals(t, "keep-alive"); });
+                    out = filter_tokens(old,
+                                        [](std::string_view t) { return httplib::util::iequals(t, "keep-alive"); });
                     if (out.empty())
                     {
                         out = "close";

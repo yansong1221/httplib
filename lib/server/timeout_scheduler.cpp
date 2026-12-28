@@ -201,7 +201,13 @@ namespace httplib::server
         // 分片由空闲变为有排程时按需唤醒；已在运行的 tick 会自然扫到新节点。
         if (wake && running())
         {
-            if (auto self = weak_from_this().lock())
+            if (opt_.single_threaded)
+            {
+                // single_threaded 模式下排程本身就在调度器所属线程上执行，
+                // 直接挂载计时器，避免 net::post 的多余分配与投递。
+                arm(index);
+            }
+            else if (auto self = weak_from_this().lock())
             {
                 net::post(s.strand, [self, index]() { self->arm(index); });
             }
