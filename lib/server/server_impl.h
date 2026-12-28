@@ -47,7 +47,7 @@ namespace httplib::server
         std::future<void> stop();
         net::awaitable<void> async_stop();
         bool is_open() const;
-        /// 当前线程是否为服务器自己创建的 accept / worker 线程。
+        /// 当前线程是否为服务器自己创建的 worker 线程。
         bool on_internal_thread() const noexcept;
 
         httplib::server::router& router();
@@ -174,10 +174,13 @@ namespace httplib::server
         }
 #endif
       private:
-        /// 把已接受连接的原生句柄投递到指定核，由核线程构造 socket 与 session。
-        void handoff_accepted(tcp::socket::native_handle_type fd,
-                              std::size_t core_index,
-                              tcp::endpoint const& remote_endp);
+        /// 在指定核线程上就地完成 socket 接管、session 注册与运行。
+        void install_session(tcp::socket::native_handle_type fd,
+                             std::size_t core_index,
+                             tcp::endpoint const& remote_endp);
+
+        /// 每核接受循环：只在本核 acceptor 上接受连接，就地登记本核 session。
+        net::awaitable<boost::system::error_code> accept_loop_core(std::size_t core_index);
 
         void unlink_session(session& s);
 
@@ -185,7 +188,7 @@ namespace httplib::server
         std::shared_ptr<spdlog::logger> default_logger_;
         runtime_config_store config_;
 
-        /// 独立 accept reactor、每核 worker 状态与全部线程的所有权/生命周期。
+        /// 每核 worker 状态与全部线程的所有权/生命周期。
         /// 必须在依赖首个执行器的成员之前构造。
         worker_group workers_;
         /// 活跃会话总数，供协调协程无锁等待排空；增减均发生在核线程。

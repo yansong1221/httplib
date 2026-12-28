@@ -5,6 +5,9 @@
 #ifndef _WIN32
 #include <sched.h>
 #endif
+#ifdef __linux__
+#include <pthread.h>
+#endif
 
 namespace httplib::server
 {
@@ -68,6 +71,55 @@ namespace httplib::server
         {
             return io_threads == 0 ? available_cpu_count() : io_threads;
         }
+
+#ifdef __linux__
+        /// 当前进程 affinity 掩码内的 CPU 编号（升序）。
+        std::vector<int>
+        allowed_cpu_ids()
+        {
+            std::vector<int> ids;
+            cpu_set_t set;
+            CPU_ZERO(&set);
+            if (::sched_getaffinity(0, sizeof(set), &set) != 0)
+            {
+                return ids;
+            }
+            for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
+            {
+                if (CPU_ISSET(cpu, &set))
+                {
+                    ids.push_back(cpu);
+                }
+            }
+            return ids;
+        }
+
+        /// 把当前线程绑到指定 CPU；容器/权限限制导致失败时静默保持原样。
+        void
+        pin_current_thread_to_cpu(int cpu) noexcept
+        {
+            if (cpu < 0)
+            {
+                return;
+            }
+            cpu_set_t set;
+            CPU_ZERO(&set);
+            CPU_SET(cpu, &set);
+            (void)::pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
+        }
+#else
+        /// 非 Linux 平台暂不做线程绑核：cpu_ids 为空，pin 为空操作。
+        std::vector<int>
+        allowed_cpu_ids()
+        {
+            return {};
+        }
+
+        void
+        pin_current_thread_to_cpu(int) noexcept
+        {
+        }
+#endif
     } // namespace
 
     std::vector<std::shared_ptr<worker_group::core_state>>
@@ -82,11 +134,7 @@ namespace httplib::server
         return cores;
     }
 
-    worker_group::worker_group(std::size_t io_threads)
-        : accept_(std::make_shared<accept_state>())
-        , cores_(make_cores(resolve_io_threads(io_threads)))
-    {
-    }
+    worker_group::worker_group(std::size_t io_threads) : cores_(make_cores(resolve_io_threads(io_threads))) {}
 
     worker_group::~worker_group()
     {
@@ -96,19 +144,23 @@ namespace httplib::server
     void
     worker_group::start()
     {
-        std::call_once(
-            once_,
-            [this]()
-            {
-                worker_threads_.reserve(cores_.size());
-                for (auto& core : cores_)
-                {
-                    worker_threads_.emplace_back([core]() { core->ioc.run(); });
-                }
-                auto accept = accept_;
-                accept_thread_ = std::thread([accept]() { accept->ioc.run(); });
-                started_.store(true, std::memory_order_release);
-            });
+        std::call_once(once_,
+                       [this]()
+                       {
+                           auto const cpu_ids = allowed_cpu_ids();
+                           worker_threads_.reserve(cores_.size());
+                           for (auto& core : cores_)
+                           {
+                               int const cpu = cpu_ids.empty() ? -1 : cpu_ids[core->index % cpu_ids.size()];
+                               worker_threads_.emplace_back(
+                                   [core, cpu]()
+                                   {
+                                       pin_current_thread_to_cpu(cpu);
+                                       core->ioc.run();
+                                   });
+                           }
+                           started_.store(true, std::memory_order_release);
+                       });
     }
 
     void
@@ -118,14 +170,14 @@ namespace httplib::server
         // 在途操作再自然返回（关 acceptor、abort 会话、停时间轮等业务停机由 impl 的
         // async_stop 在析构前完成）。线程函数只捕获各自的共享状态，因此即使析构发生在
         // 某个 io 线程上，对应的 io_context 也会存活到 run() 退出后才释放。
-        accept_->work.reset();
         for (auto& core : cores_)
         {
             core->work.reset();
         }
 
         auto const self = std::this_thread::get_id();
-        auto stop_thread = [&](std::thread& t) {
+        auto stop_thread = [&](std::thread& t)
+        {
             if (!t.joinable())
             {
                 return;
@@ -139,7 +191,6 @@ namespace httplib::server
                 t.join();
             }
         };
-        stop_thread(accept_thread_);
         for (auto& worker : worker_threads_)
         {
             stop_thread(worker);
@@ -162,10 +213,6 @@ namespace httplib::server
     worker_group::on_internal_thread() const noexcept
     {
         auto const id = std::this_thread::get_id();
-        if (accept_thread_.joinable() && accept_thread_.get_id() == id)
-        {
-            return true;
-        }
         for (auto const& worker : worker_threads_)
         {
             if (worker.joinable() && worker.get_id() == id)

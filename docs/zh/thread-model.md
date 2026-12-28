@@ -49,25 +49,33 @@ strand；服务端 `session` 的读写入口要求调用方已经在连接所属
 
 ## 2. 服务端 `http_server`
 
-### 2.1 独立 accept 线程 + 每核单线程 worker
+### 2.1 每核一个 acceptor，接受循环跑在本核线程上
 
 ```
-accept io_context（1 个线程）：acceptor / accept 循环 / 轮转分发 fd
-    │  net::post(fd, core_index)
-    ├── core 0: io_context（1 个线程）── sessions / timeout_scheduler
-    ├── core 1: io_context（1 个线程）── sessions / timeout_scheduler
-    └── ...
+core 0: io_context（1 个线程）── acceptor / accept 循环 / sessions / timeout_scheduler
+core 1: io_context（1 个线程）── acceptor / accept 循环 / sessions / timeout_scheduler
+...
 ```
 
-`http_server(std::size_t io_threads = 1)` 自行创建并拥有独立的 accept `io_context` 与每核
-worker `io_context`，不接受外部执行器；`0` 自动探测可用 CPU 数。`async_run()` 在 accept
-线程上串行跑 accept 循环，接受连接后释放原生句柄，`net::post` 到按轮转选出的核；核线程用
-`assign()` 重建
-socket、构造 `session` 并 `co_spawn(conn->run())`。每核的 `io_context` 只由自己的一个线程
-驱动，因此同一核上的连接读写、abort 天然串行，不同核之间完全并行，不需要每连接 strand。
-`executor()` / `executors()` 只借用 worker 执行器，不转移所有权。控制协程（`run()` /
-`stop()`）与 `stop_event_` / `session_event_` 直接挂在 accept `io_context` 上：accept
-线程单线程驱动，控制逻辑与 accept 循环串行，无需再包一层 strand。
+`http_server(std::size_t io_threads = 1)` 自行创建并拥有每核 worker `io_context`，不接受
+外部执行器；`0` 自动探测可用 CPU 数。每个核一个线程、一个监听 acceptor，没有独立的
+accept 线程。每核的 `io_context` 只由自己的一个线程驱动，因此同一核上的连接读写、abort
+天然串行，不同核之间完全并行，不需要每连接 strand。`executor()` / `executors()` 只借用
+worker 执行器，不转移所有权。
+
+`listen()` 为每核创建绑定同一地址端口的监听 acceptor（`port == 0` 时首核先绑定拿到端口，
+其余核绑同一端口）。`async_run()` 在每核启动接受循环：核线程只在本核 acceptor 上
+`async_accept`，接受后调用 `install_session()` 就地 `assign()` socket、构造 `session`
+并 `co_spawn(conn->run())`，不跨核投递。控制协程（`run()` / `stop()`）与 `stop_event_` /
+`session_event_` 挂在 core 0 的执行器上，与 core 0 接受循环共线程串行。
+
+平台差异只在监听套接字选项与绑核：
+
+- **Linux / BSD / macOS**：设置 `SO_REUSEPORT`，内核按四元组哈希把新连接分发到各核；Linux
+  上 worker 线程启动时还会按 affinity 掩码逐个绑到不同 CPU（绑定失败静默跳过）。
+- **Windows**：没有 `SO_REUSEPORT`，改用 `SO_REUSEADDR` 允许同端口多绑定。内核不做负载
+  均衡，新连接可能集中到某一个 acceptor，接受并行度退化；换来的是两端同一套线程拓扑与
+  未处理连接管理。
 
 ### 2.2 `sessions` 只归所属核线程
 
@@ -79,15 +87,14 @@ socket、构造 `session` 并 `co_spawn(conn->run())`。每核的 `io_context` �
 
 ### 2.3 停机时序
 
-`http_server::stop()` / `async_stop()` 可从任意线程调用，内部 `co_spawn` 到 accept `io_context`（accept 线程）：
+`http_server::stop()` / `async_stop()` 可从任意线程调用，内部 `co_spawn` 到控制执行器（core 0 线程）：
 
-1. 控制协程已在 accept 线程，直接取消并关闭 acceptor，之后不再有新连接
-2. 向每核 `post` 设置 `stopping` 并中止在途会话；尚未处理的移交会因 `stopping` 直接关闭 fd
-3. `co_await stop_event_.wait()` —— `async_run()` 退出时关闭
+1. 向每核 `post` 回调：在本核线程取消并关闭本核 acceptor（打断挂起的 `async_accept`），设置 `stopping` 并中止在途会话；尚未登记的连接会因 `stopping` 直接关闭 fd。之后不再有新连接
+2. `co_await stop_event_.wait()` —— `async_run()` 退出时关闭
 
 `async_run()` 侧在启动阶段对每核依次 `co_await core->scheduler->async_start()`
 （`single_threaded` 时间轮的无锁分片操作必须回到所属核线程执行并等待完成）；accept 循环
-返回后按顺序做：
+全部返回后按顺序做：
 
 ```
 accept 循环结束
@@ -229,7 +236,7 @@ lazy 响应），且不得与 `close()` 并发：
 
 | 组件 | strand | mutex | atomic | 备注 |
 | --- | --- | --- | --- | --- |
-| `server::impl` | —（控制协程在 accept 线程上） | — | 超时/压缩/表单/可信代理 | 每核独立 `io_context` 与时间轮；会话链表按核线程独占、无锁，控制协程与 accept 循环同在 accept 线程，不并发 |
+| `server::impl` | —（控制协程在 core 0 线程上） | — | 超时/压缩/表单/可信代理 | 每核独立 `io_context` 与时间轮；会话链表按核线程独占、无锁；每核接受循环与 core 0 控制协程共线程串行 |
 | `session` | — | — | — | 运行在所属核线程上；`abort()` 由核线程停机回调调用 |
 | `websocket_conn` | — | `write_mutex_` | — | 背压式串行写；idle 到期回调切回所属核执行器 |
 | `client::impl` | `strand_` | `stream_mutex_`（仅 lazy 配对） | 超时/limits/SSL/`stream_` | 单飞行为硬约束 |

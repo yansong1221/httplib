@@ -23,10 +23,10 @@ namespace httplib::server
     /**
      * @brief 基于 Boost.Asio 的异步 HTTP 服务器。
      *
-     * 服务器自行创建并拥有执行器与工作线程，不接受外部执行器。一条独立的 accept
-     * 线程只负责接受连接，并按轮转把 socket 移交给各 worker 核；每个 worker 核
-     * 拥有单线程 io_context、会话链表与超时时间轮，连接自移交起固定绑定到所属核，
-     * 由该核的单线程 io_context 串行推进，不需要每连接 strand，会话链表也无锁。
+     * 服务器自行创建并拥有执行器与工作线程，不接受外部执行器。每个 worker 核
+     * 拥有单线程 io_context、自己的监听 acceptor、会话链表与超时时间轮：连接在
+     * 所属核的线程上被接受并自接受起固定绑定到该核，由该核的单线程 io_context
+     * 串行推进，不需要每连接 strand，会话链表也无锁。
      *
      * 一个服务器分为两个阶段：配置阶段与运行阶段。
      * @ref run "run()" / @ref async_run "async_run()" 使服务器进入运行
@@ -72,9 +72,9 @@ namespace httplib::server
      * 上游路径按字面前缀重写。通配符至少消费一个路径段，因此 @c "/api/*" 不匹配
      * @c /api 本身；需要同时代理两者时，分别注册 @c "/api" 与 @c "/api/*"。
      *
-     * @note accept 线程与每核单线程 worker 分离，连接移交后无需每连接 strand，
-     *       连接内串行、核间并行。完整拓扑与停机时序见
-     *       \c docs/zh/thread-model.md。
+     * @note 每核一个单线程 worker 并自持监听 acceptor，接受后即时登记本核会话，
+     *       无跨核移交，也无需每连接 strand：连接内串行、核间并行。完整拓扑与
+     *       停机时序见 \c docs/zh/thread-model.md。
      */
     class HTTPLIB_API http_server
     {
@@ -91,10 +91,10 @@ namespace httplib::server
          *
          * 服务器为每个 reactor 创建独立的 io_context 与工作线程，不依赖外部
          * 执行器；工作线程在 @ref run "run()" / @ref async_run "async_run()"
-         * 首次启动时创建。
+         * 首次启动时创建，每个核一个，没有单独的 accept 线程。
          *
-         * @param io_threads worker 核数量。0 表示自动探测可用 CPU 数，1 表示
-         *                   单核（默认）；accept 线程另占一个线程。
+         * @param io_threads worker 核数量（也就是线程数）。0 表示自动探测可用
+         *                   CPU 数，1 表示单核（默认）。
          */
         explicit http_server(std::size_t io_threads = 1);
         /**

@@ -61,28 +61,37 @@ code; it never dereferences a null pointer.
 
 ## 2. Server `http_server`
 
-### 2.1 Dedicated accept thread + one single-threaded worker per core
+### 2.1 One acceptor per core, accept loop on the core's own thread
 
 ```
-accept io_context (1 thread): acceptor / accept loop / round-robin fd handoff
-    │  net::post(fd, core_index)
-    ├── core 0: io_context (1 thread) ── sessions / timeout_scheduler
-    ├── core 1: io_context (1 thread) ── sessions / timeout_scheduler
-    └── ...
+core 0: io_context (1 thread) ── acceptor / accept loop / sessions / timeout_scheduler
+core 1: io_context (1 thread) ── acceptor / accept loop / sessions / timeout_scheduler
+...
 ```
 
-`http_server(std::size_t io_threads = 1)` creates and owns a separate accept `io_context` plus
-one worker `io_context` per core; it does not accept an external executor. `0` auto-detects the
-available CPU count. The accept loop inside `async_run()` runs serially on the accept thread,
-releases the native handle and
-`net::post`s it to the round-robin selected core; that core's thread `assign()`s the socket,
-constructs the `session` and `co_spawn(conn->run())`. Each worker `io_context` is driven by
-exactly one thread, so reads, writes and `abort()` for connections on the same core are
-serialized with no per-connection strand, while different cores run in parallel. `executor()` /
-`executors()` only borrow worker executors. The control coroutines (`run()` / `stop()`) and
-`stop_event_` / `session_event_` are attached to the accept `io_context`: that thread is driven by
-a single thread, so control logic and the accept loop never run concurrently and no extra strand is
-needed.
+`http_server(std::size_t io_threads = 1)` creates and owns one worker `io_context` per core; it
+does not accept an external executor. `0` auto-detects the available CPU count. Each core has one
+thread and one listening acceptor; there is no dedicated accept thread. Each worker `io_context`
+is driven by exactly one thread, so reads, writes and `abort()` for connections on the same core
+are serialized with no per-connection strand, while different cores run in parallel.
+`executor()` / `executors()` only borrow worker executors.
+
+`listen()` creates one acceptor per core bound to the same address/port (`port == 0`: the first
+core binds to obtain the port, the rest bind to that port). `async_run()` starts an accept loop
+per core: a core thread only `async_accept`s on its own acceptor, then calls `install_session()`
+to `assign()` the socket, construct the `session` and `co_spawn(conn->run())` locally, with no
+cross-core handoff. Control coroutines (`run()` / `stop()`) and `stop_event_` / `session_event_`
+are attached to core 0's executor, sharing its thread with core 0's accept loop.
+
+Platform differences are limited to the listening socket option and CPU pinning:
+
+- **Linux / BSD / macOS**: set `SO_REUSEPORT`, so the kernel hashes new connections to the
+  acceptors by 4-tuple. On Linux, worker threads are also pinned to distinct CPUs from the
+  process affinity mask at startup (failures are ignored).
+- **Windows**: there is no `SO_REUSEPORT`, so `SO_REUSEADDR` allows binding the same port on
+  every socket. The kernel does no load balancing, so new connections may concentrate on one
+  acceptor and accept parallelism degrades; in exchange both platforms share one thread topology
+  and one pending-connection lifecycle.
 
 ### 2.2 `sessions` belongs only to its core thread
 
@@ -97,16 +106,16 @@ internal mutex).
 ### 2.3 Shutdown sequence
 
 `http_server::stop()` / `async_stop()` can be called from any thread; internally they `co_spawn`
-onto the accept `io_context` (the accept thread):
+onto the control executor (core 0's thread):
 
-1. the control coroutine already runs on the accept thread, so it cancels and closes the acceptor directly — no new connections afterwards
-2. `post` to every core to set `stopping` and abort in-flight sessions; any pending handoff that
-   sees `stopping` closes its fd directly
-3. `co_await stop_event_.wait()` — closed when `async_run()` exits
+1. `post` to every core: on its own thread it cancels and closes that core's acceptor (waking a
+   pending `async_accept`), sets `stopping` and aborts in-flight sessions; a connection not yet
+   registered is closed directly when it sees `stopping` — no new connections afterwards
+2. `co_await stop_event_.wait()` — closed when `async_run()` exits
 
 On the `async_run()` side, startup awaits `core->scheduler->async_start()` for each core in turn
 (a `single_threaded` timing wheel must run lock-free shard changes, including start/stop, on its
-own core's thread and wait for completion). After the accept loop returns, it runs in order:
+own core's thread and wait for completion). After all accept loops return, it runs in order:
 
 ```
 accept loop finished
@@ -272,7 +281,7 @@ network coroutine only does `co_await disk_.write(...)` and never touches the fi
 
 | Component | strand | mutex | atomic | Notes |
 | --- | --- | --- | --- | --- |
-| `server::impl` | — (control coroutines on the accept thread) | — | timeouts / compression / form / trusted proxies | one `io_context` and timing wheel per core; session lists are lock-free and core-thread-owned; control coroutines share the accept thread with the accept loop, so they never run concurrently |
+| `server::impl` | — (control coroutines on core 0's thread) | — | timeouts / compression / form / trusted proxies | one `io_context` and timing wheel per core; session lists are lock-free and core-thread-owned; each core's accept loop shares its thread with the core 0 control coroutines |
 | `session` | — | — | — | runs on its core's thread; `abort()` is called by the core's stop handler |
 | `websocket_conn` | — | `write_mutex_` | — | backpressure-serialized writes; idle expiry callback hops back to its core's executor |
 | `client::impl` | `strand_` | `stream_mutex_` (lazy pairing only) | timeouts / limits / SSL / `stream_` | single-flight is a hard contract |
