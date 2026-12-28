@@ -20,15 +20,15 @@
 #include <string_view>
 #include <vector>
 
-namespace httplib::detail
+namespace httplib::http
 {
     class message;
-} // namespace httplib::detail
+} // namespace httplib::http
 
 namespace httplib::websocket
 {
     using httplib::detail::http_stream;
-    using httplib::detail::message;
+    using httplib::http::message;
 
     /// 一次批量读取解出的消息。
     struct batch_message

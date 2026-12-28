@@ -400,7 +400,7 @@ namespace httplib::server
             }
             auto self_ptr = self.shared_from_this();
 
-            if (httplib::detail::is_websocket_upgrade(get_impl(req).get()))
+            if (httplib::http::is_websocket_upgrade(get_impl(req).get()))
             {
                 LOG_TRACE(config->logger, "ws upgrade {}", req.target());
 
@@ -710,7 +710,7 @@ namespace httplib::server
 
             if (read_buffer_.size() == read_buffer_.max_size())
             {
-                ec = make_error_code(httplib::detail::http_error::header_limit);
+                ec = make_error_code(httplib::http::error::header_limit);
                 co_return;
             }
             auto mb = read_buffer_.prepare(read_buffer_.max_size() - read_buffer_.size());
@@ -721,7 +721,7 @@ namespace httplib::server
             }
             if (n == 0)
             {
-                ec = make_error_code(httplib::detail::http_error::end_of_stream);
+                ec = make_error_code(httplib::http::error::end_of_stream);
                 co_return;
             }
             read_buffer_.commit(n);
@@ -791,7 +791,7 @@ namespace httplib::server
             {
                 if (n == 0)
                 {
-                    ec = make_error_code(httplib::detail::http_error::end_of_stream);
+                    ec = make_error_code(httplib::http::error::end_of_stream);
                 }
                 else
                 {
@@ -830,7 +830,7 @@ namespace httplib::server
                     }
                     if (r.consumed == 0)
                     {
-                        ec = make_error_code(httplib::detail::http_error::bad_line_ending);
+                        ec = make_error_code(httplib::http::error::bad_line_ending);
                         break;
                     }
                     continue;
@@ -844,7 +844,7 @@ namespace httplib::server
                 }
                 if (n == 0)
                 {
-                    ec = make_error_code(httplib::detail::http_error::end_of_stream);
+                    ec = make_error_code(httplib::http::error::end_of_stream);
                     break;
                 }
                 read_buffer_.commit(n);
@@ -857,19 +857,19 @@ namespace httplib::server
     }
 
     net::awaitable<void>
-    session::proxy_state::write_header(httplib::detail::response_serializer& sr, boost::system::error_code& ec)
+    session::proxy_state::write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec)
     {
-        co_await httplib::detail::async_write_response_header(stream, sr, ec);
+        co_await httplib::http::async_write_response_header(stream, sr, ec);
     }
 
     net::awaitable<void>
-    session::proxy_state::write(httplib::detail::response_serializer& sr, boost::system::error_code& ec)
+    session::proxy_state::write(httplib::http::response_serializer& sr, boost::system::error_code& ec)
     {
-        co_await httplib::detail::async_write_response(stream, sr, ec);
+        co_await httplib::http::async_write_response(stream, sr, ec);
     }
 
     net::awaitable<void>
-    session::write_header(httplib::detail::response_serializer& sr, boost::system::error_code& ec)
+    session::write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec)
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
@@ -883,11 +883,11 @@ namespace httplib::server
         }
         auto& stream = st->stream;
         timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
-        co_await httplib::detail::async_write_response_header(stream, sr, ec);
+        co_await httplib::http::async_write_response_header(stream, sr, ec);
     }
 
     net::awaitable<void>
-    session::write(httplib::detail::response_serializer& sr, boost::system::error_code& ec)
+    session::write(httplib::http::response_serializer& sr, boost::system::error_code& ec)
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
@@ -901,7 +901,7 @@ namespace httplib::server
         }
         auto& stream = st->stream;
         timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
-        co_await httplib::detail::async_write_response(stream, sr, ec);
+        co_await httplib::http::async_write_response(stream, sr, ec);
     }
 
     net::awaitable<bool>
@@ -925,7 +925,7 @@ namespace httplib::server
         {
             if (auto accept_encoding = req[field::accept_encoding]; !accept_encoding.empty())
             {
-                if (auto encoding = httplib::detail::accept_encoding_content::select_encoding(accept_encoding);
+                if (auto encoding = httplib::http::encoding_content::select_encoding(accept_encoding);
                     !encoding.empty())
                 {
                     if (auto content_type = resp[field::content_type]; config->compress(content_type))

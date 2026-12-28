@@ -3,7 +3,7 @@
 #include "compress/compressor.hpp"
 #include "headers_impl.hpp"
 #include "http/error.h"
-#include "http/field_names.hpp"
+#include "http/field.hpp"
 #include "httplib/client/error.hpp"
 #include "httplib/fs.hpp"
 #include "httplib/url/url.hpp"
@@ -128,29 +128,29 @@ namespace httplib::client
     }
 
     net::awaitable<void>
-    http_client::impl::write_header(httplib::detail::request_serializer& sr, boost::system::error_code& ec)
+    http_client::impl::write_header(httplib::http::request_serializer& sr, boost::system::error_code& ec)
     {
         co_await async_write(sr, true, ec);
     }
 
     net::awaitable<void>
-    http_client::impl::write_some(httplib::detail::request_serializer& sr, boost::system::error_code& ec)
+    http_client::impl::write_some(httplib::http::request_serializer& sr, boost::system::error_code& ec)
     {
         co_await async_write_some(sr, ec);
     }
 
     net::awaitable<void>
-    http_client::impl::write(httplib::detail::request_serializer& sr, boost::system::error_code& ec)
+    http_client::impl::write(httplib::http::request_serializer& sr, boost::system::error_code& ec)
     {
         co_await async_write(sr, false, ec);
-        if (ec == httplib::detail::http_error::need_buffer)
+        if (ec == httplib::http::error::need_buffer)
         {
             ec = {};
         }
     }
 
     net::awaitable<void>
-    http_client::impl::async_write(httplib::detail::request_serializer& serializer,
+    http_client::impl::async_write(httplib::http::request_serializer& serializer,
                                    bool headers_only,
                                    boost::system::error_code& ec)
     {
@@ -198,7 +198,7 @@ namespace httplib::client
     }
 
     net::awaitable<void>
-    http_client::impl::async_write_some(httplib::detail::request_serializer& serializer, boost::system::error_code& ec)
+    http_client::impl::async_write_some(httplib::http::request_serializer& serializer, boost::system::error_code& ec)
     {
         co_return co_await net::co_spawn(
             strand_,
@@ -212,10 +212,10 @@ namespace httplib::client
                 }
 
                 begin_io();
-                co_await httplib::detail::async_write_request_some(*s, serializer, ec);
+                co_await httplib::http::async_write_request_some(*s, serializer, ec);
                 if (ec)
                 {
-                    if (ec != httplib::detail::http_error::need_buffer)
+                    if (ec != httplib::http::error::need_buffer)
                     {
                         co_await async_close();
                     }
@@ -226,7 +226,7 @@ namespace httplib::client
     }
 
     net::awaitable<void>
-    http_client::impl::async_read(httplib::detail::response_parser& parser,
+    http_client::impl::async_read(httplib::http::parser& parser,
                                   bool headers_only,
                                   boost::system::error_code& ec)
     {
@@ -247,7 +247,7 @@ namespace httplib::client
     }
 
     net::awaitable<void>
-    http_client::impl::async_read_some(httplib::detail::response_parser& parser, boost::system::error_code& ec)
+    http_client::impl::async_read_some(httplib::http::parser& parser, boost::system::error_code& ec)
     {
         co_return co_await net::co_spawn(
             strand_,
@@ -289,7 +289,7 @@ namespace httplib::client
                             }
                             if (n == 0)
                             {
-                                ec = make_error_code(httplib::detail::http_error::bad_line_ending);
+                                ec = make_error_code(httplib::http::error::bad_line_ending);
                                 return progressed;
                             }
                         }
@@ -309,7 +309,7 @@ namespace httplib::client
                             {
                                 if (!parser.is_done())
                                 {
-                                    ec = httplib::detail::http_error::need_buffer;
+                                    ec = httplib::http::error::need_buffer;
                                 }
                                 return progressed;
                             }
@@ -342,7 +342,7 @@ namespace httplib::client
                     auto mb = buffer_.prepare(httplib::detail::fixed_read_buffer::capacity_value);
                     if (mb.size() == 0)
                     {
-                        ec = make_error_code(httplib::detail::http_error::buffer_overflow);
+                        ec = make_error_code(httplib::http::error::buffer_overflow);
                         break;
                     }
                     boost::system::error_code rd_ec;
@@ -362,7 +362,7 @@ namespace httplib::client
                     }
                     if (n == 0)
                     {
-                        ec = make_error_code(httplib::detail::http_error::end_of_stream);
+                        ec = make_error_code(httplib::http::error::end_of_stream);
                         break;
                     }
                     buffer_.commit(n);
@@ -370,7 +370,7 @@ namespace httplib::client
 
                 if (ec)
                 {
-                    if (ec != httplib::detail::http_error::need_buffer)
+                    if (ec != httplib::http::error::need_buffer)
                     {
                         co_await async_close();
                     }
@@ -432,7 +432,7 @@ namespace httplib::client
                 // 新响应从干净的缓冲区开始（上一连接/上一响应可能残留字节）。
                 buffer_.clear();
 
-                auto header_parser = std::make_unique<httplib::detail::response_parser>();
+                auto header_parser = std::make_unique<httplib::http::parser>();
                 header_parser->skip(method == httplib::method::head);
                 header_parser->header_limit(header_limit_.load());
                 header_parser->body_limit(body_limit_.load());
@@ -665,7 +665,7 @@ namespace httplib::client
     http_client::impl::prepare_request(request::impl& req)
     {
         auto& msg = req.base();
-        if (msg.find(httplib::detail::field_name(httplib::field::host)) == msg.end())
+        if (msg.find(httplib::http::field_name(httplib::field::host)) == msg.end())
         {
             msg.set(httplib::field::host, host_value_);
         }

@@ -29,7 +29,7 @@ TEST_CASE("enum_conv: method 名字表与 string_to_method 双向一致")
 #define HTTPLIB_CHECK_METHOD(N, V, S)                                        \
     {                                                                        \
         auto const mine = httplib::method::N;                                \
-        auto const name = detail::method_name_text(mine);                    \
+        auto const name = httplib::http::method_name_text(mine);                    \
         CAPTURE(mine, name);                                                 \
         CHECK(name == std::string_view(S));                                  \
         CHECK(httplib::string_to_method(S) == mine);                         \
@@ -43,7 +43,7 @@ TEST_CASE("enum_conv: method 名字表与 string_to_method 双向一致")
 #undef HTTPLIB_CHECK_METHOD
 
     CHECK(names.size() == kMethodCount - 1);
-    CHECK(detail::method_name_text(static_cast<httplib::method>(9999)).empty());
+    CHECK(httplib::http::method_name_text(static_cast<httplib::method>(9999)).empty());
     CHECK(httplib::string_to_method("NO-SUCH-METHOD") == httplib::method::unknown);
 }
 
@@ -54,7 +54,7 @@ TEST_CASE("enum_conv: field 与本库字段名字面值双向一致")
     for (unsigned i = 1; i < kFieldCount; ++i)
     {
         auto const mine = static_cast<httplib::field>(i);
-        auto const name = detail::field_name(mine);
+        auto const name = httplib::http::field_name(mine);
 
         CAPTURE(i);
         REQUIRE_FALSE(name.empty());
@@ -62,7 +62,7 @@ TEST_CASE("enum_conv: field 与本库字段名字面值双向一致")
         CHECK(detail::field_from_name(name) == mine);
     }
 
-    CHECK(detail::field_name(httplib::field::unknown).empty());
+    CHECK(httplib::http::field_name(httplib::field::unknown).empty());
 }
 
 TEST_CASE("enum_conv: 字段名匹配大小写不敏感")
@@ -83,22 +83,22 @@ TEST_CASE("enum_conv: status 数值与标准原因短语一致")
         CHECK(code == static_cast<unsigned>(V));                             \
         if (code == 0)                                                       \
         {                                                                    \
-            CHECK(detail::status_reason(mine) == std::string_view("<unknown-status>")); \
+            CHECK(httplib::http::status_reason(mine) == std::string_view("<unknown-status>")); \
         }                                                                    \
         else                                                                 \
         {                                                                    \
-            CHECK(detail::status_reason(mine) == std::string_view(S));       \
+            CHECK(httplib::http::status_reason(mine) == std::string_view(S));       \
         }                                                                    \
     }
     HTTPLIB_STATUS_TABLE(HTTPLIB_CHECK_STATUS)
 #undef HTTPLIB_CHECK_STATUS
 
-    CHECK(detail::status_reason(static_cast<httplib::status>(9999)) == std::string_view("<unknown-status>"));
+    CHECK(httplib::http::status_reason(static_cast<httplib::status>(9999)) == std::string_view("<unknown-status>"));
 }
 
 TEST_CASE("enum_conv: 枚举外的数值退回 unknown")
 {
-    CHECK(detail::field_name(static_cast<httplib::field>(9999)).empty());
+    CHECK(httplib::http::field_name(static_cast<httplib::field>(9999)).empty());
     CHECK(detail::field_from_name("X-No-Such-Header") == httplib::field::unknown);
     CHECK(httplib::string_to_method("UNKNOWN") == httplib::method::unknown);
 }

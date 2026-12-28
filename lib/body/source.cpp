@@ -126,7 +126,7 @@ namespace httplib::detail
     // ---- file_source ----
 
     file_source::file_source(std::ifstream file,
-                             httplib::detail::http_ranges ranges,
+                             httplib::http::ranges ranges,
                              std::string content_type,
                              std::string boundary)
         : file_(std::move(file))
@@ -153,14 +153,14 @@ namespace httplib::detail
 
         if (ranges_.size() == 1 || ranges_.empty())
         {
-            httplib::detail::http_ranges::range_type range;
+            httplib::http::ranges::range_type range;
             if (ranges_.empty())
             {
                 range = { 0, static_cast<std::int64_t>(file_size_) };
             }
             else
             {
-                range = ranges_.ranges().front();
+                range = ranges_.entries().front();
                 range.second = range.second + 1;
             }
 
@@ -181,7 +181,7 @@ namespace httplib::detail
             auto const nread = read(buf_, n);
             if (nread == 0)
             {
-                ec = httplib::detail::http_error::short_read;
+                ec = httplib::http::error::short_read;
                 close();
                 return std::nullopt;
             }
@@ -238,7 +238,7 @@ namespace httplib::detail
                 auto const nread = read(buf_, n);
                 if (nread == 0)
                 {
-                    ec = httplib::detail::http_error::short_read;
+                    ec = httplib::http::error::short_read;
                     close();
                     return std::nullopt;
                 }

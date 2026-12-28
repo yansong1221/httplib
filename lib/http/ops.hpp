@@ -1,12 +1,12 @@
 #pragma once
-#include "http/field_names.hpp"
+#include "http/field.hpp"
 #include <string_view>
 
-// 私有消息（detail::message / response_message）共用的小工具：按字面名或
-// httplib::field 读/写/删头字段。两者都派生自 detail::fields，故直接转发其
+// 私有消息（http::message / http::response）共用的小工具：按字面名或
+// httplib::field 读/写/删头字段。两者都派生自 http::fields，故直接转发其
 // string_view 接口；原先面向过渡期 Beast message 的分支已删除。
 
-namespace httplib::detail
+namespace httplib::http
 {
     template <class Message>
     std::string_view
@@ -35,4 +35,4 @@ namespace httplib::detail
     {
         return msg[field_name(f)];
     }
-} // namespace httplib::detail
+} // namespace httplib::http

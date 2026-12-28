@@ -25,7 +25,7 @@ namespace httplib::server::middleware
             std::chrono::seconds max_age { 0 };
             bool http_only = true;
             bool secure = false;
-            httplib::detail::cookie::same_site_t same_site = httplib::detail::cookie::same_site_t::lax;
+            httplib::http::cookie::same_site_t same_site = httplib::http::cookie::same_site_t::lax;
             std::chrono::seconds store_ttl = std::chrono::hours(24);
         };
 
@@ -439,7 +439,7 @@ namespace httplib::server::middleware
         static void
         set_cookie(session_config const& cfg, session const& sess, response& resp)
         {
-            httplib::detail::cookie ck;
+            httplib::http::cookie ck;
             ck.name = cfg.cookie_name;
             ck.value = sess.id();
             ck.path = cfg.cookie_path;
@@ -501,21 +501,21 @@ namespace httplib::server::middleware
     session_middleware&
     session_middleware::same_site_lax()
     {
-        impl_->config_.same_site = httplib::detail::cookie::same_site_t::lax;
+        impl_->config_.same_site = httplib::http::cookie::same_site_t::lax;
         return *this;
     }
 
     session_middleware&
     session_middleware::same_site_strict()
     {
-        impl_->config_.same_site = httplib::detail::cookie::same_site_t::strict;
+        impl_->config_.same_site = httplib::http::cookie::same_site_t::strict;
         return *this;
     }
 
     session_middleware&
     session_middleware::same_site_none()
     {
-        impl_->config_.same_site = httplib::detail::cookie::same_site_t::none;
+        impl_->config_.same_site = httplib::http::cookie::same_site_t::none;
         return *this;
     }
 
@@ -536,7 +536,7 @@ namespace httplib::server::middleware
     bool
     session_middleware::before(request& req, response&)
     {
-        auto jar = httplib::detail::cookie_jar::parse(req[field::cookie]);
+        auto jar = httplib::http::jar::parse(req[field::cookie]);
         auto sid = jar.get(impl_->config_.cookie_name);
 
         std::shared_ptr<session> sess;

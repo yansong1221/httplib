@@ -7,7 +7,7 @@
 
 #include <string_view>
 
-namespace httplib::detail
+namespace httplib::http
 {
 
     /// field -> 线上字段名；unknown 与枚举外值返回空。
@@ -27,4 +27,4 @@ namespace httplib::detail
 
     static_assert(field_name(field::content_type) == "Content-Type");
 
-} // namespace httplib::detail
+} // namespace httplib::http

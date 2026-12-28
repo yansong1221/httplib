@@ -15,13 +15,13 @@ namespace httplib
     namespace
     {
         std::size_t
-        field_size(detail::fields const& f) noexcept
+        field_size(httplib::http::fields const& f) noexcept
         {
             return static_cast<std::size_t>(std::distance(f.begin(), f.end()));
         }
 
         std::vector<std::string_view>
-        field_values(detail::fields const& f, std::string_view name)
+        field_values(httplib::http::fields const& f, std::string_view name)
         {
             std::vector<std::string_view> out;
             for (auto it = f.begin(), last = f.end(); it != last; ++it)
@@ -63,24 +63,24 @@ namespace httplib
     std::string_view
     header::name_string() const noexcept
     {
-        return static_cast<detail::fields::entry const*>(element_)->name_string();
+        return static_cast<httplib::http::fields::entry const*>(element_)->name_string();
     }
 
     std::string_view
     header::value() const noexcept
     {
-        return static_cast<detail::fields::entry const*>(element_)->value();
+        return static_cast<httplib::http::fields::entry const*>(element_)->value();
     }
 
     // ---- headers ----
 
-    detail::fields&
+    httplib::http::fields&
     get_fields(headers& self) noexcept
     {
         return headers::impl::fields_of(self);
     }
 
-    detail::fields const&
+    httplib::http::fields const&
     get_fields(headers const& self) noexcept
     {
         return headers::impl::fields_of(self);
@@ -98,7 +98,7 @@ namespace httplib
 
     headers::headers() : owned_(std::make_unique<impl>())
     {
-        p_ = static_cast<detail::fields*>(owned_.get());
+        p_ = static_cast<httplib::http::fields*>(owned_.get());
     }
 
     headers::headers(headers const& other)
@@ -107,7 +107,7 @@ namespace httplib
         {
             // 自有 -> 自有：深拷贝。
             owned_ = std::make_unique<impl>(*other.owned_);
-            p_ = static_cast<detail::fields*>(owned_.get());
+            p_ = static_cast<httplib::http::fields*>(owned_.get());
         }
         else
         {
@@ -155,7 +155,7 @@ namespace httplib
     std::string_view
     headers::operator[](field name) const
     {
-        return get_fields(*this)[httplib::detail::field_name(name)];
+        return get_fields(*this)[httplib::http::field_name(name)];
     }
 
     std::string_view
@@ -167,7 +167,7 @@ namespace httplib
     std::string_view
     headers::at(field name) const
     {
-        return get_fields(*this).at(httplib::detail::field_name(name));
+        return get_fields(*this).at(httplib::http::field_name(name));
     }
 
     std::string_view
@@ -179,7 +179,7 @@ namespace httplib
     void
     headers::set(field name, std::string_view value)
     {
-        get_fields(*this).set(httplib::detail::field_name(name), value);
+        get_fields(*this).set(httplib::http::field_name(name), value);
     }
 
     void
@@ -191,7 +191,7 @@ namespace httplib
     void
     headers::insert(field name, std::string_view value)
     {
-        get_fields(*this).insert(httplib::detail::field_name(name), value);
+        get_fields(*this).insert(httplib::http::field_name(name), value);
     }
 
     void
@@ -203,7 +203,7 @@ namespace httplib
     void
     headers::erase(field name)
     {
-        get_fields(*this).erase(httplib::detail::field_name(name));
+        get_fields(*this).erase(httplib::http::field_name(name));
     }
 
     void
@@ -216,7 +216,7 @@ namespace httplib
     headers::has(field name) const
     {
         auto const& f = get_fields(*this);
-        return f.find(httplib::detail::field_name(name)) != f.end();
+        return f.find(httplib::http::field_name(name)) != f.end();
     }
 
     bool
@@ -229,7 +229,7 @@ namespace httplib
     std::size_t
     headers::count(field name) const
     {
-        return get_fields(*this).count(httplib::detail::field_name(name));
+        return get_fields(*this).count(httplib::http::field_name(name));
     }
 
     std::size_t
@@ -241,7 +241,7 @@ namespace httplib
     std::vector<std::string_view>
     headers::values(field name) const
     {
-        return field_values(get_fields(*this), httplib::detail::field_name(name));
+        return field_values(get_fields(*this), httplib::http::field_name(name));
     }
 
     std::vector<std::string_view>

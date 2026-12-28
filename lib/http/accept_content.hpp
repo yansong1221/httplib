@@ -4,12 +4,12 @@
 #include <string_view>
 #include <vector>
 
-namespace httplib::detail
+namespace httplib::http
 {
-    class basic_accept_content
+    class accept_content
     {
       public:
-        virtual ~basic_accept_content() = default;
+        virtual ~accept_content() = default;
 
         struct header_element
         {
@@ -27,7 +27,7 @@ namespace httplib::detail
         std::vector<header_element> elements_;
     };
 
-    class accept_encoding_content : public basic_accept_content
+    class encoding_content : public accept_content
     {
       public:
         /// 无 q 参数的常见 Accept-Encoding 快路径：零容器分配，按声明顺序取首个支持的编码。
@@ -37,4 +37,4 @@ namespace httplib::detail
         std::string server_apply_encoding() const;
     };
 
-} // namespace httplib::detail
+} // namespace httplib::http

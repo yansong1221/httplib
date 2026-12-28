@@ -1,6 +1,6 @@
 #include "proxy_client_impl.h"
 #include "http/error.h"
-#include "http/response_parser.h"
+#include "http/parser.h"
 #include "http/serializer.h"
 #include "httplib/client/error.hpp"
 #include "httplib/util/misc.hpp"
@@ -83,7 +83,7 @@ namespace httplib::client
                     co_return;
                 }
 
-                httplib::detail::message req;
+                httplib::http::message req;
                 req.method(httplib::method::connect);
                 req.target(target);
                 req.version(11);
@@ -93,8 +93,8 @@ namespace httplib::client
                     req.set(h.name_string(), h.value());
                 }
 
-                httplib::detail::request_serializer ser(req);
-                co_await httplib::detail::async_write_request_header(*stream, ser, ec);
+                httplib::http::request_serializer ser(req);
+                co_await httplib::http::async_write_request_header(*stream, ser, ec);
                 if (ec)
                 {
                     get_logger()->error("proxy write CONNECT failed {}:{}: {}", host_, port_, ec.message());
@@ -102,7 +102,7 @@ namespace httplib::client
                 }
 
                 httplib::detail::fixed_read_buffer resp_buf;
-                httplib::detail::response_parser parser;
+                httplib::http::parser parser;
                 for (;;)
                 {
                     if (resp_buf.size() > 0)
@@ -118,7 +118,7 @@ namespace httplib::client
                     auto mb = resp_buf.prepare(httplib::detail::fixed_read_buffer::capacity_value);
                     if (mb.size() == 0)
                     {
-                        ec = make_error_code(httplib::detail::http_error::buffer_overflow);
+                        ec = make_error_code(httplib::http::error::buffer_overflow);
                         break;
                     }
                     auto const n = co_await stream->async_read_some(mb, util::net_awaitable[ec]);
@@ -128,7 +128,7 @@ namespace httplib::client
                     }
                     if (n == 0)
                     {
-                        ec = make_error_code(httplib::detail::http_error::end_of_stream);
+                        ec = make_error_code(httplib::http::error::end_of_stream);
                         break;
                     }
                     resp_buf.commit(n);

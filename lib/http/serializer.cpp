@@ -5,7 +5,7 @@
 #include <charconv>
 #include <type_traits>
 
-namespace httplib::detail
+namespace httplib::http
 {
     namespace
     {
@@ -16,14 +16,14 @@ namespace httplib::detail
     } // namespace
 
     template <class Message>
-    basic_serializer<Message>::basic_serializer(Message& msg) : msg_(msg)
+    serializer<Message>::serializer(Message& msg) : msg_(msg)
                                                               , header_buf_(msg.resource())
     {
     }
 
     template <class Message>
     void
-    basic_serializer<Message>::ensure_header_built()
+    serializer<Message>::ensure_header_built()
     {
         if (header_built_)
         {
@@ -36,7 +36,7 @@ namespace httplib::detail
 
     template <class Message>
     void
-    basic_serializer<Message>::build_header()
+    serializer<Message>::build_header()
     {
         header_buf_.clear();
         char num[16];
@@ -47,7 +47,7 @@ namespace httplib::detail
         };
 
         unsigned const version = msg_.version();
-        if constexpr (std::is_same_v<Message, response_message>)
+        if constexpr (std::is_same_v<Message, response>)
         {
             header_buf_.append("HTTP/");
             append_unsigned(version / 10);
@@ -88,7 +88,7 @@ namespace httplib::detail
 
     template <class Message>
     void
-    basic_serializer<Message>::add_piece(net::const_buffer buf, piece_kind kind)
+    serializer<Message>::add_piece(net::const_buffer buf, piece_kind kind)
     {
         bufs_[piece_count_] = buf;
         kinds_[piece_count_] = kind;
@@ -97,7 +97,7 @@ namespace httplib::detail
 
     template <class Message>
     void
-    basic_serializer<Message>::format_chunk_prefix(std::size_t size)
+    serializer<Message>::format_chunk_prefix(std::size_t size)
     {
         auto const r = std::to_chars(chunk_prefix_, chunk_prefix_ + sizeof(chunk_prefix_), size, 16);
         chunk_prefix_len_ = static_cast<std::size_t>(r.ptr - chunk_prefix_);
@@ -107,7 +107,7 @@ namespace httplib::detail
 
     template <class Message>
     void
-    basic_serializer<Message>::prepare_header()
+    serializer<Message>::prepare_header()
     {
         if (piece_head_ < piece_count_)
         {
@@ -132,7 +132,7 @@ namespace httplib::detail
 
     template <class Message>
     void
-    basic_serializer<Message>::prepare(boost::system::error_code& ec)
+    serializer<Message>::prepare(boost::system::error_code& ec)
     {
         ec = {};
         if (piece_head_ < piece_count_)
@@ -165,7 +165,7 @@ namespace httplib::detail
                 {
                     if (piece_count_ == 0)
                     {
-                        ec = httplib::detail::http_error::need_buffer;
+                        ec = error::need_buffer;
                     }
                     return;
                 }
@@ -192,7 +192,7 @@ namespace httplib::detail
             {
                 if (piece_count_ == 0)
                 {
-                    ec = httplib::detail::http_error::need_buffer;
+                    ec = error::need_buffer;
                 }
                 return;
             }
@@ -215,14 +215,14 @@ namespace httplib::detail
 
     template <class Message>
     std::span<net::const_buffer const>
-    basic_serializer<Message>::buffers() const noexcept
+    serializer<Message>::buffers() const noexcept
     {
         return { bufs_.data() + piece_head_, piece_count_ - piece_head_ };
     }
 
     template <class Message>
     void
-    basic_serializer<Message>::consume(std::size_t n)
+    serializer<Message>::consume(std::size_t n)
     {
         while (n > 0 && piece_head_ < piece_count_)
         {
@@ -265,8 +265,8 @@ namespace httplib::detail
         }
     }
 
-    template class basic_serializer<message>;
-    template class basic_serializer<response_message>;
+    template class serializer<message>;
+    template class serializer<response>;
 
     namespace
     {
@@ -380,4 +380,4 @@ namespace httplib::detail
         }
         sr.consume(n);
     }
-} // namespace httplib::detail
+} // namespace httplib::http

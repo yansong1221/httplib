@@ -123,12 +123,12 @@ namespace httplib::server
             {
                 if (node->handlers[i].handler)
                 {
-                    add(httplib::detail::method_name_text(static_cast<method>(i)));
+                    add(httplib::http::method_name_text(static_cast<method>(i)));
                 }
             }
             if (node->ws_handler)
             {
-                add(httplib::detail::method_name_text(httplib::method::get));
+                add(httplib::http::method_name_text(httplib::method::get));
             }
         }
 

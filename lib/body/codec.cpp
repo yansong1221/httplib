@@ -141,7 +141,7 @@ namespace httplib::detail
             produced_ += size;
             if (produced_ > limit_)
             {
-                ec = httplib::detail::http_error::body_limit;
+                ec = httplib::http::error::body_limit;
             }
         }
     }

@@ -1,4 +1,4 @@
-#include "http_date.hpp"
+#include "date.hpp"
 #include "util/time_compat.hpp"
 #include <array>
 #include <cstdio>
@@ -7,8 +7,10 @@
 #include <sstream>
 #include <stdexcept>
 
-namespace httplib::detail
+namespace httplib::http
 {
+    using httplib::detail::gmtime_safe;
+    using httplib::detail::localtime_safe;
 
     namespace
     {
@@ -32,7 +34,7 @@ namespace httplib::detail
     } // namespace
 
     std::string
-    format_http_gmt_date(std::time_t const& time)
+    format_date(std::time_t const& time)
     {
         std::tm tm {};
 
@@ -57,7 +59,7 @@ namespace httplib::detail
     }
 
     std::time_t
-    parse_http_gmt_date(std::string const& http_date)
+    parse_date(std::string const& http_date)
     {
         std::tm tm = {};
         std::istringstream iss(http_date);
@@ -78,4 +80,4 @@ namespace httplib::detail
         return tt;
     }
 
-} // namespace httplib::detail
+} // namespace httplib::http

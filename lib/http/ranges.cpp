@@ -1,12 +1,12 @@
-#include "http/http_ranges.hpp"
+#include "http/ranges.hpp"
 #include "httplib/util/misc.hpp"
 #include <boost/algorithm/string/trim.hpp>
 #include <charconv>
 
-namespace httplib::detail
+namespace httplib::http
 {
     bool
-    http_ranges::parse(std::string_view range_str, size_t file_size)
+    ranges::parse(std::string_view range_str, size_t file_size)
     {
         ranges_.clear();
 
@@ -166,52 +166,52 @@ namespace httplib::detail
         return valid;
     }
 
-    http_ranges::ranges_type const&
-    http_ranges::ranges() const
+    ranges::ranges_type const&
+    ranges::entries() const
     {
         return ranges_;
     }
 
     std::size_t
-    http_ranges::size() const
+    ranges::size() const
     {
         return ranges_.size();
     }
 
     bool
-    http_ranges::empty() const
+    ranges::empty() const
     {
         return ranges_.empty();
     }
 
     std::size_t
-    http_ranges::max_ranges() const
+    ranges::max_ranges() const
     {
         return max_ranges_;
     }
 
     void
-    http_ranges::set_max_ranges(std::size_t n)
+    ranges::set_max_ranges(std::size_t n)
     {
         max_ranges_ = n;
     }
 
-    http_ranges::range_type const&
-    http_ranges::at(std::size_t index) const
+    ranges::range_type const&
+    ranges::at(std::size_t index) const
     {
         return ranges_.at(index);
     }
 
-    http_ranges::range_type const&
-    http_ranges::front() const
+    ranges::range_type const&
+    ranges::front() const
     {
         return ranges_.front();
     }
 
     void
-    http_ranges::add(range_type const& range)
+    ranges::add(range_type const& range)
     {
         ranges_.push_back(range);
     }
 
-} // namespace httplib::detail
+} // namespace httplib::http

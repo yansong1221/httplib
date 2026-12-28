@@ -8,7 +8,7 @@
 #include <string_view>
 #include <utility>
 
-namespace httplib::detail
+namespace httplib::http
 {
     /// 私有 buffer_body：body 数据区由调用方按次挂接（与 Beast buffer_body 相同的
     /// data/size 约定，读完后 size 递减为剩余容量）。
@@ -123,18 +123,18 @@ namespace httplib::detail
     };
 
     /// 私有 HTTP 响应消息模型：在 message_base 上补状态码与原因短语。
-    class response_message : public message_base<response_message>
+    class response : public message_base<response>
     {
       public:
-        using header_type = response_message;
-        using allocator_type = message_base<response_message>::allocator_type;
+        using header_type = response;
+        using allocator_type = message_base<response>::allocator_type;
 
-        explicit response_message(allocator_type alloc = {});
-        response_message(response_message const& other);
-        response_message(response_message&& other) noexcept;
-        response_message& operator=(response_message const& other);
-        response_message& operator=(response_message&& other) noexcept;
-        ~response_message();
+        explicit response(allocator_type alloc = {});
+        response(response const& other);
+        response(response&& other) noexcept;
+        response& operator=(response const& other);
+        response& operator=(response&& other) noexcept;
+        ~response();
 
         httplib::status result() const noexcept;
         void result(httplib::status s) noexcept;
@@ -160,4 +160,4 @@ namespace httplib::detail
     /// 与 Beast websocket::is_upgrade 相同的判定：HTTP/1.1 + GET +
     /// Connection 含 upgrade + Upgrade 含 websocket。
     bool is_websocket_upgrade(message const& req) noexcept;
-} // namespace httplib::detail
+} // namespace httplib::http

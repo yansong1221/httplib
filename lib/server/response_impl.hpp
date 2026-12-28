@@ -3,7 +3,7 @@
 #include "body/boundary.hpp"
 #include "body/source.hpp"
 #include "html/html.h"
-#include "http/http_date.hpp"
+#include "http/date.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/server/stream_writer.hpp"
 #include "session.hpp"
@@ -30,7 +30,7 @@ namespace httplib::server
             auto now = time(nullptr);
             if (last_time != now)
             {
-                cache = httplib::detail::format_http_gmt_date(now);
+                cache = httplib::http::format_date(now);
                 last_time = now;
             }
             return cache;
@@ -92,7 +92,7 @@ namespace httplib::server
 </body>
 </html>)",
                 (int)status,
-                httplib::detail::status_reason(status),
+                httplib::http::status_reason(status),
                 this->base().at(httplib::field::server));
 
             set_string_content(std::move(content), "text/html; charset=utf-8", status);
@@ -155,7 +155,7 @@ namespace httplib::server
                 return;
             }
 
-            httplib::detail::http_ranges ranges;
+            httplib::http::ranges ranges;
             if (!ranges.parse(req_header[httplib::field::range], file_size))
             {
                 this->base().set(httplib::field::content_range, fmt::format("bytes */{}", file_size));
@@ -170,7 +170,7 @@ namespace httplib::server
                 return;
             }
             // last modified
-            auto file_gmt_date_str = httplib::detail::format_http_gmt_date(file_write_time);
+            auto file_gmt_date_str = httplib::http::format_date(file_write_time);
             if (req_header[httplib::field::if_modified_since] == file_gmt_date_str)
             {
                 set_empty_content(httplib::status::not_modified);

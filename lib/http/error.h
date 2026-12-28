@@ -6,9 +6,9 @@
 #include <boost/system/error_code.hpp>
 #include <type_traits>
 
-namespace httplib::detail
+namespace httplib::http
 {
-    enum class http_error
+    enum class error
     {
         partial_message = 1,
         need_buffer,
@@ -36,13 +36,13 @@ namespace httplib::detail
     };
 
     boost::system::error_code
-    make_error_code(http_error e);
-} // namespace httplib::detail
+    make_error_code(error e);
+} // namespace httplib::http
 
 namespace boost::system
 {
     template <>
-    struct is_error_code_enum<httplib::detail::http_error> : std::true_type
+    struct is_error_code_enum<httplib::http::error> : std::true_type
     {
     };
 } // namespace boost::system

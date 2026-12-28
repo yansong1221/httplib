@@ -1,5 +1,5 @@
 #pragma once
-#include "http/http_ranges.hpp"
+#include "http/ranges.hpp"
 #include "httplib/forward.hpp"
 #include "httplib/http/form_data.hpp"
 #include "httplib/query/params.hpp"
@@ -187,7 +187,7 @@ namespace httplib::detail
     {
       public:
         file_source(std::ifstream file,
-                    httplib::detail::http_ranges ranges,
+                    httplib::http::ranges ranges,
                     std::string content_type,
                     std::string boundary);
 
@@ -228,7 +228,7 @@ namespace httplib::detail
 
         std::ifstream file_;
         std::size_t file_size_ = 0;
-        httplib::detail::http_ranges ranges_;
+        httplib::http::ranges ranges_;
         std::string content_type_;
         std::string boundary_;
 

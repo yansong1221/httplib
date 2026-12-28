@@ -100,8 +100,8 @@ namespace httplib::server
             }
 
             // CONNECT 隧道握手响应：body_writer<false, proxy_state> 调这里。
-            net::awaitable<void> write_header(httplib::detail::response_serializer& sr, boost::system::error_code& ec);
-            net::awaitable<void> write(httplib::detail::response_serializer& sr, boost::system::error_code& ec);
+            net::awaitable<void> write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec);
+            net::awaitable<void> write(httplib::http::response_serializer& sr, boost::system::error_code& ec);
         };
 
         struct closed_state
@@ -149,8 +149,8 @@ namespace httplib::server
         // response 的 stream_writer 与 connection 的全量回写都经由这里调用。
         // 实现同样在 session.cpp（serializer 恒为服务端 response_serializer）；
         // 与读取接口一样要求调用方位于所属核执行器上，debug 构建下入口有断言。
-        net::awaitable<void> write_header(httplib::detail::response_serializer& sr, boost::system::error_code& ec);
-        net::awaitable<void> write(httplib::detail::response_serializer& sr, boost::system::error_code& ec);
+        net::awaitable<void> write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec);
+        net::awaitable<void> write(httplib::http::response_serializer& sr, boost::system::error_code& ec);
 
         // 读取/写入配置由本连接统一提供（request 的 reader_ / response 的 session_ 均经此取值）。
         std::uint64_t body_limit() const;

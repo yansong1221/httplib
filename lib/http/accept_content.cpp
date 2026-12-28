@@ -5,11 +5,11 @@
 #include <boost/algorithm/string/trim.hpp>
 #include <charconv>
 
-namespace httplib::detail
+namespace httplib::http
 {
 
     bool
-    basic_accept_content ::parse(std::string_view header_value)
+    accept_content ::parse(std::string_view header_value)
     {
         elements_.clear();
 
@@ -27,8 +27,8 @@ namespace httplib::detail
         return true;
     }
 
-    basic_accept_content::header_element
-    basic_accept_content ::parse_element(std::string_view element_str)
+    accept_content::header_element
+    accept_content ::parse_element(std::string_view element_str)
     {
         header_element elem;
         bool first = true;
@@ -64,11 +64,11 @@ namespace httplib::detail
     }
 
     std::string
-    accept_encoding_content::select_encoding(std::string_view header_value)
+    encoding_content::select_encoding(std::string_view header_value)
     {
         if (header_value.find(';') != std::string_view::npos)
         {
-            accept_encoding_content content;
+            encoding_content content;
             content.parse(header_value);
             return content.server_apply_encoding();
         }
@@ -93,7 +93,7 @@ namespace httplib::detail
     }
 
     std::string
-    accept_encoding_content::server_apply_encoding() const
+    encoding_content::server_apply_encoding() const
     {
         auto& factory = httplib::compress::compressor_factory::instance();
 
@@ -133,4 +133,4 @@ namespace httplib::detail
         return best;
     }
 
-} // namespace httplib::detail
+} // namespace httplib::http

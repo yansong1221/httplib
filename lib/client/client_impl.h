@@ -2,7 +2,7 @@
 
 #include "body/source.hpp"
 #include "http/error.h"
-#include "http/response_parser.h"
+#include "http/parser.h"
 #include "http/serializer.h"
 #include "httplib/client/client.hpp"
 #include "httplib/util/async_mutex.hpp"
@@ -98,9 +98,9 @@ namespace httplib::client
 
         // body_writer 的连接写入原语：
         //   write_header 只写头；write_some 单步写；write 写到 need_buffer/完成。
-        net::awaitable<void> write_header(httplib::detail::request_serializer& sr, boost::system::error_code& ec);
-        net::awaitable<void> write_some(httplib::detail::request_serializer& sr, boost::system::error_code& ec);
-        net::awaitable<void> write(httplib::detail::request_serializer& sr, boost::system::error_code& ec);
+        net::awaitable<void> write_header(httplib::http::request_serializer& sr, boost::system::error_code& ec);
+        net::awaitable<void> write_some(httplib::http::request_serializer& sr, boost::system::error_code& ec);
+        net::awaitable<void> write(httplib::http::request_serializer& sr, boost::system::error_code& ec);
 
       private:
         friend class ::httplib::client::response::impl;
@@ -127,22 +127,22 @@ namespace httplib::client
         is_retryable(boost::system::error_code ec)
         {
             return ec == boost::asio::error::connection_aborted || ec == boost::asio::error::connection_reset
-                   || ec == httplib::detail::http_error::end_of_stream;
+                   || ec == httplib::http::error::end_of_stream;
         }
 
         // NOTE: async_write / async_read / async_read_some 是无锁读写原语，串行化
         // 完全依赖 strand（strand_）：每个入口先投递（co_spawn）到 strand，底层 socket 操作
         // 期间不持有任何 mutex。socket 每次操作按 `stream_->load()` 快照使用，因此并发
         // async_close() 置空 stream_ 不会造成空指针解引用，只会让在途操作以错误码返回。
-        net::awaitable<void> async_write(httplib::detail::request_serializer& serializer,
+        net::awaitable<void> async_write(httplib::http::request_serializer& serializer,
                                          bool headers_only,
                                          boost::system::error_code& ec);
-        net::awaitable<void> async_write_some(httplib::detail::request_serializer& serializer,
+        net::awaitable<void> async_write_some(httplib::http::request_serializer& serializer,
                                               boost::system::error_code& ec);
-        net::awaitable<void> async_read(httplib::detail::response_parser& parser,
+        net::awaitable<void> async_read(httplib::http::parser& parser,
                                         bool headers_only,
                                         boost::system::error_code& ec);
-        net::awaitable<void> async_read_some(httplib::detail::response_parser& parser, boost::system::error_code& ec);
+        net::awaitable<void> async_read_some(httplib::http::parser& parser, boost::system::error_code& ec);
 
         net::any_io_executor
         get_executor() const noexcept

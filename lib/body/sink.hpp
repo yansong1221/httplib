@@ -209,7 +209,7 @@ namespace httplib::detail
             ec = {};
             if (!params_.decode(buf_))
             {
-                ec = httplib::detail::http_error::unexpected_body;
+                ec = httplib::http::error::unexpected_body;
             }
         }
 

@@ -1,5 +1,5 @@
 #include "http/message.h"
-#include "http/field_names.hpp"
+#include "http/field.hpp"
 #include <algorithm>
 #include <boost/algorithm/string/predicate.hpp>
 #include <charconv>
@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-namespace httplib::detail
+namespace httplib::http
 {
     namespace
     {
@@ -470,30 +470,30 @@ namespace httplib::detail
         return true;
     }
 
-    // ---- response_message ----
+    // ---- response ----
 
-    response_message::response_message(allocator_type alloc)
+    response::response(allocator_type alloc)
         : message_base(alloc)
         , reason_(resolve(alloc.resource()))
     {
     }
 
-    response_message::response_message(response_message const& other)
+    response::response(response const& other)
         : message_base(other)
         , status_(other.status_)
         , reason_(other.reason_, other.reason_.get_allocator())
     {
     }
 
-    response_message::response_message(response_message&& other) noexcept
+    response::response(response&& other) noexcept
         : message_base(std::move(other))
         , status_(other.status_)
         , reason_(std::move(other.reason_))
     {
     }
 
-    response_message&
-    response_message::operator=(response_message const& other)
+    response&
+    response::operator=(response const& other)
     {
         if (this != &other)
         {
@@ -504,8 +504,8 @@ namespace httplib::detail
         return *this;
     }
 
-    response_message&
-    response_message::operator=(response_message&& other) noexcept
+    response&
+    response::operator=(response&& other) noexcept
     {
         if (this != &other)
         {
@@ -516,28 +516,28 @@ namespace httplib::detail
         return *this;
     }
 
-    response_message::~response_message() = default;
+    response::~response() = default;
 
     httplib::status
-    response_message::result() const noexcept
+    response::result() const noexcept
     {
         return status_;
     }
 
     void
-    response_message::result(httplib::status s) noexcept
+    response::result(httplib::status s) noexcept
     {
         status_ = s;
     }
 
     unsigned
-    response_message::result_int() const noexcept
+    response::result_int() const noexcept
     {
         return static_cast<unsigned>(status_);
     }
 
     std::string_view
-    response_message::reason() const noexcept
+    response::reason() const noexcept
     {
         if (!reason_.empty())
         {
@@ -547,20 +547,20 @@ namespace httplib::detail
     }
 
     void
-    response_message::reason(std::string_view s)
+    response::reason(std::string_view s)
     {
         reason_.assign(s.data(), s.size());
     }
 
     void
-    response_message::prepare_payload()
+    response::prepare_payload()
     {
         auto const code = static_cast<unsigned>(status_);
         if ((code >= 100 && code < 200) || code == 204 || code == 304)
         {
             throw std::invalid_argument("httplib: response status does not allow a body");
         }
-        message_base<response_message>::prepare_payload();
+        message_base<response>::prepare_payload();
     }
 
     std::string_view
@@ -582,5 +582,5 @@ namespace httplib::detail
     }
 
     template class message_base<message>;
-    template class message_base<response_message>;
-} // namespace httplib::detail
+    template class message_base<response>;
+} // namespace httplib::http

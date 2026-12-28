@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
-namespace httplib::detail
+namespace httplib::http
 {
 
     struct cookie
@@ -68,16 +68,16 @@ namespace httplib::detail
         }
     };
 
-    class cookie_jar
+    class jar
     {
       public:
-        cookie_jar() : impl_(std::make_unique<impl>()) {}
-        ~cookie_jar() = default;
+        jar() : impl_(std::make_unique<impl>()) {}
+        ~jar() = default;
 
-        cookie_jar(cookie_jar const& other) : impl_(std::make_unique<impl>(*other.impl_)) {}
+        jar(jar const& other) : impl_(std::make_unique<impl>(*other.impl_)) {}
 
-        cookie_jar&
-        operator=(cookie_jar const& other)
+        jar&
+        operator=(jar const& other)
         {
             if (this != &other)
             {
@@ -86,13 +86,13 @@ namespace httplib::detail
             return *this;
         }
 
-        cookie_jar(cookie_jar&&) noexcept = default;
-        cookie_jar& operator=(cookie_jar&&) noexcept = default;
+        jar(jar&&) noexcept = default;
+        jar& operator=(jar&&) noexcept = default;
 
-        static cookie_jar
+        static jar
         parse(std::string_view header)
         {
-            cookie_jar jar;
+            jar jar;
             while (!header.empty())
             {
                 auto semi = header.find(';');
@@ -173,4 +173,4 @@ namespace httplib::detail
         std::unique_ptr<impl> impl_;
     };
 
-} // namespace httplib::detail
+} // namespace httplib::http

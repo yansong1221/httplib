@@ -65,7 +65,7 @@ namespace httplib::server
     std::string_view
     request::operator[](httplib::field name) const
     {
-        return impl_->get()[httplib::detail::field_name(name)];
+        return impl_->get()[httplib::http::field_name(name)];
     }
 
     std::string_view
@@ -77,7 +77,7 @@ namespace httplib::server
     std::string_view
     request::at(httplib::field name) const
     {
-        return impl_->get().at(httplib::detail::field_name(name));
+        return impl_->get().at(httplib::http::field_name(name));
     }
 
     std::string_view
@@ -89,7 +89,7 @@ namespace httplib::server
     bool
     request::has(httplib::field name) const
     {
-        return impl_->get().find(httplib::detail::field_name(name)) != impl_->get().end();
+        return impl_->get().find(httplib::http::field_name(name)) != impl_->get().end();
     }
 
     bool
@@ -101,7 +101,7 @@ namespace httplib::server
     std::size_t
     request::count(httplib::field name) const
     {
-        return impl_->get().count(httplib::detail::field_name(name));
+        return impl_->get().count(httplib::http::field_name(name));
     }
 
     std::size_t

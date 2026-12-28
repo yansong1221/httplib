@@ -1,18 +1,18 @@
-#include "http/response_parser.h"
+#include "http/parser.h"
 #include "http/error.h"
 #include <algorithm>
 #include <cstring>
 #include <utility>
 
-namespace httplib::detail
+namespace httplib::http
 {
-    response_parser::response_parser() : message_()
+    parser::parser() : message_()
     {
         llhttp_init(&llhttp_, HTTP_RESPONSE, &settings());
         llhttp_.data = this;
     }
 
-    response_parser::response_parser(response_parser&& other) noexcept
+    parser::parser(parser&& other) noexcept
         : llhttp_(other.llhttp_)
         , message_(std::move(other.message_))
         , reason_(std::move(other.reason_))
@@ -34,8 +34,8 @@ namespace httplib::detail
         llhttp_.data = this;
     }
 
-    response_parser&
-    response_parser::operator=(response_parser&& other) noexcept
+    parser&
+    parser::operator=(parser&& other) noexcept
     {
         if (this != &other)
         {
@@ -61,29 +61,29 @@ namespace httplib::detail
         return *this;
     }
 
-    response_parser::~response_parser() = default;
+    parser::~parser() = default;
 
     llhttp_settings_t const&
-    response_parser::settings()
+    parser::settings()
     {
         static llhttp_settings_t const s = []
         {
             llhttp_settings_t settings;
             llhttp_settings_init(&settings);
-            settings.on_status = &response_parser::on_status;
-            settings.on_header_field = &response_parser::on_header_field;
-            settings.on_header_value = &response_parser::on_header_value;
-            settings.on_header_value_complete = &response_parser::on_header_value_complete;
-            settings.on_headers_complete = &response_parser::on_headers_complete;
-            settings.on_body = &response_parser::on_body;
-            settings.on_message_complete = &response_parser::on_message_complete;
+            settings.on_status = &parser::on_status;
+            settings.on_header_field = &parser::on_header_field;
+            settings.on_header_value = &parser::on_header_value;
+            settings.on_header_value_complete = &parser::on_header_value_complete;
+            settings.on_headers_complete = &parser::on_headers_complete;
+            settings.on_body = &parser::on_body;
+            settings.on_message_complete = &parser::on_message_complete;
             return settings;
         }();
         return s;
     }
 
     int
-    response_parser::on_status(llhttp_t* p, char const* at, std::size_t len)
+    parser::on_status(llhttp_t* p, char const* at, std::size_t len)
     {
         auto& self = from(p);
         self.reason_.append(at, len);
@@ -91,7 +91,7 @@ namespace httplib::detail
     }
 
     int
-    response_parser::on_header_field(llhttp_t* p, char const* at, std::size_t len)
+    parser::on_header_field(llhttp_t* p, char const* at, std::size_t len)
     {
         auto& self = from(p);
         self.field_.append(at, len);
@@ -99,7 +99,7 @@ namespace httplib::detail
     }
 
     int
-    response_parser::on_header_value(llhttp_t* p, char const* at, std::size_t len)
+    parser::on_header_value(llhttp_t* p, char const* at, std::size_t len)
     {
         auto& self = from(p);
         self.value_.append(at, len);
@@ -107,7 +107,7 @@ namespace httplib::detail
     }
 
     int
-    response_parser::on_header_value_complete(llhttp_t* p)
+    parser::on_header_value_complete(llhttp_t* p)
     {
         auto& self = from(p);
         self.message_.insert(std::string_view(self.field_.data(), self.field_.size()),
@@ -118,7 +118,7 @@ namespace httplib::detail
     }
 
     int
-    response_parser::on_headers_complete(llhttp_t* p)
+    parser::on_headers_complete(llhttp_t* p)
     {
         auto& self = from(p);
 
@@ -179,7 +179,7 @@ namespace httplib::detail
     }
 
     int
-    response_parser::on_body(llhttp_t* p, char const* at, std::size_t len)
+    parser::on_body(llhttp_t* p, char const* at, std::size_t len)
     {
         auto& self = from(p);
         if (self.body_bytes_ + len > self.body_limit_)
@@ -203,7 +203,7 @@ namespace httplib::detail
     }
 
     int
-    response_parser::on_message_complete(llhttp_t* p)
+    parser::on_message_complete(llhttp_t* p)
     {
         auto& self = from(p);
         self.body_done_ = true;
@@ -211,7 +211,7 @@ namespace httplib::detail
     }
 
     bool
-    response_parser::keep_alive() const noexcept
+    parser::keep_alive() const noexcept
     {
         if (!headers_done_)
         {
@@ -225,7 +225,7 @@ namespace httplib::detail
     }
 
     std::size_t
-    response_parser::feed_head(char const* data, std::size_t len, boost::system::error_code& ec)
+    parser::feed_head(char const* data, std::size_t len, boost::system::error_code& ec)
     {
         ec.clear();
         if (headers_done_ || len == 0)
@@ -252,24 +252,24 @@ namespace httplib::detail
         }
         if (err == HPE_PAUSED && !headers_done_)
         {
-            ec = make_error_code(httplib::detail::http_error::bad_line_ending);
+            ec = make_error_code(error::bad_line_ending);
             return consumed;
         }
         if (header_bytes_ > header_limit_)
         {
-            ec = make_error_code(httplib::detail::http_error::header_limit);
+            ec = make_error_code(error::header_limit);
             return consumed;
         }
         if (headers_done_ && body_mode_ == body_mode::content_length && remaining_ > body_limit_)
         {
-            ec = make_error_code(httplib::detail::http_error::body_limit);
+            ec = make_error_code(error::body_limit);
             return consumed;
         }
         return consumed;
     }
 
     std::size_t
-    response_parser::feed_body(char const* data, std::size_t len, boost::system::error_code& ec)
+    parser::feed_body(char const* data, std::size_t len, boost::system::error_code& ec)
     {
         ec.clear();
         if (body_done_ || len == 0)
@@ -284,14 +284,14 @@ namespace httplib::detail
             {
                 if (!body_done_)
                 {
-                    ec = httplib::detail::http_error::need_buffer;
+                    ec = error::need_buffer;
                 }
                 return 0;
             }
             auto const n = (std::min)({ len, body.size, static_cast<std::size_t>(remaining_) });
             if (n == 0)
             {
-                ec = httplib::detail::http_error::need_buffer;
+                ec = error::need_buffer;
                 return 0;
             }
             std::memcpy(body.data, data, n);
@@ -311,13 +311,13 @@ namespace httplib::detail
             auto& body = message_.body();
             if (body.size == 0)
             {
-                ec = httplib::detail::http_error::need_buffer;
+                ec = error::need_buffer;
                 return 0;
             }
             auto const n = (std::min)(len, body.size);
             if (body_bytes_ + n > body_limit_)
             {
-                ec = make_error_code(httplib::detail::http_error::body_limit);
+                ec = make_error_code(error::body_limit);
                 return 0;
             }
             if (n != 0)
@@ -339,13 +339,13 @@ namespace httplib::detail
     }
 
     std::size_t
-    response_parser::feed_chunked(char const* data, std::size_t len, boost::system::error_code& ec)
+    parser::feed_chunked(char const* data, std::size_t len, boost::system::error_code& ec)
     {
         ec.clear();
         auto& body = message_.body();
         if (body.size == 0)
         {
-            ec = httplib::detail::http_error::need_buffer;
+            ec = error::need_buffer;
             return 0;
         }
 
@@ -378,7 +378,7 @@ namespace httplib::detail
 
         if (body_limit_exceeded_)
         {
-            ec = make_error_code(httplib::detail::http_error::body_limit);
+            ec = make_error_code(error::body_limit);
             return consumed;
         }
         if (err == HPE_OK)
@@ -394,7 +394,7 @@ namespace httplib::detail
     }
 
     void
-    response_parser::resume_chunked() noexcept
+    parser::resume_chunked() noexcept
     {
         if (body_mode_ != body_mode::chunked || chunk_resumed_)
         {
@@ -408,7 +408,7 @@ namespace httplib::detail
     }
 
     void
-    response_parser::finish_eof(boost::system::error_code& ec) noexcept
+    parser::finish_eof(boost::system::error_code& ec) noexcept
     {
         ec.clear();
         if (body_done_)
@@ -417,8 +417,8 @@ namespace httplib::detail
         }
         if (!headers_done_)
         {
-            ec = got_some() ? make_error_code(httplib::detail::http_error::partial_message)
-                            : make_error_code(httplib::detail::http_error::end_of_stream);
+            ec = got_some() ? make_error_code(error::partial_message)
+                            : make_error_code(error::end_of_stream);
             return;
         }
         if (body_mode_ == body_mode::eof)
@@ -426,38 +426,38 @@ namespace httplib::detail
             body_done_ = true;
             return;
         }
-        ec = make_error_code(httplib::detail::http_error::partial_message);
+        ec = make_error_code(error::partial_message);
     }
 
     boost::system::error_code
-    response_parser::map_error(llhttp_errno_t err)
+    parser::map_error(llhttp_errno_t err)
     {
         switch (err)
         {
             case HPE_INVALID_VERSION:
             case HPE_INVALID_CONSTANT:
-                return make_error_code(httplib::detail::http_error::bad_version);
+                return make_error_code(error::bad_version);
             case HPE_LF_EXPECTED:
             case HPE_CR_EXPECTED:
             case HPE_STRICT:
-                return make_error_code(httplib::detail::http_error::bad_line_ending);
+                return make_error_code(error::bad_line_ending);
             case HPE_INVALID_CONTENT_LENGTH:
             case HPE_UNEXPECTED_CONTENT_LENGTH:
-                return make_error_code(httplib::detail::http_error::bad_content_length);
+                return make_error_code(error::bad_content_length);
             case HPE_INVALID_CHUNK_SIZE:
-                return make_error_code(httplib::detail::http_error::bad_chunk);
+                return make_error_code(error::bad_chunk);
             case HPE_INVALID_TRANSFER_ENCODING:
-                return make_error_code(httplib::detail::http_error::bad_transfer_encoding);
+                return make_error_code(error::bad_transfer_encoding);
             case HPE_INVALID_HEADER_TOKEN:
             case HPE_UNEXPECTED_SPACE:
-                return make_error_code(httplib::detail::http_error::bad_field);
+                return make_error_code(error::bad_field);
             case HPE_INVALID_STATUS:
-                return make_error_code(httplib::detail::http_error::bad_status);
+                return make_error_code(error::bad_status);
             case HPE_INVALID_EOF_STATE:
             case HPE_CLOSED_CONNECTION:
-                return make_error_code(httplib::detail::http_error::end_of_stream);
+                return make_error_code(error::end_of_stream);
             default:
-                return make_error_code(httplib::detail::http_error::bad_line_ending);
+                return make_error_code(error::bad_line_ending);
         }
     }
-} // namespace httplib::detail
+} // namespace httplib::http

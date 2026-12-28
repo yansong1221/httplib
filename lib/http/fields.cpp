@@ -1,7 +1,7 @@
 #include "http/fields.h"
 #include <boost/algorithm/string/predicate.hpp>
 
-namespace httplib::detail
+namespace httplib::http
 {
     fields::entry::entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v)
         : name_text(mr)
@@ -226,4 +226,4 @@ namespace httplib::detail
             entries_.emplace_back(mr, e.name_string(), e.value());
         }
     }
-} // namespace httplib::detail
+} // namespace httplib::http

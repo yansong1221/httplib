@@ -36,26 +36,26 @@ namespace
     };
 } // namespace
 
-TEST_CASE("fields_allocator: copy preserves the memory resource", "[fields-allocator]")
+TEST_CASE("httplib::http::allocator: copy preserves the memory resource", "[fields-allocator]")
 {
     counting_resource res;
-    httplib::detail::fields_allocator<char> alloc(&res);
+    httplib::http::allocator<char> alloc(&res);
 
     auto copied = alloc.select_on_container_copy_construction();
     CHECK(copied.resource() == &res);
 
     {
-        httplib::detail::fields f(httplib::detail::fields_allocator<char> {&res});
+        httplib::http::fields f(httplib::http::allocator<char> {&res});
         f.set("X-Test", "value");
         REQUIRE(res.allocated > 0);
 
-        httplib::detail::fields clone(f);
+        httplib::http::fields clone(f);
         CHECK(clone.get_allocator().resource() == &res);
         CHECK(clone["X-Test"] == "value");
         CHECK(res.allocated > 0);
 
         // 拷贝赋值同样不传播 allocator：目标保留自己的 resource。
-        httplib::detail::fields assigned(httplib::detail::fields_allocator<char> {&res});
+        httplib::http::fields assigned(httplib::http::allocator<char> {&res});
         assigned = clone;
         CHECK(assigned["X-Test"] == "value");
         CHECK(assigned.get_allocator().resource() == &res);
@@ -65,15 +65,15 @@ TEST_CASE("fields_allocator: copy preserves the memory resource", "[fields-alloc
     CHECK(res.deallocated == res.allocated);
 }
 
-TEST_CASE("fields_allocator: move assignment across resources does not propagate", "[fields-allocator]")
+TEST_CASE("httplib::http::allocator: move assignment across resources does not propagate", "[fields-allocator]")
 {
     counting_resource source_res;
     counting_resource target_res;
 
-    httplib::detail::fields source(httplib::detail::fields_allocator<char> {&source_res});
+    httplib::http::fields source(httplib::http::allocator<char> {&source_res});
     source.set("X-From", "source");
 
-    httplib::detail::fields target(httplib::detail::fields_allocator<char> {&target_res});
+    httplib::http::fields target(httplib::http::allocator<char> {&target_res});
     target = std::move(source);
 
     CHECK(target["X-From"] == "source");

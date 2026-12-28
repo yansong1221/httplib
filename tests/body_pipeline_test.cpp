@@ -5,7 +5,7 @@
 #include "body/source.hpp"
 #include "feature_flags.hpp"
 #include "http/accept_content.hpp"
-#include "http/http_ranges.hpp"
+#include "http/ranges.hpp"
 #include <algorithm>
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/co_spawn.hpp>
@@ -442,19 +442,19 @@ TEST_CASE("form_data_sink: boundary parsing handles parameters and rejects malfo
     body::form_data_sink bad_boundary("multipart/form-data; boundary=abc=def");
     boost::system::error_code bad_ec;
     bad_boundary.init(std::nullopt, bad_ec);
-    REQUIRE(bad_ec == httplib::detail::http_error::bad_field);
+    REQUIRE(bad_ec == httplib::http::error::bad_field);
 
     body::form_data_sink bad_header("multipart/form-data; boundary=b");
     bad_header.init(std::nullopt, bad_ec);
     REQUIRE_FALSE(bad_ec);
     std::string const malformed = "--b\r\nBrokenHeader\r\n\r\nx\r\n--b--\r\n";
     bad_header.put(net::buffer(malformed), bad_ec);
-    REQUIRE(bad_ec == httplib::detail::http_error::unexpected_body);
+    REQUIRE(bad_ec == httplib::http::error::unexpected_body);
 }
 
-TEST_CASE("http_ranges: parses lists and rejects malformed ranges", "[body_pipeline]")
+TEST_CASE("httplib::http::ranges: parses lists and rejects malformed ranges", "[body_pipeline]")
 {
-    httplib::detail::http_ranges ranges;
+    httplib::http::ranges ranges;
 
     REQUIRE(ranges.parse("bytes=0-2, 5-7", 10));
     REQUIRE(ranges.size() == 2);
@@ -482,9 +482,9 @@ TEST_CASE("http_ranges: parses lists and rejects malformed ranges", "[body_pipel
 
 TEST_CASE("accept_content: parses comma lists and attributes", "[body_pipeline]")
 {
-    struct probe : httplib::detail::basic_accept_content
+    struct probe : httplib::http::accept_content
     {
-        using basic_accept_content::elements_;
+        using httplib::http::accept_content::elements_;
     };
 
     probe parsed;
@@ -515,7 +515,7 @@ TEST_CASE("file_source streams file content", "[body_pipeline]")
     body::file_source src(std::move(file), {}, "", "");
     REQUIRE(pull(src) == content);
 
-    httplib::detail::http_ranges ranges;
+    httplib::http::ranges ranges;
     ranges.add({ 0, 4 });
     std::ifstream ranged_file(path, std::ios::binary | std::ios::in);
     REQUIRE(ranged_file.is_open());
@@ -652,7 +652,7 @@ TEST_CASE("codec: produced-bytes limit is not reduced by compressed length", "[b
     {
         bomb.flush(ec);
     }
-    REQUIRE(ec == httplib::detail::http_error::body_limit);
+    REQUIRE(ec == httplib::http::error::body_limit);
 }
 
 // 回归：拿 Content-Length（线上压缩长度）复查一遍额度，两个毛病同时暴露。
@@ -706,7 +706,7 @@ TEST_CASE("codec: compressed Content-Length must not pre-reject a within-limit b
     {
         tight.flush(ec);
     }
-    REQUIRE(ec == httplib::detail::http_error::body_limit);
+    REQUIRE(ec == httplib::http::error::body_limit);
 }
 #endif
 

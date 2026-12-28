@@ -3,9 +3,9 @@
 #include <string_view>
 #include <vector>
 
-namespace httplib::detail
+namespace httplib::http
 {
-    class http_ranges
+    class ranges
     {
       public:
         using range_type = std::pair<int64_t, int64_t>;
@@ -23,7 +23,7 @@ namespace httplib::detail
 
         void add(range_type const& range);
 
-        ranges_type const& ranges() const;
+        ranges_type const& entries() const;
         bool parse(std::string_view range_str, size_t file_size);
 
         std::size_t max_ranges() const;
@@ -33,4 +33,4 @@ namespace httplib::detail
         ranges_type ranges_;
         std::size_t max_ranges_ = max_ranges_default;
     };
-} // namespace httplib::detail
+} // namespace httplib::http

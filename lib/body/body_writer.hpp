@@ -4,7 +4,7 @@
 #include "body/source.hpp"
 #include "compress/compressor.hpp"
 #include "http/error.h"
-#include "http/message_ops.hpp"
+#include "http/ops.hpp"
 #include "http/message.h"
 #include "http/serializer.h"
 #include "httplib/forward.hpp"
@@ -29,23 +29,23 @@
 namespace httplib::detail
 {
     /// body_writer 的消息/序列化器按方向选择：请求走私有 message + request_serializer，
-    /// 响应走 response_message + response_serializer。
+    /// 响应走 httplib::http::response + response_serializer。
     template <bool IsRequest>
     struct body_writer_traits;
 
     template <>
     struct body_writer_traits<true>
     {
-        using message_type = httplib::detail::message;
-        using serializer_type = httplib::detail::request_serializer;
+        using message_type = httplib::http::message;
+        using serializer_type = httplib::http::request_serializer;
         using header_type = typename message_type::header_type;
     };
 
     template <>
     struct body_writer_traits<false>
     {
-        using message_type = httplib::detail::response_message;
-        using serializer_type = httplib::detail::response_serializer;
+        using message_type = httplib::http::response;
+        using serializer_type = httplib::http::response_serializer;
         using header_type = typename message_type::header_type;
     };
 
@@ -165,7 +165,7 @@ namespace httplib::detail
         set_string(std::string data, std::string_view content_type)
         {
             reset();
-            message_set(msg_, httplib::field::content_type, content_type);
+            httplib::http::message_set(msg_, httplib::field::content_type, content_type);
             source_.emplace<httplib::detail::string_source>(arena_, std::move(data));
         }
 
@@ -173,8 +173,8 @@ namespace httplib::detail
         set_json(boost::json::value data)
         {
             reset();
-            message_set(msg_, httplib::field::content_type, "application/json; charset=utf-8");
-            message_set(msg_, httplib::field::cache_control, "no-store");
+            httplib::http::message_set(msg_, httplib::field::content_type, "application/json; charset=utf-8");
+            httplib::http::message_set(msg_, httplib::field::cache_control, "no-store");
 
             source_.emplace<httplib::detail::json_source>(arena_, std::move(data));
         }
@@ -183,7 +183,7 @@ namespace httplib::detail
         set_query_params(httplib::query::params data)
         {
             reset();
-            message_set(msg_, httplib::field::content_type, "application/x-www-form-urlencoded");
+            httplib::http::message_set(msg_, httplib::field::content_type, "application/x-www-form-urlencoded");
             source_.emplace<httplib::detail::query_params_source>(arena_, std::move(data));
         }
 
@@ -191,17 +191,17 @@ namespace httplib::detail
         set_form_data(httplib::form_data data)
         {
             reset();
-            message_set(msg_, httplib::field::content_type, "multipart/form-data; boundary=" + data.boundary);
+            httplib::http::message_set(msg_, httplib::field::content_type, "multipart/form-data; boundary=" + data.boundary);
             source_.emplace<httplib::detail::form_data_source>(arena_, std::move(data));
         }
 
         void
-        set_file(std::ifstream file, std::string content_type, httplib::detail::http_ranges ranges)
+        set_file(std::ifstream file, std::string content_type, httplib::http::ranges ranges)
         {
             reset();
             if (ranges.empty() || ranges.size() == 1)
             {
-                message_set(msg_, httplib::field::content_type, content_type);
+                httplib::http::message_set(msg_, httplib::field::content_type, content_type);
                 source_.emplace<httplib::detail::file_source>(arena_,
                                                               std::move(file),
                                                               std::move(ranges),
@@ -211,7 +211,7 @@ namespace httplib::detail
             else
             {
                 std::string boundary = httplib::detail::generate_boundary();
-                message_set(msg_,
+                httplib::http::message_set(msg_,
                             httplib::field::content_type,
                             std::format("multipart/byteranges; boundary={}", boundary));
                 source_.emplace<httplib::detail::file_source>(arena_,
@@ -255,7 +255,7 @@ namespace httplib::detail
         reset()
         {
             discard_body();
-            message_erase(msg_, httplib::field::content_length);
+            httplib::http::message_erase(msg_, httplib::field::content_length);
         }
 
         // ---- 分帧 ----
@@ -271,10 +271,10 @@ namespace httplib::detail
             // 分帧由 msg_.prepare_payload() 完成：只在 HTTP/1.1 上选 chunked，
             // 而 HTTP/1.0 没有 chunked 传输编码，只能不写 Content-Length、靠关连接定界 body。
             // 空 body（长度已知为 0）无需编码，交给下面的长度分支记 CL:0。
-            if (!message_get(msg_, httplib::field::content_encoding).empty() && source_
+            if (!httplib::http::message_get(msg_, httplib::field::content_encoding).empty() && source_
                 && source_.content_length() != 0)
             {
-                message_erase(msg_, httplib::field::content_length);
+                httplib::http::message_erase(msg_, httplib::field::content_length);
                 msg_.body() = {};
                 msg_.prepare_payload();
             }
@@ -529,7 +529,7 @@ namespace httplib::detail
             reset_serializer();
             co_await task_->write(serializer(), ec);
             header_sent_ = true;
-            if (ec == httplib::detail::http_error::need_buffer)
+            if (ec == httplib::http::error::need_buffer)
             {
                 ec = {};
             }
@@ -663,7 +663,7 @@ namespace httplib::detail
         void
         refresh_encoding()
         {
-            auto encoding = message_get(msg_, httplib::field::content_encoding);
+            auto encoding = httplib::http::message_get(msg_, httplib::field::content_encoding);
             transforms_encoding_ = !encoding.empty()
                                    && compress::compressor_factory::instance().is_supported_encoding(encoding);
         }
@@ -682,7 +682,7 @@ namespace httplib::detail
             // 统一经 serializer() 取序列化器：所有调用方（write_raw / write_encoded /
             // write_message_locked）都已写过 header，sr_ 必非空，这里只是不依赖调用顺序。
             co_await task_->write(serializer(), ec);
-            if (ec == httplib::detail::http_error::need_buffer)
+            if (ec == httplib::http::error::need_buffer)
             {
                 ec = {};
             }
@@ -708,7 +708,7 @@ namespace httplib::detail
             if (!encoder_)
             {
                 encoder_.emplace();
-                encoder_->reset(message_get(msg_, httplib::field::content_encoding), ec);
+                encoder_->reset(httplib::http::message_get(msg_, httplib::field::content_encoding), ec);
                 if (ec)
                 {
                     msg_.keep_alive(false);

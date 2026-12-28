@@ -25,7 +25,7 @@ namespace httplib::server
     class server_request_parser
     {
       public:
-        using message_type = httplib::detail::message;
+        using message_type = httplib::http::message;
 
         enum class body_mode
         {

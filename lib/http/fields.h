@@ -9,12 +9,12 @@
 #include <utility>
 #include <vector>
 
-namespace httplib::detail
+namespace httplib::http
 {
     /// 字段集合的分配器：resource 非空时从请求级 arena 分配，空时退回
     /// std::allocator（客户端等没有 arena 的路径保持普通堆行为）。
     template <class T>
-    class fields_allocator
+    class allocator
     {
       public:
         using value_type = T;
@@ -32,25 +32,25 @@ namespace httplib::detail
         template <class U>
         struct rebind
         {
-            using other = fields_allocator<U>;
+            using other = allocator<U>;
         };
 
-        fields_allocator() noexcept = default;
-        explicit fields_allocator(std::pmr::memory_resource* resource) noexcept : resource_(resource) {}
+        allocator() noexcept = default;
+        explicit allocator(std::pmr::memory_resource* resource) noexcept : resource_(resource) {}
 
-        fields_allocator(fields_allocator const&) noexcept = default;
-        fields_allocator(fields_allocator&&) noexcept = default;
-        fields_allocator& operator=(fields_allocator const&) noexcept = default;
-        fields_allocator& operator=(fields_allocator&&) noexcept = default;
+        allocator(allocator const&) noexcept = default;
+        allocator(allocator&&) noexcept = default;
+        allocator& operator=(allocator const&) noexcept = default;
+        allocator& operator=(allocator&&) noexcept = default;
 
         template <class U>
-        fields_allocator(fields_allocator<U> const& other) noexcept : resource_(other.resource())
+        allocator(allocator<U> const& other) noexcept : resource_(other.resource())
         {
         }
 
         /// 拷贝时保留同一个 resource：不能用 polymorphic_allocator（它的
         /// select_on_container_copy_construction 会把 resource 重置成默认堆）。
-        fields_allocator
+        allocator
         select_on_container_copy_construction() const noexcept
         {
             return *this;
@@ -84,13 +84,13 @@ namespace httplib::detail
         }
 
         friend bool
-        operator==(fields_allocator const& lhs, fields_allocator const& rhs) noexcept
+        operator==(allocator const& lhs, allocator const& rhs) noexcept
         {
             return lhs.resource_ == rhs.resource_;
         }
 
         friend bool
-        operator!=(fields_allocator const& lhs, fields_allocator const& rhs) noexcept
+        operator!=(allocator const& lhs, allocator const& rhs) noexcept
         {
             return !(lhs == rhs);
         }
@@ -105,7 +105,7 @@ namespace httplib::detail
     class fields
     {
       public:
-        using allocator_type = fields_allocator<char>;
+        using allocator_type = allocator<char>;
 
         struct entry
         {
@@ -123,7 +123,7 @@ namespace httplib::detail
             std::string_view value() const noexcept;
         };
 
-        using const_iterator = std::vector<entry, fields_allocator<entry>>::const_iterator;
+        using const_iterator = std::vector<entry, allocator<entry>>::const_iterator;
 
         fields();
         explicit fields(allocator_type alloc);
@@ -164,6 +164,6 @@ namespace httplib::detail
         void erase_impl(std::string_view name);
         void copy_entries(fields const& other);
 
-        std::vector<entry, fields_allocator<entry>> entries_;
+        std::vector<entry, allocator<entry>> entries_;
     };
-} // namespace httplib::detail
+} // namespace httplib::http
