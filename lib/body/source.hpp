@@ -26,18 +26,15 @@ namespace httplib::detail
 
     /// 增量字节生产者的块类型（`more == true` 表示后面还有块）。
     /// 各具体 source 非虚，由 @ref source_variant 标签联合分派；压缩与传输由 body_writer 负责。
-    struct source
-    {
-        using chunk_t = std::optional<std::pair<net::const_buffer, bool>>;
-    };
+    using source_chunk_t = std::optional<std::pair<net::const_buffer, bool>>;
 
     /// 单块字符串，一次产出。
-    class string_source : public source
+    class string_source
     {
       public:
         explicit string_source(std::string data) : data_(std::move(data)) {}
 
-        chunk_t
+        source_chunk_t
         next(boost::system::error_code& ec)
         {
             ec = {};
@@ -61,12 +58,12 @@ namespace httplib::detail
     };
 
     /// 递增序列化 JSON（`boost::json::serializer`）。
-    class json_source : public source
+    class json_source
     {
       public:
         explicit json_source(boost::json::value value) : value_(std::move(value)) { serializer_.reset(&value_); }
 
-        chunk_t
+        source_chunk_t
         next(boost::system::error_code& ec)
         {
             ec = {};
@@ -98,12 +95,12 @@ namespace httplib::detail
     };
 
     /// 单块 urlencoded 字符串，一次产出（内部持有编码结果）。
-    class query_params_source : public source
+    class query_params_source
     {
       public:
         explicit query_params_source(httplib::query::params value) : buffer_(value.encoded()) {}
 
-        chunk_t
+        source_chunk_t
         next(boost::system::error_code& ec)
         {
             ec = {};
@@ -127,10 +124,10 @@ namespace httplib::detail
     };
 
     /// 无内容。
-    class empty_source : public source
+    class empty_source
     {
       public:
-        chunk_t
+        source_chunk_t
         next(boost::system::error_code& ec)
         {
             ec = {};
@@ -145,12 +142,12 @@ namespace httplib::detail
     };
 
     /// 递增构建 multipart/form-data（字段 + 文件流），自持 form_data。
-    class form_data_source : public source
+    class form_data_source
     {
       public:
         explicit form_data_source(httplib::form_data body);
 
-        chunk_t next(boost::system::error_code& ec);
+        source_chunk_t next(boost::system::error_code& ec);
 
         std::optional<std::uint64_t>
         content_length() const
@@ -183,7 +180,7 @@ namespace httplib::detail
     inline constexpr std::size_t file_source_chunk_size = 65535;
 
     /// 从文件（单区间 / 多区间 multipart/byteranges）流式产出字节。
-    class file_source : public source
+    class file_source
     {
       public:
         file_source(std::ifstream file,
@@ -211,7 +208,7 @@ namespace httplib::detail
             return std::nullopt;
         }
 
-        chunk_t next(boost::system::error_code& ec);
+        source_chunk_t next(boost::system::error_code& ec);
 
         /// 读完或出错后立即释放底层文件句柄（Windows 下别让复用槽位继续锁住文件）。
         void
@@ -271,6 +268,15 @@ namespace httplib::detail
     template <typename T>
     using pmr_source_ptr = std::unique_ptr<T, pmr_source_deleter<T>>;
 
+    template <typename T>
+    struct is_pmr_source_ptr : std::false_type
+    {
+    };
+    template <typename T>
+    struct is_pmr_source_ptr<pmr_source_ptr<T>> : std::true_type
+    {
+    };
+
     class source_variant
     {
       public:
@@ -323,11 +329,11 @@ namespace httplib::detail
             }
         }
 
-        source::chunk_t
+        source_chunk_t
         next(boost::system::error_code& ec)
         {
             return std::visit(
-                [&](auto& s) -> source::chunk_t
+                [&](auto& s) -> source_chunk_t
                 {
                     using T = std::decay_t<decltype(s)>;
                     if constexpr (std::is_same_v<T, std::monostate>)
@@ -335,9 +341,7 @@ namespace httplib::detail
                         ec = {};
                         return std::nullopt;
                     }
-                    else if constexpr (std::is_same_v<T, pmr_source_ptr<json_source>>
-                                       || std::is_same_v<T, pmr_source_ptr<form_data_source>>
-                                       || std::is_same_v<T, pmr_source_ptr<file_source>>)
+                    else if constexpr (is_pmr_source_ptr<T>::value)
                     {
                         if (!s)
                         {
@@ -365,9 +369,7 @@ namespace httplib::detail
                     {
                         return std::nullopt;
                     }
-                    else if constexpr (std::is_same_v<T, pmr_source_ptr<json_source>>
-                                       || std::is_same_v<T, pmr_source_ptr<form_data_source>>
-                                       || std::is_same_v<T, pmr_source_ptr<file_source>>)
+                    else if constexpr (is_pmr_source_ptr<T>::value)
                     {
                         return s ? s->content_length() : std::nullopt;
                     }

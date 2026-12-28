@@ -27,7 +27,7 @@ namespace httplib::detail
 
     form_data_source::form_data_source(httplib::form_data body) : body_(std::move(body)) {}
 
-    source::chunk_t
+    source_chunk_t
     form_data_source::next(boost::system::error_code& ec)
     {
         ec = {};
@@ -146,7 +146,7 @@ namespace httplib::detail
         return static_cast<std::size_t>(file_.gcount());
     }
 
-    source::chunk_t
+    source_chunk_t
     file_source::next(boost::system::error_code& ec)
     {
         ec = {};

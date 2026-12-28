@@ -597,7 +597,7 @@ namespace httplib::detail
             // 所以不能因为"没有 body"就整个跳过。
             for (;;)
             {
-                httplib::detail::source::chunk_t chunk;
+                httplib::detail::source_chunk_t chunk;
                 if (source_)
                 {
                     chunk = source_.next(ec);
