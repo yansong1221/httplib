@@ -52,7 +52,14 @@ namespace httplib::jwt
       public:
         jbuilder engine;
 
-        impl() : engine(std::chrono::system_clock {}) {}
+        impl()
+#ifdef HTTPLIB_JWT_CPP_LEGACY_BUILDER
+            : engine()
+#else
+            : engine(std::chrono::system_clock {})
+#endif
+        {
+        }
     };
 
     class verifier::impl

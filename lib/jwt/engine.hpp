@@ -41,7 +41,11 @@ namespace httplib::jwt::detail
 {
     using jtraits = jwtpp::traits::boost_json;
     using jdecoded = jwtpp::decoded_jwt<jtraits>;
+#ifdef HTTPLIB_JWT_CPP_LEGACY_BUILDER
+    using jbuilder = jwtpp::builder<jtraits>;
+#else
     using jbuilder = jwtpp::builder<std::chrono::system_clock, jtraits>;
+#endif
     using jverifier = jwtpp::verifier<std::chrono::system_clock, jtraits>;
     using jclaim = jwtpp::basic_claim<jtraits>;
 

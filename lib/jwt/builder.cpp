@@ -81,7 +81,7 @@ namespace httplib::jwt
     builder&
     builder::set_issued_now()
     {
-        impl_->engine.set_issued_now();
+        impl_->engine.set_issued_at(std::chrono::system_clock::now());
         return *this;
     }
     builder&

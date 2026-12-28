@@ -22,7 +22,7 @@ namespace httplib::jwt
         /// jwt-cpp 的缺 claim / 类型不符统一成 claim_mismatch；bad_alloc 原样透出。
         template <class F>
         auto
-        claim_value(decoded_jwt::impl const* p, boost::system::error_code& ec, F&& get)
+        claim_value(auto const* p, boost::system::error_code& ec, F&& get)
         {
             using result_type = std::invoke_result_t<F, jdecoded const&>;
             ec.clear();

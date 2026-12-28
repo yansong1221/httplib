@@ -89,6 +89,10 @@ endif()
 if(HTTPLIB_ENABLED_JWT)
     find_package(jwt-cpp CONFIG REQUIRED)
     target_link_libraries(${MODULE} PRIVATE jwt-cpp::jwt-cpp)
+    # jwt-cpp 0.7.1 起 builder 模板改为 <Clock, Traits>；0.7.0 仍是 <Traits>。
+    if(jwt-cpp_VERSION VERSION_LESS "0.7.1")
+        target_compile_definitions(${MODULE} PRIVATE HTTPLIB_JWT_CPP_LEGACY_BUILDER=1)
+    endif()
 endif()
 
 if(HTTPLIB_ENABLED_COMPRESS)
