@@ -26,14 +26,16 @@ namespace httplib::server
         }
 
         net::awaitable<void>
-        write_header(httplib::status status, httplib::headers const& headers, boost::system::error_code& ec) override
+        write_header(httplib::http::status status,
+                     httplib::headers const& headers,
+                     boost::system::error_code& ec) override
         {
             co_await write_header_impl(status, headers, mode::chunked, ec);
         }
 
         /// \brief 反代专用：保留上游分帧，不做 chunked 包装。
         net::awaitable<void>
-        write_header_relay(httplib::status status, httplib::headers const& headers, boost::system::error_code& ec)
+        write_header_relay(httplib::http::status status, httplib::headers const& headers, boost::system::error_code& ec)
         {
             co_await write_header_impl(status, headers, mode::relay, ec);
         }
@@ -61,7 +63,7 @@ namespace httplib::server
 
       private:
         net::awaitable<void>
-        write_header_impl(httplib::status status,
+        write_header_impl(httplib::http::status status,
                           httplib::headers const& headers,
                           mode m,
                           boost::system::error_code& ec)

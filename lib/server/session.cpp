@@ -35,7 +35,7 @@ namespace httplib::server
         inline bool
         is_range_response(response const& resp)
         {
-            return resp.result() == status::partial_content || !resp[field::content_range].empty();
+            return resp.result() == http::status::partial_content || !resp[http::field::content_range].empty();
         }
 
         /// 仅 debug 日志启用时才计时的 RAII 计时器；stop() 可提前定格，析构兜底。
@@ -451,25 +451,25 @@ namespace httplib::server
                 {
                     switch (req.method())
                     {
-                        case method::get:
-                        case method::head:
-                        case method::options:
-                        case method::trace:
+                        case http::method::get:
+                        case http::method::head:
+                        case http::method::options:
+                        case http::method::trace:
                             break;
                         default:
                             resp.keep_alive(false);
                             break;
                     }
                 }
-                else if (req.method() != method::connect)
+                else if (req.method() != http::method::connect)
                 {
-                    if (util::iequals(req[field::expect], "100-continue"))
+                    if (util::iequals(req[http::field::expect], "100-continue"))
                     {
                         auto cont_resp = response::impl::create(get_impl(req).get().version(),
                                                                 true,
                                                                 self_ptr,
                                                                 self.connection_arena_.resource());
-                        cont_resp.set_empty_content(status::continue_);
+                        cont_resp.set_empty_content(http::status::continue_);
                         if (!co_await self.async_write(req, cont_resp, config))
                         {
                             co_return state_t { std::in_place_type<closed_state> };
@@ -497,7 +497,7 @@ namespace httplib::server
                 bool const executed = co_await _router.dispatch(std::move(match), req, resp);
                 handler_ms = handler_timer.stop();
 
-                if (!executed && resp.result() == httplib::status::not_found && !get_impl(resp).header_sent())
+                if (!executed && resp.result() == httplib::http::status::not_found && !get_impl(resp).header_sent())
                 {
                     // before 返回 false 却没写响应：会落回默认 404 页，通常是中间件的 bug。
                     LOG_DEBUG(config->logger,
@@ -532,7 +532,7 @@ namespace httplib::server
                           format_endpoints(),
                           e.what());
                 resp.keep_alive(false);
-                resp.set_error_content(status::internal_server_error);
+                resp.set_error_content(http::status::internal_server_error);
             }
             catch (...)
             {
@@ -542,10 +542,10 @@ namespace httplib::server
                           req.target(),
                           format_endpoints());
                 resp.keep_alive(false);
-                resp.set_error_content(status::internal_server_error);
+                resp.set_error_content(http::status::internal_server_error);
             }
 
-            if (req.method() == method::connect)
+            if (req.method() == http::method::connect)
             {
                 // 放行(<300)进入隧道；否则回写拒绝响应后结束本会话（不再继续读下一个请求）。
                 if (resp.result_int() < 300)
@@ -631,7 +631,7 @@ namespace httplib::server
                                            nullptr,
                                            self.connection_arena_.resource());
         get_impl(resp).base().reason("Connection Established");
-        get_impl(resp).base().result(httplib::status::ok);
+        get_impl(resp).base().result(httplib::http::status::ok);
         get_impl(resp).content_length(0);
         httplib::detail::body_writer<false, proxy_state> writer(self.connection_arena_.resource(),
                                                                self.shared_from_this());
@@ -963,14 +963,14 @@ namespace httplib::server
         // Range 响应（见 detail::is_range_response）必须跳过，否则传输字节与 Content-Range 不再对应。
         if (!detail::is_range_response(resp))
         {
-            if (auto accept_encoding = req[field::accept_encoding]; !accept_encoding.empty())
+            if (auto accept_encoding = req[http::field::accept_encoding]; !accept_encoding.empty())
             {
                 if (auto encoding = httplib::http::encoding_content::select_encoding(accept_encoding);
                     !encoding.empty())
                 {
-                    if (auto content_type = resp[field::content_type]; config->compress(content_type))
+                    if (auto content_type = resp[http::field::content_type]; config->compress(content_type))
                     {
-                        resp.set(field::content_encoding, encoding);
+                        resp.set(http::field::content_encoding, encoding);
                     }
                 }
             }
@@ -983,7 +983,7 @@ namespace httplib::server
         // （RFC 9112 §6.3）。不要改成"先 discard_body() 再整消息写"：丢了 source 之后分帧
         // 无从重算，配了 Content-Encoding 时会落成 Content-Length: 0（谎报资源为空）；而走完
         // 收尾写又会给 chunked 响应补上 "0\r\n\r\n" 终止块，那几字节就是 body。
-        auto ec = co_await writer.write_message_coalesced(req.method() == method::head);
+        auto ec = co_await writer.write_message_coalesced(req.method() == http::method::head);
         if (ec)
         {
             LOG_TRACE(config->logger, "write http body failed: {}", ec.message());

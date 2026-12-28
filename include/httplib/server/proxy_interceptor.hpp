@@ -26,7 +26,7 @@ namespace httplib::server
         }
         virtual net::awaitable<void>
         on_upstream_response(request& req,
-                             httplib::status upstream_status,
+                             httplib::http::status upstream_status,
                              httplib::headers const& upstream_resp_headers)
         {
             co_return;

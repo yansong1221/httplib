@@ -37,7 +37,7 @@ ws.run(
 
 // 自定义握手头
 httplib::headers hdrs;
-hdrs.set(httplib::field::authorization, "Bearer my-token");
+hdrs.set(httplib::http::field::authorization, "Bearer my-token");
 ws.run("/ws", open, msg, close, hdrs);
 ```
 

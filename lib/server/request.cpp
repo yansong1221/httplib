@@ -1,7 +1,7 @@
 #include "httplib/server/request.hpp"
-#include "httplib/util/misc.hpp"
-#include "enum_conv.hpp"
 #include "headers_impl.hpp"
+#include "httplib/http/enums.hpp"
+#include "httplib/util/misc.hpp"
 #include "request_impl.hpp"
 
 namespace httplib::server
@@ -31,7 +31,7 @@ namespace httplib::server
     }
     request::~request() {}
 
-    httplib::method
+    httplib::http::method
     request::method() const
     {
         return impl_->get().method();
@@ -63,7 +63,7 @@ namespace httplib::server
     }
 
     std::string_view
-    request::operator[](httplib::field name) const
+    request::operator[](httplib::http::field name) const
     {
         return impl_->get()[httplib::http::field_name(name)];
     }
@@ -75,7 +75,7 @@ namespace httplib::server
     }
 
     std::string_view
-    request::at(httplib::field name) const
+    request::at(httplib::http::field name) const
     {
         return impl_->get().at(httplib::http::field_name(name));
     }
@@ -87,7 +87,7 @@ namespace httplib::server
     }
 
     bool
-    request::has(httplib::field name) const
+    request::has(httplib::http::field name) const
     {
         return impl_->get().find(httplib::http::field_name(name)) != impl_->get().end();
     }
@@ -99,7 +99,7 @@ namespace httplib::server
     }
 
     std::size_t
-    request::count(httplib::field name) const
+    request::count(httplib::http::field name) const
     {
         return impl_->get().count(httplib::http::field_name(name));
     }

@@ -34,7 +34,7 @@ namespace httplib::server
         /// \param headers 业务响应头；分帧相关头由 writer 负责。
         /// \throws boost::system::system_error 写出失败时。
         net::awaitable<void>
-        write_header(httplib::status status, httplib::headers const& headers)
+        write_header(httplib::http::status status, httplib::headers const& headers)
         {
             boost::system::error_code ec;
             co_await write_header(status, headers, ec);
@@ -45,7 +45,7 @@ namespace httplib::server
         /// \param status 状态码。
         /// \param headers 业务响应头；分帧相关头由 writer 负责。
         /// \param ec 输出参数，写入失败时被置为对应错误码。
-        virtual net::awaitable<void> write_header(httplib::status status,
+        virtual net::awaitable<void> write_header(httplib::http::status status,
                                                   httplib::headers const& headers,
                                                   boost::system::error_code& ec)
             = 0;

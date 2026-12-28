@@ -56,12 +56,12 @@ namespace httplib::http
         using fields::insert;
         using fields::operator[];
         using fields::set;
-        void set(httplib::field f, std::string_view v);
-        void insert(httplib::field f, std::string_view v);
-        void erase(httplib::field f);
-        std::size_t count(httplib::field f) const noexcept;
-        std::string_view at(httplib::field f) const;
-        std::string_view operator[](httplib::field f) const noexcept;
+        void set(field f, std::string_view v);
+        void insert(field f, std::string_view v);
+        void erase(field f);
+        std::size_t count(field f) const noexcept;
+        std::string_view at(field f) const;
+        std::string_view operator[](field f) const noexcept;
 
         unsigned version() const noexcept;
         void version(unsigned v) noexcept;
@@ -107,8 +107,8 @@ namespace httplib::http
         message& operator=(message&&);
         ~message();
 
-        httplib::method method() const noexcept;
-        void method(httplib::method m) noexcept;
+        httplib::http::method method() const noexcept;
+        void method(httplib::http::method m) noexcept;
         std::string_view method_string() const noexcept;
         void method_string(std::string_view s);
 
@@ -117,7 +117,7 @@ namespace httplib::http
         void target(std::pmr::string&& s) noexcept;
 
       private:
-        httplib::method method_ = httplib::method::unknown;
+        httplib::http::method method_ = httplib::http::method::unknown;
         std::pmr::string method_string_;
         std::pmr::string target_;
     };
@@ -136,8 +136,8 @@ namespace httplib::http
         response& operator=(response&& other) noexcept;
         ~response();
 
-        httplib::status result() const noexcept;
-        void result(httplib::status s) noexcept;
+        status result() const noexcept;
+        void result(status s) noexcept;
         unsigned result_int() const noexcept;
 
         std::string_view reason() const noexcept;
@@ -147,15 +147,9 @@ namespace httplib::http
         void prepare_payload();
 
       private:
-        httplib::status status_ = httplib::status::ok;
+        status status_ = status::ok;
         std::pmr::string reason_;
     };
-
-    /// 方法码 -> 线上方法名（HTTPLIB_METHOD_TABLE 的字面值）；未知返回空串。
-    std::string_view method_name_text(httplib::method m) noexcept;
-
-    /// 状态码 -> 标准原因短语（reason-phrase）；未知码返回 "<unknown-status>"。
-    std::string_view status_reason(httplib::status s) noexcept;
 
     /// 与 Beast websocket::is_upgrade 相同的判定：HTTP/1.1 + GET +
     /// Connection 含 upgrade + Upgrade 含 websocket。

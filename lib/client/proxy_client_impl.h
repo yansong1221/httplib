@@ -31,7 +31,7 @@ namespace httplib::client
 
         bool is_open() const noexcept;
 
-        httplib::status
+        httplib::http::status
         http_status() const noexcept
         {
             return http_status_.load(std::memory_order_relaxed);
@@ -66,7 +66,7 @@ namespace httplib::client
         std::atomic<std::shared_ptr<std::string const>> ca_cert_;
 
         std::atomic<std::shared_ptr<httplib::detail::http_stream>> stream_;
-        std::atomic<httplib::status> http_status_ { httplib::status::unknown };
+        std::atomic<httplib::http::status> http_status_ { httplib::http::status::unknown };
     };
 
 } // namespace httplib::client

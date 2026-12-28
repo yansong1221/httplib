@@ -79,17 +79,17 @@ namespace httplib::server::middleware
         {
             if (token = req[p.header_name]; token.empty())
             {
-                resp.set_error_content(status::unauthorized);
+                resp.set_error_content(http::status::unauthorized);
                 return false;
             }
         }
         else
         {
-            auto auth = req[field::authorization];
+            auto auth = req[http::field::authorization];
             auto prefix = p.scheme + " ";
             if (!auth.starts_with(prefix))
             {
-                resp.set_error_content(status::unauthorized);
+                resp.set_error_content(http::status::unauthorized);
                 return false;
             }
             token = auth.substr(prefix.size());
@@ -98,7 +98,7 @@ namespace httplib::server::middleware
         auto result = jwt::decode(token);
         if (result.has_error())
         {
-            resp.set_error_content(status::unauthorized);
+            resp.set_error_content(http::status::unauthorized);
             return false;
         }
 
@@ -106,7 +106,7 @@ namespace httplib::server::middleware
         p.verifier.verify(result.value(), ec);
         if (ec)
         {
-            resp.set_error_content(status::unauthorized);
+            resp.set_error_content(http::status::unauthorized);
             return false;
         }
 

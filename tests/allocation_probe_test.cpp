@@ -326,7 +326,7 @@ namespace
             lg->set_level(spdlog::level::off);
             server.set_logger(lg);
         }
-        server.router().template set_http_handler<httplib::method::get>(
+        server.router().template set_http_handler<httplib::http::method::get>(
             "/ping",
             [](httplib::server::request const&, httplib::server::response& res)
             { res.set_string_content(std::string("ok"), "text/plain"); });

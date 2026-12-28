@@ -3,9 +3,9 @@
 #include "compress/compressor.hpp"
 #include "headers_impl.hpp"
 #include "http/error.h"
-#include "http/field.hpp"
 #include "httplib/client/error.hpp"
 #include "httplib/fs.hpp"
+#include "httplib/http/enums.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
 #include "httplib/util/use_awaitable.hpp"
@@ -423,7 +423,7 @@ namespace httplib::client
         co_return co_await read_response_lazy(req.base().method());
     }
     net::awaitable<httplib::client::http_client::response_result>
-    http_client::impl::read_response_lazy(httplib::method method)
+    http_client::impl::read_response_lazy(httplib::http::method method)
     {
         co_return co_await net::co_spawn(
             strand_,
@@ -433,7 +433,7 @@ namespace httplib::client
                 buffer_.clear();
 
                 auto header_parser = std::make_unique<httplib::http::parser>();
-                header_parser->skip(method == httplib::method::head);
+                header_parser->skip(method == httplib::http::method::head);
                 header_parser->header_limit(header_limit_.load());
                 header_parser->body_limit(body_limit_.load());
 
@@ -467,10 +467,10 @@ namespace httplib::client
     {
         auto& req_msg = req;
 
-        auto const is_redirect = [](status s)
+        auto const is_redirect = [](httplib::http::status s)
         {
-            return s == status::moved_permanently || s == status::found || s == status::see_other
-                   || s == status::temporary_redirect || s == status::permanent_redirect;
+            return s == http::status::moved_permanently || s == http::status::found || s == http::status::see_other
+                   || s == http::status::temporary_redirect || s == http::status::permanent_redirect;
         };
 
         if (max_redirects <= 0)
@@ -482,7 +482,7 @@ namespace httplib::client
             }
 
             auto& resp = result.value();
-            if (is_redirect(resp.result()) && !resp[field::location].empty())
+            if (is_redirect(resp.result()) && !resp[http::field::location].empty())
             {
                 // 跨 origin 递归后预算已为 0：再遇到重定向不能把 3xx 当成功返回。
                 boost::system::error_code drain_ec;
@@ -510,7 +510,7 @@ namespace httplib::client
                 co_return result;
             }
 
-            auto loc = resp[field::location];
+            auto loc = resp[http::field::location];
             if (loc.empty())
             {
                 co_return result;
@@ -588,15 +588,15 @@ namespace httplib::client
                 target = url::resolve(req_msg.base().target(), classified.value);
             }
 
-            // s 来自 resp.result()，是 httplib::status
-            if (s == status::see_other
-                || ((s == status::moved_permanently || s == status::found)
-                    && req_msg.base().method() != httplib::method::head))
+            // s 来自 resp.result()，是 httplib::http::status
+            if (s == http::status::see_other
+                || ((s == http::status::moved_permanently || s == http::status::found)
+                    && req_msg.base().method() != httplib::http::method::head))
             {
-                req_msg.base().method(httplib::method::get);
+                req_msg.base().method(httplib::http::method::get);
                 req.reset();
-                req_msg.base().erase(httplib::field::content_type);
-                req_msg.base().erase(httplib::field::content_length);
+                req_msg.base().erase(httplib::http::field::content_type);
+                req_msg.base().erase(httplib::http::field::content_length);
                 req_msg.content_length(0);
             }
 
@@ -665,19 +665,19 @@ namespace httplib::client
     http_client::impl::prepare_request(request::impl& req)
     {
         auto& msg = req.base();
-        if (msg.find(httplib::http::field_name(httplib::field::host)) == msg.end())
+        if (msg.find(httplib::http::field_name(httplib::http::field::host)) == msg.end())
         {
-            msg.set(httplib::field::host, host_value_);
+            msg.set(httplib::http::field::host, host_value_);
         }
         // 声明了不支持的 Content-Encoding：不会被真正压缩，头却留在线上会让对端误判，
         // 这里删掉头并告警。identity 表示不转换，保留头即可。
-        auto content_encoding = msg[httplib::field::content_encoding];
+        auto content_encoding = msg[httplib::http::field::content_encoding];
         if (!httplib::detail::is_identity_encoding(content_encoding)
             && !compress::compressor_factory::instance().is_supported_encoding(content_encoding))
         {
             get_logger()->warn("unsupported request content-encoding '{}', remove the header",
                                std::string(content_encoding));
-            msg.erase(httplib::field::content_encoding);
+            msg.erase(httplib::http::field::content_encoding);
         }
     }
     net::awaitable<void>
@@ -919,7 +919,7 @@ namespace httplib::client
     net::awaitable<http_client::response_result>
     http_client::async_get(std::string_view path, httplib::query::params const& params, httplib::headers const& headers)
     {
-        request req(method::get, path, params, headers);
+        request req(http::method::get, path, params, headers);
         co_return co_await async_send_request(req);
     }
 
@@ -928,7 +928,7 @@ namespace httplib::client
                             httplib::query::params const& params,
                             httplib::headers const& headers)
     {
-        request req(method::head, path, params, headers);
+        request req(http::method::head, path, params, headers);
         co_return co_await async_send_request(req);
     }
 
@@ -937,7 +937,7 @@ namespace httplib::client
                             httplib::query::params const& params,
                             httplib::headers const& headers)
     {
-        request req(method::post, path, params, headers);
+        request req(http::method::post, path, params, headers);
 
         co_return co_await async_send_request(req);
     }
@@ -945,7 +945,7 @@ namespace httplib::client
     net::awaitable<http_client::response_result>
     http_client::async_put(std::string_view path, httplib::query::params const& params, httplib::headers const& headers)
     {
-        request req(method::put, path, params, headers);
+        request req(http::method::put, path, params, headers);
 
         co_return co_await async_send_request(req);
     }
@@ -955,7 +955,7 @@ namespace httplib::client
                              httplib::query::params const& params,
                              httplib::headers const& headers)
     {
-        request req(method::patch, path, params, headers);
+        request req(http::method::patch, path, params, headers);
 
         co_return co_await async_send_request(req);
     }
@@ -963,7 +963,7 @@ namespace httplib::client
     net::awaitable<http_client::response_result>
     http_client::async_del(std::string_view path, httplib::query::params const& params, httplib::headers const& headers)
     {
-        request req(method::delete_, path, params, headers);
+        request req(http::method::delete_, path, params, headers);
 
         co_return co_await async_send_request(req);
     }
@@ -973,7 +973,7 @@ namespace httplib::client
                                httplib::query::params const& params,
                                httplib::headers const& headers)
     {
-        request req(method::options, path, params, headers);
+        request req(http::method::options, path, params, headers);
 
         co_return co_await async_send_request(req);
     }
@@ -989,7 +989,7 @@ namespace httplib::client
                             httplib::query::params const& params,
                             httplib::headers const& headers)
     {
-        auto req = request(method::post, path, params, headers);
+        auto req = request(http::method::post, path, params, headers);
 
         req.set_body(body, content_type);
         co_return co_await async_send_request(req);
@@ -1001,7 +1001,7 @@ namespace httplib::client
                             httplib::query::params const& params,
                             httplib::headers const& headers)
     {
-        auto req = request(method::post, path, params, headers);
+        auto req = request(http::method::post, path, params, headers);
 
         req.set_body(std::move(body));
         co_return co_await async_send_request(req);
@@ -1014,7 +1014,7 @@ namespace httplib::client
                            httplib::query::params const& params,
                            httplib::headers const& headers)
     {
-        auto req = request(method::put, path, params, headers);
+        auto req = request(http::method::put, path, params, headers);
 
         req.set_body(body, content_type);
         co_return co_await async_send_request(req);
@@ -1026,7 +1026,7 @@ namespace httplib::client
                            httplib::query::params const& params,
                            httplib::headers const& headers)
     {
-        auto req = request(method::put, path, params, headers);
+        auto req = request(http::method::put, path, params, headers);
         req.set_body(std::move(body));
         co_return co_await async_send_request(req);
     }
@@ -1038,7 +1038,7 @@ namespace httplib::client
                              httplib::query::params const& params,
                              httplib::headers const& headers)
     {
-        auto req = request(method::patch, path, params, headers);
+        auto req = request(http::method::patch, path, params, headers);
 
         req.set_body(body, content_type);
         co_return co_await async_send_request(req);
@@ -1050,7 +1050,7 @@ namespace httplib::client
                              httplib::query::params const& params,
                              httplib::headers const& headers)
     {
-        auto req = request(method::patch, path, params, headers);
+        auto req = request(http::method::patch, path, params, headers);
 
         req.set_body(std::move(body));
         co_return co_await async_send_request(req);
@@ -1061,7 +1061,7 @@ namespace httplib::client
     // =============================================================================
 
     net::awaitable<http_client::response_result>
-    http_client::async_download(httplib::method method,
+    http_client::async_download(httplib::http::method method,
                                 std::string_view path,
                                 fs::path const& save_path,
                                 httplib::headers const& headers)

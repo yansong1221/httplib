@@ -19,9 +19,9 @@ namespace httplib::server
         begin(boost::system::error_code& ec) override
         {
             headers headers;
-            headers.set(field::content_type, "text/event-stream");
-            headers.set(field::cache_control, "no-cache");
-            co_await cw_->write_header(status::ok, headers, ec);
+            headers.set(http::field::content_type, "text/event-stream");
+            headers.set(http::field::cache_control, "no-cache");
+            co_await cw_->write_header(http::status::ok, headers, ec);
         }
         net::awaitable<void>
         send_event(std::string_view data,

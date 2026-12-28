@@ -46,7 +46,7 @@ namespace httplib::client
                                        target);
                     co_return;
                 }
-                http_status_.store(httplib::status::unknown, std::memory_order_relaxed);
+                http_status_.store(httplib::http::status::unknown, std::memory_order_relaxed);
                 get_logger()->trace("connecting proxy {}:{} -> {}", host_, port_, target);
 
                 // 取一致快照再读：setter 可能正从另一个线程改这两项。快照持有
@@ -84,10 +84,10 @@ namespace httplib::client
                 }
 
                 httplib::http::message req;
-                req.method(httplib::method::connect);
+                req.method(httplib::http::method::connect);
                 req.target(target);
                 req.version(11);
-                req.set(httplib::field::host, target);
+                req.set(httplib::http::field::host, target);
                 for (auto const& h : headers.fields())
                 {
                     req.set(h.name_string(), h.value());
@@ -297,7 +297,7 @@ namespace httplib::client
         return impl_->is_open();
     }
 
-    httplib::status
+    httplib::http::status
     proxy_client::http_status() const
     {
         return impl_->http_status();

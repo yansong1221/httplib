@@ -8,44 +8,44 @@
 auto& router = svr.router();
 
 // Fixed path
-router.set_http_handler<method::get>("/api/hello", handler);
+router.set_http_handler<http::method::get>("/api/hello", handler);
 
 // Multiple verbs at once
-router.set_http_handler<method::get, method::head>("/api/thing", handler);
+router.set_http_handler<http::method::get, http::method::head>("/api/thing", handler);
 
 // Named parameter (returns string_view by default; use path_param<int>("id") for other types)
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/user/:id", [](server::request& req, server::response& resp) {
         auto id = req.path_param("id");
     });
 
 // Regex constraint
-router.set_http_handler<method::get>("/api/item/{id:^\\d+$}", handler);
+router.set_http_handler<http::method::get>("/api/item/{id:^\\d+$}", handler);
 
 // Wildcard
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/files/*", [](server::request& req, server::response& resp) {
         auto path = req.path_param("*");
     });
 
 // Member function handlers
-router.set_http_handler<method::get>("/api/member", &MyClass::handler, my_instance);
+router.set_http_handler<http::method::get>("/api/member", &MyClass::handler, my_instance);
 
 // CONNECT is routed like any other verb
 router.set_connect_handler("/tunnel", handler);
 
 // Lazy handler: body is streamed, not materialized up front
-router.set_lazy_http_handler<method::post>("/api/buffer", handler);
+router.set_lazy_http_handler<http::method::post>("/api/buffer", handler);
 
 // Runs after every route handler (e.g. global response headers)
 router.set_post_routing_handler([](server::request&, server::response& resp) {
-    resp.set(httplib::field::server, "httplib");
+    resp.set(httplib::http::field::server, "httplib");
 });
 
 // Custom 404: runs for unmatched routes and for any handler that produces a 404
 // (405 and other statuses do not trigger it).
 router.set_http_not_found_handler([](server::request& req, server::response& resp) {
-    resp.set_string_content("Not found", "text/plain", httplib::status::not_found);
+    resp.set_string_content("Not found", "text/plain", httplib::http::status::not_found);
 });
 
 // Custom error response: catches exceptions thrown by the route handler.
@@ -55,7 +55,7 @@ router.set_exception_handler([](server::request&, server::response& resp,
     try {
         std::rethrow_exception(eptr);
     } catch (const std::invalid_argument& e) {
-        resp.set_string_content(e.what(), "text/plain", httplib::status::bad_request);
+        resp.set_string_content(e.what(), "text/plain", httplib::http::status::bad_request);
     }
 });
 ```
@@ -67,11 +67,11 @@ prefix and a group middleware scope:
 
 ```cpp
 auto api = router.group("/api", auth_middleware{});
-api.set_http_handler<method::get>("/users", list_users);
+api.set_http_handler<http::method::get>("/users", list_users);
 api.use(logging_middleware{});  // applies to all routes in api and its subgroups
 
 auto v1 = api.group("/v1", rate_limit_middleware{});
-v1.set_http_handler<method::get>("/items/:id", get_item);
+v1.set_http_handler<http::method::get>("/items/:id", get_item);
 ```
 
 - The root-scope handle is `router`, which publicly inherits `sub_router`; `group()` returns a
@@ -94,7 +94,7 @@ v1.set_http_handler<method::get>("/items/:id", get_item);
 ## Controllers
 
 `controller<Controller>` binds a controller instance to a routing scope and removes the repeated
-instance argument and `set_http_handler<method::...>` boilerplate from each route:
+instance argument and `set_http_handler<http::method::...>` boilerplate from each route:
 
 ```cpp
 struct user_controller {
@@ -114,8 +114,8 @@ routes.use(logging_middleware{});  // controller-level middleware
 ```
 
 - `get` / `head` / `post` / `put` / `patch` / `del` / `options` cover the common verbs; use
-  `set_http_handler<method::...>` for other verbs or multiple methods, and
-  `set_lazy_http_handler<method::...>` for lazy handlers.
+  `set_http_handler<http::method::...>` for other verbs or multiple methods, and
+  `set_lazy_http_handler<http::method::...>` for lazy handlers.
 - The handler must be a member function pointer of `Controller` (or a base class), sync or
   coroutine; trailing aspects apply to that route only.
 - Binding a `group()` scope inherits its prefix and group middleware; binding the root `router`
@@ -137,7 +137,7 @@ static segment > regex constraint > named parameter > wildcard, with registratio
 order inside each class. A wildcard `*` consumes at least one segment and preserves
 empty segments in the remainder (`/files/*` matches `/files/`, not `/files`).
 
-Note: the public API uses the library enums `httplib::method` and `httplib::status` (not `boost::beast::http`) and the `httplib::headers` / `httplib::field` types, so Boost types do not leak into user code.
+Note: the public API uses the library enums `httplib::http::method` and `httplib::http::status` (not `boost::beast::http`) and the `httplib::headers` / `httplib::http::field` types, so Boost types do not leak into user code.
 
 ## Response Types
 
@@ -149,13 +149,13 @@ resp.set_string_content("Hello", "text/plain");
 resp.set_json_content({{"ok", true}, {"data", 42}});
 
 // Empty (204 No Content)
-resp.set_empty_content(httplib::status::no_content);
+resp.set_empty_content(httplib::http::status::no_content);
 
 // Error (default HTML body)
-resp.set_error_content(httplib::status::internal_server_error);
+resp.set_error_content(httplib::http::status::internal_server_error);
 
 // Redirect (status defaults to moved_permanently)
-resp.set_redirect("/new-location", httplib::status::moved_permanently);
+resp.set_redirect("/new-location", httplib::http::status::moved_permanently);
 
 // File serving (Range / ETag / If-Modified-Since aware)
 resp.set_file_content("/path/to/file.pdf", req.base());
@@ -169,13 +169,13 @@ resp.set_form_data_content({
 ## Chunked Streaming
 
 ```cpp
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/stream",
     [](server::request&, server::response& resp) -> net::awaitable<void> {
         auto writer = resp.create_stream_writer();   // shared_ptr; holds response weakly
         httplib::headers headers;
-        headers.set(httplib::field::content_type, "text/plain");
-        co_await writer->write_header(httplib::status::ok, headers);
+        headers.set(httplib::http::field::content_type, "text/plain");
+        co_await writer->write_header(httplib::http::status::ok, headers);
         for (int i = 0; i < 5; ++i) {
             co_await writer->write_body(net::buffer(std::format("chunk #{}\n", i)), i < 4);
         }
@@ -185,7 +185,7 @@ router.set_http_handler<method::get>(
 ## SSE (Server-Sent Events)
 
 ```cpp
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/sse", [](server::request&, server::response& resp) -> net::awaitable<void> {
         auto sse = resp.create_sse_writer();
         co_await sse->begin();
@@ -203,7 +203,7 @@ router.set_http_handler<method::get>(
 ## NDJSON (Newline Delimited JSON)
 
 ```cpp
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/ndjson", [](server::request&, server::response& resp) -> net::awaitable<void> {
         auto w = resp.create_ndjson_writer();
         co_await w->begin();

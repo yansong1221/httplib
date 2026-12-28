@@ -102,7 +102,7 @@ using namespace httplib;
 int main() {
     server::http_server svr(0);  // 0 = 自动探测核数，默认 1
 
-    svr.router().set_http_handler<method::get>(
+    svr.router().set_http_handler<http::method::get>(
         "/api/hello",
         [](server::request&, server::response& resp) {
             resp.set_string_content("Hello, World!", "text/plain");

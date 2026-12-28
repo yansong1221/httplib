@@ -265,7 +265,7 @@ namespace httplib::client
         /// \param path 请求路径。
         /// \param save_path 保存路径。
         /// \param headers 附加请求头。
-        net::awaitable<response_result> async_download(httplib::method method,
+        net::awaitable<response_result> async_download(httplib::http::method method,
                                                        std::string_view path,
                                                        fs::path const& save_path,
                                                        httplib::headers const& headers = httplib::headers());

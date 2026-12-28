@@ -41,9 +41,9 @@ namespace httplib::client::detail
     inline void
     strip_origin_bound_headers(httplib::headers& headers)
     {
-        headers.erase(field::authorization);
-        headers.erase(field::proxy_authorization);
-        headers.erase(field::cookie);
+        headers.erase(http::field::authorization);
+        headers.erase(http::field::proxy_authorization);
+        headers.erase(http::field::cookie);
         headers.erase("Cookie2");
     }
 

@@ -144,9 +144,9 @@ namespace httplib::client
 
         /// The terminal HTTP status of the most recent run: `ok`/`partial_content`
         /// for a body-bearing success, the server's status otherwise (e.g.
-        /// `not_found`). `status::unknown` when no response was received at all
+        /// `not_found`). `http::status::unknown` when no response was received at all
         /// (transport failure, cancellation). Reset at the start of every run.
-        httplib::status http_status() const;
+        httplib::http::status http_status() const;
 
       private:
         class impl;

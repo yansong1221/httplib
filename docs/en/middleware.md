@@ -10,7 +10,7 @@ Middleware can be applied per-route (variadic arguments) or globally (`router::u
 ```cpp
 #include <httplib/server/middleware/cors.hpp>
 
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/data", handler,
     middleware::cors_middleware{}
         .allow_origin("https://example.com")
@@ -25,7 +25,7 @@ router.set_http_handler<method::get>(
 ```cpp
 #include <httplib/server/middleware/auth.hpp>
 
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/admin", handler,
     middleware::basic_auth_middleware(
         [](std::string_view user, std::string_view pass) {
@@ -36,7 +36,7 @@ router.set_http_handler<method::get>(
 ## Bearer Token Auth
 
 ```cpp
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/protected", handler,
     middleware::bearer_auth_middleware(
         [](std::string_view token) { return token == "my-secret-token"; }));
@@ -49,21 +49,21 @@ router.set_http_handler<method::get>(
 #include <httplib/server/middleware/jwt_auth.hpp>
 
 // Per-route
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/secure", handler,
     middleware::jwt_auth_middleware{httplib::jwt::hs256("secret")}
         .with_issuer("my-app")
         .with_audience("api.example.com"));
 
 // Custom scheme / header name
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/secure", handler,
     middleware::jwt_auth_middleware{httplib::jwt::hs256("secret")}
         .with_scheme("ApiKey")
         .with_header_name("X-API-Key"));
 
 // Access the verified JWT in the handler
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/profile", [](server::request& req, server::response& resp) {
         auto jwt = middleware::fetch<middleware::jwt_auth_middleware>(req);
         auto sub = jwt.get_subject();
@@ -106,7 +106,7 @@ if (ec) { /* verification failed */ }
 ```cpp
 #include <httplib/server/middleware/rate_limit.hpp>
 
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/limited", handler,
     middleware::rate_limit_middleware(100, std::chrono::seconds(60)));
 ```
@@ -123,7 +123,7 @@ sm.cookie_name("SID")
   .secure(true)
   .same_site_lax();
 
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/profile", [](server::request& req, server::response& resp) {
         auto sess = middleware::fetch<middleware::session_middleware>(req);  // shared_ptr<session>
         sess->set("user", "alice");
@@ -158,8 +158,8 @@ router.use(
     middleware::cors_middleware{}.allow_origin("https://example.com"),
     middleware::basic_auth_middleware{[](auto...) { return true; }});
 
-router.set_http_handler<method::get>("/api/a", handler_a);
-router.set_http_handler<method::get>("/api/b", handler_b);
+router.set_http_handler<http::method::get>("/api/a", handler_a);
+router.set_http_handler<http::method::get>("/api/b", handler_b);
 ```
 
 Execution order: `global_before -> route_before -> handler -> route_after -> global_after -> post_routing`.
@@ -172,7 +172,7 @@ Aspects passed to `router.group(prefix, aspects...)`, or added later with `use()
 
 ```cpp
 auto api = router.group("/api", auth_middleware{});
-api.set_http_handler<method::get>("/users", list_users);
+api.set_http_handler<http::method::get>("/users", list_users);
 api.use(logging_middleware{});  // still applies regardless of registration order
 ```
 
@@ -192,7 +192,7 @@ struct logging_aspect {
     }
 };
 
-router.set_http_handler<method::get>("/api/logged", handler, logging_aspect{});
+router.set_http_handler<http::method::get>("/api/logged", handler, logging_aspect{});
 ```
 
 Both sync (`bool`) and coroutine (`net::awaitable<bool>`) return types are supported for `before`/`after`.

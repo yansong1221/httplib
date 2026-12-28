@@ -128,18 +128,18 @@ TEST_CASE("Stream: unfinished low-level writer on normal return closes the conne
     run_with_ep(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/half",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
                     auto cw = resp.create_stream_writer();
                     httplib::headers headers;
-                    headers.set(httplib::field::content_type, "text/plain");
-                    co_await cw->write_header(httplib::status::ok, headers);
+                    headers.set(httplib::http::field::content_type, "text/plain");
+                    co_await cw->write_header(httplib::http::status::ok, headers);
                     co_await cw->write_body(net::buffer("AAAA", 4), true);
                     // 正常返回，没有 more=false 结束块。
                 });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/after",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); });
@@ -157,7 +157,7 @@ TEST_CASE("Stream: unfinished SSE writer on normal return closes the connection"
     run_with_ep(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/half-sse",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -165,7 +165,7 @@ TEST_CASE("Stream: unfinished SSE writer on normal return closes the connection"
                     co_await sse->begin();
                     co_await sse->send_event("hello", "", "", true);
                 });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/after",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); });
@@ -183,7 +183,7 @@ TEST_CASE("Stream: unfinished NDJSON writer on normal return closes the connecti
     run_with_ep(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/half-ndjson",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -191,7 +191,7 @@ TEST_CASE("Stream: unfinished NDJSON writer on normal return closes the connecti
                     co_await nd->begin();
                     co_await nd->write(boost::json::value { "x" }, true);
                 });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/after",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); });
@@ -209,17 +209,17 @@ TEST_CASE("Stream: properly finished stream still allows keep-alive", "[stream]"
     run_with_ep(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/done",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
                     auto cw = resp.create_stream_writer();
                     httplib::headers headers;
-                    headers.set(httplib::field::content_type, "text/plain");
-                    co_await cw->write_header(httplib::status::ok, headers);
+                    headers.set(httplib::http::field::content_type, "text/plain");
+                    co_await cw->write_header(httplib::http::status::ok, headers);
                     co_await cw->write_body(net::buffer("BBBB", 4), false);
                 });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/after",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); });

@@ -38,7 +38,7 @@ namespace httplib::client
             --parent_->live_writers_;
         }
         net::awaitable<void>
-        write_header(httplib::method method,
+        write_header(httplib::http::method method,
                      std::string_view target,
                      httplib::headers const& headers,
                      boost::system::error_code& ec) override
@@ -48,7 +48,7 @@ namespace httplib::client
 
         /// \brief 反代专用：保留调用方配置的分帧，不做 chunked 包装（也不做压缩）。
         net::awaitable<void>
-        write_header_relay(httplib::method method,
+        write_header_relay(httplib::http::method method,
                            std::string_view target,
                            httplib::headers const& headers,
                            boost::system::error_code& ec)
@@ -106,7 +106,7 @@ namespace httplib::client
 
       private:
         net::awaitable<void>
-        write_header_impl(httplib::method method,
+        write_header_impl(httplib::http::method method,
                           std::string_view target,
                           httplib::headers const& headers,
                           mode m,
@@ -131,12 +131,12 @@ namespace httplib::client
             this->base().method(method);
             this->base().target(target);
             this->base().version(11);
-            this->base().set(httplib::field::user_agent, "httplib/" HTTPLIB_VERSION_STRING);
+            this->base().set(httplib::http::field::user_agent, "httplib/" HTTPLIB_VERSION_STRING);
             for (auto const& f : headers.fields())
             {
                 this->base().set(f.name_string(), f.value());
             }
-            this->base().set(httplib::field::host, parent_->host_value_);
+            this->base().set(httplib::http::field::host, parent_->host_value_);
             this->keep_alive(true);
             mode_ = m;
             // chunked 自带分帧；relay 保留调用方配置的分帧。

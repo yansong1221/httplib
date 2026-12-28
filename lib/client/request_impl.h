@@ -14,19 +14,19 @@ namespace httplib::client
       public:
         using body_writer_t = httplib::detail::body_writer<true, http_client::impl>;
 
-        impl(httplib::method method, std::string_view target) : body_writer_t()
+        impl(httplib::http::method method, std::string_view target) : body_writer_t()
         {
             this->base().method(method);
             this->base().target(target);
             this->base().version(11);
 
-            this->base().set(httplib::field::user_agent, "httplib/" HTTPLIB_VERSION_STRING);
-            this->base().set(httplib::field::accept, "*/*");
+            this->base().set(httplib::http::field::user_agent, "httplib/" HTTPLIB_VERSION_STRING);
+            this->base().set(httplib::http::field::accept, "*/*");
 
             auto const& encoding = compress::compressor_factory::instance().supported_encoding();
             if (!encoding.empty())
             {
-                this->base().set(httplib::field::accept_encoding, boost::join(encoding, ","));
+                this->base().set(httplib::http::field::accept_encoding, boost::join(encoding, ","));
             }
             this->keep_alive(true);
         }

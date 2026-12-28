@@ -31,7 +31,7 @@ struct stress_config
     std::string content_type = "application/json";
     std::string method = "GET";
     std::string url;
-    httplib::method verb = httplib::method::get;
+    httplib::http::method verb = httplib::http::method::get;
     int threads = 2;
     int connections = 10;
     int duration_sec = 10;
@@ -315,7 +315,7 @@ main(int argc, char** argv)
     {
         c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
     }
-    cfg.verb = httplib::string_to_method(upper);
+    cfg.verb = httplib::http::method_from_name(upper);
     if (cfg.threads <= 0)
     {
         cfg.threads = 1;

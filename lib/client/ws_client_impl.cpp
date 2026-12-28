@@ -80,9 +80,9 @@ namespace httplib::client
                 auto s = std::make_shared<httplib::websocket::stream>(std::move(stream));
 
                 httplib::headers handshake_headers;
-                handshake_headers.set(field::origin, url::make_url_value(host_, port_, scheme_));
-                handshake_headers.set(field::host, url::make_host_value(host_, port_, scheme_));
-                handshake_headers.set(field::user_agent,
+                handshake_headers.set(http::field::origin, url::make_url_value(host_, port_, scheme_));
+                handshake_headers.set(http::field::host, url::make_host_value(host_, port_, scheme_));
+                handshake_headers.set(http::field::user_agent,
                                       std::string("httplib/" HTTPLIB_VERSION_STRING "websocket-client-coro"));
                 for (auto const& field_value : headers.fields())
                 {

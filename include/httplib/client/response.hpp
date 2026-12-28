@@ -44,7 +44,7 @@ namespace httplib::client
 
         /// \brief 是否绑定到真实响应。
         /// \details 默认构造或已移出的对象返回 \c false；此时所有成员仍有定义行为：
-        /// 查询类返回空值（\c status::unknown / 空头集合 / \c body_type::none），
+        /// 查询类返回空值（\c http::status::unknown / 空头集合 / \c body_type::none），
         /// 读取类的带 ec 重载返回 \c error::not_initialized、抛异常重载抛
         /// \c boost::system::system_error，\c as_* 与流式 reader 工厂同样抛异常。
         bool
@@ -53,25 +53,25 @@ namespace httplib::client
             return impl_ != nullptr;
         }
 
-        /// \brief 已识别的状态码；自定义码退化为 \c status::unknown，用 result_int() 取原值。
-        httplib::status result() const;
+        /// \brief 已识别的状态码；自定义码退化为 \c http::status::unknown，用 result_int() 取原值。
+        httplib::http::status result() const;
         /// \brief 状态码整数值，保留未识别的自定义码。
         unsigned result_int() const;
 
         /// \name 响应头取值（多值头取第一个）
         /// \c operator[] 不存在时返回空视图；\c at 不存在时抛 \c std::out_of_range。
         /// @{
-        std::string_view operator[](httplib::field name) const;
+        std::string_view operator[](httplib::http::field name) const;
         std::string_view operator[](std::string_view name) const;
-        std::string_view at(httplib::field name) const;
+        std::string_view at(httplib::http::field name) const;
         std::string_view at(std::string_view name) const;
         /// @}
 
         /// \brief 是否存在指定响应头。
-        bool has(httplib::field name) const;
+        bool has(httplib::http::field name) const;
         bool has(std::string_view name) const;
         /// \brief 该响应头出现的次数（1 = 无重复头）。
-        std::size_t count(httplib::field name) const;
+        std::size_t count(httplib::http::field name) const;
         std::size_t count(std::string_view name) const;
         /// \brief 全部响应头。非 const 重载返回可写借用视图；const 重载返回只读视图。
         httplib::headers_view headers() const;

@@ -161,8 +161,8 @@ namespace httplib::http
         std::pmr::string*
         begin_header(std::string_view name);
 
-        /// 覆盖写入：丢弃同名字段的全部旧值，把新值追加到集合末尾。
-        /// 先构造新条目再删除旧值，因此 value 可以指向集合内部的旧值。
+        /// 覆盖写入：丢弃同名字段的全部旧值，只保留首个同名字段并在原位替换其值
+        /// （保留它在集合中的位置）。value 可以指向集合内部的旧值。
         void set(std::string_view name, std::string_view value);
 
         void erase(std::string_view name);

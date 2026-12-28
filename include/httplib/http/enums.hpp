@@ -1,6 +1,9 @@
 
 #pragma once
 
+/// \file
+/// \brief HTTP 方法 / 状态码 / 头字段枚举，以及三张枚举表的唯一 X-macro 事实来源。
+
 #include "httplib/export.hpp"
 
 #include <string_view>
@@ -8,13 +11,14 @@
 namespace httplib
 {
 
-    // 本头不能包含任何 Boost 头。方法/状态名字表由 lib/http/message.cpp 的
-    // method_name_text / status_reason 与 lib/enums.cpp 的 string_to_method 展开，
-    // 按字面值映射，勿用 static_cast。
+    // 本头不能包含任何 Boost 头。枚举与转换函数定义在 httplib::http，并在
+    // httplib 根命名空间 using 保留旧名。方法/状态/字段名字表由 lib/http/enums.cpp 的
+    // method_from_name / method_name / field_from_name / field_name /
+    // status_reason 展开，按字面值映射，勿用 static_cast。
     //
     // 下面三张 X-macro 是枚举值、线上名字（方法名/原因短语/字段名）与标准状态码的
-    // 唯一事实来源；lib/http/message.cpp 与 tests/enum_conv_test.cpp 都从这里展开，
-    // 新增枚举值只改这里一处。宏有意保留定义。
+    // 唯一事实来源；lib/http/enums.cpp、lib/server/router_impl.h 与
+    // tests/enum_conv_test.cpp 都从这里展开，新增枚举值只改这里一处。宏有意保留定义。
 
     // clang-format off
 #define HTTPLIB_METHOD_TABLE(X) \
@@ -251,32 +255,57 @@ namespace httplib
     X(x_xss_protection, 129, "X-XSS-Protection")
     // clang-format on
 
-    /// HTTP 方法（GET/POST/...）。
-    enum class method : unsigned
+    namespace http
     {
+        /// \brief HTTP 方法（GET/POST/...）。
+        enum class method : unsigned
+        {
 #define HTTPLIB_ENUM_VALUE(N, V, S) N = V,
-        HTTPLIB_METHOD_TABLE(HTTPLIB_ENUM_VALUE)
+            HTTPLIB_METHOD_TABLE(HTTPLIB_ENUM_VALUE)
 #undef HTTPLIB_ENUM_VALUE
-    };
+        };
 
-    /// HTTP 状态码。未知/非标准码用 static_cast<status>(数字) 构造。
-    enum class status : unsigned
-    {
+        /// \brief HTTP 状态码。未知 / 非标准码用 \c static_cast<status>(数字) 构造。
+        enum class status : unsigned
+        {
 #define HTTPLIB_ENUM_VALUE(N, V, S) N = V,
-        HTTPLIB_STATUS_TABLE(HTTPLIB_ENUM_VALUE)
+            HTTPLIB_STATUS_TABLE(HTTPLIB_ENUM_VALUE)
 #undef HTTPLIB_ENUM_VALUE
-    };
+        };
 
-    /// HTTP 头字段名。非标准头用 std::string_view 重载，不走本枚举。
-    enum class field : unsigned short
-    {
+        /// \brief HTTP 头字段名。非标准头用 \c std::string_view 重载，不走本枚举。
+        enum class field : unsigned short
+        {
 #define HTTPLIB_ENUM_VALUE(N, V, S) N = V,
-        HTTPLIB_FIELD_TABLE(HTTPLIB_ENUM_VALUE)
+            HTTPLIB_FIELD_TABLE(HTTPLIB_ENUM_VALUE)
 #undef HTTPLIB_ENUM_VALUE
-    };
+        };
 
-    /// 解析方法名字符串（按线上大写写法精确匹配，如 "GET"、"DELETE"）。
-    /// 认不出的 token 返回 method::unknown。实现在 lib/enums.cpp。
-    HTTPLIB_API method string_to_method(std::string_view s) noexcept;
+        /// \brief 解析方法名字符串（按线上大写写法精确匹配，如 \c "GET" 、 \c "DELETE" ）。
+        /// \param s 待解析的方法名字符串。
+        /// \return 对应的 \ref method ；认不出的 token 返回 \c http::method::unknown 。
+        HTTPLIB_API method method_from_name(std::string_view s) noexcept;
+
+        /// \brief 方法码 -> 线上方法名（\ref HTTPLIB_METHOD_TABLE 的字面值）。
+        /// \param m 方法码。
+        /// \return 方法名字符串；未知方法返回空串。
+        HTTPLIB_API std::string_view method_name(method m) noexcept;
+
+        /// \brief 解析头字段名字符串（ASCII 大小写不敏感，如 \c "content-type" 或 \c "Content-Type" ）。
+        /// \param name 待解析的字段名。
+        /// \return 对应的 \ref field ；认不出的名字返回 \c http::field::unknown 。
+        HTTPLIB_API field field_from_name(std::string_view name) noexcept;
+
+        /// \brief 字段码 -> 线上字段名（\ref HTTPLIB_FIELD_TABLE 的字面值）。
+        /// \param v 字段码。
+        /// \return 字段名字符串；未知字段返回空串。
+        HTTPLIB_API std::string_view field_name(field v) noexcept;
+
+        /// \brief 状态码 -> 标准原因短语。
+        /// \param s 状态码。
+        /// \return 标准原因短语（如 \c http::status::not_found -> \c "Not Found" ）；
+        ///         未知码返回 \c "<unknown-status>" 。
+        HTTPLIB_API std::string_view status_reason(status s) noexcept;
+    } // namespace http
 
 } // namespace httplib

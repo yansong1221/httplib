@@ -269,7 +269,7 @@ namespace httplib::server
 
     template <typename Func, typename... Aspects>
     void
-    sub_router::set_http_handler(httplib::method method, std::string_view key, Func&& handler, Aspects&&... asps)
+    sub_router::set_http_handler(httplib::http::method method, std::string_view key, Func&& handler, Aspects&&... asps)
     {
         require_backend();
         auto route = join_key(key);
@@ -277,7 +277,7 @@ namespace httplib::server
         register_http_handler(method, route, std::move(wrapped), false);
     }
 
-    template <httplib::method... method, typename Func, typename... Aspects>
+    template <httplib::http::method... method, typename Func, typename... Aspects>
         requires std::is_member_function_pointer_v<Func>
     void
     sub_router::set_http_handler(std::string_view key, Func handler, util::class_type_t<Func>& owner, Aspects&&... asps)
@@ -287,7 +287,7 @@ namespace httplib::server
         set_http_handler<method...>(key, std::move(bound), std::forward<Aspects>(asps)...);
     }
 
-    template <httplib::method... method, typename Func, typename... Aspects>
+    template <httplib::http::method... method, typename Func, typename... Aspects>
         requires std::is_member_function_pointer_v<Func>
     void
     sub_router::set_lazy_http_handler(std::string_view key,
@@ -361,18 +361,18 @@ namespace httplib::server
                                               { entry(req, resp); },
                                               std::forward<Aspects>(asps)...);
 
-        auto register_handler = [&](httplib::method m, std::string_view route)
+        auto register_handler = [&](httplib::http::method m, std::string_view route)
         {
             auto copy = handler;
             register_http_handler(m, route, std::move(copy), false);
         };
 
-        register_handler(httplib::method::get, wildcard_key);
-        register_handler(httplib::method::head, wildcard_key);
+        register_handler(httplib::http::method::get, wildcard_key);
+        register_handler(httplib::http::method::head, wildcard_key);
         if (!is_root)
         {
-            register_handler(httplib::method::get, base);
-            register_handler(httplib::method::head, base);
+            register_handler(httplib::http::method::get, base);
+            register_handler(httplib::http::method::head, base);
         }
     }
     template <typename Func>
@@ -387,12 +387,12 @@ namespace httplib::server
     sub_router::set_connect_handler(std::string_view key, Func&& handler, Aspects&&... asps)
     {
         // CONNECT 只是路由表中的一个普通动词：与其它 HTTP 方法共用注册/匹配/中间件管线。
-        set_http_handler(httplib::method::connect, key, std::forward<Func>(handler), std::forward<Aspects>(asps)...);
+        set_http_handler(httplib::http::method::connect, key, std::forward<Func>(handler), std::forward<Aspects>(asps)...);
     }
 
     template <typename Func, typename... Aspects>
     void
-    sub_router::set_lazy_http_handler(httplib::method method, std::string_view key, Func&& handler, Aspects... asps)
+    sub_router::set_lazy_http_handler(httplib::http::method method, std::string_view key, Func&& handler, Aspects... asps)
     {
         require_backend();
         auto route = join_key(key);

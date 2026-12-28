@@ -447,7 +447,7 @@ namespace httplib::server::middleware
             ck.http_only = cfg.http_only;
             ck.secure = cfg.secure;
             ck.same_site = cfg.same_site;
-            resp.base().insert(field::set_cookie, ck.to_set_cookie_string());
+            resp.base().insert(http::field::set_cookie, ck.to_set_cookie_string());
         }
     };
 
@@ -536,7 +536,7 @@ namespace httplib::server::middleware
     bool
     session_middleware::before(request& req, response&)
     {
-        auto jar = httplib::http::jar::parse(req[field::cookie]);
+        auto jar = httplib::http::jar::parse(req[http::field::cookie]);
         auto sid = jar.get(impl_->config_.cookie_name);
 
         std::shared_ptr<session> sess;

@@ -253,7 +253,7 @@ namespace httplib::server
     }
 
     void
-    sub_router::register_http_handler(httplib::method method,
+    sub_router::register_http_handler(httplib::http::method method,
                                       std::string_view route,
                                       coro_http_handler_type handler,
                                       bool lazy)

@@ -1,7 +1,7 @@
-#include "httplib/client/error.hpp"
 #include "httplib/client/response.hpp"
-#include "enum_conv.hpp"
 #include "headers_impl.hpp"
+#include "httplib/client/error.hpp"
+#include "httplib/http/enums.hpp"
 #include "ndjson_reader_impl.hpp"
 #include "response_impl.h"
 #include "sse_reader_impl.hpp"
@@ -45,10 +45,10 @@ namespace httplib::client
 
     response::response(std::shared_ptr<impl> impl) : impl_(std::move(impl)) {}
 
-    httplib::status
+    httplib::http::status
     response::result() const
     {
-        return impl_ ? impl_->get().result() : httplib::status::unknown;
+        return impl_ ? impl_->get().result() : httplib::http::status::unknown;
     }
 
     unsigned
@@ -58,7 +58,7 @@ namespace httplib::client
     }
 
     std::string_view
-    response::operator[](httplib::field name) const
+    response::operator[](httplib::http::field name) const
     {
         return impl_ ? std::string_view(impl_->get()[httplib::http::field_name(name)]) : std::string_view {};
     }
@@ -70,7 +70,7 @@ namespace httplib::client
     }
 
     std::string_view
-    response::at(httplib::field name) const
+    response::at(httplib::http::field name) const
     {
         if (!impl_)
         {
@@ -90,7 +90,7 @@ namespace httplib::client
     }
 
     bool
-    response::has(httplib::field name) const
+    response::has(httplib::http::field name) const
     {
         return impl_ && impl_->get().find(httplib::http::field_name(name)) != impl_->get().end();
     }
@@ -102,7 +102,7 @@ namespace httplib::client
     }
 
     std::size_t
-    response::count(httplib::field name) const
+    response::count(httplib::http::field name) const
     {
         return impl_ ? impl_->get().count(httplib::http::field_name(name)) : 0;
     }

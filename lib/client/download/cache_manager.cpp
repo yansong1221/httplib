@@ -31,19 +31,19 @@ namespace httplib::client
         make_meta(httplib::headers const& response)
         {
             cache_manager::http_meta meta;
-            auto take = [&](field f) -> std::string { return std::string(response[f]); };
-            meta.content_type = take(field::content_type);
-            meta.content_disposition = take(field::content_disposition);
-            meta.etag = take(field::etag);
-            meta.last_modified = take(field::last_modified);
+            auto take = [&](httplib::http::field f) -> std::string { return std::string(response[f]); };
+            meta.content_type = take(http::field::content_type);
+            meta.content_disposition = take(http::field::content_disposition);
+            meta.etag = take(http::field::etag);
+            meta.last_modified = take(http::field::last_modified);
 
-            std::string cache_control = take(field::cache_control);
+            std::string cache_control = take(http::field::cache_control);
             meta.must_revalidate = header_has_token(cache_control, "no-cache");
 
             if (auto max_age = header_directive_int(cache_control, "max-age"); max_age && *max_age >= 0)
             {
                 std::int64_t age = 0;
-                if (auto age_header = response[field::age]; !age_header.empty())
+                if (auto age_header = response[http::field::age]; !age_header.empty())
                 {
                     try
                     {

@@ -91,7 +91,7 @@ TEST_CASE("http_server: multiple worker cores share one listening port", "[serve
     REQUIRE(server.executor() == exs.front());
     REQUIRE(exs[0] != exs[1]);
     test_common::setup_logger(server);
-    server.router().set_http_handler<httplib::method::get>(
+    server.router().set_http_handler<httplib::http::method::get>(
         "/ping",
         [](httplib::server::request&, httplib::server::response& resp)
         { resp.set_string_content("pong"sv, "text/plain"sv); });
@@ -121,7 +121,7 @@ TEST_CASE("http_server: multi-core restart with pending read timeouts", "[server
     for (int round = 0; round < 3; ++round)
     {
         // router 在 stop 后会 reset，重启前需重新注册路由。
-        server.router().set_http_handler<httplib::method::get>(
+        server.router().set_http_handler<httplib::http::method::get>(
             "/ping",
             [](httplib::server::request&, httplib::server::response& resp)
             { resp.set_string_content("pong"sv, "text/plain"sv); });

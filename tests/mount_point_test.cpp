@@ -79,16 +79,16 @@ TEST_CASE("Static mount: group prefix and middleware", "[mount][router]")
         [](auto& client) -> net::awaitable<void>
         {
             auto file = UNWRAP(co_await client.async_get("/api/files/file.txt"));
-            REQUIRE(file.result() == httplib::status::ok);
+            REQUIRE(file.result() == httplib::http::status::ok);
             REQUIRE(file.as_string() == "grouped content");
             REQUIRE(file["x-mount-aspect"] == "1");
 
             auto bare = UNWRAP(co_await client.async_get("/api/files"));
-            REQUIRE(bare.result() == httplib::status::moved_permanently);
-            REQUIRE(bare[httplib::field::location] == "/api/files/");
+            REQUIRE(bare.result() == httplib::http::status::moved_permanently);
+            REQUIRE(bare[httplib::http::field::location] == "/api/files/");
 
             auto unprefixed = UNWRAP(co_await client.async_get("/files/file.txt"));
-            REQUIRE(unprefixed.result() == httplib::status::not_found);
+            REQUIRE(unprefixed.result() == httplib::http::status::not_found);
 
             co_return;
         });
@@ -105,28 +105,28 @@ TEST_CASE("Static mount: serves files and rejects missing paths", "[mount]")
         [](auto& client) -> net::awaitable<void>
         {
             auto file = UNWRAP(co_await client.async_get("/static/test.txt"));
-            REQUIRE(file.result() == httplib::status::ok);
+            REQUIRE(file.result() == httplib::http::status::ok);
             REQUIRE(file.as_string() == "static content");
-            REQUIRE(file[httplib::field::content_type].starts_with("text/plain"));
-            REQUIRE(file[httplib::field::accept_ranges] == "bytes");
+            REQUIRE(file[httplib::http::field::content_type].starts_with("text/plain"));
+            REQUIRE(file[httplib::http::field::accept_ranges] == "bytes");
 
             auto nested = UNWRAP(co_await client.async_get("/static/sub/deep.txt"));
-            REQUIRE(nested.result() == httplib::status::ok);
+            REQUIRE(nested.result() == httplib::http::status::ok);
             REQUIRE(nested.as_string() == "nested");
 
             // 文件名的编码必须先逐段解码，再拼回文件系统路径。
             auto encoded_space = UNWRAP(co_await client.async_get("/static/a%20b.txt"));
-            REQUIRE(encoded_space.result() == httplib::status::ok);
+            REQUIRE(encoded_space.result() == httplib::http::status::ok);
             REQUIRE(encoded_space.as_string() == "space");
 
             auto missing = UNWRAP(co_await client.async_get("/static/nope.txt"));
-            REQUIRE(missing.result() == httplib::status::not_found);
+            REQUIRE(missing.result() == httplib::http::status::not_found);
 
             auto missing_dir = UNWRAP(co_await client.async_get("/static/nope/"));
-            REQUIRE(missing_dir.result() == httplib::status::not_found);
+            REQUIRE(missing_dir.result() == httplib::http::status::not_found);
 
             auto file_with_slash = UNWRAP(co_await client.async_get("/static/test.txt/"));
-            REQUIRE(file_with_slash.result() == httplib::status::not_found);
+            REQUIRE(file_with_slash.result() == httplib::http::status::not_found);
 
             co_return;
         });
@@ -142,7 +142,7 @@ TEST_CASE("Static mount: bare mount point redirects to trailing slash", "[mount]
         {
             // demo 里的全局 OPTIONS 兜底会让未命中的路径变成 405。这里保留同样的注册，
             // 确保裸挂载点真正命中静态处理器，而不是被兜底路由判定为方法不允许。
-            server.router().set_http_handler<httplib::method::options>(
+            server.router().set_http_handler<httplib::http::method::options>(
                 "/*",
                 [](httplib::server::request&, httplib::server::response&) {});
             server.router().set_static_mount_point("/static", tmp.path());
@@ -150,16 +150,16 @@ TEST_CASE("Static mount: bare mount point redirects to trailing slash", "[mount]
         [](auto& client) -> net::awaitable<void>
         {
             auto bare = UNWRAP(co_await client.async_get("/static"));
-            REQUIRE(bare.result() == httplib::status::moved_permanently);
-            REQUIRE(bare[httplib::field::location] == "/static/");
+            REQUIRE(bare.result() == httplib::http::status::moved_permanently);
+            REQUIRE(bare[httplib::http::field::location] == "/static/");
 
             // 查询串必须原样带到重定向目标。
             auto query = UNWRAP(co_await client.async_get("/static?x=1"));
-            REQUIRE(query.result() == httplib::status::moved_permanently);
-            REQUIRE(query[httplib::field::location] == "/static/?x=1");
+            REQUIRE(query.result() == httplib::http::status::moved_permanently);
+            REQUIRE(query[httplib::http::field::location] == "/static/?x=1");
 
             auto slash = UNWRAP(co_await client.async_get("/static/"));
-            REQUIRE(slash.result() == httplib::status::ok);
+            REQUIRE(slash.result() == httplib::http::status::ok);
             REQUIRE(slash.as_string() == "<h1>root</h1>");
 
             co_return;
@@ -175,11 +175,11 @@ TEST_CASE("Static mount: trailing slash in mount point still redirects bare path
         [](auto& client) -> net::awaitable<void>
         {
             auto bare = UNWRAP(co_await client.async_get("/assets/v1"));
-            REQUIRE(bare.result() == httplib::status::moved_permanently);
-            REQUIRE(bare[httplib::field::location] == "/assets/v1/");
+            REQUIRE(bare.result() == httplib::http::status::moved_permanently);
+            REQUIRE(bare[httplib::http::field::location] == "/assets/v1/");
 
             auto slash = UNWRAP(co_await client.async_get("/assets/v1/"));
-            REQUIRE(slash.result() == httplib::status::ok);
+            REQUIRE(slash.result() == httplib::http::status::ok);
             REQUIRE(slash.as_string() == "<h1>root</h1>");
 
             co_return;
@@ -197,40 +197,40 @@ TEST_CASE("Static mount: rejects traversal and encoded separators", "[mount]")
         {
             // 真实的两段路径正常访问。
             auto normal = UNWRAP(co_await client.async_get("/files/a/b.txt"));
-            REQUIRE(normal.result() == httplib::status::ok);
+            REQUIRE(normal.result() == httplib::http::status::ok);
             REQUIRE(normal.as_string() == "nested");
 
             // 内部 ".." 仍在 mount 根内，保持原有解析语义。
             auto internal_dotdot = UNWRAP(co_await client.async_get("/files/a/../b.txt"));
-            REQUIRE(internal_dotdot.result() == httplib::status::ok);
+            REQUIRE(internal_dotdot.result() == httplib::http::status::ok);
             REQUIRE(internal_dotdot.as_string() == "root");
 
             // 再上一层就越过 mount 根，必须拒绝。
             auto over_root = UNWRAP(co_await client.async_get("/files/a/../../b.txt"));
-            REQUIRE(over_root.result() == httplib::status::bad_request);
+            REQUIRE(over_root.result() == httplib::http::status::bad_request);
 
             // 段内 %2F 是内容，不是目录层级。
             auto encoded_sep = UNWRAP(co_await client.async_get("/files/a%2Fb.txt"));
-            REQUIRE(encoded_sep.result() == httplib::status::bad_request);
+            REQUIRE(encoded_sep.result() == httplib::http::status::bad_request);
 
             // mount 前缀里的 %2F 不会增加匹配段数。
             auto mounted_encoded = UNWRAP(co_await client.async_get("/files%2Fb.txt"));
-            REQUIRE(mounted_encoded.result() == httplib::status::not_found);
+            REQUIRE(mounted_encoded.result() == httplib::http::status::not_found);
 
             auto traversal = UNWRAP(co_await client.async_get("/files/../../../etc/passwd"));
-            REQUIRE(traversal.result() == httplib::status::bad_request);
+            REQUIRE(traversal.result() == httplib::http::status::bad_request);
 
             auto encoded_dotdot = UNWRAP(co_await client.async_get("/files/%2E%2E/secret"));
-            REQUIRE(encoded_dotdot.result() == httplib::status::bad_request);
+            REQUIRE(encoded_dotdot.result() == httplib::http::status::bad_request);
 
             auto encoded_dotdot_slash = UNWRAP(co_await client.async_get("/files/%2E%2E%2Fsecret"));
-            REQUIRE(encoded_dotdot_slash.result() == httplib::status::bad_request);
+            REQUIRE(encoded_dotdot_slash.result() == httplib::http::status::bad_request);
 
             auto backslash = UNWRAP(co_await client.async_get("/files/%5C"));
-            REQUIRE(backslash.result() == httplib::status::bad_request);
+            REQUIRE(backslash.result() == httplib::http::status::bad_request);
 
             auto nul = UNWRAP(co_await client.async_get("/files/%00"));
-            REQUIRE(nul.result() == httplib::status::bad_request);
+            REQUIRE(nul.result() == httplib::http::status::bad_request);
 
             co_return;
         });
@@ -247,42 +247,42 @@ TEST_CASE("Static mount: redirects existing directories only", "[mount]")
         [](auto& client) -> net::awaitable<void>
         {
             auto dir = UNWRAP(co_await client.async_get("/static/data"));
-            REQUIRE(dir.result() == httplib::status::moved_permanently);
-            REQUIRE(dir[httplib::field::location] == "/static/data/");
+            REQUIRE(dir.result() == httplib::http::status::moved_permanently);
+            REQUIRE(dir[httplib::http::field::location] == "/static/data/");
 
             // 重定向保留查询串。
             auto dir_query = UNWRAP(co_await client.async_get("/static/data?x=1"));
-            REQUIRE(dir_query.result() == httplib::status::moved_permanently);
-            REQUIRE(dir_query[httplib::field::location] == "/static/data/?x=1");
+            REQUIRE(dir_query.result() == httplib::http::status::moved_permanently);
+            REQUIRE(dir_query[httplib::http::field::location] == "/static/data/?x=1");
 
             // HEAD 目录请求同样补斜杠。
             auto dir_head = UNWRAP(co_await client.async_head("/static/data"));
-            REQUIRE(dir_head.result() == httplib::status::moved_permanently);
-            REQUIRE(dir_head[httplib::field::location] == "/static/data/");
+            REQUIRE(dir_head.result() == httplib::http::status::moved_permanently);
+            REQUIRE(dir_head[httplib::http::field::location] == "/static/data/");
 
             // 原始编码保持不变，不能把 %20 解码后写进 Location。
             auto encoded_dir = UNWRAP(co_await client.async_get("/static/a%20b"));
-            REQUIRE(encoded_dir.result() == httplib::status::moved_permanently);
-            REQUIRE(encoded_dir[httplib::field::location] == "/static/a%20b/");
+            REQUIRE(encoded_dir.result() == httplib::http::status::moved_permanently);
+            REQUIRE(encoded_dir[httplib::http::field::location] == "/static/a%20b/");
 
             // 不存在的目录不能靠补斜杠变成 301。
             auto missing = UNWRAP(co_await client.async_get("/static/missing"));
-            REQUIRE(missing.result() == httplib::status::not_found);
-            REQUIRE(missing[httplib::field::location].empty());
+            REQUIRE(missing.result() == httplib::http::status::not_found);
+            REQUIRE(missing[httplib::http::field::location].empty());
 
             // 普通文件仍直接返回。
             auto file = UNWRAP(co_await client.async_get("/static/file.txt"));
-            REQUIRE(file.result() == httplib::status::ok);
+            REQUIRE(file.result() == httplib::http::status::ok);
             REQUIRE(file.as_string() == "file");
 
             auto file_slash = UNWRAP(co_await client.async_get("/static/file.txt/"));
-            REQUIRE(file_slash.result() == httplib::status::not_found);
+            REQUIRE(file_slash.result() == httplib::http::status::not_found);
 
             auto dir_slash = UNWRAP(co_await client.async_get("/static/data/"));
-            REQUIRE(dir_slash.result() == httplib::status::ok);
+            REQUIRE(dir_slash.result() == httplib::http::status::ok);
 
             auto encoded_dir_slash = UNWRAP(co_await client.async_get("/static/a%20b/"));
-            REQUIRE(encoded_dir_slash.result() == httplib::status::ok);
+            REQUIRE(encoded_dir_slash.result() == httplib::http::status::ok);
 
             co_return;
         });
@@ -297,15 +297,15 @@ TEST_CASE("Static mount: normalizes mount prefix and supports multiple segments"
         [](auto& client) -> net::awaitable<void>
         {
             auto file = UNWRAP(co_await client.async_get("/assets/v1/data/file.txt"));
-            REQUIRE(file.result() == httplib::status::ok);
+            REQUIRE(file.result() == httplib::http::status::ok);
             REQUIRE(file.as_string() == "payload");
 
             auto dir = UNWRAP(co_await client.async_get("/assets/v1/data"));
-            REQUIRE(dir.result() == httplib::status::moved_permanently);
-            REQUIRE(dir[httplib::field::location] == "/assets/v1/data/");
+            REQUIRE(dir.result() == httplib::http::status::moved_permanently);
+            REQUIRE(dir[httplib::http::field::location] == "/assets/v1/data/");
 
             auto dir_slash = UNWRAP(co_await client.async_get("/assets/v1/data/"));
-            REQUIRE(dir_slash.result() == httplib::status::ok);
+            REQUIRE(dir_slash.result() == httplib::http::status::ok);
 
             co_return;
         });
@@ -320,14 +320,14 @@ TEST_CASE("Static mount: root mount redirects subdirectories", "[mount]")
         [](auto& client) -> net::awaitable<void>
         {
             auto dir = UNWRAP(co_await client.async_get("/data"));
-            REQUIRE(dir.result() == httplib::status::moved_permanently);
-            REQUIRE(dir[httplib::field::location] == "/data/");
+            REQUIRE(dir.result() == httplib::http::status::moved_permanently);
+            REQUIRE(dir[httplib::http::field::location] == "/data/");
 
             auto dir_slash = UNWRAP(co_await client.async_get("/data/"));
-            REQUIRE(dir_slash.result() == httplib::status::ok);
+            REQUIRE(dir_slash.result() == httplib::http::status::ok);
 
             auto file = UNWRAP(co_await client.async_get("/data/file.txt"));
-            REQUIRE(file.result() == httplib::status::ok);
+            REQUIRE(file.result() == httplib::http::status::ok);
             REQUIRE(file.as_string() == "payload");
 
             co_return;
@@ -343,7 +343,7 @@ TEST_CASE("Static mount: root mount serves default document", "[mount]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "<h1>root</h1>");
             co_return;
         });
@@ -358,7 +358,7 @@ TEST_CASE("Static mount: empty mount point behaves as root", "[mount]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/file.txt"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "payload");
             co_return;
         });
@@ -373,7 +373,7 @@ TEST_CASE("Static mount: aspects run around file response", "[mount]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/files/file.txt"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "payload");
             REQUIRE(resp["x-mount-aspect"] == "1");
             co_return;
@@ -401,19 +401,19 @@ TEST_CASE("Static mount: default documents in subdirectories", "[mount]")
         {
             // 目录存在但 URL 无尾斜杠时先 301，再进入默认文档。
             auto redirect = UNWRAP(co_await client.async_get("/a/site-a"));
-            REQUIRE(redirect.result() == httplib::status::moved_permanently);
-            REQUIRE(redirect[httplib::field::location] == "/a/site-a/");
+            REQUIRE(redirect.result() == httplib::http::status::moved_permanently);
+            REQUIRE(redirect[httplib::http::field::location] == "/a/site-a/");
 
             auto index_html = UNWRAP(co_await client.async_get("/a/site-a/"));
-            REQUIRE(index_html.result() == httplib::status::ok);
+            REQUIRE(index_html.result() == httplib::http::status::ok);
             REQUIRE(index_html.as_string() == "index html");
 
             auto index_htm = UNWRAP(co_await client.async_get("/b/site-b/"));
-            REQUIRE(index_htm.result() == httplib::status::ok);
+            REQUIRE(index_htm.result() == httplib::http::status::ok);
             REQUIRE(index_htm.as_string() == "index htm");
 
             auto custom = UNWRAP(co_await client.async_get("/c/site-c/"));
-            REQUIRE(custom.result() == httplib::status::ok);
+            REQUIRE(custom.result() == httplib::http::status::ok);
             REQUIRE(custom.as_string() == "home html");
 
             co_return;
@@ -437,27 +437,27 @@ TEST_CASE("Static mount: directory listing can be disabled", "[mount]")
         [](auto& client) -> net::awaitable<void>
         {
             auto listing = UNWRAP(co_await client.async_get("/files/empty/"));
-            REQUIRE(listing.result() == httplib::status::forbidden);
+            REQUIRE(listing.result() == httplib::http::status::forbidden);
 
             // 关闭列表且没有默认文档：补斜杠后必然 403，因此不 301；
             // 无尾斜杠的 URL 不指向可服务的文件，按 404 处理。
             auto no_redirect = UNWRAP(co_await client.async_get("/files/empty"));
-            REQUIRE(no_redirect.result() == httplib::status::not_found);
-            REQUIRE(no_redirect[httplib::field::location].empty());
+            REQUIRE(no_redirect.result() == httplib::http::status::not_found);
+            REQUIRE(no_redirect[httplib::http::field::location].empty());
 
             // 有默认文档时补斜杠仍然有意义，保留 301。
             auto redirect = UNWRAP(co_await client.async_get("/files/with-index"));
-            REQUIRE(redirect.result() == httplib::status::moved_permanently);
-            REQUIRE(redirect[httplib::field::location] == "/files/with-index/");
+            REQUIRE(redirect.result() == httplib::http::status::moved_permanently);
+            REQUIRE(redirect[httplib::http::field::location] == "/files/with-index/");
 
             // 关闭目录列表不影响默认文档。
             auto index = UNWRAP(co_await client.async_get("/files/with-index/"));
-            REQUIRE(index.result() == httplib::status::ok);
+            REQUIRE(index.result() == httplib::http::status::ok);
             REQUIRE(index.as_string() == "index");
 
             // 关闭目录列表也不影响普通文件。
             auto file = UNWRAP(co_await client.async_get("/files/file.txt"));
-            REQUIRE(file.result() == httplib::status::ok);
+            REQUIRE(file.result() == httplib::http::status::ok);
             REQUIRE(file.as_string() == "file");
 
             co_return;
@@ -481,8 +481,8 @@ TEST_CASE("Static mount: JSON directory listing", "[mount]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/files/data/"));
-            REQUIRE(resp.result() == httplib::status::ok);
-            REQUIRE(resp[httplib::field::content_type].starts_with("application/json"));
+            REQUIRE(resp.result() == httplib::http::status::ok);
+            REQUIRE(resp[httplib::http::field::content_type].starts_with("application/json"));
 
             auto const& entries = resp.as_json().as_array();
             REQUIRE(entries.size() == 2);
@@ -509,7 +509,7 @@ TEST_CASE("Static mount: JSON directory listing", "[mount]")
 
             // 空目录列表是合法响应，不是 404。
             auto empty = UNWRAP(co_await client.async_get("/files/empty/"));
-            REQUIRE(empty.result() == httplib::status::ok);
+            REQUIRE(empty.result() == httplib::http::status::ok);
             REQUIRE(empty.as_json().as_array().empty());
 
             co_return;
@@ -534,8 +534,8 @@ TEST_CASE("Static mount: html directory listing escapes target and file names", 
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/<x>/"));
-            REQUIRE(resp.result() == httplib::status::ok);
-            REQUIRE(resp[httplib::field::content_type] == "text/html; charset=utf-8");
+            REQUIRE(resp.result() == httplib::http::status::ok);
+            REQUIRE(resp[httplib::http::field::content_type] == "text/html; charset=utf-8");
 
             auto body = resp.as_string();
 
@@ -567,12 +567,12 @@ TEST_CASE("Static mount: html listing omits parent link at mount root", "[mount]
         {
             // 挂载根目录的 "../" 会跳出 mount point，不能生成。
             auto root = UNWRAP(co_await client.async_get("/static/"));
-            REQUIRE(root.result() == httplib::status::ok);
+            REQUIRE(root.result() == httplib::http::status::ok);
             REQUIRE(root.as_string().find("href=\"../\"") == std::string::npos);
 
             // 子目录里的 "../" 指向挂载内父目录，必须保留。
             auto sub = UNWRAP(co_await client.async_get("/static/sub/"));
-            REQUIRE(sub.result() == httplib::status::ok);
+            REQUIRE(sub.result() == httplib::http::status::ok);
             REQUIRE(sub.as_string().find("href=\"../\"") != std::string::npos);
 
             co_return;
@@ -595,7 +595,7 @@ TEST_CASE("Static mount: symlink inside base is served", "[mount]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/files/link.txt"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "inside");
             co_return;
         });
@@ -617,15 +617,15 @@ TEST_CASE("Static mount: symlink to directory inside base is served", "[mount]")
         [](auto& client) -> net::awaitable<void>
         {
             auto file = UNWRAP(co_await client.async_get("/files/linkdir/target.txt"));
-            REQUIRE(file.result() == httplib::status::ok);
+            REQUIRE(file.result() == httplib::http::status::ok);
             REQUIRE(file.as_string() == "inside");
 
             auto dir = UNWRAP(co_await client.async_get("/files/linkdir"));
-            REQUIRE(dir.result() == httplib::status::moved_permanently);
-            REQUIRE(dir[httplib::field::location] == "/files/linkdir/");
+            REQUIRE(dir.result() == httplib::http::status::moved_permanently);
+            REQUIRE(dir[httplib::http::field::location] == "/files/linkdir/");
 
             auto listing = UNWRAP(co_await client.async_get("/files/linkdir/"));
-            REQUIRE(listing.result() == httplib::status::ok);
+            REQUIRE(listing.result() == httplib::http::status::ok);
 
             co_return;
         });
@@ -648,7 +648,7 @@ TEST_CASE("Static mount: symlink escaping base is forbidden", "[mount]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/files/link.txt"));
-            REQUIRE(resp.result() == httplib::status::forbidden);
+            REQUIRE(resp.result() == httplib::http::status::forbidden);
             co_return;
         });
 }
@@ -670,10 +670,10 @@ TEST_CASE("Static mount: directory symlink escaping base is forbidden", "[mount]
         [](auto& client) -> net::awaitable<void>
         {
             auto with_slash = UNWRAP(co_await client.async_get("/files/linkdir/"));
-            REQUIRE(with_slash.result() == httplib::status::forbidden);
+            REQUIRE(with_slash.result() == httplib::http::status::forbidden);
 
             auto without_slash = UNWRAP(co_await client.async_get("/files/linkdir"));
-            REQUIRE(without_slash.result() == httplib::status::forbidden);
+            REQUIRE(without_slash.result() == httplib::http::status::forbidden);
 
             co_return;
         });
@@ -690,77 +690,77 @@ TEST_CASE("Static mount: HEAD, ranges, and conditionals", "[mount]")
         {
             // 非压缩内容类型走普通 Content-Length 分帧，HEAD 头可以直接断言。
             auto bin_head = UNWRAP(co_await client.async_head("/files/file.bin"));
-            REQUIRE(bin_head.result() == httplib::status::ok);
+            REQUIRE(bin_head.result() == httplib::http::status::ok);
             REQUIRE(bin_head.as_string().empty());
-            REQUIRE(bin_head[httplib::field::content_encoding].empty());
-            REQUIRE(bin_head[httplib::field::content_length] == "10");
+            REQUIRE(bin_head[httplib::http::field::content_encoding].empty());
+            REQUIRE(bin_head[httplib::http::field::content_length] == "10");
 
             auto head = UNWRAP(co_await client.async_head("/files/file.txt"));
-            REQUIRE(head.result() == httplib::status::ok);
+            REQUIRE(head.result() == httplib::http::status::ok);
             REQUIRE(head.as_string().empty());
-            REQUIRE(head[httplib::field::accept_ranges] == "bytes");
-            REQUIRE(head.base().has(httplib::field::etag));
-            REQUIRE(head.base().has(httplib::field::last_modified));
+            REQUIRE(head[httplib::http::field::accept_ranges] == "bytes");
+            REQUIRE(head.base().has(httplib::http::field::etag));
+            REQUIRE(head.base().has(httplib::http::field::last_modified));
 
-            auto etag = std::string(head[httplib::field::etag]);
-            auto last_modified = std::string(head[httplib::field::last_modified]);
+            auto etag = std::string(head[httplib::http::field::etag]);
+            auto last_modified = std::string(head[httplib::http::field::last_modified]);
 
             auto range_headers = httplib::headers();
-            range_headers.set(httplib::field::range, "bytes=0-4");
-            httplib::client::request range_req(httplib::method::get, "/files/file.txt", range_headers);
+            range_headers.set(httplib::http::field::range, "bytes=0-4");
+            httplib::client::request range_req(httplib::http::method::get, "/files/file.txt", range_headers);
             auto range = UNWRAP(co_await client.async_send_request(range_req));
-            REQUIRE(range.result() == httplib::status::partial_content);
+            REQUIRE(range.result() == httplib::http::status::partial_content);
             REQUIRE(range.as_string() == "01234");
-            REQUIRE(range[httplib::field::content_range] == "bytes 0-4/10");
+            REQUIRE(range[httplib::http::field::content_range] == "bytes 0-4/10");
 
             auto open_headers = httplib::headers();
-            open_headers.set(httplib::field::range, "bytes=7-");
-            httplib::client::request open_req(httplib::method::get, "/files/file.txt", open_headers);
+            open_headers.set(httplib::http::field::range, "bytes=7-");
+            httplib::client::request open_req(httplib::http::method::get, "/files/file.txt", open_headers);
             auto open = UNWRAP(co_await client.async_send_request(open_req));
-            REQUIRE(open.result() == httplib::status::partial_content);
+            REQUIRE(open.result() == httplib::http::status::partial_content);
             REQUIRE(open.as_string() == "789");
 
             auto suffix_headers = httplib::headers();
-            suffix_headers.set(httplib::field::range, "bytes=-3");
-            httplib::client::request suffix_req(httplib::method::get, "/files/file.txt", suffix_headers);
+            suffix_headers.set(httplib::http::field::range, "bytes=-3");
+            httplib::client::request suffix_req(httplib::http::method::get, "/files/file.txt", suffix_headers);
             auto suffix = UNWRAP(co_await client.async_send_request(suffix_req));
-            REQUIRE(suffix.result() == httplib::status::partial_content);
+            REQUIRE(suffix.result() == httplib::http::status::partial_content);
             REQUIRE(suffix.as_string() == "789");
 
             auto multi_headers = httplib::headers();
-            multi_headers.set(httplib::field::range, "bytes=0-1,4-5");
-            httplib::client::request multi_req(httplib::method::get, "/files/file.txt", multi_headers);
+            multi_headers.set(httplib::http::field::range, "bytes=0-1,4-5");
+            httplib::client::request multi_req(httplib::http::method::get, "/files/file.txt", multi_headers);
             auto multi = UNWRAP(co_await client.async_send_request(multi_req));
-            REQUIRE(multi.result() == httplib::status::partial_content);
-            REQUIRE(multi[httplib::field::content_type].starts_with("multipart/byteranges; boundary="));
+            REQUIRE(multi.result() == httplib::http::status::partial_content);
+            REQUIRE(multi[httplib::http::field::content_type].starts_with("multipart/byteranges; boundary="));
             REQUIRE(multi.as_string().find("Content-Range: bytes 0-1/10") != std::string::npos);
 
             auto head_range_headers = httplib::headers();
-            head_range_headers.set(httplib::field::range, "bytes=0-4");
-            httplib::client::request head_range_req(httplib::method::head, "/files/file.txt", head_range_headers);
+            head_range_headers.set(httplib::http::field::range, "bytes=0-4");
+            httplib::client::request head_range_req(httplib::http::method::head, "/files/file.txt", head_range_headers);
             auto head_range = UNWRAP(co_await client.async_send_request(head_range_req));
-            REQUIRE(head_range.result() == httplib::status::partial_content);
+            REQUIRE(head_range.result() == httplib::http::status::partial_content);
             REQUIRE(head_range.as_string().empty());
-            REQUIRE(head_range[httplib::field::content_range] == "bytes 0-4/10");
+            REQUIRE(head_range[httplib::http::field::content_range] == "bytes 0-4/10");
 
             auto oob_headers = httplib::headers();
-            oob_headers.set(httplib::field::range, "bytes=99-");
-            httplib::client::request oob_req(httplib::method::get, "/files/file.txt", oob_headers);
+            oob_headers.set(httplib::http::field::range, "bytes=99-");
+            httplib::client::request oob_req(httplib::http::method::get, "/files/file.txt", oob_headers);
             auto oob = UNWRAP(co_await client.async_send_request(oob_req));
-            REQUIRE(oob.result() == httplib::status::range_not_satisfiable);
-            REQUIRE(oob[httplib::field::content_range] == "bytes */10");
+            REQUIRE(oob.result() == httplib::http::status::range_not_satisfiable);
+            REQUIRE(oob[httplib::http::field::content_range] == "bytes */10");
 
             auto inm_headers = httplib::headers();
-            inm_headers.set(httplib::field::if_none_match, etag);
-            httplib::client::request inm_req(httplib::method::get, "/files/file.txt", inm_headers);
+            inm_headers.set(httplib::http::field::if_none_match, etag);
+            httplib::client::request inm_req(httplib::http::method::get, "/files/file.txt", inm_headers);
             auto inm = UNWRAP(co_await client.async_send_request(inm_req));
-            REQUIRE(inm.result() == httplib::status::not_modified);
+            REQUIRE(inm.result() == httplib::http::status::not_modified);
 
             auto ims_headers = httplib::headers();
-            ims_headers.set(httplib::field::if_modified_since, last_modified);
-            httplib::client::request ims_req(httplib::method::get, "/files/file.txt", ims_headers);
+            ims_headers.set(httplib::http::field::if_modified_since, last_modified);
+            httplib::client::request ims_req(httplib::http::method::get, "/files/file.txt", ims_headers);
             auto ims = UNWRAP(co_await client.async_send_request(ims_req));
-            REQUIRE(ims.result() == httplib::status::not_modified);
+            REQUIRE(ims.result() == httplib::http::status::not_modified);
 
             co_return;
         });
@@ -781,7 +781,7 @@ TEST_CASE("Static mount: copied entry keeps normalized prefix", "[mount]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/static/file.txt"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "payload");
             co_return;
         });

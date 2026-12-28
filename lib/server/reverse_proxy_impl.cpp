@@ -2,10 +2,10 @@
 #include "client/lazy_request_impl.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
+#include "httplib/util/string_util.hpp"
 #include "proxy_util.hpp"
 #include "stream_writer_impl.hpp"
 #include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <spdlog/spdlog.h>
 #include <string_view>
@@ -15,14 +15,14 @@ namespace httplib::server::detail
     namespace
     {
         /// Maps an upstream transport error to a client-facing status code.
-        httplib::status
+        httplib::http::status
         upstream_error_to_status(boost::system::error_code ec)
         {
             if (ec == boost::asio::error::timed_out)
             {
-                return status::gateway_timeout;
+                return http::status::gateway_timeout;
             }
-            return status::bad_gateway;
+            return http::status::bad_gateway;
         }
 
         /// RFC 7230 §6.1 hop-by-hop headers. These must never be forwarded between
@@ -41,7 +41,7 @@ namespace httplib::server::detail
             // Collect the tokens named in the Connection header first, since it
             // may additionally nominate hop-by-hop headers that must be removed.
             std::vector<std::string> connection_tokens;
-            if (auto conn = headers[field::connection]; !conn.empty())
+            if (auto conn = headers[http::field::connection]; !conn.empty())
             {
                 util::split_visit(conn,
                                   ",",
@@ -56,12 +56,12 @@ namespace httplib::server::detail
                                   });
             }
 
-            headers.erase(field::connection);
-            headers.erase(field::keep_alive);
-            headers.erase(field::proxy_connection);
-            headers.erase(field::te);
-            headers.erase(field::trailer);
-            headers.erase(field::upgrade);
+            headers.erase(http::field::connection);
+            headers.erase(http::field::keep_alive);
+            headers.erase(http::field::proxy_connection);
+            headers.erase(http::field::te);
+            headers.erase(http::field::trailer);
+            headers.erase(http::field::upgrade);
 
             for (auto const& token : connection_tokens)
             {
@@ -99,7 +99,7 @@ namespace httplib::server::detail
             std::vector<std::string> rewritten;
             for (auto const& f : headers.fields())
             {
-                if (f.name() != field::set_cookie)
+                if (f.name() != http::field::set_cookie)
                 {
                     continue;
                 }
@@ -113,7 +113,7 @@ namespace httplib::server::detail
                                                      ? std::string(item)
                                                      : std::string(item.substr(0, pos));
                                       boost::algorithm::trim(key);
-                                      if (boost::iequals(key, "Domain"))
+                                      if (httplib::util::iequals(key, "Domain"))
                                       {
                                           // Replace with the public domain, or drop to make host-only.
                                           if (usable)
@@ -130,10 +130,10 @@ namespace httplib::server::detail
 
             if (!rewritten.empty())
             {
-                headers.erase(field::set_cookie);
+                headers.erase(http::field::set_cookie);
                 for (auto const& value : rewritten)
                 {
-                    headers.insert(field::set_cookie, value);
+                    headers.insert(http::field::set_cookie, value);
                 }
             }
         }
@@ -184,7 +184,7 @@ namespace httplib::server::detail
         if (result.rc == upstream_resolve_rc::no_target)
         {
             logger_->trace("[proxy] provider is null");
-            resp.set_error_content(status::bad_gateway);
+            resp.set_error_content(http::status::bad_gateway);
             co_return false;
         }
 
@@ -200,7 +200,7 @@ namespace httplib::server::detail
         if (result.rc == upstream_resolve_rc::bad_url)
         {
             logger_->trace("[proxy] invalid upstream url: {}", result.value.raw_url);
-            resp.set_error_content(status::bad_gateway);
+            resp.set_error_content(http::status::bad_gateway);
             co_return false;
         }
 
@@ -238,7 +238,7 @@ namespace httplib::server::detail
         upstream_headers.set("X-Forwarded-Host", req["Host"]);
 
         // Rewrite Referer to upstream
-        if (auto ref = req[field::referer]; !ref.empty())
+        if (auto ref = req[http::field::referer]; !ref.empty())
         {
             auto r = url::parse_url(ref);
             if (r)
@@ -272,7 +272,7 @@ namespace httplib::server::detail
                 {
                     new_ref += std::format("#{}", u.fragment);
                 }
-                upstream_headers.set(field::referer, new_ref);
+                upstream_headers.set(http::field::referer, new_ref);
             }
         }
 
@@ -294,7 +294,7 @@ namespace httplib::server::detail
         {
             // Pool capacity/acquire timeout is local; do not mark the backend unhealthy.
             logger_->trace("[proxy] acquire client failed for {}:{}", upstream_.host, upstream_.port);
-            resp.set_error_content(status::service_unavailable);
+            resp.set_error_content(http::status::service_unavailable);
             co_return false;
         }
 
@@ -329,7 +329,7 @@ namespace httplib::server::detail
             if (ec)
             {
                 logger_->trace("[proxy] read request body failed: {}", ec.message());
-                resp.set_error_content(status::bad_request);
+                resp.set_error_content(http::status::bad_request);
                 co_return false;
             }
 
@@ -404,18 +404,18 @@ namespace httplib::server::detail
         strip_hop_by_hop(response_hdrs);
         // The upstream hosts cookies on its own internal domain; rebind them to
         // the public host the client actually reached.
-        rewrite_set_cookie_domain(response_hdrs, req[field::host]);
+        rewrite_set_cookie_domain(response_hdrs, req[http::field::host]);
 
-        if (result >= status::moved_permanently && result <= status::permanent_redirect
-            && result != status::not_modified)
+        if (result >= http::status::moved_permanently && result <= http::status::permanent_redirect
+            && result != http::status::not_modified)
         {
             auto upstream_base = url::make_url_value(upstream_.host,
                                                      upstream_.port,
                                                      upstream_.ssl ? url::scheme::tls : url::scheme::plain);
-            std::string location(response_hdrs[field::location]);
+            std::string location(response_hdrs[http::field::location]);
             if (location.starts_with(upstream_base))
             {
-                response_hdrs.set(field::location, prefix_ + location.substr(upstream_base.size()));
+                response_hdrs.set(http::field::location, prefix_ + location.substr(upstream_base.size()));
             }
         }
         auto writer = std::static_pointer_cast<stream_writer_impl>(resp.create_stream_writer());

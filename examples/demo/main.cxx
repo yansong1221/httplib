@@ -101,43 +101,41 @@ setup_http_routes(httplib::server::router& router)
     // cors_middleware can also be set globally via the post_handler pattern (see setup_global_cors below)
 
     // ---- Basic HTTP methods (with cors_middleware) ----
-    router.set_http_handler<httplib::method::get>(
+    router.set_http_handler<httplib::http::method::get>(
         "/api/hello",
         [](httplib::server::request&, httplib::server::response& resp)
         { resp.set_string_content("Hello, World!"sv, "text/plain"sv); },
         mw::cors_middleware {});
 
-    router.set_http_handler<httplib::method::get>("/api/greet/:name",
-                                             [](httplib::server::request& req, httplib::server::response& resp)
-                                             {
-                                                 auto name = std::string(req.path_param("name"));
-                                                 resp.set_string_content(std::format("Hello, {}!", name),
-                                                                         "text/plain"sv);
-                                             });
-
-    // ---- JSON echo ----
-    router.set_http_handler<httplib::method::post>(
-        "/api/echo-json",
+    router.set_http_handler<httplib::http::method::get>(
+        "/api/greet/:name",
         [](httplib::server::request& req, httplib::server::response& resp)
         {
-            resp.set_json_content(req.as_json());
+            auto name = std::string(req.path_param("name"));
+            resp.set_string_content(std::format("Hello, {}!", name), "text/plain"sv);
         });
 
+    // ---- JSON echo ----
+    router.set_http_handler<httplib::http::method::post>(
+        "/api/echo-json",
+        [](httplib::server::request& req, httplib::server::response& resp) { resp.set_json_content(req.as_json()); });
+
     // ---- URL-encoded form ----
-    router.set_http_handler<httplib::method::post>("/api/form-urlencoded",
-                                              [](httplib::server::request& req, httplib::server::response& resp)
-                                              {
-                                                  auto const& params = req.as_form_urlencoded();
-                                                  boost::json::object obj;
-                                                  for (auto const& [k, v] : params.entries())
-                                                  {
-                                                      obj[k] = v;
-                                                  }
-                                                  resp.set_json_content(std::move(obj));
-                                              });
+    router.set_http_handler<httplib::http::method::post>(
+        "/api/form-urlencoded",
+        [](httplib::server::request& req, httplib::server::response& resp)
+        {
+            auto const& params = req.as_form_urlencoded();
+            boost::json::object obj;
+            for (auto const& [k, v] : params.entries())
+            {
+                obj[k] = v;
+            }
+            resp.set_json_content(std::move(obj));
+        });
 
     // ---- Multipart form data ----
-    router.set_http_handler<httplib::method::post>(
+    router.set_http_handler<httplib::http::method::post>(
         "/api/form-multipart",
         [](httplib::server::request& req, httplib::server::response& resp)
         {
@@ -159,73 +157,79 @@ setup_http_routes(httplib::server::router& router)
         });
 
     // ---- RESTful: PUT / PATCH / DELETE ----
-    router.set_http_handler<httplib::method::put>("/api/resource/:id",
-                                             [](httplib::server::request& req, httplib::server::response& resp)
-                                             {
-                                                 auto id = std::string(req.path_param("id"));
-                                                 resp.set_json_content({
-                                                     { "updated", id }
-                                                 });
-                                             });
+    router.set_http_handler<httplib::http::method::put>(
+        "/api/resource/:id",
+        [](httplib::server::request& req, httplib::server::response& resp)
+        {
+            auto id = std::string(req.path_param("id"));
+            resp.set_json_content({
+                { "updated", id }
+            });
+        });
 
-    router.set_http_handler<httplib::method::patch>("/api/resource/:id",
-                                               [](httplib::server::request& req, httplib::server::response& resp)
-                                               {
-                                                   auto id = std::string(req.path_param("id"));
-                                                   resp.set_json_content({
-                                                       { "patched", id }
-                                                   });
-                                               });
+    router.set_http_handler<httplib::http::method::patch>(
+        "/api/resource/:id",
+        [](httplib::server::request& req, httplib::server::response& resp)
+        {
+            auto id = std::string(req.path_param("id"));
+            resp.set_json_content({
+                { "patched", id }
+            });
+        });
 
-    router.set_http_handler<httplib::method::delete_>("/api/resource/:id",
-                                                 [](httplib::server::request& req, httplib::server::response& resp)
-                                                 {
-                                                     resp.set_json_content({
-                                                         { "deleted", std::string(req.path_param("id")) }
-                                                     });
-                                                 });
+    router.set_http_handler<httplib::http::method::delete_>(
+        "/api/resource/:id",
+        [](httplib::server::request& req, httplib::server::response& resp)
+        {
+            resp.set_json_content({
+                { "deleted", std::string(req.path_param("id")) }
+            });
+        });
 
     // ---- OPTIONS (cors_middleware preflight handled by cors_middleware) ----
-    router.set_http_handler<httplib::method::options>("/*",
-                                                 [](httplib::server::request&, httplib::server::response& resp)
-                                                 {
-                                                     resp.set(httplib::field::allow,
-                                                              "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
-                                                     resp.set_empty_content(httplib::status::no_content);
-                                                 });
+    router.set_http_handler<httplib::http::method::options>(
+        "/*",
+        [](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::allow, "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS");
+            resp.set_empty_content(httplib::http::status::no_content);
+        });
 
     // ---- Regex path param ----
-    router.set_http_handler<httplib::method::get>("/api/regex/{id:^\\d+$}",
-                                             [](httplib::server::request& req, httplib::server::response& resp)
-                                             {
-                                                 resp.set_json_content({
-                                                     { "id", std::string(req.path_param("id")) }
-                                                 });
-                                             });
+    router.set_http_handler<httplib::http::method::get>(
+        "/api/regex/{id:^\\d+$}",
+        [](httplib::server::request& req, httplib::server::response& resp)
+        {
+            resp.set_json_content({
+                { "id", std::string(req.path_param("id")) }
+            });
+        });
 
     // ---- Wildcard ----
-    router.set_http_handler<httplib::method::get>("/api/files/*",
-                                             [](httplib::server::request& req, httplib::server::response& resp)
-                                             {
-                                                 resp.set_json_content({
-                                                     { "path", std::string(req.path_param("*")) }
-                                                 });
-                                             });
+    router.set_http_handler<httplib::http::method::get>(
+        "/api/files/*",
+        [](httplib::server::request& req, httplib::server::response& resp)
+        {
+            resp.set_json_content({
+                { "path", std::string(req.path_param("*")) }
+            });
+        });
 
     // ---- Redirect ----
-    router.set_http_handler<httplib::method::get>("/api/redirect",
-                                             [](httplib::server::request&, httplib::server::response& resp)
-                                             { resp.set_redirect("/api/hello", httplib::status::moved_permanently); });
+    router.set_http_handler<httplib::http::method::get>(
+        "/api/redirect",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_redirect("/api/hello", httplib::http::status::moved_permanently); });
 
     // ---- Chunked streaming ----
-    router.set_http_handler<httplib::method::get>(
+    router.set_http_handler<httplib::http::method::get>(
         "/api/stream",
         [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
         {
             auto cw = resp.create_stream_writer();
             httplib::headers headers;
-            headers.set(httplib::field::content_type, "text/plain");
-            co_await cw->write_header(httplib::status::ok, headers);
+            headers.set(httplib::http::field::content_type, "text/plain");
+            co_await cw->write_header(httplib::http::status::ok, headers);
             for (int i = 0; i < 5; ++i)
             {
                 co_await cw->write_body(net::buffer(std::format("chunk #{}\n", i)), i < 4);
@@ -233,7 +237,7 @@ setup_http_routes(httplib::server::router& router)
         });
 
     // ---- SSE (Server-Sent Events) ----
-    router.set_http_handler<httplib::method::get>(
+    router.set_http_handler<httplib::http::method::get>(
         "/api/sse",
         [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
         {
@@ -246,7 +250,7 @@ setup_http_routes(httplib::server::router& router)
         });
 
     // ---- NDJSON (Newline Delimited JSON) ----
-    router.set_http_handler<httplib::method::get>(
+    router.set_http_handler<httplib::http::method::get>(
         "/api/ndjson",
         [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
         {
@@ -263,7 +267,7 @@ setup_http_routes(httplib::server::router& router)
             }
         });
 
-    router.set_lazy_http_handler<httplib::method::post>(
+    router.set_lazy_http_handler<httplib::http::method::post>(
         "/api/buffer",
         [](httplib::server::request& req, httplib::server::response& resp) -> httplib::net::awaitable<void>
         {
@@ -291,7 +295,7 @@ setup_http_routes(httplib::server::router& router)
         });
 
     // ---- Built-in middleware: Basic Auth ----
-    router.set_http_handler<httplib::method::get>(
+    router.set_http_handler<httplib::http::method::get>(
         "/api/admin",
         [](httplib::server::request&, httplib::server::response& resp)
         {
@@ -304,7 +308,7 @@ setup_http_routes(httplib::server::router& router)
                                   "Admin Area"));
 
     // ---- Built-in middleware: Bearer Token Auth ----
-    router.set_http_handler<httplib::method::get>(
+    router.set_http_handler<httplib::http::method::get>(
         "/api/token-protected",
         [](httplib::server::request&, httplib::server::response& resp)
         {
@@ -316,7 +320,7 @@ setup_http_routes(httplib::server::router& router)
 
     // ---- Built-in middleware: Rate Limit (10 req / 10 seconds per IP) ----
     auto limiter = std::make_shared<mw::rate_limit_middleware>(10, std::chrono::seconds(10));
-    router.set_http_handler<httplib::method::get>(
+    router.set_http_handler<httplib::http::method::get>(
         "/api/limited",
         [](httplib::server::request&, httplib::server::response& resp)
         {
@@ -342,7 +346,7 @@ setup_http_routes(httplib::server::router& router)
         }
     };
 
-    router.set_http_handler<httplib::method::get>(
+    router.set_http_handler<httplib::http::method::get>(
         "/api/custom-data",
         [](httplib::server::request& req, httplib::server::response& resp)
         {
@@ -362,7 +366,7 @@ setup_http_routes(httplib::server::router& router)
                     { "error",             "not found" },
                     {  "path", std::string(req.path()) }
             },
-                httplib::status::not_found);
+                httplib::http::status::not_found);
         },
         log_t {});
 }
@@ -475,7 +479,7 @@ run_http_client_demo(net::any_io_executor ex, std::string host, uint16_t port)
         {
             spdlog::info("OPTIONS /api/hello -> {} Allow={}",
                          r.value().result_int(),
-                         std::string(r.value()[httplib::field::allow]));
+                         std::string(r.value()[httplib::http::field::allow]));
         }
     }
 
@@ -486,14 +490,15 @@ run_http_client_demo(net::any_io_executor ex, std::string host, uint16_t port)
         {
             spdlog::info("GET /api/redirect -> {} Location={}",
                          r.value().result_int(),
-                         std::string(r.value()[httplib::field::location]));
+                         std::string(r.value()[httplib::http::field::location]));
         }
     }
 
     // Stream with chunk handler
     {
-        auto resp = co_await client.async_send_request(httplib::client::request(httplib::method::get, "/api/stream"),
-                                                       httplib::client::http_client::body_mode::lazy);
+        auto resp
+            = co_await client.async_send_request(httplib::client::request(httplib::http::method::get, "/api/stream"),
+                                                 httplib::client::http_client::body_mode::lazy);
         if (resp)
         {
             std::array<char, 4096> buf;
@@ -513,7 +518,7 @@ run_http_client_demo(net::any_io_executor ex, std::string host, uint16_t port)
 
     // SSE (Server-Sent Events)
     {
-        auto resp = co_await client.async_send_request(httplib::client::request(httplib::method::get, "/api/sse"),
+        auto resp = co_await client.async_send_request(httplib::client::request(httplib::http::method::get, "/api/sse"),
                                                        httplib::client::http_client::body_mode::lazy);
         if (resp)
         {
@@ -534,8 +539,9 @@ run_http_client_demo(net::any_io_executor ex, std::string host, uint16_t port)
 
     // NDJSON (Newline Delimited JSON)
     {
-        auto resp = co_await client.async_send_request(httplib::client::request(httplib::method::get, "/api/ndjson"),
-                                                       httplib::client::http_client::body_mode::lazy);
+        auto resp
+            = co_await client.async_send_request(httplib::client::request(httplib::http::method::get, "/api/ndjson"),
+                                                 httplib::client::http_client::body_mode::lazy);
         if (resp)
         {
             auto ndjson = resp->create_ndjson_reader();
@@ -565,8 +571,9 @@ run_http_client_demo(net::any_io_executor ex, std::string host, uint16_t port)
     // Auth: Basic (with correct credentials)
     {
         auto hdrs = httplib::headers();
-        hdrs.set(httplib::field::authorization, "Basic YWRtaW46c2VjcmV0");
-        auto r = co_await client.async_send_request(httplib::client::request(httplib::method::get, "/api/admin", hdrs));
+        hdrs.set(httplib::http::field::authorization, "Basic YWRtaW46c2VjcmV0");
+        auto r = co_await client.async_send_request(
+            httplib::client::request(httplib::http::method::get, "/api/admin", hdrs));
         if (r)
         {
             spdlog::info("GET /api/admin (with auth) -> {}", r.value().result_int());
@@ -764,14 +771,15 @@ main(int argc, char** argv)
         svr.set_reverse_proxy("/proxy", "http://127.0.0.1:18080");
         svr.set_ws_forward("/ws/forward", "ws://127.0.0.1:18080/ws");
 
-        router.set_http_handler<httplib::method::post>("/api/shutdown",
-                                                  [&](httplib::server::request&, httplib::server::response& resp)
-                                                  {
-                                                      resp.set_json_content({
-                                                          { "message", "shutting down" }
-                                                      });
-                                                      svr.stop();
-                                                  });
+        router.set_http_handler<httplib::http::method::post>(
+            "/api/shutdown",
+            [&](httplib::server::request&, httplib::server::response& resp)
+            {
+                resp.set_json_content({
+                    { "message", "shutting down" }
+                });
+                svr.stop();
+            });
 
         spdlog::info("Server listening on {}:{}", host, port);
         auto run_future = svr.run();

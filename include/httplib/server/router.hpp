@@ -157,10 +157,10 @@ namespace httplib::server
          * @note 属于配置阶段，必须在 @ref http_server::run "run()" 之前调用。
          */
         template <typename Func, typename... Aspects>
-        void set_http_handler(httplib::method method, std::string_view key, Func&& handler, Aspects&&... asps);
+        void set_http_handler(httplib::http::method method, std::string_view key, Func&& handler, Aspects&&... asps);
 
         /// @brief 一次为多个方法注册同一个 handler，等价于逐个调用单方法版本。
-        template <httplib::method... method, typename Func, typename... Aspects>
+        template <httplib::http::method... method, typename Func, typename... Aspects>
         void
         set_http_handler(std::string_view key, Func handler, Aspects&&... asps)
         {
@@ -168,7 +168,7 @@ namespace httplib::server
             (set_http_handler(method, key, handler, std::forward<Aspects>(asps)...), ...);
         }
         /// @brief 注册成员函数指针形式的 handler，`owner` 必须比 router 活得久。
-        template <httplib::method... method, typename Func, typename... Aspects>
+        template <httplib::http::method... method, typename Func, typename... Aspects>
             requires std::is_member_function_pointer_v<Func>
         void set_http_handler(std::string_view key, Func handler, util::class_type_t<Func>& owner, Aspects&&... asps);
 
@@ -211,10 +211,10 @@ namespace httplib::server
          * @note 属于配置阶段，必须在 @ref http_server::run "run()" 之前调用。
          */
         template <typename Func, typename... Aspects>
-        void set_lazy_http_handler(httplib::method method, std::string_view key, Func&& handler, Aspects... asps);
+        void set_lazy_http_handler(httplib::http::method method, std::string_view key, Func&& handler, Aspects... asps);
 
         /// @brief 一次为多个方法注册同一个 lazy handler。
-        template <httplib::method... method, typename Func, typename... Aspects>
+        template <httplib::http::method... method, typename Func, typename... Aspects>
         void
         set_lazy_http_handler(std::string_view key, Func handler, Aspects&&... asps)
         {
@@ -222,7 +222,7 @@ namespace httplib::server
             (set_lazy_http_handler(method, key, handler, std::forward<Aspects>(asps)...), ...);
         }
         /// @brief 注册成员函数指针形式的 lazy handler，`owner` 必须比 router 活得久。
-        template <httplib::method... method, typename Func, typename... Aspects>
+        template <httplib::http::method... method, typename Func, typename... Aspects>
             requires std::is_member_function_pointer_v<Func>
         void set_lazy_http_handler(std::string_view key,
                                    Func handler,
@@ -275,7 +275,7 @@ namespace httplib::server
 
         sub_router make_group_child(std::string_view prefix) const;
 
-        void register_http_handler(httplib::method method,
+        void register_http_handler(httplib::http::method method,
                                    std::string_view route,
                                    coro_http_handler_type handler,
                                    bool lazy);
@@ -314,7 +314,7 @@ namespace httplib::server
          * @brief 注册 404 处理器。
          *
          * 不绑定「是否命中路由」：未命中路由、以及路由 handler 自己产出 404 的请求
-         * （静态挂载文件缺失、handler 显式设置 `status::not_found` 等）都会执行它。
+         * （静态挂载文件缺失、handler 显式设置 `http::status::not_found` 等）都会执行它。
          * 处理器在 global `after()` 之前运行，可改写响应体与状态；响应头已发送
          * （流式响应）时不再介入。405 等非 404 响应不会触发。
          *

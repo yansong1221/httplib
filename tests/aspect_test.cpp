@@ -12,7 +12,9 @@ namespace
     using test_common::setup_logger;
 
     void
-    set_text(httplib::server::response& resp, std::string_view body, httplib::status st = httplib::status::ok)
+    set_text(httplib::server::response& resp,
+             std::string_view body,
+             httplib::http::status st = httplib::http::status::ok)
     {
         resp.set_string_content(body, "text/plain"sv, st);
     }
@@ -68,7 +70,7 @@ TEST_CASE("Aspect: before and after are called", "[aspect]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/aspect",
                 [](httplib::server::request&, httplib::server::response& resp) { set_text(resp, "handler"); },
                 logging_aspect { log });
@@ -76,7 +78,7 @@ TEST_CASE("Aspect: before and after are called", "[aspect]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/aspect"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(as_string(resp) == "handler");
             REQUIRE(log == "before;after;");
         });
@@ -89,7 +91,7 @@ TEST_CASE("Aspect: before returning false stops handler chain", "[aspect]")
         bool
         before(httplib::server::request&, httplib::server::response& resp)
         {
-            resp.set_string_content("blocked"sv, "text/plain"sv, httplib::status::forbidden);
+            resp.set_string_content("blocked"sv, "text/plain"sv, httplib::http::status::forbidden);
             return false;
         }
         bool
@@ -102,7 +104,7 @@ TEST_CASE("Aspect: before returning false stops handler chain", "[aspect]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/blocked",
                 [](httplib::server::request&, httplib::server::response& resp) { set_text(resp, "should-not-reach"); },
                 blocking_aspect {});
@@ -110,7 +112,7 @@ TEST_CASE("Aspect: before returning false stops handler chain", "[aspect]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/blocked"));
-            REQUIRE(resp.result() == httplib::status::forbidden);
+            REQUIRE(resp.result() == httplib::http::status::forbidden);
             REQUIRE(as_string(resp) == "blocked");
         });
 }
@@ -156,7 +158,7 @@ TEST_CASE("Aspect: multiple aspects chain in order", "[aspect]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/multi-aspect",
                 [](httplib::server::request&, httplib::server::response& resp) { set_text(resp, "ok"); },
                 aspect_a { order },
@@ -165,7 +167,7 @@ TEST_CASE("Aspect: multiple aspects chain in order", "[aspect]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/multi-aspect"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(order == "A.before;B.before;A.after;B.after;");
         });
 }
@@ -179,7 +181,7 @@ TEST_CASE("Aspect: lvalue is copied into the route at registration", "[aspect]")
     std::string log;
     {
         counting_aspect asp(copies, log);
-        server.router().template set_http_handler<httplib::method::get>(
+        server.router().template set_http_handler<httplib::http::method::get>(
             "/owned",
             [](httplib::server::request&, httplib::server::response&) {},
             asp);
@@ -202,7 +204,7 @@ TEST_CASE("Aspect: lvalue aspect survives the registration scope", "[aspect]")
         {
             {
                 counting_aspect asp(copies, log);
-                server.router().template set_http_handler<httplib::method::get>(
+                server.router().template set_http_handler<httplib::http::method::get>(
                     "/owned-lifetime",
                     [](httplib::server::request&, httplib::server::response& resp) { set_text(resp, "handler"); },
                     asp);
@@ -220,7 +222,7 @@ TEST_CASE("Aspect: lvalue aspect survives the registration scope", "[aspect]")
             }
 
             auto resp = UNWRAP(co_await client.async_get("/owned-lifetime"));
-            CHECK(resp.result() == httplib::status::ok);
+            CHECK(resp.result() == httplib::http::status::ok);
             CHECK(as_string(resp) == "handler");
             CHECK(log == "before;after;");
         });
@@ -233,14 +235,15 @@ TEST_CASE("Aspect: 404 handler also supports aspects", "[aspect]")
     run(
         [&](auto& server)
         {
-            server.router().set_http_not_found_handler([](httplib::server::request&, httplib::server::response& resp)
-                                                       { set_text(resp, "custom-404", httplib::status::not_found); },
-                                                       logging_aspect { log });
+            server.router().set_http_not_found_handler(
+                [](httplib::server::request&, httplib::server::response& resp)
+                { set_text(resp, "custom-404", httplib::http::status::not_found); },
+                logging_aspect { log });
         },
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/non-existent"));
-            REQUIRE(resp.result() == httplib::status::not_found);
+            REQUIRE(resp.result() == httplib::http::status::not_found);
             REQUIRE(as_string(resp) == "custom-404");
             REQUIRE(log == "before;after;");
         });

@@ -21,7 +21,7 @@ namespace
     void
     echo_client_ip(httplib::server::http_server& server)
     {
-        server.router().set_http_handler(httplib::method::get,
+        server.router().set_http_handler(httplib::http::method::get,
                                          "/ip",
                                          [](httplib::server::request& req, httplib::server::response& resp)
                                          { resp.set_string_content(req.get_client_ip().to_string(), "text/plain"sv); });
@@ -33,9 +33,9 @@ namespace
     {
         auto hdrs = httplib::headers();
         hdrs.set("X-Forwarded-For", std::string(xff));
-        httplib::client::request req(httplib::method::get, "/ip", hdrs);
+        httplib::client::request req(httplib::http::method::get, "/ip", hdrs);
         auto resp = UNWRAP(co_await client.async_send_request(req));
-        REQUIRE(resp.result() == httplib::status::ok);
+        REQUIRE(resp.result() == httplib::http::status::ok);
         REQUIRE(resp.as_string() == expected);
         co_return;
     }
@@ -45,7 +45,7 @@ namespace
     expect_no_xff(httplib::client::http_client& client, std::string_view expected)
     {
         auto resp = UNWRAP(co_await client.async_get("/ip"));
-        REQUIRE(resp.result() == httplib::status::ok);
+        REQUIRE(resp.result() == httplib::http::status::ok);
         REQUIRE(resp.as_string() == expected);
         co_return;
     }

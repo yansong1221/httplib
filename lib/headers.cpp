@@ -1,5 +1,6 @@
-#include "enum_conv.hpp"
 #include "headers_impl.hpp"
+#include "httplib/http/enums.hpp"
+#include "httplib/util/string_util.hpp"
 #include <iterator>
 #include <memory>
 #include <new>
@@ -26,7 +27,7 @@ namespace httplib
             std::vector<std::string_view> out;
             for (auto it = f.begin(), last = f.end(); it != last; ++it)
             {
-                if (httplib::detail::field_name_equals(it->name_string(), name))
+                if (httplib::util::iequals(it->name_string(), name))
                 {
                     out.push_back(it->value());
                 }
@@ -54,10 +55,10 @@ namespace httplib
         element_ = element;
     }
 
-    field
+    httplib::http::field
     header::name() const noexcept
     {
-        return httplib::detail::field_from_name(name_string());
+        return httplib::http::field_from_name(name_string());
     }
 
     std::string_view
@@ -153,7 +154,7 @@ namespace httplib
     }
 
     std::string_view
-    headers::operator[](field name) const
+    headers::operator[](httplib::http::field name) const
     {
         return get_fields(*this)[httplib::http::field_name(name)];
     }
@@ -165,7 +166,7 @@ namespace httplib
     }
 
     std::string_view
-    headers::at(field name) const
+    headers::at(httplib::http::field name) const
     {
         return get_fields(*this).at(httplib::http::field_name(name));
     }
@@ -177,7 +178,7 @@ namespace httplib
     }
 
     void
-    headers::set(field name, std::string_view value)
+    headers::set(httplib::http::field name, std::string_view value)
     {
         get_fields(*this).set(httplib::http::field_name(name), value);
     }
@@ -189,7 +190,7 @@ namespace httplib
     }
 
     void
-    headers::insert(field name, std::string_view value)
+    headers::insert(httplib::http::field name, std::string_view value)
     {
         get_fields(*this).insert(httplib::http::field_name(name), value);
     }
@@ -201,7 +202,7 @@ namespace httplib
     }
 
     void
-    headers::erase(field name)
+    headers::erase(httplib::http::field name)
     {
         get_fields(*this).erase(httplib::http::field_name(name));
     }
@@ -213,7 +214,7 @@ namespace httplib
     }
 
     bool
-    headers::has(field name) const
+    headers::has(httplib::http::field name) const
     {
         auto const& f = get_fields(*this);
         return f.find(httplib::http::field_name(name)) != f.end();
@@ -227,7 +228,7 @@ namespace httplib
     }
 
     std::size_t
-    headers::count(field name) const
+    headers::count(httplib::http::field name) const
     {
         return get_fields(*this).count(httplib::http::field_name(name));
     }
@@ -239,7 +240,7 @@ namespace httplib
     }
 
     std::vector<std::string_view>
-    headers::values(field name) const
+    headers::values(httplib::http::field name) const
     {
         return field_values(get_fields(*this), httplib::http::field_name(name));
     }

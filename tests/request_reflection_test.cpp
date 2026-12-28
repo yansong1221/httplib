@@ -52,7 +52,7 @@ TEST_CASE("reflection: server request query DTO and client query constructor", "
     test_common::run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/query",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -62,7 +62,7 @@ TEST_CASE("reflection: server request query DTO and client query constructor", "
                                                 + std::to_string(q.tags.size()) + ":" + q.secret,
                                             "text/plain");
                 });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/try-query",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -93,9 +93,9 @@ TEST_CASE("reflection: server request query DTO and client query constructor", "
             q.size = 8;
             q.tags = { "a", "b" };
             q.secret = "ignored";
-            auto resp = UNWRAP(co_await client.async_send_request(
-                httplib::client::request(httplib::method::get, "/query", q)));
-            REQUIRE(resp.result() == httplib::status::ok);
+            auto resp = UNWRAP(
+                co_await client.async_send_request(httplib::client::request(httplib::http::method::get, "/query", q)));
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "3:8:2:keep");
 
             auto missing = UNWRAP(co_await client.async_get("/try-query?psize=2&tags=a"));
@@ -112,14 +112,14 @@ TEST_CASE("reflection: server request form-urlencoded DTO eager and lazy", "[ref
     test_common::run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::post>(
+            server.router().template set_http_handler<httplib::http::method::post>(
                 "/form",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
                     auto f = req.as_form_urlencoded<form_dto>();
                     resp.set_string_content(f.name + ":" + std::to_string(f.count), "text/plain");
                 });
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/lazy-form",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -127,7 +127,7 @@ TEST_CASE("reflection: server request form-urlencoded DTO eager and lazy", "[ref
                     resp.set_string_content(f.name + ":" + std::to_string(f.count), "text/plain");
                     co_return;
                 });
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/lazy-form-ec",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -155,17 +155,17 @@ TEST_CASE("reflection: server request form-urlencoded DTO eager and lazy", "[ref
             f.name = "bob";
             f.count = 5;
 
-            httplib::client::request eager_req(httplib::method::post, "/form");
+            httplib::client::request eager_req(httplib::http::method::post, "/form");
             eager_req.set_form_urlencoded_body(f);
             auto eager_resp = UNWRAP(co_await client.async_send_request(eager_req));
             REQUIRE(eager_resp.as_string() == "bob:5");
 
-            httplib::client::request lazy_req(httplib::method::post, "/lazy-form");
+            httplib::client::request lazy_req(httplib::http::method::post, "/lazy-form");
             lazy_req.set_form_urlencoded_body(f);
             auto lazy_resp = UNWRAP(co_await client.async_send_request(lazy_req));
             REQUIRE(lazy_resp.as_string() == "bob:5");
 
-            httplib::client::request bad_req(httplib::method::post, "/lazy-form-ec");
+            httplib::client::request bad_req(httplib::http::method::post, "/lazy-form-ec");
             bad_req.set_body("count=5"sv, "application/x-www-form-urlencoded"sv);
             auto bad_resp = UNWRAP(co_await client.async_send_request(bad_req));
             REQUIRE(bad_resp.as_string() == "not_found");
@@ -177,14 +177,14 @@ TEST_CASE("reflection: JSON DTO request/response eager and lazy", "[reflection]"
     test_common::run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::post>(
+            server.router().template set_http_handler<httplib::http::method::post>(
                 "/json-echo",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
                     auto dto = req.as_json<echo_dto>();
-                    resp.set_json_content(dto, httplib::status::created);
+                    resp.set_json_content(dto, httplib::http::status::created);
                 });
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/json-lazy",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -192,7 +192,7 @@ TEST_CASE("reflection: JSON DTO request/response eager and lazy", "[reflection]"
                     resp.set_json_content(dto);
                     co_return;
                 });
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/json-lazy-ec",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -206,18 +206,19 @@ TEST_CASE("reflection: JSON DTO request/response eager and lazy", "[reflection]"
                     resp.set_string_content(dto.name, "text/plain");
                     co_return;
                 });
-            server.router().template set_http_handler<httplib::method::get>(
-                "/text", [](httplib::server::request&, httplib::server::response& resp)
+            server.router().template set_http_handler<httplib::http::method::get>(
+                "/text",
+                [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("plain"sv, "text/plain"); });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/bad-json",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content(R"({"userId":"oops","name":"x"})"sv, "application/json"); });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/form-resp",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("name=bob&count=3"sv, "application/x-www-form-urlencoded"); });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/form-resp-bad",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("name=bob&count=oops"sv, "application/x-www-form-urlencoded"); });
@@ -231,10 +232,10 @@ TEST_CASE("reflection: JSON DTO request/response eager and lazy", "[reflection]"
             input.score = 9;
             input.server_only = "client-extra";
 
-            httplib::client::request req(httplib::method::post, "/json-echo");
+            httplib::client::request req(httplib::http::method::post, "/json-echo");
             req.set_json_body(input);
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::created);
+            REQUIRE(resp.result() == httplib::http::status::created);
             auto raw = resp.as_json();
             REQUIRE(raw.at("userId").as_int64() == 7);
             REQUIRE(raw.as_object().find("hidden") == raw.as_object().end());
@@ -267,7 +268,7 @@ TEST_CASE("reflection: JSON DTO request/response eager and lazy", "[reflection]"
             REQUIRE_FALSE(bad.has_value());
             REQUIRE(bad.error());
 
-            httplib::client::request lazy_req(httplib::method::post, "/json-lazy");
+            httplib::client::request lazy_req(httplib::http::method::post, "/json-lazy");
             lazy_req.set_json_body(input);
             auto lazy_resp = UNWRAP(co_await client.async_send_request(lazy_req,
                                                                      httplib::client::http_client::body_mode::lazy));
@@ -276,7 +277,7 @@ TEST_CASE("reflection: JSON DTO request/response eager and lazy", "[reflection]"
             REQUIRE(lazy_out.name == "alice");
             REQUIRE(lazy_out.hidden == "hidden-default");
 
-            httplib::client::request lazy_ec_req(httplib::method::post, "/json-lazy-ec");
+            httplib::client::request lazy_ec_req(httplib::http::method::post, "/json-lazy-ec");
             lazy_ec_req.set_body(std::string_view(R"({"userId":"oops","name":"x"})"), "application/json"sv);
             auto lazy_ec_resp = UNWRAP(co_await client.async_send_request(lazy_ec_req));
             REQUIRE(lazy_ec_resp.as_string() == "error");
@@ -294,7 +295,7 @@ TEST_CASE("reflection: JSON DTO request/response eager and lazy", "[reflection]"
             REQUIRE_FALSE(form_bad_try.has_value());
             REQUIRE(form_bad_try.error() == httplib::make_error_code(httplib::error::invalid_value));
 
-            httplib::client::request form_lazy_req(httplib::method::get, "/form-resp");
+            httplib::client::request form_lazy_req(httplib::http::method::get, "/form-resp");
             auto form_lazy_resp = UNWRAP(co_await client.async_send_request(
                 form_lazy_req, httplib::client::http_client::body_mode::lazy));
             auto lazy_form = co_await form_lazy_resp.read_form_urlencoded<form_dto>();

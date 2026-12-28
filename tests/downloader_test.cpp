@@ -191,15 +191,16 @@ TEST_CASE("Downloader: basic download to file", "[downloader]")
     auto dl_path = fs::temp_directory_path() / "httplib_dl_out.bin";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/file",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_file_content(server_path); });
-    ts.router().set_http_handler<httplib::method::head>("/file",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::content_length, "17");
-                                                            resp.set(httplib::field::accept_ranges, "bytes");
-                                                        });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/file",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/file",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_length, "17");
+            resp.set(httplib::http::field::accept_ranges, "bytes");
+        });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -226,16 +227,16 @@ TEST_CASE("Downloader: progress callback", "[downloader]")
     auto dl_path = fs::temp_directory_path() / "httplib_dl_prog_out.bin";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/prog",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_file_content(server_path); });
-    ts.router().set_http_handler<httplib::method::head>("/prog",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::content_length,
-                                                                     std::to_string(kSize));
-                                                            resp.set(httplib::field::accept_ranges, "bytes");
-                                                        });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/prog",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/prog",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_length, std::to_string(kSize));
+            resp.set(httplib::http::field::accept_ranges, "bytes");
+        });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -270,24 +271,27 @@ TEST_CASE("Downloader: redirect follow", "[downloader]")
     auto dl_path = fs::temp_directory_path() / "httplib_dl_redir_out.bin";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/start",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_redirect("/final", httplib::status::found); });
-    ts.router().set_http_handler<httplib::method::get>("/final",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_file_content(server_path); });
-    ts.router().set_http_handler<httplib::method::head>("/start",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::location, "/final");
-                                                            resp.set_empty_content(httplib::status::found);
-                                                        });
-    ts.router().set_http_handler<httplib::method::head>("/final",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::content_length, "11");
-                                                            resp.set(httplib::field::accept_ranges, "bytes");
-                                                        });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/start",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_redirect("/final", httplib::http::status::found); });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/final",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/start",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::location, "/final");
+            resp.set_empty_content(httplib::http::status::found);
+        });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/final",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_length, "11");
+            resp.set(httplib::http::field::accept_ranges, "bytes");
+        });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -320,40 +324,40 @@ TEST_CASE("Downloader: strips sensitive headers on cross-origin redirect", "[dow
 
     target.set_logger(std::make_shared<spdlog::logger>("t", null_sink));
     origin.set_logger(std::make_shared<spdlog::logger>("o", null_sink));
-    target.router().set_http_handler<httplib::method::get>(
+    target.router().set_http_handler<httplib::http::method::get>(
         "/target",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
             ++target_hits;
-            leaked_auth = req.has(httplib::field::authorization);
-            leaked_cookie = req.has(httplib::field::cookie);
+            leaked_auth = req.has(httplib::http::field::authorization);
+            leaked_cookie = req.has(httplib::http::field::cookie);
             resp.set_file_content(srv_path);
         });
-    target.router().set_http_handler<httplib::method::head>(
+    target.router().set_http_handler<httplib::http::method::head>(
         "/target",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
-            leaked_auth = req.has(httplib::field::authorization);
-            leaked_cookie = req.has(httplib::field::cookie);
-            resp.set(httplib::field::content_length, "17");
-            resp.set(httplib::field::accept_ranges, "bytes");
+            leaked_auth = req.has(httplib::http::field::authorization);
+            leaked_cookie = req.has(httplib::http::field::cookie);
+            resp.set(httplib::http::field::content_length, "17");
+            resp.set(httplib::http::field::accept_ranges, "bytes");
         });
 
     target.listen("127.0.0.1", 0);
     auto target_port = target.local_endpoint().port();
-    origin.router().set_http_handler<httplib::method::get>(
+    origin.router().set_http_handler<httplib::http::method::get>(
         "/start",
         [&](httplib::server::request&, httplib::server::response& resp)
         {
             // Protocol-relative Location: inherit http from the current scheme.
-            resp.set_redirect(std::format("//127.0.0.1:{}/target", target_port), httplib::status::found);
+            resp.set_redirect(std::format("//127.0.0.1:{}/target", target_port), httplib::http::status::found);
         });
-    origin.router().set_http_handler<httplib::method::head>(
+    origin.router().set_http_handler<httplib::http::method::head>(
         "/start",
         [&](httplib::server::request&, httplib::server::response& resp)
         {
-            resp.set(httplib::field::location, std::format("//127.0.0.1:{}/target", target_port));
-            resp.set_empty_content(httplib::status::found);
+            resp.set(httplib::http::field::location, std::format("//127.0.0.1:{}/target", target_port));
+            resp.set_empty_content(httplib::http::status::found);
         });
     origin.listen("127.0.0.1", 0);
 
@@ -366,8 +370,8 @@ TEST_CASE("Downloader: strips sensitive headers on cross-origin redirect", "[dow
 
     httplib::client::downloader dl(ioc, pool);
     httplib::headers headers;
-    headers.set(httplib::field::authorization, "Bearer secret");
-    headers.set(httplib::field::cookie, "session=abc");
+    headers.set(httplib::http::field::authorization, "Bearer secret");
+    headers.set(httplib::http::field::cookie, "session=abc");
     dl.set_config({ .max_redirects = 5 });
     auto ec
         = dl.download(std::format("http://127.0.0.1:{}/start", origin.local_endpoint().port()), dl_path, headers).get();
@@ -410,16 +414,16 @@ TEST_CASE("Downloader: resume partial download", "[downloader]")
     }
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/resume",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_file_content(server_path); });
-    ts.router().set_http_handler<httplib::method::head>("/resume",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::content_length,
-                                                                     std::to_string(kSize));
-                                                            resp.set(httplib::field::accept_ranges, "bytes");
-                                                        });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/resume",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/resume",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_length, std::to_string(kSize));
+            resp.set(httplib::http::field::accept_ranges, "bytes");
+        });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -578,16 +582,16 @@ TEST_CASE("Downloader: suggested filename from Content-Disposition", "[downloade
     auto dl_path = fs::temp_directory_path() / "httplib_dl_cd_out.bin";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/cd",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           resp.set(httplib::field::content_disposition,
-                                                                    R"(attachment; filename="hello.zip")");
-                                                           resp.set_file_content(server_path);
-                                                       });
-    ts.router().set_http_handler<httplib::method::head>("/cd",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/cd",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_disposition, R"(attachment; filename="hello.zip")");
+            resp.set_file_content(server_path);
+        });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/cd",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -612,18 +616,20 @@ TEST_CASE("Downloader: disk cache hit on second download", "[downloader]")
     auto cache_dir = fs::temp_directory_path() / "httplib_test_cache";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/cached",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           resp.set(httplib::field::etag, "\"abc123\"");
-                                                           resp.set_file_content(server_path);
-                                                       });
-    ts.router().set_http_handler<httplib::method::head>("/cached",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::content_length, "15");
-                                                            resp.set(httplib::field::accept_ranges, "bytes");
-                                                        });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/cached",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::etag, "\"abc123\"");
+            resp.set_file_content(server_path);
+        });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/cached",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_length, "15");
+            resp.set(httplib::http::field::accept_ranges, "bytes");
+        });
     ts.start();
 
     auto cache = std::make_shared<httplib::client::disk_cache>(cache_dir);
@@ -669,34 +675,36 @@ TEST_CASE("Downloader: cache isolates different origins", "[downloader]")
     auto cache_dir = fs::temp_directory_path() / "httplib_test_cache_iso";
 
     dl_test_scaffold ts_a;
-    ts_a.router().set_http_handler<httplib::method::get>("/data",
-                                                         [&](httplib::server::request&, httplib::server::response& resp)
-                                                         {
-                                                             resp.set(httplib::field::etag, "\"aaa\"");
-                                                             resp.set_file_content(server_path_a);
-                                                         });
-    ts_a.router().set_http_handler<httplib::method::head>(
+    ts_a.router().set_http_handler<httplib::http::method::get>(
         "/data",
         [&](httplib::server::request&, httplib::server::response& resp)
         {
-            resp.set(httplib::field::content_length, "22");
-            resp.set(httplib::field::accept_ranges, "bytes");
+            resp.set(httplib::http::field::etag, "\"aaa\"");
+            resp.set_file_content(server_path_a);
+        });
+    ts_a.router().set_http_handler<httplib::http::method::head>(
+        "/data",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_length, "22");
+            resp.set(httplib::http::field::accept_ranges, "bytes");
         });
     ts_a.start();
 
     dl_test_scaffold ts_b;
-    ts_b.router().set_http_handler<httplib::method::get>("/data",
-                                                         [&](httplib::server::request&, httplib::server::response& resp)
-                                                         {
-                                                             resp.set(httplib::field::etag, "\"bbb\"");
-                                                             resp.set_file_content(server_path_b);
-                                                         });
-    ts_b.router().set_http_handler<httplib::method::head>(
+    ts_b.router().set_http_handler<httplib::http::method::get>(
         "/data",
         [&](httplib::server::request&, httplib::server::response& resp)
         {
-            resp.set(httplib::field::content_length, "22");
-            resp.set(httplib::field::accept_ranges, "bytes");
+            resp.set(httplib::http::field::etag, "\"bbb\"");
+            resp.set_file_content(server_path_b);
+        });
+    ts_b.router().set_http_handler<httplib::http::method::head>(
+        "/data",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_length, "22");
+            resp.set(httplib::http::field::accept_ranges, "bytes");
         });
     ts_b.start();
 
@@ -744,12 +752,12 @@ TEST_CASE("Downloader: cancel stops download", "[downloader]")
     auto dl_path = fs::temp_directory_path() / "httplib_dl_cancel_out.bin";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/bigcancel",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_file_content(server_path); });
-    ts.router().set_http_handler<httplib::method::head>("/bigcancel",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/bigcancel",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/bigcancel",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -801,15 +809,16 @@ TEST_CASE("Downloader: download after cancel starts cleanly", "[downloader]")
     auto dl_path = fs::temp_directory_path() / "httplib_dl_recancel_out.bin";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/recancel",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_file_content(server_path); });
-    ts.router().set_http_handler<httplib::method::head>("/recancel",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::content_length, "13");
-                                                            resp.set(httplib::field::accept_ranges, "bytes");
-                                                        });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/recancel",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/recancel",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_length, "13");
+            resp.set(httplib::http::field::accept_ranges, "bytes");
+        });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -850,19 +859,21 @@ TEST_CASE("Downloader: cancel at connect aborts a would-be cache hit", "[downloa
     fs::remove_all(cache_dir);
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/startcancel",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           resp.set(httplib::field::etag, "\"sc1\"");
-                                                           resp.set(httplib::field::cache_control, "max-age=3600");
-                                                           resp.set_file_content(server_path);
-                                                       });
-    ts.router().set_http_handler<httplib::method::head>("/startcancel",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::content_length, "21");
-                                                            resp.set(httplib::field::accept_ranges, "bytes");
-                                                        });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/startcancel",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::etag, "\"sc1\"");
+            resp.set(httplib::http::field::cache_control, "max-age=3600");
+            resp.set_file_content(server_path);
+        });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/startcancel",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_length, "21");
+            resp.set(httplib::http::field::accept_ranges, "bytes");
+        });
     ts.start();
 
     auto cache = std::make_shared<httplib::client::disk_cache>(cache_dir);
@@ -911,26 +922,27 @@ TEST_CASE("Downloader: multiple retries succeed eventually", "[downloader]")
 
     std::atomic<int> attempt { 0 };
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/retry-me",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           int a = attempt.fetch_add(1);
-                                                           if (a < 2)
-                                                           {
-                                                               resp.set_empty_content(
-                                                                   httplib::status::internal_server_error);
-                                                           }
-                                                           else
-                                                           {
-                                                               resp.set_file_content(server_path);
-                                                           }
-                                                       });
-    ts.router().set_http_handler<httplib::method::head>("/retry-me",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::content_length, "9");
-                                                            resp.set(httplib::field::accept_ranges, "bytes");
-                                                        });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/retry-me",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            int a = attempt.fetch_add(1);
+            if (a < 2)
+            {
+                resp.set_empty_content(httplib::http::status::internal_server_error);
+            }
+            else
+            {
+                resp.set_file_content(server_path);
+            }
+        });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/retry-me",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_length, "9");
+            resp.set(httplib::http::field::accept_ranges, "bytes");
+        });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -955,9 +967,9 @@ TEST_CASE("Downloader: download without content-length", "[downloader]")
     auto dl_path = fs::temp_directory_path() / "httplib_dl_nocl_out.bin";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/no-cl",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/no-cl",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -1005,36 +1017,36 @@ TEST_CASE("Downloader: custom headers sent in request", "[downloader]")
     auto dl_path = fs::temp_directory_path() / "httplib_dl_hdr_out.bin";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>(
+    ts.router().set_http_handler<httplib::http::method::get>(
         "/auth",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
-            auto auth = req[httplib::field::authorization];
+            auto auth = req[httplib::http::field::authorization];
             if (auth != "Bearer secret-token")
             {
-                resp.set_empty_content(httplib::status::forbidden);
+                resp.set_empty_content(httplib::http::status::forbidden);
                 return;
             }
             resp.set_file_content(server_path);
         });
-    ts.router().set_http_handler<httplib::method::head>(
+    ts.router().set_http_handler<httplib::http::method::head>(
         "/auth",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
-            auto auth = req[httplib::field::authorization];
+            auto auth = req[httplib::http::field::authorization];
             if (auth != "Bearer secret-token")
             {
-                resp.set_empty_content(httplib::status::forbidden);
+                resp.set_empty_content(httplib::http::status::forbidden);
                 return;
             }
-            resp.set(httplib::field::content_length, "13");
-            resp.set(httplib::field::accept_ranges, "bytes");
+            resp.set(httplib::http::field::content_length, "13");
+            resp.set(httplib::http::field::accept_ranges, "bytes");
         });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
     httplib::headers headers;
-    headers.set(httplib::field::authorization, "Bearer secret-token");
+    headers.set(httplib::http::field::authorization, "Bearer secret-token");
     auto ec = dl.download(ts.url_for_path("/auth"), dl_path, headers).get();
     REQUIRE_FALSE(ec);
     REQUIRE(read_file(dl_path) == "with-headers\n");
@@ -1391,20 +1403,20 @@ TEST_CASE("Downloader: cache is isolated by request credentials", "[downloader]"
     fs::remove_all(cache_dir);
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>(
+    ts.router().set_http_handler<httplib::http::method::get>(
         "/secret",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
-            auto auth = std::string(req[httplib::field::authorization]);
-            resp.set(httplib::field::etag, "\"" + auth + "\"");
+            auto auth = std::string(req[httplib::http::field::authorization]);
+            resp.set(httplib::http::field::etag, "\"" + auth + "\"");
             resp.set_file_content(server_path);
         });
-    ts.router().set_http_handler<httplib::method::head>(
+    ts.router().set_http_handler<httplib::http::method::head>(
         "/secret",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
-            auto auth = std::string(req[httplib::field::authorization]);
-            resp.set(httplib::field::etag, "\"" + auth + "\"");
+            auto auth = std::string(req[httplib::http::field::authorization]);
+            resp.set(httplib::http::field::etag, "\"" + auth + "\"");
             resp.set_file_content(server_path);
         });
     ts.start();
@@ -1412,9 +1424,9 @@ TEST_CASE("Downloader: cache is isolated by request credentials", "[downloader]"
     auto cache = std::make_shared<httplib::client::disk_cache>(cache_dir);
 
     httplib::headers headers_a;
-    headers_a.set(httplib::field::authorization, "Bearer user-a");
+    headers_a.set(httplib::http::field::authorization, "Bearer user-a");
     httplib::headers headers_b;
-    headers_b.set(httplib::field::authorization, "Bearer user-b");
+    headers_b.set(httplib::http::field::authorization, "Bearer user-b");
 
     {
         httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -1454,16 +1466,17 @@ TEST_CASE("Downloader: no-store responses are not cached", "[downloader]")
     fs::remove_all(cache_dir);
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/nostore",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           resp.set(httplib::field::cache_control, "no-store");
-                                                           resp.set(httplib::field::etag, "\"ns\"");
-                                                           resp.set_file_content(server_path);
-                                                       });
-    ts.router().set_http_handler<httplib::method::head>("/nostore",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/nostore",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::cache_control, "no-store");
+            resp.set(httplib::http::field::etag, "\"ns\"");
+            resp.set_file_content(server_path);
+        });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/nostore",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
     ts.start();
 
     auto cache = std::make_shared<httplib::client::disk_cache>(cache_dir);
@@ -1499,22 +1512,24 @@ TEST_CASE("Downloader: fresh cache entry is served without network", "[downloade
     std::atomic<int> head_hits { 0 };
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/fresh",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           get_hits.fetch_add(1);
-                                                           resp.set(httplib::field::etag, "\"f1\"");
-                                                           resp.set(httplib::field::cache_control, "max-age=3600");
-                                                           resp.set_file_content(server_path);
-                                                       });
-    ts.router().set_http_handler<httplib::method::head>("/fresh",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            head_hits.fetch_add(1);
-                                                            resp.set(httplib::field::etag, "\"f1\"");
-                                                            resp.set(httplib::field::cache_control, "max-age=3600");
-                                                            resp.set_file_content(server_path);
-                                                        });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/fresh",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            get_hits.fetch_add(1);
+            resp.set(httplib::http::field::etag, "\"f1\"");
+            resp.set(httplib::http::field::cache_control, "max-age=3600");
+            resp.set_file_content(server_path);
+        });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/fresh",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            head_hits.fetch_add(1);
+            resp.set(httplib::http::field::etag, "\"f1\"");
+            resp.set(httplib::http::field::cache_control, "max-age=3600");
+            resp.set_file_content(server_path);
+        });
     ts.start();
 
     auto cache = std::make_shared<httplib::client::disk_cache>(cache_dir);
@@ -1563,19 +1578,19 @@ TEST_CASE("Downloader: stale entry is revalidated with 304 and keeps its body", 
     std::string const payload = "revalidated payload\n";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>(
+    ts.router().set_http_handler<httplib::http::method::get>(
         "/reval",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
             get_hits.fetch_add(1);
-            if (req[httplib::field::if_none_match] == "\"r1\"")
+            if (req[httplib::http::field::if_none_match] == "\"r1\"")
             {
-                resp.set_empty_content(httplib::status::not_modified);
+                resp.set_empty_content(httplib::http::status::not_modified);
                 return;
             }
             body_gets.fetch_add(1);
-            resp.set(httplib::field::etag, "\"r1\"");
-            resp.set(httplib::field::cache_control, "no-cache");
+            resp.set(httplib::http::field::etag, "\"r1\"");
+            resp.set(httplib::http::field::cache_control, "no-cache");
             resp.set_string_content(payload, "text/plain");
         });
     ts.start();
@@ -1632,15 +1647,16 @@ TEST_CASE("Downloader: cancel while paused aborts immediately", "[downloader]")
     auto dl_path = fs::temp_directory_path() / "httplib_dl_pcancel_out.bin";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/pcancel",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           std::this_thread::sleep_for(std::chrono::milliseconds(300));
-                                                           resp.set_file_content(server_path);
-                                                       });
-    ts.router().set_http_handler<httplib::method::head>("/pcancel",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/pcancel",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            resp.set_file_content(server_path);
+        });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/pcancel",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -1694,13 +1710,13 @@ TEST_CASE("Downloader: persistent server 500 ends failed", "[downloader]")
     std::atomic<int> hits { 0 };
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/500",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           hits.fetch_add(1);
-                                                           resp.set_empty_content(
-                                                               httplib::status::internal_server_error);
-                                                       });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/500",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            hits.fetch_add(1);
+            resp.set_empty_content(httplib::http::status::internal_server_error);
+        });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -1710,7 +1726,7 @@ TEST_CASE("Downloader: persistent server 500 ends failed", "[downloader]")
     REQUIRE(ec);
     // 5xx is transient, so the status code is surfaced after the retry budget.
     REQUIRE(ec == httplib::client::make_error_code(httplib::client::error::http_status));
-    REQUIRE(dl.http_status() == httplib::status::internal_server_error);
+    REQUIRE(dl.http_status() == httplib::http::status::internal_server_error);
     REQUIRE(dl.current_state() == httplib::client::downloader::state::failed);
     REQUIRE_FALSE(fs::exists(dl_path));
     REQUIRE(hits.load() == 2);
@@ -1726,12 +1742,12 @@ TEST_CASE("Downloader: 404 fails immediately with the status code", "[downloader
     std::atomic<int> hits { 0 };
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>(
+    ts.router().set_http_handler<httplib::http::method::get>(
         "/missing",
         [&](httplib::server::request&, httplib::server::response& resp)
         {
             hits.fetch_add(1);
-            resp.set_string_content(std::string("no such resource"), "text/plain", httplib::status::not_found);
+            resp.set_string_content(std::string("no such resource"), "text/plain", httplib::http::status::not_found);
         });
     ts.start();
 
@@ -1742,7 +1758,7 @@ TEST_CASE("Downloader: 404 fails immediately with the status code", "[downloader
     REQUIRE(ec);
     // The server's status code travels in the error (and via the getter).
     REQUIRE(ec == httplib::client::make_error_code(httplib::client::error::http_status));
-    REQUIRE(dl.http_status() == httplib::status::not_found);
+    REQUIRE(dl.http_status() == httplib::http::status::not_found);
     REQUIRE(dl.current_state() == httplib::client::downloader::state::failed);
     // A permanent status must not be retried.
     REQUIRE(hits.load() == 1);
@@ -1764,19 +1780,19 @@ TEST_CASE("Downloader: 404 evicts the cached entry for the URL", "[downloader]")
     std::atomic<bool> gone { false };
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>(
+    ts.router().set_http_handler<httplib::http::method::get>(
         "/gone",
         [&](httplib::server::request&, httplib::server::response& resp)
         {
             if (gone.load())
             {
-                resp.set_string_content(std::string("gone"), "text/plain", httplib::status::not_found);
+                resp.set_string_content(std::string("gone"), "text/plain", httplib::http::status::not_found);
                 return;
             }
-            resp.set(httplib::field::etag, "\"g1\"");
+            resp.set(httplib::http::field::etag, "\"g1\"");
             // no-cache keeps the entry but forces a conditional GET, so the
             // second run actually reaches the origin.
-            resp.set(httplib::field::cache_control, "no-cache");
+            resp.set(httplib::http::field::cache_control, "no-cache");
             resp.set_string_content(std::string("present\n"), "text/plain");
         });
     ts.start();
@@ -1801,7 +1817,7 @@ TEST_CASE("Downloader: 404 evicts the cached entry for the URL", "[downloader]")
         auto ec = dl.download(ts.url_for_path("/gone"), dl_path2).get();
         REQUIRE(ec);
         REQUIRE(ec == httplib::client::make_error_code(httplib::client::error::http_status));
-        REQUIRE(dl.http_status() == httplib::status::not_found);
+        REQUIRE(dl.http_status() == httplib::http::status::not_found);
         REQUIRE(dl.current_state() == httplib::client::downloader::state::failed);
     }
 
@@ -1822,12 +1838,13 @@ TEST_CASE("Downloader: redirect exhaustion reports too_many_redirects", "[downlo
     std::atomic<int> hits { 0 };
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/loop",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           hits.fetch_add(1);
-                                                           resp.set_redirect("/loop", httplib::status::found);
-                                                       });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/loop",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            hits.fetch_add(1);
+            resp.set_redirect("/loop", httplib::http::status::found);
+        });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -1852,12 +1869,13 @@ TEST_CASE("Downloader: redirect exhaustion is not retried", "[downloader]")
     std::atomic<int> hits { 0 };
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/loop",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           hits.fetch_add(1);
-                                                           resp.set_redirect("/loop", httplib::status::found);
-                                                       });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/loop",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            hits.fetch_add(1);
+            resp.set_redirect("/loop", httplib::http::status::found);
+        });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -1880,13 +1898,13 @@ TEST_CASE("Downloader: negative max_retries still makes one attempt", "[download
     std::atomic<int> hits { 0 };
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/500",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           hits.fetch_add(1);
-                                                           resp.set_empty_content(
-                                                               httplib::status::internal_server_error);
-                                                       });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/500",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            hits.fetch_add(1);
+            resp.set_empty_content(httplib::http::status::internal_server_error);
+        });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -1894,7 +1912,7 @@ TEST_CASE("Downloader: negative max_retries still makes one attempt", "[download
 
     auto ec = dl.download(ts.url_for_path("/500"), dl_path).get();
     REQUIRE(ec == httplib::client::make_error_code(httplib::client::error::http_status));
-    REQUIRE(dl.http_status() == httplib::status::internal_server_error);
+    REQUIRE(dl.http_status() == httplib::http::status::internal_server_error);
     REQUIRE(hits.load() == 1);
 
     std::error_code rm_ec;
@@ -1933,12 +1951,12 @@ TEST_CASE("Downloader: max speed throttles the transfer", "[downloader]")
     auto dl_path = fs::temp_directory_path() / "httplib_dl_speed_out.bin";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/speed",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_file_content(server_path); });
-    ts.router().set_http_handler<httplib::method::head>("/speed",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/speed",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/speed",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -1970,21 +1988,23 @@ TEST_CASE("Downloader: relative redirect Location is resolved", "[downloader]")
     auto dl_path = fs::temp_directory_path() / "httplib_dl_relredir_out.bin";
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/start",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_redirect("final", httplib::status::found); });
-    ts.router().set_http_handler<httplib::method::get>("/final",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_file_content(server_path); });
-    ts.router().set_http_handler<httplib::method::head>("/start",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::location, "final");
-                                                            resp.set_empty_content(httplib::status::found);
-                                                        });
-    ts.router().set_http_handler<httplib::method::head>("/final",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/start",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_redirect("final", httplib::http::status::found); });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/final",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/start",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::location, "final");
+            resp.set_empty_content(httplib::http::status::found);
+        });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/final",
+        [&](httplib::server::request&, httplib::server::response& resp) { resp.set_file_content(server_path); });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -2022,33 +2042,35 @@ TEST_CASE("Downloader: redirect response body does not corrupt connection reuse"
     std::atomic<std::uint16_t> final_port { 0 };
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>(
+    ts.router().set_http_handler<httplib::http::method::get>(
         "/start",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
             start_port.store(req.remote_endpoint().port());
-            resp.set(httplib::field::location, "/final");
-            resp.set_string_content(redirect_body, "text/plain", httplib::status::found);
+            resp.set(httplib::http::field::location, "/final");
+            resp.set_string_content(redirect_body, "text/plain", httplib::http::status::found);
         });
-    ts.router().set_http_handler<httplib::method::get>(
+    ts.router().set_http_handler<httplib::http::method::get>(
         "/final",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
             final_port.store(req.remote_endpoint().port());
             resp.set_file_content(server_path);
         });
-    ts.router().set_http_handler<httplib::method::head>("/start",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::location, "/final");
-                                                            resp.set_empty_content(httplib::status::found);
-                                                        });
-    ts.router().set_http_handler<httplib::method::head>("/final",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::content_length, "18");
-                                                            resp.set(httplib::field::accept_ranges, "bytes");
-                                                        });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/start",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::location, "/final");
+            resp.set_empty_content(httplib::http::status::found);
+        });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/final",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_length, "18");
+            resp.set(httplib::http::field::accept_ranges, "bytes");
+        });
     ts.start();
 
     httplib::client::downloader dl(ts.ioc_, ts.pool);
@@ -2108,22 +2130,23 @@ TEST_CASE("Downloader: cache hit emits a final progress tick", "[downloader]")
     fs::remove_all(cache_dir);
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/cacheprog",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           resp.set(httplib::field::etag, "\"cp\"");
-                                                           resp.set(httplib::field::cache_control, "max-age=3600");
-                                                           resp.set_file_content(server_path);
-                                                       });
-    ts.router().set_http_handler<httplib::method::head>("/cacheprog",
-                                                        [&](httplib::server::request&, httplib::server::response& resp)
-                                                        {
-                                                            resp.set(httplib::field::etag, "\"cp\"");
-                                                            resp.set(httplib::field::cache_control, "max-age=3600");
-                                                            resp.set(httplib::field::content_length,
-                                                                     std::to_string(payload.size()));
-                                                            resp.set(httplib::field::accept_ranges, "bytes");
-                                                        });
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/cacheprog",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::etag, "\"cp\"");
+            resp.set(httplib::http::field::cache_control, "max-age=3600");
+            resp.set_file_content(server_path);
+        });
+    ts.router().set_http_handler<httplib::http::method::head>(
+        "/cacheprog",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::etag, "\"cp\"");
+            resp.set(httplib::http::field::cache_control, "max-age=3600");
+            resp.set(httplib::http::field::content_length, std::to_string(payload.size()));
+            resp.set(httplib::http::field::accept_ranges, "bytes");
+        });
     ts.start();
 
     auto cache = std::make_shared<httplib::client::disk_cache>(cache_dir);
@@ -2184,19 +2207,19 @@ TEST_CASE("Downloader: 304 with missing cached body falls back to full download"
     std::atomic<bool> saw_conditional { false };
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>(
+    ts.router().set_http_handler<httplib::http::method::get>(
         "/304fb",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
             get_hits.fetch_add(1);
-            if (req[httplib::field::if_none_match] == "\"fb1\"")
+            if (req[httplib::http::field::if_none_match] == "\"fb1\"")
             {
                 saw_conditional.store(true);
-                resp.set_empty_content(httplib::status::not_modified);
+                resp.set_empty_content(httplib::http::status::not_modified);
                 return;
             }
-            resp.set(httplib::field::etag, "\"fb1\"");
-            resp.set(httplib::field::cache_control, "max-age=3600");
+            resp.set(httplib::http::field::etag, "\"fb1\"");
+            resp.set(httplib::http::field::cache_control, "max-age=3600");
             resp.set_string_content(payload, "text/plain");
         });
     ts.start();
@@ -2240,26 +2263,27 @@ TEST_CASE("Downloader: cache entry revalidates through a redirect", "[downloader
     std::atomic<bool> final_saw_conditional { false };
 
     dl_test_scaffold ts;
-    ts.router().set_http_handler<httplib::method::get>("/start",
-                                                       [&](httplib::server::request&, httplib::server::response& resp)
-                                                       {
-                                                           start_gets.fetch_add(1);
-                                                           resp.set_redirect("/final", httplib::status::found);
-                                                       });
-    ts.router().set_http_handler<httplib::method::get>(
+    ts.router().set_http_handler<httplib::http::method::get>(
+        "/start",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            start_gets.fetch_add(1);
+            resp.set_redirect("/final", httplib::http::status::found);
+        });
+    ts.router().set_http_handler<httplib::http::method::get>(
         "/final",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
             final_gets.fetch_add(1);
-            if (req[httplib::field::if_none_match] == "\"rc1\"")
+            if (req[httplib::http::field::if_none_match] == "\"rc1\"")
             {
                 final_saw_conditional.store(true);
-                resp.set_empty_content(httplib::status::not_modified);
+                resp.set_empty_content(httplib::http::status::not_modified);
                 return;
             }
             final_bodies.fetch_add(1);
-            resp.set(httplib::field::etag, "\"rc1\"");
-            resp.set(httplib::field::cache_control, "no-cache");
+            resp.set(httplib::http::field::etag, "\"rc1\"");
+            resp.set(httplib::http::field::cache_control, "no-cache");
             resp.set_string_content(payload, "text/plain");
         });
     ts.start();
@@ -2328,32 +2352,32 @@ TEST_CASE("Downloader: revalidation must not leak validators to the redirect ori
     std::atomic<int> origin_sees_conditional { 0 };
     std::atomic<int> target_bodies { 0 };
 
-    target.router().set_http_handler<httplib::method::get>(
+    target.router().set_http_handler<httplib::http::method::get>(
         "/target",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
-            if (req[httplib::field::if_none_match] == "\"x1\"")
+            if (req[httplib::http::field::if_none_match] == "\"x1\"")
             {
-                resp.set_empty_content(httplib::status::not_modified);
+                resp.set_empty_content(httplib::http::status::not_modified);
                 return;
             }
             target_bodies.fetch_add(1);
-            resp.set(httplib::field::etag, "\"x1\"");
-            resp.set(httplib::field::cache_control, "no-cache");
+            resp.set(httplib::http::field::etag, "\"x1\"");
+            resp.set(httplib::http::field::cache_control, "no-cache");
             resp.set_string_content(payload, "text/plain");
         });
     target.listen("127.0.0.1", 0);
     auto target_port = target.local_endpoint().port();
 
-    origin.router().set_http_handler<httplib::method::get>(
+    origin.router().set_http_handler<httplib::http::method::get>(
         "/start",
         [&](httplib::server::request& req, httplib::server::response& resp)
         {
-            if (req.has(httplib::field::if_none_match) || req.has(httplib::field::if_modified_since))
+            if (req.has(httplib::http::field::if_none_match) || req.has(httplib::http::field::if_modified_since))
             {
                 origin_sees_conditional.fetch_add(1);
             }
-            resp.set_redirect(std::format("http://127.0.0.1:{}/target", target_port), httplib::status::found);
+            resp.set_redirect(std::format("http://127.0.0.1:{}/target", target_port), httplib::http::status::found);
         });
     origin.listen("127.0.0.1", 0);
 

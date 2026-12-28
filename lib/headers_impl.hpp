@@ -1,6 +1,6 @@
 #pragma once
-#include "enum_conv.hpp"
 #include "http/fields.h"
+#include "httplib/http/enums.hpp"
 #include "httplib/http/headers.hpp"
 #include <cstddef>
 #include <iterator>

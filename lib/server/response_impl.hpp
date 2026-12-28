@@ -51,15 +51,15 @@ namespace httplib::server
         {
             attach(conn_.get(), conn_ ? conn_->executor() : net::any_io_executor {});
 
-            this->base().result(httplib::status::not_found);
+            this->base().result(httplib::http::status::not_found);
             this->base().version(version);
-            this->base().set(httplib::field::server, "httplib/" HTTPLIB_VERSION_STRING);
-            this->base().set(httplib::field::date, detail::get_current_gmt_date());
+            this->base().set(httplib::http::field::server, "httplib/" HTTPLIB_VERSION_STRING);
+            this->base().set(httplib::http::field::date, detail::get_current_gmt_date());
             this->keep_alive(keep_alive);
         }
 
         void
-        set_result(httplib::status status)
+        set_result(httplib::http::status status)
         {
             if (header_sent())
             {
@@ -69,7 +69,7 @@ namespace httplib::server
         }
 
         void
-        set_empty_content(httplib::status status)
+        set_empty_content(httplib::http::status status)
         {
             if (header_sent())
             {
@@ -81,7 +81,7 @@ namespace httplib::server
         }
 
         void
-        set_error_content(httplib::status status)
+        set_error_content(httplib::http::status status)
         {
             auto content = fmt::format(
                 R"(<html>
@@ -93,7 +93,7 @@ namespace httplib::server
 </html>)",
                 (int)status,
                 httplib::http::status_reason(status),
-                this->base().at(httplib::field::server));
+                this->base().at(httplib::http::field::server));
 
             set_string_content(std::move(content), "text/html; charset=utf-8", status);
         }
@@ -101,14 +101,14 @@ namespace httplib::server
         void
         set_string_content(std::string_view data,
                            std::string_view content_type,
-                           httplib::status status = httplib::status::ok)
+                           httplib::http::status status = httplib::http::status::ok)
         {
             set_string_content(std::string(data), content_type, status);
         }
         void
         set_string_content(std::string&& data,
                            std::string_view content_type,
-                           httplib::status status = httplib::status::ok)
+                           httplib::http::status status = httplib::http::status::ok)
         {
             if (header_sent())
             {
@@ -119,12 +119,12 @@ namespace httplib::server
         }
 
         void
-        set_json_content(boost::json::value const& data, httplib::status status = httplib::status::ok)
+        set_json_content(boost::json::value const& data, httplib::http::status status = httplib::http::status::ok)
         {
             set_json_content(boost::json::value(data), status);
         }
         void
-        set_json_content(boost::json::value&& data, httplib::status status = httplib::status::ok)
+        set_json_content(boost::json::value&& data, httplib::http::status status = httplib::http::status::ok)
         {
             if (header_sent())
             {
@@ -145,58 +145,58 @@ namespace httplib::server
             auto file_size = fs::file_size(path, ec);
             if (ec)
             {
-                set_error_content(httplib::status::not_found);
+                set_error_content(httplib::http::status::not_found);
                 return;
             }
             auto file_write_time = httplib::detail::file_last_write_time(path, ec);
             if (ec)
             {
-                set_error_content(httplib::status::not_found);
+                set_error_content(httplib::http::status::not_found);
                 return;
             }
 
             httplib::http::ranges ranges;
-            if (!ranges.parse(req_header[httplib::field::range], file_size))
+            if (!ranges.parse(req_header[httplib::http::field::range], file_size))
             {
-                this->base().set(httplib::field::content_range, fmt::format("bytes */{}", file_size));
-                set_empty_content(httplib::status::range_not_satisfiable);
+                this->base().set(httplib::http::field::content_range, fmt::format("bytes */{}", file_size));
+                set_empty_content(httplib::http::status::range_not_satisfiable);
                 return;
             }
             // etag
             auto file_etag_str = fmt::format("W/{}-{}", file_size, file_write_time);
-            if (req_header[httplib::field::if_none_match] == file_etag_str)
+            if (req_header[httplib::http::field::if_none_match] == file_etag_str)
             {
-                set_empty_content(httplib::status::not_modified);
+                set_empty_content(httplib::http::status::not_modified);
                 return;
             }
             // last modified
             auto file_gmt_date_str = httplib::http::format_date(file_write_time);
-            if (req_header[httplib::field::if_modified_since] == file_gmt_date_str)
+            if (req_header[httplib::http::field::if_modified_since] == file_gmt_date_str)
             {
-                set_empty_content(httplib::status::not_modified);
+                set_empty_content(httplib::http::status::not_modified);
                 return;
             }
 
             std::ifstream file(path, std::ios::binary | std::ios::in);
             if (!file.is_open())
             {
-                set_error_content(httplib::status::forbidden);
+                set_error_content(httplib::http::status::forbidden);
                 return;
             }
 
             std::string content_type(util::get_mime_type(path.extension().string()));
 
-            this->base().set(httplib::field::etag, file_etag_str);
-            this->base().set(httplib::field::last_modified, file_gmt_date_str);
-            this->base().result(ranges.empty() ? httplib::status::ok : httplib::status::partial_content);
+            this->base().set(httplib::http::field::etag, file_etag_str);
+            this->base().set(httplib::http::field::last_modified, file_gmt_date_str);
+            this->base().result(ranges.empty() ? httplib::http::status::ok : httplib::http::status::partial_content);
             if (ranges.empty())
             {
-                this->base().set(httplib::field::accept_ranges, "bytes");
+                this->base().set(httplib::http::field::accept_ranges, "bytes");
             }
             else if (ranges.size() == 1)
             {
                 auto const& range = ranges.front();
-                this->base().set(httplib::field::content_range,
+                this->base().set(httplib::http::field::content_range,
                                  std::format("bytes {}-{}/{}", range.first, range.second, file_size));
             }
 
@@ -216,13 +216,13 @@ namespace httplib::server
             // 响应里的 file_path 属于调用方，不能随响应对象销毁而删除。
             value.params.remove_uploaded_files = false;
             this->set_form_data(std::move(value));
-            this->base().result(httplib::status::ok);
+            this->base().result(httplib::http::status::ok);
         }
 
         void
-        set_redirect(std::string_view url, httplib::status status = httplib::status::moved_permanently)
+        set_redirect(std::string_view url, httplib::http::status status = httplib::http::status::moved_permanently)
         {
-            this->base().set(httplib::field::location, url);
+            this->base().set(httplib::http::field::location, url);
             set_empty_content(status);
         }
 
@@ -255,10 +255,10 @@ namespace httplib::server
             stream_writer_.reset();
             this->discard_body();
             this->reset_header_sent();
-            this->base().result(httplib::status::not_found);
+            this->base().result(httplib::http::status::not_found);
             this->base().version(version);
-            this->base().set(httplib::field::server, "httplib/" HTTPLIB_VERSION_STRING);
-            this->base().set(httplib::field::date, detail::get_current_gmt_date());
+            this->base().set(httplib::http::field::server, "httplib/" HTTPLIB_VERSION_STRING);
+            this->base().set(httplib::http::field::date, detail::get_current_gmt_date());
             this->keep_alive(keep_alive);
             conn_ = std::move(conn);
             this->attach(conn_.get(), conn_ ? conn_->executor() : net::any_io_executor {});

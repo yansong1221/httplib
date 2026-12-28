@@ -1,5 +1,5 @@
 #include "http/message.h"
-#include "http/field.hpp"
+#include "httplib/http/enums.hpp"
 #include "httplib/util/string_util.hpp"
 #include <algorithm>
 #include <charconv>
@@ -251,20 +251,6 @@ namespace httplib::http
         }
     } // namespace
 
-    std::string_view
-    method_name_text(httplib::method m) noexcept
-    {
-        switch (m)
-        {
-#define HTTPLIB_METHOD_CASE(N, V, S) \
-    case httplib::method::N:         \
-        return S;
-            HTTPLIB_METHOD_TABLE(HTTPLIB_METHOD_CASE)
-#undef HTTPLIB_METHOD_CASE
-        }
-        return {};
-    }
-
     template <class Derived>
     std::pmr::memory_resource*
     message_base<Derived>::resolve(std::pmr::memory_resource* r) noexcept
@@ -294,42 +280,42 @@ namespace httplib::http
 
     template <class Derived>
     void
-    message_base<Derived>::set(httplib::field f, std::string_view v)
+    message_base<Derived>::set(field f, std::string_view v)
     {
         fields::set(field_name(f), v);
     }
 
     template <class Derived>
     void
-    message_base<Derived>::insert(httplib::field f, std::string_view v)
+    message_base<Derived>::insert(field f, std::string_view v)
     {
         fields::insert(field_name(f), v);
     }
 
     template <class Derived>
     void
-    message_base<Derived>::erase(httplib::field f)
+    message_base<Derived>::erase(field f)
     {
         fields::erase(field_name(f));
     }
 
     template <class Derived>
     std::size_t
-    message_base<Derived>::count(httplib::field f) const noexcept
+    message_base<Derived>::count(field f) const noexcept
     {
         return fields::count(field_name(f));
     }
 
     template <class Derived>
     std::string_view
-    message_base<Derived>::at(httplib::field f) const
+    message_base<Derived>::at(field f) const
     {
         return fields::at(field_name(f));
     }
 
     template <class Derived>
     std::string_view
-    message_base<Derived>::operator[](httplib::field f) const noexcept
+    message_base<Derived>::operator[](field f) const noexcept
     {
         return fields::operator[](field_name(f));
     }
@@ -420,17 +406,17 @@ namespace httplib::http
 
     message::~message() = default;
 
-    httplib::method
+    httplib::http::method
     message::method() const noexcept
     {
         return method_;
     }
 
     void
-    message::method(httplib::method m) noexcept
+    message::method(httplib::http::method m) noexcept
     {
         method_ = m;
-        auto const name = method_name_text(m);
+        auto const name = method_name(m);
         method_string_.assign(name.data(), name.size());
     }
 
@@ -443,7 +429,7 @@ namespace httplib::http
     void
     message::method_string(std::string_view s)
     {
-        method_ = string_to_method(s);
+        method_ = method_from_name(s);
         method_string_.assign(s.data(), s.size());
     }
 
@@ -531,14 +517,14 @@ namespace httplib::http
 
     response::~response() = default;
 
-    httplib::status
+    status
     response::result() const noexcept
     {
         return status_;
     }
 
     void
-    response::result(httplib::status s) noexcept
+    response::result(status s) noexcept
     {
         status_ = s;
     }
@@ -574,24 +560,6 @@ namespace httplib::http
             throw std::invalid_argument("httplib: response status does not allow a body");
         }
         message_base<response>::prepare_payload();
-    }
-
-    std::string_view
-    status_reason(httplib::status s) noexcept
-    {
-        if (s == httplib::status::unknown)
-        {
-            return "<unknown-status>";
-        }
-        switch (s)
-        {
-#define HTTPLIB_STATUS_CASE(N, V, S) \
-    case status::N:                  \
-        return S;
-            HTTPLIB_STATUS_TABLE(HTTPLIB_STATUS_CASE)
-#undef HTTPLIB_STATUS_CASE
-        }
-        return "<unknown-status>";
     }
 
     template class message_base<message>;

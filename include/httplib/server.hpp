@@ -10,7 +10,7 @@
 ///     #include <httplib/server.hpp>
 ///
 ///     httplib::server::http_server svr;
-///     svr.router().set_http_handler<httplib::method::get>("/ping", handler);
+///     svr.router().set_http_handler<httplib::http::method::get>("/ping", handler);
 /// \endcode
 
 #include "httplib/server/controller.hpp"

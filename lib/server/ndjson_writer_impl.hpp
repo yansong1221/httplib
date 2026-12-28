@@ -19,8 +19,8 @@ namespace httplib::server
         begin(boost::system::error_code& ec) override
         {
             headers headers;
-            headers.set(field::content_type, "application/x-ndjson");
-            co_await cw_->write_header(status::ok, headers, ec);
+            headers.set(http::field::content_type, "application/x-ndjson");
+            co_await cw_->write_header(http::status::ok, headers, ec);
         }
 
         net::awaitable<void>

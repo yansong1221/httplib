@@ -48,48 +48,48 @@ namespace httplib::server
         /// \brief 按名字查找响应头。
         /// \param name 头名字。
         /// \returns 头值；不存在时返回空视图。
-        std::string_view operator[](httplib::field name) const;
+        std::string_view operator[](httplib::http::field name) const;
         std::string_view operator[](std::string_view name) const;
 
         /// \brief 按名字查找响应头；不存在时抛出异常。
         /// \param name 头名字。
         /// \returns 头值。
         /// \throws std::out_of_range 头不存在时。
-        std::string_view at(httplib::field name) const;
+        std::string_view at(httplib::http::field name) const;
         std::string_view at(std::string_view name) const;
 
         /// \brief 设置响应头；同名头会被覆盖为单个值。
         /// \param name 头名字。
         /// \param value 头值。
-        void set(httplib::field name, std::string_view value);
+        void set(httplib::http::field name, std::string_view value);
         void set(std::string_view name, std::string_view value);
 
         /// \brief 追加一个同名响应头，保留已有值。
         /// \param name 头名字。
         /// \param value 头值。
-        void insert(httplib::field name, std::string_view value);
+        void insert(httplib::http::field name, std::string_view value);
         void insert(std::string_view name, std::string_view value);
 
         /// \brief 是否存在指定响应头。
         /// \param name 头名字。
         /// \returns 存在时返回 \c true。
-        bool has(httplib::field name) const;
+        bool has(httplib::http::field name) const;
         bool has(std::string_view name) const;
 
         /// \brief 删除指定响应头（连同全部同名项）。
         /// \param name 头名字。
-        void erase(httplib::field name);
+        void erase(httplib::http::field name);
         void erase(std::string_view name);
 
         /// \brief 指定响应头出现的次数（1 = 无重复头）。
         /// \param name 头名字。
-        std::size_t count(httplib::field name) const;
+        std::size_t count(httplib::http::field name) const;
         std::size_t count(std::string_view name) const;
 
         /// \brief 当前响应状态码。
-        httplib::status result() const;
+        httplib::http::status result() const;
         /// \brief 设置状态码；header 已发送后无效。content setter 的 status 参数仍是便捷写法。
-        void result(httplib::status status);
+        void result(httplib::http::status status);
 
         /// \brief 当前响应状态码的整数值。
         unsigned result_int() const;
@@ -109,11 +109,11 @@ namespace httplib::server
 
         /// \brief 设置为空响应体，并写入 \c Content-Length: 0。
         /// \param status 状态码。
-        void set_empty_content(httplib::status status);
+        void set_empty_content(httplib::http::status status);
 
         /// \brief 设置内置 HTML 错误页作为响应体。
         /// \param status 状态码。
-        void set_error_content(httplib::status status);
+        void set_error_content(httplib::http::status status);
 
         /// \brief 设置字符串响应体与 \c Content-Type。
         /// \param data 响应体。
@@ -122,19 +122,19 @@ namespace httplib::server
         void
         set_string_content(std::string_view data,
                            std::string_view content_type,
-                           httplib::status status = httplib::status::ok)
+                           httplib::http::status status = httplib::http::status::ok)
         {
             set_string_content(std::string(data), content_type, status);
         }
         void set_string_content(std::string&& data,
                                 std::string_view content_type,
-                                httplib::status status = httplib::status::ok);
+                                httplib::http::status status = httplib::http::status::ok);
 
         /// \brief 设置 JSON 响应体，\c Content-Type 为 \c application/json。
         /// \param data JSON 值。
         /// \param status 状态码，默认 \c 200。
-        void set_json_content(boost::json::value const& data, httplib::status status = httplib::status::ok);
-        void set_json_content(boost::json::value&& data, httplib::status status = httplib::status::ok);
+        void set_json_content(boost::json::value const& data, httplib::http::status status = httplib::http::status::ok);
+        void set_json_content(boost::json::value&& data, httplib::http::status status = httplib::http::status::ok);
 
         /// \brief 按 \ref httplib::json::value_from 把 DTO 序列化为 JSON 响应体。
         /// \details 字段名遵循 \ref HTTPLIB_DTO_ALIAS 别名，\c httplib::json::skip_write
@@ -143,7 +143,7 @@ namespace httplib::server
         template <typename T>
             requires httplib::json::detail::is_mappable_v<T>
         void
-        set_json_content(T const& data, httplib::status status = httplib::status::ok)
+        set_json_content(T const& data, httplib::http::status status = httplib::http::status::ok)
         {
             set_json_content(httplib::json::value_from(data), status);
         }
@@ -160,7 +160,8 @@ namespace httplib::server
         /// \brief 设置重定向响应：写入 \c Location 头并清空响应体。
         /// \param url 目标 URL。
         /// \param status 状态码，默认 \c 301。
-        void set_redirect(std::string_view url, httplib::status status = httplib::status::moved_permanently);
+        void set_redirect(std::string_view url,
+                          httplib::http::status status = httplib::http::status::moved_permanently);
 
         /// \brief 创建 SSE 写端，用于 \c text/event-stream 流式推送。
         /// \returns 独占所有权的 writer，只能在 response 存活期内使用。

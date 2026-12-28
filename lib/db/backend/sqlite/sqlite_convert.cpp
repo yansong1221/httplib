@@ -3,8 +3,8 @@
 #ifdef HTTPLIB_ENABLED_DATABASE_SQLITE
 
 #include "db/value/result_impl.hpp"
+#include "httplib/util/string_util.hpp"
 #include "sqlite_convert.h"
-#include <boost/algorithm/string/predicate.hpp>
 #include <cctype>
 #include <limits>
 #include <sqlite3.h>
@@ -38,7 +38,7 @@ namespace httplib::db::detail
         }
 
         // 根据列声明类型判断列语义；SQLite 只有 5 种存储类型，date/datetime/time 均以 TEXT 存储。
-        // 取声明首词并用 boost::iequals 大小写不敏感匹配（schema 里小写 `date` 或带精度修饰
+        // 取声明首词并用 httplib::util::iequals 大小写不敏感匹配（schema 里小写 `date` 或带精度修饰
         // `datetime(3)` 都应识别）。
         db::column_type
         decltype_to_column_type(char const* decl)
@@ -54,15 +54,15 @@ namespace httplib::db::detail
                 ++len;
             }
             word.remove_suffix(word.size() - len);
-            if (boost::iequals(word, "date"))
+            if (httplib::util::iequals(word, "date"))
             {
                 return db::column_type::date;
             }
-            if (boost::iequals(word, "datetime") || boost::iequals(word, "timestamp"))
+            if (httplib::util::iequals(word, "datetime") || httplib::util::iequals(word, "timestamp"))
             {
                 return db::column_type::datetime;
             }
-            if (boost::iequals(word, "time"))
+            if (httplib::util::iequals(word, "time"))
             {
                 return db::column_type::time;
             }
@@ -152,7 +152,7 @@ namespace httplib::db::detail
         stmt_is_insert(sqlite3_stmt* stmt)
         {
             auto word = stmt_first_word(stmt);
-            return boost::iequals(word, "insert") || boost::iequals(word, "replace");
+            return httplib::util::iequals(word, "insert") || httplib::util::iequals(word, "replace");
         }
 
         // 语句是否为 DML（INSERT/REPLACE/UPDATE/DELETE）：只有 DML 才产生 affected 计数；
@@ -162,8 +162,8 @@ namespace httplib::db::detail
         stmt_is_dml(sqlite3_stmt* stmt)
         {
             auto word = stmt_first_word(stmt);
-            return boost::iequals(word, "insert") || boost::iequals(word, "replace") || boost::iequals(word, "update")
-                   || boost::iequals(word, "delete");
+            return httplib::util::iequals(word, "insert") || httplib::util::iequals(word, "replace")
+                   || httplib::util::iequals(word, "update") || httplib::util::iequals(word, "delete");
         }
     } // namespace
 

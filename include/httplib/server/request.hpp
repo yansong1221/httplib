@@ -53,7 +53,7 @@ namespace httplib::server
 
       public:
         /// \brief 已识别的请求方法枚举；自定义方法退化为 \c unknown，用 method_string() 取原文。
-        httplib::method method() const;
+        httplib::http::method method() const;
         /// \brief 请求方法原文（保留大小写与自定义方法）。
         std::string_view method_string() const;
         /// \brief 请求行 target 原文（含 \c '?' 与 query），保留百分号编码。
@@ -68,17 +68,17 @@ namespace httplib::server
         /// \name 请求头取值（多值头取第一个）
         /// \c operator[] 不存在时返回空视图；\c at 不存在时抛 \c std::out_of_range。
         /// @{
-        std::string_view operator[](httplib::field name) const;
+        std::string_view operator[](httplib::http::field name) const;
         std::string_view operator[](std::string_view name) const;
-        std::string_view at(httplib::field name) const;
+        std::string_view at(httplib::http::field name) const;
         std::string_view at(std::string_view name) const;
         /// @}
 
         /// \brief 是否存在指定请求头。
-        bool has(httplib::field name) const;
+        bool has(httplib::http::field name) const;
         bool has(std::string_view name) const;
         /// \brief 该请求头出现的次数（1 = 无重复头）。
-        std::size_t count(httplib::field name) const;
+        std::size_t count(httplib::http::field name) const;
         std::size_t count(std::string_view name) const;
 
         /// \brief 请求路径（target 中 '?' 之前的部分），<b>原样返回</b>：保留百分号编码，

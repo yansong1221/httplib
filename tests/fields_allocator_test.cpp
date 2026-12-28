@@ -1,5 +1,5 @@
-#include "http/field.hpp"
 #include "http/fields.h"
+#include "httplib/http/enums.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
 #include <iterator>
@@ -93,7 +93,7 @@ TEST_CASE("httplib::http::fields: streaming header keeps grouping and static sta
         // 标准头名归一到 HTTPLIB_FIELD_TABLE 的静态字面量（大小写不敏感），不为名字分配。
         auto* content_type = f.begin_header("cOnTeNt-TyPe");
         content_type->append("text/plain");
-        auto const static_name = httplib::http::field_name(httplib::field::content_type);
+        auto const static_name = httplib::http::field_name(httplib::http::field::content_type);
         REQUIRE(f.size() == 1);
         CHECK(f.begin()->name_string() == static_name);
         CHECK(f.begin()->name_string().data() == static_name.data());

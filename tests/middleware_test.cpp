@@ -68,7 +68,7 @@ TEST_CASE("middleware data: store takes the middleware value type directly", "[m
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/data",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -81,7 +81,7 @@ TEST_CASE("middleware data: store takes the middleware value type directly", "[m
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/data"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "42");
             co_return;
         });
@@ -117,7 +117,7 @@ TEST_CASE("Global middleware: execution order with route middleware", "[middlewa
         [&](auto& server)
         {
             server.router().use(global);
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/order",
                 [order](httplib::server::request&, httplib::server::response& resp)
                 {
@@ -129,7 +129,7 @@ TEST_CASE("Global middleware: execution order with route middleware", "[middlewa
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/order"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(*order
                     == std::vector<std::string> { "global_before",
                                                   "route_before",
@@ -166,7 +166,7 @@ TEST_CASE("Global middleware: runs on 404", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/missing"));
-            REQUIRE(resp.result() == httplib::status::not_found);
+            REQUIRE(resp.result() == httplib::http::status::not_found);
             REQUIRE(*events == std::vector<std::string> { "before", "after" });
             co_return;
         });
@@ -196,7 +196,7 @@ TEST_CASE("Global middleware: runs on 405", "[middleware]")
         [&](auto& server)
         {
             server.router().use(counting_mw { events });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/ok",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); });
@@ -204,7 +204,7 @@ TEST_CASE("Global middleware: runs on 405", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_post("/ok", std::string_view("x"), "text/plain"sv));
-            REQUIRE(resp.result() == httplib::status::method_not_allowed);
+            REQUIRE(resp.result() == httplib::http::status::method_not_allowed);
             REQUIRE(*events == std::vector<std::string> { "before", "after" });
             co_return;
         });
@@ -219,7 +219,7 @@ TEST_CASE("Global middleware: short-circuit on 404 still runs after", "[middlewa
         before(httplib::server::request&, httplib::server::response& resp)
         {
             events->push_back("before");
-            resp.set_string_content("blocked"sv, "text/plain"sv, httplib::status::unauthorized);
+            resp.set_string_content("blocked"sv, "text/plain"sv, httplib::http::status::unauthorized);
             return false;
         }
         bool
@@ -237,7 +237,7 @@ TEST_CASE("Global middleware: short-circuit on 404 still runs after", "[middlewa
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/missing"));
-            REQUIRE(resp.result() == httplib::status::unauthorized);
+            REQUIRE(resp.result() == httplib::http::status::unauthorized);
             REQUIRE(*events == std::vector<std::string> { "before", "after" });
             co_return;
         });
@@ -271,13 +271,13 @@ TEST_CASE("Global middleware: not-found handler runs aspects once", "[middleware
                 [events](httplib::server::request&, httplib::server::response& resp)
                 {
                     events->push_back("handler");
-                    resp.set_string_content("custom"sv, "text/plain"sv, httplib::status::not_found);
+                    resp.set_string_content("custom"sv, "text/plain"sv, httplib::http::status::not_found);
                 });
         },
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/missing"));
-            REQUIRE(resp.result() == httplib::status::not_found);
+            REQUIRE(resp.result() == httplib::http::status::not_found);
             REQUIRE(*events == std::vector<std::string> { "before", "handler", "after" });
             co_return;
         });
@@ -293,11 +293,11 @@ TEST_CASE("Global middleware: applies to all routes", "[middleware]")
         {
             server.router().use(auth);
 
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/public",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/private",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("secret"sv, "text/plain"sv); });
@@ -305,17 +305,17 @@ TEST_CASE("Global middleware: applies to all routes", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::authorization, "Basic YWRtaW46c2VjcmV0");
-            httplib::client::request req1(httplib::method::get, "/public", hdrs);
+            hdrs.set(httplib::http::field::authorization, "Basic YWRtaW46c2VjcmV0");
+            httplib::client::request req1(httplib::http::method::get, "/public", hdrs);
             auto resp1 = UNWRAP(co_await client.async_send_request(req1));
-            REQUIRE(resp1.result() == httplib::status::ok);
+            REQUIRE(resp1.result() == httplib::http::status::ok);
 
-            httplib::client::request req2(httplib::method::get, "/private", hdrs);
+            httplib::client::request req2(httplib::http::method::get, "/private", hdrs);
             auto resp2 = UNWRAP(co_await client.async_send_request(req2));
-            REQUIRE(resp2.result() == httplib::status::ok);
+            REQUIRE(resp2.result() == httplib::http::status::ok);
 
             auto resp3 = UNWRAP(co_await client.async_get("/public"));
-            REQUIRE(resp3.result() == httplib::status::unauthorized);
+            REQUIRE(resp3.result() == httplib::http::status::unauthorized);
             co_return;
         });
 }
@@ -329,7 +329,7 @@ TEST_CASE("Global middleware: cors_middleware via use()", "[middleware]")
         {
             server.router().use(cors);
 
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/gc",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); });
@@ -337,8 +337,8 @@ TEST_CASE("Global middleware: cors_middleware via use()", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/gc"));
-            REQUIRE(resp.result() == httplib::status::ok);
-            REQUIRE(std::string(resp[httplib::field::access_control_allow_origin]) == "x");
+            REQUIRE(resp.result() == httplib::http::status::ok);
+            REQUIRE(std::string(resp[httplib::http::field::access_control_allow_origin]) == "x");
             co_return;
         });
 }
@@ -352,7 +352,7 @@ TEST_CASE("cors_middleware: allows request without Origin", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/data",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -361,7 +361,7 @@ TEST_CASE("cors_middleware: allows request without Origin", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/data"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp["Access-Control-Allow-Origin"] == "*");
             REQUIRE_FALSE(resp["Access-Control-Allow-Methods"].empty());
             co_return;
@@ -375,7 +375,7 @@ TEST_CASE("cors_middleware: OPTIONS preflight is short-circuited", "[middleware]
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::options>(
+            server.router().template set_http_handler<httplib::http::method::options>(
                 "/data",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("should-not-reach"sv, "text/plain"sv); },
@@ -384,7 +384,7 @@ TEST_CASE("cors_middleware: OPTIONS preflight is short-circuited", "[middleware]
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_options("/data"));
-            REQUIRE(resp.result() == httplib::status::no_content);
+            REQUIRE(resp.result() == httplib::http::status::no_content);
             REQUIRE(resp["Access-Control-Allow-Origin"] == "*");
             co_return;
         });
@@ -397,7 +397,7 @@ TEST_CASE("cors_middleware: custom origin and credentials", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/data",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -406,7 +406,7 @@ TEST_CASE("cors_middleware: custom origin and credentials", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/data"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp["Access-Control-Allow-Origin"] == "https://example.com");
             REQUIRE(resp["Access-Control-Allow-Credentials"] == "true");
             REQUIRE(resp["Access-Control-Max-Age"] == "3600");
@@ -422,7 +422,7 @@ TEST_CASE("cors_middleware: allow_origins with multiple origins", "[middleware]"
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/cors_middleware-multi",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("cors_middleware-data"sv, "text/plain"sv); },
@@ -431,10 +431,10 @@ TEST_CASE("cors_middleware: allow_origins with multiple origins", "[middleware]"
         [&](auto& client) -> net::awaitable<void>
         {
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::origin, "https://a.com");
-            httplib::client::request req(httplib::method::get, "/cors_middleware-multi", hdrs);
+            hdrs.set(httplib::http::field::origin, "https://a.com");
+            httplib::client::request req(httplib::http::method::get, "/cors_middleware-multi", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "cors_middleware-data");
             co_return;
         });
@@ -449,19 +449,19 @@ TEST_CASE("cors_middleware: allow_methods custom", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::options>(
+            server.router().template set_http_handler<httplib::http::method::options>(
                 "/cors_middleware-methods",
                 [](httplib::server::request&, httplib::server::response& resp)
-                { resp.set_empty_content(httplib::status::no_content); },
+                { resp.set_empty_content(httplib::http::status::no_content); },
                 cors);
         },
         [&](auto& client) -> net::awaitable<void>
         {
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::origin, "https://x.com");
-            httplib::client::request req(httplib::method::options, "/cors_middleware-methods", hdrs);
+            hdrs.set(httplib::http::field::origin, "https://x.com");
+            httplib::client::request req(httplib::http::method::options, "/cors_middleware-methods", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::no_content);
+            REQUIRE(resp.result() == httplib::http::status::no_content);
             auto methods = std::string(resp["Access-Control-Allow-Methods"]);
             REQUIRE(methods.find("PUT") != std::string::npos);
             REQUIRE(methods.find("PATCH") != std::string::npos);
@@ -478,7 +478,7 @@ TEST_CASE("Basic Auth: valid credentials pass through", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/secret",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("secret-data"sv, "text/plain"sv); },
@@ -487,11 +487,11 @@ TEST_CASE("Basic Auth: valid credentials pass through", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::authorization, "Basic dXNlcjpwYXNz");
+            hdrs.set(httplib::http::field::authorization, "Basic dXNlcjpwYXNz");
 
-            httplib::client::request req(httplib::method::get, "/secret", hdrs);
+            httplib::client::request req(httplib::http::method::get, "/secret", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "secret-data");
             co_return;
         });
@@ -504,7 +504,7 @@ TEST_CASE("Basic Auth: invalid credentials return 401", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/secret",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("secret-data"sv, "text/plain"sv); },
@@ -513,11 +513,11 @@ TEST_CASE("Basic Auth: invalid credentials return 401", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::authorization, "Basic dXNlcjp3cm9uZw==");
+            hdrs.set(httplib::http::field::authorization, "Basic dXNlcjp3cm9uZw==");
 
-            httplib::client::request req(httplib::method::get, "/secret", hdrs);
+            httplib::client::request req(httplib::http::method::get, "/secret", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::unauthorized);
+            REQUIRE(resp.result() == httplib::http::status::unauthorized);
             co_return;
         });
 }
@@ -529,7 +529,7 @@ TEST_CASE("Basic Auth: missing header returns 401", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/secret",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("secret-data"sv, "text/plain"sv); },
@@ -538,8 +538,8 @@ TEST_CASE("Basic Auth: missing header returns 401", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/secret"));
-            REQUIRE(resp.result() == httplib::status::unauthorized);
-            REQUIRE_FALSE(std::string(resp[httplib::field::www_authenticate]).empty());
+            REQUIRE(resp.result() == httplib::http::status::unauthorized);
+            REQUIRE_FALSE(std::string(resp[httplib::http::field::www_authenticate]).empty());
             co_return;
         });
 }
@@ -553,7 +553,7 @@ TEST_CASE("Bearer Auth: valid token passes through", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/token-area",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -562,11 +562,11 @@ TEST_CASE("Bearer Auth: valid token passes through", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::authorization, "Bearer abc-123");
+            hdrs.set(httplib::http::field::authorization, "Bearer abc-123");
 
-            httplib::client::request req(httplib::method::get, "/token-area", hdrs);
+            httplib::client::request req(httplib::http::method::get, "/token-area", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             co_return;
         });
 }
@@ -578,7 +578,7 @@ TEST_CASE("Bearer Auth: invalid token returns 401", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/token-area",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -587,11 +587,11 @@ TEST_CASE("Bearer Auth: invalid token returns 401", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::authorization, "Bearer wrong-token");
+            hdrs.set(httplib::http::field::authorization, "Bearer wrong-token");
 
-            httplib::client::request req(httplib::method::get, "/token-area", hdrs);
+            httplib::client::request req(httplib::http::method::get, "/token-area", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::unauthorized);
+            REQUIRE(resp.result() == httplib::http::status::unauthorized);
             co_return;
         });
 }
@@ -603,7 +603,7 @@ TEST_CASE("Bearer Auth: missing header returns 401", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/bearer-missing",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("secret"sv, "text/plain"sv); },
@@ -612,7 +612,7 @@ TEST_CASE("Bearer Auth: missing header returns 401", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/bearer-missing"));
-            REQUIRE(resp.result() == httplib::status::unauthorized);
+            REQUIRE(resp.result() == httplib::http::status::unauthorized);
             co_return;
         });
 }
@@ -624,7 +624,7 @@ TEST_CASE("Bearer Auth: non-Bearer scheme returns 401", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/bearer-scheme",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("secret"sv, "text/plain"sv); },
@@ -633,10 +633,10 @@ TEST_CASE("Bearer Auth: non-Bearer scheme returns 401", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::authorization, "Digest xxx");
-            httplib::client::request req(httplib::method::get, "/bearer-scheme", hdrs);
+            hdrs.set(httplib::http::field::authorization, "Digest xxx");
+            httplib::client::request req(httplib::http::method::get, "/bearer-scheme", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::unauthorized);
+            REQUIRE(resp.result() == httplib::http::status::unauthorized);
             co_return;
         });
 }
@@ -650,7 +650,7 @@ TEST_CASE("Rate Limit: allows requests within limit", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/limited",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -661,7 +661,7 @@ TEST_CASE("Rate Limit: allows requests within limit", "[middleware]")
             for (int i = 0; i < 5; ++i)
             {
                 auto resp = UNWRAP(co_await client.async_get("/limited"));
-                REQUIRE(resp.result() == httplib::status::ok);
+                REQUIRE(resp.result() == httplib::http::status::ok);
             }
             co_return;
         });
@@ -674,7 +674,7 @@ TEST_CASE("Rate Limit: blocks after exceeding limit", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/limited",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -685,11 +685,11 @@ TEST_CASE("Rate Limit: blocks after exceeding limit", "[middleware]")
             for (int i = 0; i < 3; ++i)
             {
                 auto resp = UNWRAP(co_await client.async_get("/limited"));
-                REQUIRE(resp.result() == httplib::status::ok);
+                REQUIRE(resp.result() == httplib::http::status::ok);
             }
 
             auto resp = UNWRAP(co_await client.async_get("/limited"));
-            REQUIRE(resp.result() == httplib::status::too_many_requests);
+            REQUIRE(resp.result() == httplib::http::status::too_many_requests);
             REQUIRE_FALSE(std::string(resp["Retry-After"]).empty());
             co_return;
         });
@@ -702,13 +702,13 @@ TEST_CASE("Rate Limit: shared instance across routes", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/a",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("a"sv, "text/plain"sv); },
                 limiter);
 
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/b",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("b"sv, "text/plain"sv); },
@@ -720,7 +720,7 @@ TEST_CASE("Rate Limit: shared instance across routes", "[middleware]")
             UNWRAP(co_await client.async_get("/b"));
 
             auto resp = UNWRAP(co_await client.async_get("/a"));
-            REQUIRE(resp.result() == httplib::status::too_many_requests);
+            REQUIRE(resp.result() == httplib::http::status::too_many_requests);
             co_return;
         });
 }
@@ -732,7 +732,7 @@ TEST_CASE("Rate Limit: shared limits apply across routes", "[middleware]")
     run_with_ep(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/rl-ip",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -744,7 +744,7 @@ TEST_CASE("Rate Limit: shared limits apply across routes", "[middleware]")
             UNWRAP(co_await client.async_get("/rl-ip"));
             auto blocked = co_await client.async_get("/rl-ip");
             REQUIRE(blocked.has_value());
-            REQUIRE(blocked->result() == httplib::status::too_many_requests);
+            REQUIRE(blocked->result() == httplib::http::status::too_many_requests);
 
             auto client2 = std::make_unique<httplib::client::http_client>(pool.get_executor(),
                                                                           ep.address().to_string(),
@@ -752,7 +752,7 @@ TEST_CASE("Rate Limit: shared limits apply across routes", "[middleware]")
             client2->set_timeout(std::chrono::seconds(5));
             auto resp2 = co_await client2->async_get("/rl-ip");
             REQUIRE(resp2.has_value());
-            REQUIRE(resp2->result() == httplib::status::too_many_requests);
+            REQUIRE(resp2->result() == httplib::http::status::too_many_requests);
             client2->close();
             co_return;
         });
@@ -767,7 +767,7 @@ TEST_CASE("Rate Limit: idle buckets are reclaimed", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/limited",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -778,18 +778,18 @@ TEST_CASE("Rate Limit: idle buckets are reclaimed", "[middleware]")
             REQUIRE(limiter.tracked_clients() == 0);
 
             auto first = UNWRAP(co_await client.async_get("/limited"));
-            REQUIRE(first.result() == httplib::status::ok);
+            REQUIRE(first.result() == httplib::http::status::ok);
             REQUIRE(limiter.tracked_clients() == 1);
 
             auto blocked = UNWRAP(co_await client.async_get("/limited"));
-            REQUIRE(blocked.result() == httplib::status::too_many_requests);
+            REQUIRE(blocked.result() == httplib::http::status::too_many_requests);
             REQUIRE(limiter.tracked_clients() == 1);
 
             // 空闲超过 idle_expiration 后，桶应被回收并重建，计数随之归零。
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
 
             auto after_idle = UNWRAP(co_await client.async_get("/limited"));
-            REQUIRE(after_idle.result() == httplib::status::ok);
+            REQUIRE(after_idle.result() == httplib::http::status::ok);
             REQUIRE(limiter.tracked_clients() == 1);
             co_return;
         });
@@ -803,7 +803,7 @@ TEST_CASE("Rate Limit: tracked client count stays bounded", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/limited",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -814,7 +814,7 @@ TEST_CASE("Rate Limit: tracked client count stays bounded", "[middleware]")
             for (int i = 0; i < 20; ++i)
             {
                 auto resp = UNWRAP(co_await client.async_get("/limited"));
-                REQUIRE(resp.result() == httplib::status::ok);
+                REQUIRE(resp.result() == httplib::http::status::ok);
                 // 上限之内（这里是单 IP，但断言对任何 IP 数量都成立）。
                 REQUIRE(limiter.tracked_clients() <= 4);
             }
@@ -831,7 +831,7 @@ TEST_CASE("Rate Limit: max_tracked_clients does not disturb counting", "[middlew
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/limited",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -840,12 +840,12 @@ TEST_CASE("Rate Limit: max_tracked_clients does not disturb counting", "[middlew
         [&](auto& client) -> net::awaitable<void>
         {
             auto first = UNWRAP(co_await client.async_get("/limited"));
-            REQUIRE(first.result() == httplib::status::ok);
+            REQUIRE(first.result() == httplib::http::status::ok);
             auto second = UNWRAP(co_await client.async_get("/limited"));
-            REQUIRE(second.result() == httplib::status::ok);
+            REQUIRE(second.result() == httplib::http::status::ok);
 
             auto third = UNWRAP(co_await client.async_get("/limited"));
-            REQUIRE(third.result() == httplib::status::too_many_requests);
+            REQUIRE(third.result() == httplib::http::status::too_many_requests);
             co_return;
         });
 }
@@ -865,7 +865,7 @@ TEST_CASE("Rate Limit: new clients are still counted once the table is full", "[
         [&](auto& server)
         {
             server.set_trusted_proxies({ "127.0.0.1" });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/limited",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -873,25 +873,25 @@ TEST_CASE("Rate Limit: new clients are still counted once the table is full", "[
         },
         [&](auto& client) -> net::awaitable<void>
         {
-            auto call = [&](std::string_view ip, httplib::status expected) -> net::awaitable<void>
+            auto call = [&](std::string_view ip, httplib::http::status expected) -> net::awaitable<void>
             {
                 auto hdrs = httplib::headers();
                 hdrs.set("X-Forwarded-For", std::string(ip));
-                httplib::client::request req(httplib::method::get, "/limited", hdrs);
+                httplib::client::request req(httplib::http::method::get, "/limited", hdrs);
                 auto resp = UNWRAP(co_await client.async_send_request(req));
                 REQUIRE(resp.result() == expected);
                 co_return;
             };
 
             // 两个客户端把桶表占满。
-            co_await call("10.0.0.1", httplib::status::ok);
-            co_await call("10.0.0.2", httplib::status::ok);
+            co_await call("10.0.0.1", httplib::http::status::ok);
+            co_await call("10.0.0.2", httplib::http::status::ok);
             REQUIRE(limiter.tracked_clients() == 2);
 
             // 第三个客户端挤掉最久未访问的桶，并且**照样计入配额**。
-            co_await call("10.0.0.3", httplib::status::ok);
-            co_await call("10.0.0.3", httplib::status::ok);
-            co_await call("10.0.0.3", httplib::status::too_many_requests);
+            co_await call("10.0.0.3", httplib::http::status::ok);
+            co_await call("10.0.0.3", httplib::http::status::ok);
+            co_await call("10.0.0.3", httplib::http::status::too_many_requests);
             REQUIRE(limiter.tracked_clients() <= 2);
         });
 }
@@ -905,7 +905,7 @@ TEST_CASE("Rate Limit: evict_oldest keeps the hottest client tracked", "[middlew
         [&](auto& server)
         {
             server.set_trusted_proxies({ "127.0.0.1" });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/limited",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -913,23 +913,23 @@ TEST_CASE("Rate Limit: evict_oldest keeps the hottest client tracked", "[middlew
         },
         [&](auto& client) -> net::awaitable<void>
         {
-            auto call = [&](std::string_view ip, httplib::status expected) -> net::awaitable<void>
+            auto call = [&](std::string_view ip, httplib::http::status expected) -> net::awaitable<void>
             {
                 auto hdrs = httplib::headers();
                 hdrs.set("X-Forwarded-For", std::string(ip));
-                httplib::client::request req(httplib::method::get, "/limited", hdrs);
+                httplib::client::request req(httplib::http::method::get, "/limited", hdrs);
                 auto resp = UNWRAP(co_await client.async_send_request(req));
                 REQUIRE(resp.result() == expected);
                 co_return;
             };
 
-            co_await call("10.0.1.1", httplib::status::ok); // 最久未访问
-            co_await call("10.0.1.2", httplib::status::ok); // 最近访问
-            co_await call("10.0.1.3", httplib::status::ok); // 挤掉 10.0.1.1
+            co_await call("10.0.1.1", httplib::http::status::ok); // 最久未访问
+            co_await call("10.0.1.2", httplib::http::status::ok); // 最近访问
+            co_await call("10.0.1.3", httplib::http::status::ok); // 挤掉 10.0.1.1
 
             // 10.0.1.2 的桶没被挤掉，计数延续，因此第 3 次请求仍然被限。
-            co_await call("10.0.1.2", httplib::status::ok);
-            co_await call("10.0.1.2", httplib::status::too_many_requests);
+            co_await call("10.0.1.2", httplib::http::status::ok);
+            co_await call("10.0.1.2", httplib::http::status::too_many_requests);
         });
 }
 
@@ -942,7 +942,7 @@ TEST_CASE("Rate Limit: reject policy refuses new clients when the table is full"
         [&](auto& server)
         {
             server.set_trusted_proxies({ "127.0.0.1" });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/limited",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -950,19 +950,19 @@ TEST_CASE("Rate Limit: reject policy refuses new clients when the table is full"
         },
         [&](auto& client) -> net::awaitable<void>
         {
-            auto call = [&](std::string_view ip, httplib::status expected) -> net::awaitable<void>
+            auto call = [&](std::string_view ip, httplib::http::status expected) -> net::awaitable<void>
             {
                 auto hdrs = httplib::headers();
                 hdrs.set("X-Forwarded-For", std::string(ip));
-                httplib::client::request req(httplib::method::get, "/limited", hdrs);
+                httplib::client::request req(httplib::http::method::get, "/limited", hdrs);
                 auto resp = UNWRAP(co_await client.async_send_request(req));
                 REQUIRE(resp.result() == expected);
                 co_return;
             };
 
-            co_await call("10.0.2.1", httplib::status::ok);
+            co_await call("10.0.2.1", httplib::http::status::ok);
             REQUIRE(limiter.tracked_clients() == 1);
-            co_await call("10.0.2.2", httplib::status::too_many_requests);
+            co_await call("10.0.2.2", httplib::http::status::too_many_requests);
             REQUIRE(limiter.tracked_clients() == 1);
         });
 }
@@ -976,7 +976,7 @@ TEST_CASE("Rate Limit: sharded table keeps global cap under concurrent clients",
         [&](auto& server)
         {
             server.set_trusted_proxies({ "127.0.0.1" });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/limited",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -984,11 +984,11 @@ TEST_CASE("Rate Limit: sharded table keeps global cap under concurrent clients",
         },
         [&](auto&, auto& ep, net::thread_pool& pool) -> net::awaitable<void>
         {
-            std::vector<std::function<net::awaitable<httplib::status>()>> ops;
+            std::vector<std::function<net::awaitable<httplib::http::status>()>> ops;
             for (int i = 0; i < 64; ++i)
             {
                 ops.emplace_back(
-                    [&, i]() -> net::awaitable<httplib::status>
+                    [&, i]() -> net::awaitable<httplib::http::status>
                     {
                         auto c = std::make_unique<httplib::client::http_client>(
                             pool.get_executor(), ep.address().to_string(), ep.port());
@@ -996,7 +996,7 @@ TEST_CASE("Rate Limit: sharded table keeps global cap under concurrent clients",
 
                         auto hdrs = httplib::headers();
                         hdrs.set("X-Forwarded-For", std::string("10.2.0.") + std::to_string(i));
-                        httplib::client::request req(httplib::method::get, "/limited", hdrs);
+                        httplib::client::request req(httplib::http::method::get, "/limited", hdrs);
                         auto resp = UNWRAP(co_await c->async_send_request(req));
                         c->close();
                         co_return resp.result();
@@ -1007,7 +1007,7 @@ TEST_CASE("Rate Limit: sharded table keeps global cap under concurrent clients",
             REQUIRE(results.size() == 64);
             for (auto status : results)
             {
-                CHECK(status == httplib::status::ok);
+                CHECK(status == httplib::http::status::ok);
             }
             CHECK(limiter.tracked_clients() == 8);
             co_return;
@@ -1024,7 +1024,7 @@ TEST_CASE("Combined: cors_middleware + Auth", "[middleware]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/protected",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("protected-data"sv, "text/plain"sv); },
@@ -1034,11 +1034,11 @@ TEST_CASE("Combined: cors_middleware + Auth", "[middleware]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::authorization, "Basic dTpw");
+            hdrs.set(httplib::http::field::authorization, "Basic dTpw");
 
-            httplib::client::request req(httplib::method::get, "/protected", hdrs);
+            httplib::client::request req(httplib::http::method::get, "/protected", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "protected-data");
             REQUIRE(resp["Access-Control-Allow-Origin"] == "*");
             co_return;

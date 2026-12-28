@@ -121,7 +121,7 @@ namespace httplib::server::middleware
         void
         apply(request& req, response& resp) const
         {
-            auto origin = resolve_origin(req[field::origin]);
+            auto origin = resolve_origin(req[http::field::origin]);
             if (origin.acao.empty())
             {
                 return;
@@ -216,9 +216,9 @@ namespace httplib::server::middleware
     {
         impl_->apply(req, resp);
         // OPTIONS 一律短接 handler，以 204 响应（预检语义；CORS 头已由 apply 落好）。
-        if (req.method() == method::options)
+        if (req.method() == http::method::options)
         {
-            resp.set_empty_content(status::no_content);
+            resp.set_empty_content(http::status::no_content);
             return false;
         }
 

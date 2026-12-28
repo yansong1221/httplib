@@ -144,14 +144,14 @@ namespace httplib::server
 
         if (segments.size() < mount_segments.size())
         {
-            res.set_error_content(status::not_found);
+            res.set_error_content(http::status::not_found);
             return;
         }
         for (size_t i = 0; i < mount_segments.size(); ++i)
         {
             if (segments[i] != mount_segments[i])
             {
-                res.set_error_content(status::not_found);
+                res.set_error_content(http::status::not_found);
                 return;
             }
         }
@@ -173,7 +173,7 @@ namespace httplib::server
             if (seg.find('/') != std::string::npos || seg.find('\\') != std::string::npos
                 || seg.find('\0') != std::string::npos)
             {
-                res.set_error_content(status::bad_request);
+                res.set_error_content(http::status::bad_request);
                 return;
             }
 
@@ -187,7 +187,7 @@ namespace httplib::server
             {
                 if (level == 0)
                 {
-                    res.set_error_content(status::bad_request);
+                    res.set_error_content(http::status::bad_request);
                     return;
                 }
                 --level;
@@ -204,12 +204,12 @@ namespace httplib::server
         auto path = impl_->base_dir / relative_path;
         if (!detail::is_within(path, impl_->base_dir, ec))
         {
-            res.set_error_content(status::forbidden);
+            res.set_error_content(http::status::forbidden);
             return;
         }
         if (!fs::exists(path, ec))
         {
-            res.set_error_content(status::not_found);
+            res.set_error_content(http::status::not_found);
             return;
         }
 
@@ -227,7 +227,7 @@ namespace httplib::server
                 // 因此按 not_found 处理，避免用 403 暴露目录存在性。
                 if (!impl_->enabled_directory && !detail::has_default_document(path, impl_->default_document_name))
                 {
-                    res.set_error_content(status::not_found);
+                    res.set_error_content(http::status::not_found);
                     return;
                 }
 
@@ -241,17 +241,17 @@ namespace httplib::server
                     location.append(target.substr(q));
                 }
 
-                res.set_redirect(location, status::moved_permanently);
+                res.set_redirect(location, http::status::moved_permanently);
                 return;
             }
-            res.set_error_content(status::not_found);
+            res.set_error_content(http::status::not_found);
             return;
         }
 
         if (!fs::is_directory(path, ec))
         {
             // 例如 /file.txt/：尾斜杠明确要求目录，不能回退成文件。
-            res.set_error_content(status::not_found);
+            res.set_error_content(http::status::not_found);
             return;
         }
 
@@ -267,7 +267,7 @@ namespace httplib::server
 
         if (!impl_->enabled_directory)
         {
-            res.set_error_content(status::forbidden);
+            res.set_error_content(http::status::forbidden);
             return;
         }
 
@@ -293,7 +293,7 @@ namespace httplib::server
         }
         if (html_ec)
         {
-            res.set_error_content(status::internal_server_error);
+            res.set_error_content(http::status::internal_server_error);
         }
     }
 

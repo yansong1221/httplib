@@ -46,7 +46,7 @@ namespace
         before(httplib::server::request&, httplib::server::response& resp)
         {
             events->push_back("short_before");
-            resp.set_string_content("blocked"sv, "text/plain"sv, httplib::status::forbidden);
+            resp.set_string_content("blocked"sv, "text/plain"sv, httplib::http::status::forbidden);
             return false;
         }
 
@@ -72,8 +72,8 @@ namespace
         bool
         after(httplib::server::request&, httplib::server::response& resp)
         {
-            events->push_back(resp.result() == httplib::status::bad_request ? "group_after_handled"
-                                                                            : "group_after_other");
+            events->push_back(resp.result() == httplib::http::status::bad_request ? "group_after_handled"
+                                                                                  : "group_after_other");
             return true;
         }
     };
@@ -124,62 +124,67 @@ TEST_CASE("Router group: prefix joins route keys and child handle is copyable", 
 
             auto api = root.group("api/");
             saved.emplace(api);
-            api.set_http_handler<httplib::method::get>("/users",
-                                                       [](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_string_content("users"sv, "text/plain"sv); });
-            api.set_http_handler<httplib::method::get>("/",
-                                                       [](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_string_content("slash"sv, "text/plain"sv); });
-            api.set_http_handler<httplib::method::get>("",
-                                                       [](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_string_content("bare"sv, "text/plain"sv); });
+            api.set_http_handler<httplib::http::method::get>(
+                "/users",
+                [](httplib::server::request&, httplib::server::response& resp)
+                { resp.set_string_content("users"sv, "text/plain"sv); });
+            api.set_http_handler<httplib::http::method::get>(
+                "/",
+                [](httplib::server::request&, httplib::server::response& resp)
+                { resp.set_string_content("slash"sv, "text/plain"sv); });
+            api.set_http_handler<httplib::http::method::get>(
+                "",
+                [](httplib::server::request&, httplib::server::response& resp)
+                { resp.set_string_content("bare"sv, "text/plain"sv); });
 
             // 保存下来的子句柄在 group() 返回后仍可继续向同一张路由表注册。
-            saved->set_http_handler<httplib::method::get>("/late",
-                                                          [](httplib::server::request&, httplib::server::response& resp)
-                                                          { resp.set_string_content("late"sv, "text/plain"sv); });
-            saved->set_lazy_http_handler<httplib::method::get>(
+            saved->set_http_handler<httplib::http::method::get>(
+                "/late",
+                [](httplib::server::request&, httplib::server::response& resp)
+                { resp.set_string_content("late"sv, "text/plain"sv); });
+            saved->set_lazy_http_handler<httplib::http::method::get>(
                 "/lazy",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("lazy"sv, "text/plain"sv); });
 
             auto v1 = root.group("/v1");
             auto v2 = v1.group("/v2/");
-            v2.set_http_handler<httplib::method::get>("/deep",
-                                                      [](httplib::server::request&, httplib::server::response& resp)
-                                                      { resp.set_string_content("deep"sv, "text/plain"sv); });
+            v2.set_http_handler<httplib::http::method::get>(
+                "/deep",
+                [](httplib::server::request&, httplib::server::response& resp)
+                { resp.set_string_content("deep"sv, "text/plain"sv); });
         },
         [](auto& client) -> net::awaitable<void>
         {
             auto users = UNWRAP(co_await client.async_get("/api/users"));
-            REQUIRE(users.result() == httplib::status::ok);
+            REQUIRE(users.result() == httplib::http::status::ok);
             REQUIRE(users.as_string() == "users");
 
             auto slash = UNWRAP(co_await client.async_get("/api/"));
-            REQUIRE(slash.result() == httplib::status::ok);
+            REQUIRE(slash.result() == httplib::http::status::ok);
             REQUIRE(slash.as_string() == "slash");
 
             auto bare = UNWRAP(co_await client.async_get("/api"));
-            REQUIRE(bare.result() == httplib::status::ok);
+            REQUIRE(bare.result() == httplib::http::status::ok);
             REQUIRE(bare.as_string() == "bare");
 
             auto late = UNWRAP(co_await client.async_get("/api/late"));
-            REQUIRE(late.result() == httplib::status::ok);
+            REQUIRE(late.result() == httplib::http::status::ok);
             REQUIRE(late.as_string() == "late");
 
             auto lazy = UNWRAP(co_await client.async_get("/api/lazy"));
-            REQUIRE(lazy.result() == httplib::status::ok);
+            REQUIRE(lazy.result() == httplib::http::status::ok);
             REQUIRE(lazy.as_string() == "lazy");
 
             auto deep = UNWRAP(co_await client.async_get("/v1/v2/deep"));
-            REQUIRE(deep.result() == httplib::status::ok);
+            REQUIRE(deep.result() == httplib::http::status::ok);
             REQUIRE(deep.as_string() == "deep");
 
             auto unprefixed = UNWRAP(co_await client.async_get("/users"));
-            REQUIRE(unprefixed.result() == httplib::status::not_found);
+            REQUIRE(unprefixed.result() == httplib::http::status::not_found);
 
             auto wrong_nesting = UNWRAP(co_await client.async_get("/v1/deep"));
-            REQUIRE(wrong_nesting.result() == httplib::status::not_found);
+            REQUIRE(wrong_nesting.result() == httplib::http::status::not_found);
 
             co_return;
         });
@@ -194,7 +199,7 @@ TEST_CASE("Router group: middleware order, scoping and registration-order indepe
         {
             server.router().use(named_mw { "global", events });
             auto api = server.router().group("/api", named_mw { "outer", events });
-            api.set_http_handler<httplib::method::get>(
+            api.set_http_handler<httplib::http::method::get>(
                 "/flat",
                 [events](httplib::server::request&, httplib::server::response& resp)
                 {
@@ -207,7 +212,7 @@ TEST_CASE("Router group: middleware order, scoping and registration-order indepe
             api.use(named_mw { "scope", events });
 
             auto v1 = api.group("/v1", named_mw { "nested", events });
-            v1.set_http_handler<httplib::method::get>(
+            v1.set_http_handler<httplib::http::method::get>(
                 "/deep",
                 [events](httplib::server::request&, httplib::server::response& resp)
                 {
@@ -217,7 +222,7 @@ TEST_CASE("Router group: middleware order, scoping and registration-order indepe
                 named_mw { "deep_route", events });
             v1.use(named_mw { "deep_scope", events });
 
-            server.router().set_http_handler<httplib::method::get>(
+            server.router().set_http_handler<httplib::http::method::get>(
                 "/root",
                 [events](httplib::server::request&, httplib::server::response& resp)
                 {
@@ -229,7 +234,7 @@ TEST_CASE("Router group: middleware order, scoping and registration-order indepe
         {
             events->clear();
             auto flat = UNWRAP(co_await client.async_get("/api/flat"));
-            REQUIRE(flat.result() == httplib::status::ok);
+            REQUIRE(flat.result() == httplib::http::status::ok);
             REQUIRE(flat.as_string() == "flat");
             REQUIRE(*events
                     == std::vector<std::string> { "global_before",
@@ -244,7 +249,7 @@ TEST_CASE("Router group: middleware order, scoping and registration-order indepe
 
             events->clear();
             auto deep = UNWRAP(co_await client.async_get("/api/v1/deep"));
-            REQUIRE(deep.result() == httplib::status::ok);
+            REQUIRE(deep.result() == httplib::http::status::ok);
             REQUIRE(deep.as_string() == "deep");
             REQUIRE(*events
                     == std::vector<std::string> { "global_before",
@@ -263,7 +268,7 @@ TEST_CASE("Router group: middleware order, scoping and registration-order indepe
 
             events->clear();
             auto root = UNWRAP(co_await client.async_get("/root"));
-            REQUIRE(root.result() == httplib::status::ok);
+            REQUIRE(root.result() == httplib::http::status::ok);
             REQUIRE(root.as_string() == "root");
             REQUIRE(*events == std::vector<std::string> { "global_before", "root_handler", "global_after" });
 
@@ -280,7 +285,7 @@ TEST_CASE("Router group: middleware short-circuits nested group without entering
         {
             auto api = server.router().group("/api", short_circuit_mw { events });
             auto v1 = api.group("/v1", named_mw { "nested", events });
-            v1.set_http_handler<httplib::method::get>(
+            v1.set_http_handler<httplib::http::method::get>(
                 "/blocked",
                 [events](httplib::server::request&, httplib::server::response& resp)
                 {
@@ -292,7 +297,7 @@ TEST_CASE("Router group: middleware short-circuits nested group without entering
         {
             events->clear();
             auto resp = UNWRAP(co_await client.async_get("/api/v1/blocked"));
-            REQUIRE(resp.result() == httplib::status::forbidden);
+            REQUIRE(resp.result() == httplib::http::status::forbidden);
             REQUIRE(resp.as_string() == "blocked");
             REQUIRE(*events == std::vector<std::string> { "short_before", "short_after" });
             co_return;
@@ -315,22 +320,23 @@ TEST_CASE("Router group: after sees exception handler result and runs after thro
                     }
                     catch (std::runtime_error const&)
                     {
-                        resp.set_string_content("handled"sv, "text/plain"sv, httplib::status::bad_request);
+                        resp.set_string_content("handled"sv, "text/plain"sv, httplib::http::status::bad_request);
                     }
                 });
             auto api = server.router().group("/api", status_recording_mw { events });
-            api.set_http_handler<httplib::method::get>("/boom",
-                                                       [events](httplib::server::request&, httplib::server::response&)
-                                                       {
-                                                           events->push_back("handler");
-                                                           throw std::runtime_error("boom");
-                                                       });
+            api.set_http_handler<httplib::http::method::get>(
+                "/boom",
+                [events](httplib::server::request&, httplib::server::response&)
+                {
+                    events->push_back("handler");
+                    throw std::runtime_error("boom");
+                });
         },
         [&](auto& client) -> net::awaitable<void>
         {
             events->clear();
             auto resp = UNWRAP(co_await client.async_get("/api/boom"));
-            REQUIRE(resp.result() == httplib::status::bad_request);
+            REQUIRE(resp.result() == httplib::http::status::bad_request);
             REQUIRE(resp.as_string() == "handled");
             REQUIRE(*events == std::vector<std::string> { "group_before", "handler", "group_after_handled" });
             co_return;
@@ -352,14 +358,15 @@ TEST_CASE("Router group: invalid prefixes are rejected and root hooks are router
 
             // "/" 归一为空前缀，但仍然是独立作用域。
             auto all = root.group("/");
-            all.set_http_handler<httplib::method::get>("/ok",
-                                                       [](httplib::server::request&, httplib::server::response& resp)
-                                                       { resp.set_string_content("ok"sv, "text/plain"sv); });
+            all.set_http_handler<httplib::http::method::get>(
+                "/ok",
+                [](httplib::server::request&, httplib::server::response& resp)
+                { resp.set_string_content("ok"sv, "text/plain"sv); });
         },
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/ok"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "ok");
             co_return;
         });
@@ -374,20 +381,20 @@ TEST_CASE("Router group: expired handle throws std::logic_error", "[router][grou
         httplib::server::http_server server;
         auto api = server.router().group("/api");
         saved.emplace(api);
-        api.set_http_handler<httplib::method::get>("/ok",
-                                                   [](httplib::server::request&, httplib::server::response& resp)
-                                                   { resp.set_string_content("ok"sv, "text/plain"sv); });
+        api.set_http_handler<httplib::http::method::get>("/ok",
+                                                         [](httplib::server::request&, httplib::server::response& resp)
+                                                         { resp.set_string_content("ok"sv, "text/plain"sv); });
         REQUIRE(saved.has_value());
     }
 
     // 析构投递的 stop 协程持有 impl 的 shared_ptr；跑完 io_context 才会真正释放后端。
     ioc.run();
 
-    REQUIRE_THROWS_AS(
-        saved->set_http_handler<httplib::method::get>("/late",
-                                                      [](httplib::server::request&, httplib::server::response&) {}),
-        std::logic_error);
-    REQUIRE_THROWS_AS(saved->set_lazy_http_handler<httplib::method::get>(
+    REQUIRE_THROWS_AS(saved->set_http_handler<httplib::http::method::get>(
+                          "/late",
+                          [](httplib::server::request&, httplib::server::response&) {}),
+                      std::logic_error);
+    REQUIRE_THROWS_AS(saved->set_lazy_http_handler<httplib::http::method::get>(
                           "/late",
                           [](httplib::server::request&, httplib::server::response&) {}),
                       std::logic_error);

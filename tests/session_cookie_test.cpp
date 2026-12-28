@@ -113,7 +113,7 @@ TEST_CASE("Session: middleware creates new session ID", "[session]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/visit",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -126,9 +126,9 @@ TEST_CASE("Session: middleware creates new session ID", "[session]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/visit"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
 
-            auto set_cookie = std::string(resp[httplib::field::set_cookie]);
+            auto set_cookie = std::string(resp[httplib::http::field::set_cookie]);
             REQUIRE_FALSE(set_cookie.empty());
             REQUIRE(set_cookie.starts_with("session_id="));
             co_return;
@@ -142,7 +142,7 @@ TEST_CASE("Session: middleware persists data across requests", "[session]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::post>(
+            server.router().template set_http_handler<httplib::http::method::post>(
                 "/login",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -152,7 +152,7 @@ TEST_CASE("Session: middleware persists data across requests", "[session]")
                 },
                 std::ref(sm));
 
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/whoami",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -165,14 +165,14 @@ TEST_CASE("Session: middleware persists data across requests", "[session]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp1 = UNWRAP(co_await client.async_post("/login", std::string_view(""), "text/plain"sv));
-            REQUIRE(resp1.result() == httplib::status::ok);
-            auto cookie = std::string(resp1[httplib::field::set_cookie]);
+            REQUIRE(resp1.result() == httplib::http::status::ok);
+            auto cookie = std::string(resp1[httplib::http::field::set_cookie]);
 
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::cookie, cookie);
+            hdrs.set(httplib::http::field::cookie, cookie);
 
             auto resp2 = UNWRAP(co_await client.async_get("/whoami", {}, hdrs));
-            REQUIRE(resp2.result() == httplib::status::ok);
+            REQUIRE(resp2.result() == httplib::http::status::ok);
             REQUIRE(as_string(resp2) == "alice");
             co_return;
         });
@@ -185,7 +185,7 @@ TEST_CASE("Session: get_session returns valid pointer", "[session]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/data",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -202,7 +202,7 @@ TEST_CASE("Session: get_session returns valid pointer", "[session]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/data"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             co_return;
         });
 }
@@ -214,7 +214,7 @@ TEST_CASE("Session: session has and remove", "[session]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/ops",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -232,7 +232,7 @@ TEST_CASE("Session: session has and remove", "[session]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/ops"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             co_return;
         });
 }
@@ -245,7 +245,7 @@ TEST_CASE("Session: a custom store can be injected", "[session]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/custom",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -264,16 +264,16 @@ TEST_CASE("Session: a custom store can be injected", "[session]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp1 = UNWRAP(co_await client.async_get("/custom"));
-            REQUIRE(resp1.result() == httplib::status::ok);
+            REQUIRE(resp1.result() == httplib::http::status::ok);
             REQUIRE(as_string(resp1) == "fresh");
-            auto cookie = std::string(resp1[httplib::field::set_cookie]);
+            auto cookie = std::string(resp1[httplib::http::field::set_cookie]);
             REQUIRE_FALSE(cookie.empty());
 
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::cookie, cookie);
+            hdrs.set(httplib::http::field::cookie, cookie);
 
             auto resp2 = UNWRAP(co_await client.async_get("/custom", {}, hdrs));
-            REQUIRE(resp2.result() == httplib::status::ok);
+            REQUIRE(resp2.result() == httplib::http::status::ok);
             REQUIRE(as_string(resp2) == "injected");
             co_return;
         });
@@ -291,7 +291,7 @@ TEST_CASE("Session: configurable cookie name", "[session]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/named",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -304,7 +304,7 @@ TEST_CASE("Session: configurable cookie name", "[session]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/named"));
-            auto set_cookie = std::string(resp[httplib::field::set_cookie]);
+            auto set_cookie = std::string(resp[httplib::http::field::set_cookie]);
             REQUIRE(set_cookie.starts_with("my_session="));
             REQUIRE(set_cookie.find("Path=/app") != std::string::npos);
             co_return;
@@ -319,7 +319,7 @@ TEST_CASE("Session: cookie attributes http_only, secure, max_age", "[session]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/attrs",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -331,7 +331,7 @@ TEST_CASE("Session: cookie attributes http_only, secure, max_age", "[session]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/attrs"));
-            auto set_cookie = std::string(resp[httplib::field::set_cookie]);
+            auto set_cookie = std::string(resp[httplib::http::field::set_cookie]);
             REQUIRE(set_cookie.find("HttpOnly") != std::string::npos);
             REQUIRE(set_cookie.find("Secure") != std::string::npos);
             REQUIRE(set_cookie.find("Max-Age=3600") != std::string::npos);
@@ -347,7 +347,7 @@ TEST_CASE("Session: same_site strict", "[session]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/samesite",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -359,7 +359,7 @@ TEST_CASE("Session: same_site strict", "[session]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/samesite"));
-            auto set_cookie = std::string(resp[httplib::field::set_cookie]);
+            auto set_cookie = std::string(resp[httplib::http::field::set_cookie]);
             REQUIRE(set_cookie.find("SameSite=Strict") != std::string::npos);
             co_return;
         });
@@ -373,7 +373,7 @@ TEST_CASE("Session: max_age cookie attribute", "[session]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/aged",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -385,7 +385,7 @@ TEST_CASE("Session: max_age cookie attribute", "[session]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/aged"));
-            auto set_cookie = std::string(resp[httplib::field::set_cookie]);
+            auto set_cookie = std::string(resp[httplib::http::field::set_cookie]);
             REQUIRE(set_cookie.find("Max-Age=1800") != std::string::npos);
             co_return;
         });

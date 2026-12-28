@@ -1,5 +1,5 @@
 #include "httplib/url/url.hpp"
-#include <boost/algorithm/string/predicate.hpp>
+#include "httplib/util/string_util.hpp"
 #include <boost/core/detail/string_view.hpp>
 #include <boost/url.hpp>
 #include <boost/url/encode.hpp>
@@ -72,7 +72,7 @@ namespace httplib::url
     bool
     url_info::is_ssl() const noexcept
     {
-        return boost::algorithm::iequals(scheme, "https") || boost::algorithm::iequals(scheme, "wss");
+        return httplib::util::iequals(scheme, "https") || httplib::util::iequals(scheme, "wss");
     }
 
     std::string

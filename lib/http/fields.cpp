@@ -1,5 +1,5 @@
 #include "http/fields.h"
-#include "enum_conv.hpp"
+#include "httplib/http/enums.hpp"
 #include "httplib/util/string_util.hpp"
 #include <variant>
 
@@ -11,7 +11,7 @@ namespace httplib::http
         make_name(std::pmr::memory_resource* mr, std::string_view n)
         {
             // 标准头名直接使用公共字段表的静态字面量，省掉每头的名字分配与复制。
-            if (auto const f = httplib::detail::field_from_name(n); f != field::unknown)
+            if (auto const f = field_from_name(n); f != field::unknown)
             {
                 return std::variant<std::string_view, std::pmr::string> { std::in_place_type<std::string_view>,
                                                                           field_name(f) };
@@ -215,9 +215,56 @@ namespace httplib::http
     void
     fields::set(std::string_view name, std::string_view value)
     {
-        entry e(resource(), name, value);
-        erase_impl(e.name_string());
-        entries_.push_back(std::move(e));
+        auto it = entries_.begin();
+        for (auto last = entries_.end(); it != last; ++it)
+        {
+            if (httplib::util::iequals(it->name_string(), name))
+            {
+                break;
+            }
+        }
+
+        if (it == entries_.end())
+        {
+            // 先构造条目再追加：name/value 可能指向本集合内部，push_back 扩容会使其失效。
+            entry e(resource(), name, value);
+            entries_.push_back(std::move(e));
+            return;
+        }
+
+        // 原地覆盖：丢弃后续同名字段，保留首个条目的位置与名字，只替换值。
+        // 先完成赋值再删重复项，因此 value 可以指向本集合内部的任意旧值（含自身缓冲）。
+        auto& dst = it->value_text;
+        auto const* const src = value.data();
+        auto const* const dst_begin = dst.data();
+        auto const* const dst_end = dst_begin + dst.size() + 1;
+        bool const self_alias = !value.empty() && src >= dst_begin && src < dst_end;
+        if (self_alias)
+        {
+            std::pmr::string tmp(resource());
+            tmp.assign(value.data(), value.size());
+            dst = std::move(tmp);
+        }
+        else
+        {
+            dst.assign(value.data(), value.size());
+        }
+
+        auto const key = it->name_string();
+        auto write = it + 1;
+        for (auto cur = write, last = entries_.end(); cur != last; ++cur)
+        {
+            if (httplib::util::iequals(cur->name_string(), key))
+            {
+                continue;
+            }
+            if (cur != write)
+            {
+                *write = std::move(*cur);
+            }
+            ++write;
+        }
+        entries_.erase(write, entries_.end());
     }
 
     void

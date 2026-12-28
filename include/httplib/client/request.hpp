@@ -26,20 +26,20 @@ namespace httplib::client
         /// \param method 请求方法。
         /// \param target 请求行 target 原文，query 需自行拼好并编码。
         /// \param headers 附加请求头。
-        request(httplib::method method, std::string_view target, httplib::headers const& headers = {});
+        request(httplib::http::method method, std::string_view target, httplib::headers const& headers = {});
         /// \brief 用路径 + query 参数构造请求；参数在内部编码后拼成 target。
         /// \param method 请求方法。
         /// \param path 请求路径（不含 query）。
         /// \param params 查询参数。
         /// \param headers 附加请求头。
-        request(httplib::method method,
+        request(httplib::http::method method,
                 std::string_view path,
                 httplib::query::params const& params,
                 httplib::headers const& headers = {});
         /// \brief 用路径 + query DTO 构造请求；按 \ref httplib::query::to 编码查询参数。
         template <typename T>
             requires ::httplib::dto::detail::has_described_members_v<T>
-        request(httplib::method method,
+        request(httplib::http::method method,
                 std::string_view path,
                 T const& query,
                 httplib::headers const& headers = {})
@@ -54,8 +54,8 @@ namespace httplib::client
         /// \name 方法与 target
         /// target 为报文原文（含 query），不含 scheme/host；发送时由 client 补 Host。
         /// @{
-        httplib::method method() const;
-        void method(httplib::method v);
+        httplib::http::method method() const;
+        void method(httplib::http::method v);
         std::string_view target() const;
         void target(std::string_view t);
         /// @}
@@ -63,30 +63,30 @@ namespace httplib::client
         /// \name 请求头取值（多值头取第一个）
         /// \c operator[] 不存在时返回空视图；\c at 不存在时抛 \c std::out_of_range。
         /// @{
-        std::string_view operator[](httplib::field name) const;
+        std::string_view operator[](httplib::http::field name) const;
         std::string_view operator[](std::string_view name) const;
-        std::string_view at(httplib::field name) const;
+        std::string_view at(httplib::http::field name) const;
         std::string_view at(std::string_view name) const;
         /// @}
 
         /// \name 请求头增删改
         /// \c set 覆盖同名头为单值，\c insert 追加并保留已有值，\c erase 删除全部同名项。
         /// @{
-        void set(httplib::field name, std::string_view value);
+        void set(httplib::http::field name, std::string_view value);
         void set(std::string_view name, std::string_view value);
 
-        void insert(httplib::field name, std::string_view value);
+        void insert(httplib::http::field name, std::string_view value);
         void insert(std::string_view name, std::string_view value);
 
-        void erase(httplib::field name);
+        void erase(httplib::http::field name);
         void erase(std::string_view name);
         /// @}
 
         /// \brief 是否存在指定请求头。
-        bool has(httplib::field name) const;
+        bool has(httplib::http::field name) const;
         bool has(std::string_view name) const;
         /// 该请求头出现的次数（1 = 无重复头）。
-        std::size_t count(httplib::field name) const;
+        std::size_t count(httplib::http::field name) const;
         std::size_t count(std::string_view name) const;
 
         /// \brief 用 \p fields 整体替换当前全部请求头。

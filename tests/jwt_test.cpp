@@ -441,7 +441,7 @@ TEST_CASE("JWT: middleware auth via Bearer token", "[jwt]")
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/protected",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
@@ -453,10 +453,10 @@ TEST_CASE("JWT: middleware auth via Bearer token", "[jwt]")
         [&](auto& client) -> net::awaitable<void>
         {
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::authorization, "Bearer " + token);
-            httplib::client::request req(httplib::method::get, "/protected", hdrs);
+            hdrs.set(httplib::http::field::authorization, "Bearer " + token);
+            httplib::client::request req(httplib::http::method::get, "/protected", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(test_common::as_string(resp) == "alice");
             co_return;
         });
@@ -469,7 +469,7 @@ TEST_CASE("JWT: middleware rejects invalid token", "[jwt]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/protected",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -478,10 +478,10 @@ TEST_CASE("JWT: middleware rejects invalid token", "[jwt]")
         [](auto& client) -> net::awaitable<void>
         {
             auto hdrs = httplib::headers();
-            hdrs.set(httplib::field::authorization, "Bearer invalid.token.here");
-            httplib::client::request req(httplib::method::get, "/protected", hdrs);
+            hdrs.set(httplib::http::field::authorization, "Bearer invalid.token.here");
+            httplib::client::request req(httplib::http::method::get, "/protected", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::unauthorized);
+            REQUIRE(resp.result() == httplib::http::status::unauthorized);
             co_return;
         });
 }
@@ -493,7 +493,7 @@ TEST_CASE("JWT: middleware rejects missing Bearer", "[jwt]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/protected",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); },
@@ -502,7 +502,7 @@ TEST_CASE("JWT: middleware rejects missing Bearer", "[jwt]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_get("/protected"));
-            REQUIRE(resp.result() == httplib::status::unauthorized);
+            REQUIRE(resp.result() == httplib::http::status::unauthorized);
             co_return;
         });
 }

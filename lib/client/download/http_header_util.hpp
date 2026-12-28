@@ -3,8 +3,8 @@
 #include "httplib/http/headers.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/misc.hpp"
+#include "httplib/util/string_util.hpp"
 #include "util/fnv.hpp"
-#include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <cstdint>
 #include <optional>
@@ -27,7 +27,7 @@ namespace httplib::client::detail
                                        {
                                            part = boost::algorithm::trim_copy(part.substr(0, eq));
                                        }
-                                       if (boost::algorithm::iequals(part, token))
+                                       if (httplib::util::iequals(part, token))
                                        {
                                            found = true;
                                            return false;
@@ -51,7 +51,7 @@ namespace httplib::client::detail
                                            return true;
                                        }
                                        auto key = boost::algorithm::trim_copy(part.substr(0, eq));
-                                       if (!boost::algorithm::iequals(key, name))
+                                       if (!httplib::util::iequals(key, name))
                                        {
                                            return true;
                                        }
@@ -98,11 +98,11 @@ namespace httplib::client::detail
     inline bool
     response_is_cacheable(httplib::headers const& headers)
     {
-        if (header_has_token(headers[field::cache_control], "no-store"))
+        if (header_has_token(headers[http::field::cache_control], "no-store"))
         {
             return false;
         }
-        if (header_has_token(headers[field::vary], "*"))
+        if (header_has_token(headers[http::field::vary], "*"))
         {
             return false;
         }
@@ -112,7 +112,7 @@ namespace httplib::client::detail
     inline std::uint64_t
     parse_content_range_total(httplib::headers const& headers)
     {
-        auto cr = headers[field::content_range];
+        auto cr = headers[http::field::content_range];
         if (cr.empty())
         {
             return 0;
@@ -141,7 +141,7 @@ namespace httplib::client::detail
     inline std::optional<std::uint64_t>
     parse_content_range_start(httplib::headers const& headers)
     {
-        auto cr = headers[field::content_range];
+        auto cr = headers[http::field::content_range];
         if (cr.empty())
         {
             return std::nullopt;
@@ -172,7 +172,7 @@ namespace httplib::client::detail
     parse_content_disposition_filename(httplib::headers const& headers)
     {
         using boost::algorithm::trim;
-        auto cd = headers[field::content_disposition];
+        auto cd = headers[http::field::content_disposition];
         if (cd.empty())
         {
             return {};
@@ -222,7 +222,7 @@ namespace httplib::client::detail
     inline std::optional<url::url_info>
     parse_redirect(httplib::headers const& headers, url::scheme current)
     {
-        auto loc = headers[field::location];
+        auto loc = headers[http::field::location];
         if (loc.empty())
         {
             return std::nullopt;

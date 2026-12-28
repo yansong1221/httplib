@@ -12,14 +12,14 @@ auto r4 = co_await client.async_del("/api/data/1");
 auto r5 = co_await client.async_options("/api/data");
 
 // Request as an object (method + target + headers + body)
-client::request req{httplib::method::post, "/upload"};
-req.set(httplib::field::content_type, "application/json");
+client::request req{httplib::http::method::post, "/upload"};
+req.set(httplib::http::field::content_type, "application/json");
 req.set_body(boost::json::value{{"k", "v"}});
 auto r6 = co_await client.async_send_request(req);
 
 // Lazy request: stream the request body yourself
 auto lr = client.create_lazy_request();
-co_await lr->write_header(httplib::method::post, "/stream", headers);
+co_await lr->write_header(httplib::http::method::post, "/stream", headers);
 co_await lr->write_body(net::buffer(chunk), /*more=*/true);
 auto lresp = co_await lr->read_response_lazy();     // body read later
 
@@ -32,7 +32,7 @@ if (resp) {
 }
 
 // File download to disk (auto chunked + content-encoding)
-co_await client.async_download(httplib::method::get, "/files/large.bin", "local_copy.bin");
+co_await client.async_download(httplib::http::method::get, "/files/large.bin", "local_copy.bin");
 
 // Timeout and redirect policies
 client.set_timeout(std::chrono::seconds(5));

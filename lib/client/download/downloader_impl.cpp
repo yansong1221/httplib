@@ -32,9 +32,9 @@ namespace httplib::client
         // non-success status -- in particular 4xx such as 404/403/410 -- means
         // the request itself is wrong, so repeating it cannot change the answer.
         bool
-        is_transient_status(httplib::status s)
+        is_transient_status(httplib::http::status s)
         {
-            return s == httplib::status::request_timeout || s == httplib::status::too_many_requests
+            return s == httplib::http::status::request_timeout || s == httplib::http::status::too_many_requests
                    || static_cast<unsigned>(s) >= 500;
         }
     } // namespace
@@ -105,7 +105,7 @@ namespace httplib::client
         return progress_.state();
     }
 
-    httplib::status
+    httplib::http::status
     downloader::impl::http_status() const
     {
         return http_status_.load(std::memory_order_relaxed);
@@ -205,12 +205,12 @@ namespace httplib::client
     // =========================================================================
 
     net::awaitable<boost::system::result<downloader::impl::send_result>>
-    downloader::impl::send_request(url::url_info const& ui, httplib::method m, httplib::headers req_headers)
+    downloader::impl::send_request(url::url_info const& ui, httplib::http::method m, httplib::headers req_headers)
     {
         downloader::config const cfg = config_.load();
 
         // 下载场景保存原始字节（断点续传依赖），不接受内容编码压缩。
-        req_headers.set(field::accept_encoding, "identity");
+        req_headers.set(http::field::accept_encoding, "identity");
 
         // Cache-key 的 auth scope 取调用方原始头（重定向剥头之前），保证各 hop
         // 的查询与最终 put 用同一 key。
@@ -267,18 +267,18 @@ namespace httplib::client
                 hop_ui = std::move(redirected);
             }
 
-            req_headers.erase(field::if_none_match);
-            req_headers.erase(field::if_modified_since);
+            req_headers.erase(http::field::if_none_match);
+            req_headers.erase(http::field::if_modified_since);
             std::unique_ptr<cache::entry> hop_entry;
             if (auto cached = cache_manager_.get(hop_ui, key_headers); cached)
             {
                 if (!cached->meta.etag.empty())
                 {
-                    req_headers.set(field::if_none_match, cached->meta.etag);
+                    req_headers.set(http::field::if_none_match, cached->meta.etag);
                 }
                 if (!cached->meta.last_modified.empty())
                 {
-                    req_headers.set(field::if_modified_since, cached->meta.last_modified);
+                    req_headers.set(http::field::if_modified_since, cached->meta.last_modified);
                 }
                 hop_entry = std::move(cached->entry);
             }
@@ -294,9 +294,9 @@ namespace httplib::client
 
             auto status = resp.result();
 
-            bool const is_redirect = status == status::moved_permanently || status == status::found
-                                     || status == status::see_other || status == status::temporary_redirect
-                                     || status == status::permanent_redirect;
+            bool const is_redirect = status == http::status::moved_permanently || status == http::status::found
+                                     || status == http::status::see_other || status == http::status::temporary_redirect
+                                     || status == http::status::permanent_redirect;
             if (is_redirect)
             {
                 auto rt = detail::parse_redirect(resp.headers(), s);
@@ -367,7 +367,7 @@ namespace httplib::client
         // that races with this start is re-applied by the caller once the run
         // reports its first state.
         cancelled_.store(false, std::memory_order_relaxed);
-        http_status_.store(httplib::status::unknown, std::memory_order_relaxed);
+        http_status_.store(httplib::http::status::unknown, std::memory_order_relaxed);
         progress_.reset_state();
 
         auto result = co_await net::co_spawn(
@@ -505,10 +505,10 @@ namespace httplib::client
 
             if (existing_size > 0)
             {
-                req_headers.set(field::range, std::format("bytes={}-", existing_size));
+                req_headers.set(http::field::range, std::format("bytes={}-", existing_size));
             }
 
-            auto result = co_await send_request(ui, method::get, req_headers);
+            auto result = co_await send_request(ui, http::method::get, req_headers);
             if (!result.has_value())
             {
                 auto ec = result.error();
@@ -526,7 +526,7 @@ namespace httplib::client
 
             auto status = result->response.result();
             http_status_.store(status, std::memory_order_relaxed);
-            if (status == status::not_modified)
+            if (status == http::status::not_modified)
             {
                 // One-step revalidation: the conditional GET (sent with the final
                 // URL's own cached validators) confirmed the cached body is still
@@ -546,7 +546,7 @@ namespace httplib::client
                 // stale entry and fetch the body unconditionally instead of
                 // failing the run.
                 cache_manager_.remove(result->final_ui, base_headers);
-                auto retry = co_await send_request(ui, method::get, req_headers);
+                auto retry = co_await send_request(ui, http::method::get, req_headers);
                 if (!retry.has_value())
                 {
                     co_return retry.error();
@@ -554,14 +554,14 @@ namespace httplib::client
                 result = std::move(retry);
                 status = result->response.result();
                 http_status_.store(status, std::memory_order_relaxed);
-                if (status == status::not_modified)
+                if (status == http::status::not_modified)
                 {
                     // The server keeps answering 304 for a body we cannot
                     // produce, so the download cannot be completed.
                     co_return make_error_code(error::cache_unavailable);
                 }
             }
-            if (status != status::ok && status != status::partial_content)
+            if (status != http::status::ok && status != http::status::partial_content)
             {
                 // Non-success status: drain and discard the body so the pooled
                 // connection is clean and reusable; a failed drain means the
@@ -577,7 +577,7 @@ namespace httplib::client
                 // keep matching and re-sending dead validators on every later
                 // download, so drop it. Release the live body handle first --
                 // Windows refuses to delete a file that is still open.
-                if (status == status::not_found || status == status::gone)
+                if (status == http::status::not_found || status == http::status::gone)
                 {
                     result->cache_entry.reset();
                     cache_manager_.remove(result->final_ui, base_headers);
@@ -585,7 +585,7 @@ namespace httplib::client
 
                 // Permanent statuses fail at once, and a transient one that has
                 // exhausted the retry budget fails too. The status code travels
-                // in the error; http_status() exposes it as httplib::status too.
+                // in the error; http_status() exposes it as httplib::http::status too.
                 if (!is_transient_status(status) || attempt >= cfg.max_retries)
                 {
                     co_return make_error_code(error::http_status);
@@ -604,11 +604,11 @@ namespace httplib::client
 
             auto content_length = result->response.content_length().value_or(0);
             auto content_range_total = detail::parse_content_range_total(result->response.headers());
-            if (status == status::ok && existing_size > 0)
+            if (status == http::status::ok && existing_size > 0)
             {
                 existing_size = 0;
             }
-            else if (status == status::partial_content)
+            else if (status == http::status::partial_content)
             {
                 // Guard against a server that returns 206 with an unexpected
                 // starting offset, which would corrupt the appended data.
@@ -679,8 +679,8 @@ namespace httplib::client
             // reported as a successful download: the file would be silently
             // truncated. Retry (resuming from what we kept), and only fail once
             // the retry budget is exhausted.
-            bool const validate_size = httplib::detail::is_identity_encoding(
-                result->response.headers()[field::content_encoding]);
+            bool const validate_size
+                = httplib::detail::is_identity_encoding(result->response.headers()[http::field::content_encoding]);
             if (validate_size && file_total > existing_size && session_bytes != file_total - existing_size)
             {
                 co_await disk_.close();
@@ -820,7 +820,7 @@ namespace httplib::client
         return impl_->current_state();
     }
 
-    httplib::status
+    httplib::http::status
     downloader::http_status() const
     {
         return impl_->http_status();

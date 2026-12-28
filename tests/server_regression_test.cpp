@@ -184,19 +184,19 @@ TEST_CASE("server: mid-stream failure must not emit a second response on the sam
     run_with_ep(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/half",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
                     auto cw = resp.create_stream_writer();
                     httplib::headers headers;
-                    headers.set(httplib::field::content_type, "text/plain");
-                    co_await cw->write_header(httplib::status::ok, headers);
+                    headers.set(httplib::http::field::content_type, "text/plain");
+                    co_await cw->write_header(httplib::http::status::ok, headers);
                     // 只写一节、more=true，然后异常退出 => 没有 0\r\n\r\n 终结符。
                     co_await cw->write_body(net::buffer("AAAA", 4), true);
                     throw std::runtime_error("handler failed mid-stream");
                 });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/after",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ok"sv, "text/plain"sv); });
@@ -251,7 +251,7 @@ TEST_CASE("cors: whitelisted origin is reflected from a multi-origin list", "[se
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/cors-multi",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("cors"sv, "text/plain"sv); },
@@ -260,10 +260,10 @@ TEST_CASE("cors: whitelisted origin is reflected from a multi-origin list", "[se
         [&](auto& client) -> net::awaitable<void>
         {
             httplib::headers hdrs;
-            hdrs.set(httplib::field::origin, "https://a.com");
-            httplib::client::request req(httplib::method::get, "/cors-multi", hdrs);
+            hdrs.set(httplib::http::field::origin, "https://a.com");
+            httplib::client::request req(httplib::http::method::get, "/cors-multi", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
 
             // ACAO 应等于命中的白名单 origin，且带 Vary: Origin（修复前：ACAO 为空 —— 吞掉）。
             INFO("CORS 回归失败：多 origin 白名单命中后响应仍无 "
@@ -281,7 +281,7 @@ TEST_CASE("cors: wildcard origin is not emitted alongside credentials", "[server
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/cors-wild",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("wild"sv, "text/plain"sv); },
@@ -290,8 +290,8 @@ TEST_CASE("cors: wildcard origin is not emitted alongside credentials", "[server
         [&](auto& client) -> net::awaitable<void>
         {
             httplib::headers hdrs;
-            hdrs.set(httplib::field::origin, "https://x.com");
-            httplib::client::request req(httplib::method::get, "/cors-wild", hdrs);
+            hdrs.set(httplib::http::field::origin, "https://x.com");
+            httplib::client::request req(httplib::http::method::get, "/cors-wild", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
             INFO("control：组0 — 无 credentials 时 ACAO:* 是合法的");
             REQUIRE(resp["Access-Control-Allow-Origin"] == "*");
@@ -304,7 +304,7 @@ TEST_CASE("cors: wildcard origin is not emitted alongside credentials", "[server
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/cors-cred",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("cred"sv, "text/plain"sv); },
@@ -313,8 +313,8 @@ TEST_CASE("cors: wildcard origin is not emitted alongside credentials", "[server
         [&](auto& client) -> net::awaitable<void>
         {
             httplib::headers hdrs;
-            hdrs.set(httplib::field::origin, "https://x.com");
-            httplib::client::request req(httplib::method::get, "/cors-cred", hdrs);
+            hdrs.set(httplib::http::field::origin, "https://x.com");
+            httplib::client::request req(httplib::http::method::get, "/cors-cred", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
 
             // ACAO:"*"（可见的）与 ACAC:true 不同屏（修复前：同屏，Fetch 规范禁止）。
@@ -334,7 +334,7 @@ TEST_CASE("cors: single allow_origin is reflected", "[server][cors][control][do-
     run(
         [&](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/cors-ctrl",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("ctrl"sv, "text/plain"sv); },
@@ -343,8 +343,8 @@ TEST_CASE("cors: single allow_origin is reflected", "[server][cors][control][do-
         [&](auto& client) -> net::awaitable<void>
         {
             httplib::headers hdrs;
-            hdrs.set(httplib::field::origin, "https://only.com");
-            httplib::client::request req(httplib::method::get, "/cors-ctrl", hdrs);
+            hdrs.set(httplib::http::field::origin, "https://only.com");
+            httplib::client::request req(httplib::http::method::get, "/cors-ctrl", hdrs);
             auto resp = UNWRAP(co_await client.async_send_request(req));
             INFO("control：单 origin 正常回 ACAO —— 证明本文件断言/脚手架可靠");
             REQUIRE(resp["Access-Control-Allow-Origin"] == "https://only.com");
@@ -363,11 +363,11 @@ TEST_CASE("server: pipelined CL and chunked bodies keep next request intact", "[
     run_with_ep(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::post>(
+            server.router().template set_http_handler<httplib::http::method::post>(
                 "/echo",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 { resp.set_string_content(req.as_string(), "text/plain"sv); });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/ping",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("pong-tail"sv, "text/plain"sv); });

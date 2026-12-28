@@ -29,7 +29,7 @@ namespace httplib::client
         /// \brief 写出请求头并开始 chunked 流式发送。
         /// \throws boost::system::system_error 写出失败时。
         net::awaitable<void>
-        write_header(httplib::method method, std::string_view target, httplib::headers const& headers)
+        write_header(httplib::http::method method, std::string_view target, httplib::headers const& headers)
         {
             boost::system::error_code ec;
             co_await write_header(method, target, headers, ec);
@@ -37,7 +37,7 @@ namespace httplib::client
         }
 
         /// \brief 写出请求头并开始 chunked 流式发送；失败时通过 \p ec 返回错误而不抛异常。
-        virtual net::awaitable<void> write_header(httplib::method method,
+        virtual net::awaitable<void> write_header(httplib::http::method method,
                                                   std::string_view target,
                                                   httplib::headers const& headers,
                                                   boost::system::error_code& ec)

@@ -100,7 +100,7 @@ namespace httplib::server
          * 等价于 `router_.set_http_handler<M...>(key, handler, instance_, aspects...)`。
          * 尾随 aspect 只对这条路由生效。
          */
-        template <httplib::method... M, typename Func, typename... Aspects>
+        template <httplib::http::method... M, typename Func, typename... Aspects>
             requires std::is_member_function_pointer_v<Func>
         void
         set_http_handler(std::string_view key, Func handler, Aspects&&... aspects)
@@ -112,7 +112,7 @@ namespace httplib::server
         /**
          * @brief 注册控制器成员函数为 lazy handler，语义同 @ref sub_router::set_lazy_http_handler。
          */
-        template <httplib::method... M, typename Func, typename... Aspects>
+        template <httplib::http::method... M, typename Func, typename... Aspects>
             requires std::is_member_function_pointer_v<Func>
         void
         set_lazy_http_handler(std::string_view key, Func handler, Aspects&&... aspects)
@@ -127,7 +127,7 @@ namespace httplib::server
         void
         get(std::string_view key, Func handler, Aspects&&... aspects)
         {
-            set_http_handler<httplib::method::get>(key, handler, std::forward<Aspects>(aspects)...);
+            set_http_handler<httplib::http::method::get>(key, handler, std::forward<Aspects>(aspects)...);
         }
 
         /// @brief 注册 HEAD 成员函数 handler。
@@ -136,7 +136,7 @@ namespace httplib::server
         void
         head(std::string_view key, Func handler, Aspects&&... aspects)
         {
-            set_http_handler<httplib::method::head>(key, handler, std::forward<Aspects>(aspects)...);
+            set_http_handler<httplib::http::method::head>(key, handler, std::forward<Aspects>(aspects)...);
         }
 
         /// @brief 注册 POST 成员函数 handler。
@@ -145,7 +145,7 @@ namespace httplib::server
         void
         post(std::string_view key, Func handler, Aspects&&... aspects)
         {
-            set_http_handler<httplib::method::post>(key, handler, std::forward<Aspects>(aspects)...);
+            set_http_handler<httplib::http::method::post>(key, handler, std::forward<Aspects>(aspects)...);
         }
 
         /// @brief 注册 PUT 成员函数 handler。
@@ -154,7 +154,7 @@ namespace httplib::server
         void
         put(std::string_view key, Func handler, Aspects&&... aspects)
         {
-            set_http_handler<httplib::method::put>(key, handler, std::forward<Aspects>(aspects)...);
+            set_http_handler<httplib::http::method::put>(key, handler, std::forward<Aspects>(aspects)...);
         }
 
         /// @brief 注册 PATCH 成员函数 handler。
@@ -163,16 +163,16 @@ namespace httplib::server
         void
         patch(std::string_view key, Func handler, Aspects&&... aspects)
         {
-            set_http_handler<httplib::method::patch>(key, handler, std::forward<Aspects>(aspects)...);
+            set_http_handler<httplib::http::method::patch>(key, handler, std::forward<Aspects>(aspects)...);
         }
 
-        /// @brief 注册 DELETE 成员函数 handler（对应 `httplib::method::delete_`）。
+        /// @brief 注册 DELETE 成员函数 handler（对应 `httplib::http::method::delete_`）。
         template <typename Func, typename... Aspects>
             requires std::is_member_function_pointer_v<Func>
         void
         del(std::string_view key, Func handler, Aspects&&... aspects)
         {
-            set_http_handler<httplib::method::delete_>(key, handler, std::forward<Aspects>(aspects)...);
+            set_http_handler<httplib::http::method::delete_>(key, handler, std::forward<Aspects>(aspects)...);
         }
 
         /// @brief 注册 OPTIONS 成员函数 handler。
@@ -181,7 +181,7 @@ namespace httplib::server
         void
         options(std::string_view key, Func handler, Aspects&&... aspects)
         {
-            set_http_handler<httplib::method::options>(key, handler, std::forward<Aspects>(aspects)...);
+            set_http_handler<httplib::http::method::options>(key, handler, std::forward<Aspects>(aspects)...);
         }
 
       private:

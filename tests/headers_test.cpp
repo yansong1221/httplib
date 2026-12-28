@@ -71,7 +71,7 @@ namespace
     }
 
     std::vector<std::string_view>
-    values_of(httplib::headers const& h, httplib::field name)
+    values_of(httplib::headers const& h, httplib::http::field name)
     {
         std::vector<std::string_view> out;
         for (auto const& f : h.fields())
@@ -106,19 +106,19 @@ TEST_CASE("headers fields covers an empty collection")
 TEST_CASE("headers iteration follows wire order")
 {
     httplib::headers h;
-    h.insert(httplib::field::content_type, "text/plain");
+    h.insert(httplib::http::field::content_type, "text/plain");
     h.insert("X-Custom", "v");
-    h.insert(httplib::field::accept, "*/*");
+    h.insert(httplib::http::field::accept, "*/*");
 
     CHECK_FALSE(h.empty());
     CHECK(h.size() == 3);
     CHECK(join(h) == "Content-Type=text/plain;X-Custom=v;Accept=*/*;");
 
     // 重复头按出现顺序全部可见。
-    h.insert(httplib::field::set_cookie, "a=1");
-    h.insert(httplib::field::set_cookie, "b=2");
+    h.insert(httplib::http::field::set_cookie, "a=1");
+    h.insert(httplib::http::field::set_cookie, "b=2");
     CHECK(h.size() == 5);
-    CHECK(values_of(h, httplib::field::set_cookie) == std::vector<std::string_view> { "a=1", "b=2" });
+    CHECK(values_of(h, httplib::http::field::set_cookie) == std::vector<std::string_view> { "a=1", "b=2" });
 
     auto const ns = names(h);
     REQUIRE(ns.size() == 5);
@@ -132,7 +132,7 @@ TEST_CASE("headers iteration follows wire order")
 TEST_CASE("headers iteration after clear")
 {
     httplib::headers h;
-    h.insert(httplib::field::host, "example.com");
+    h.insert(httplib::http::field::host, "example.com");
     REQUIRE(h.size() == 1);
 
     h.clear();
@@ -145,24 +145,24 @@ TEST_CASE("headers iteration after clear")
 TEST_CASE("header element exposes name and value")
 {
     httplib::headers h;
-    h.insert(httplib::field::content_type, "application/json");
+    h.insert(httplib::http::field::content_type, "application/json");
 
     std::size_t visits = 0;
     for (auto const& f : h.fields())
     {
         ++visits;
-        CHECK(f.name() == httplib::field::content_type);
+        CHECK(f.name() == httplib::http::field::content_type);
         CHECK(f.name_string() == "Content-Type");
         CHECK(f.value() == "application/json");
     }
     CHECK(visits == 1);
 
-    // 未知头的 name 是 field::unknown，名字要看 name_string。
+    // 未知头的 name 是 http::field::unknown，名字要看 name_string。
     httplib::headers custom;
     custom.insert("X-Weird", "1");
     for (auto const& f : custom.fields())
     {
-        CHECK(f.name() == httplib::field::unknown);
+        CHECK(f.name() == httplib::http::field::unknown);
         CHECK(f.name_string() == "X-Weird");
     }
 }
@@ -176,8 +176,8 @@ TEST_CASE("fields() returns a single pass input range")
     STATIC_CHECK(!std::ranges::forward_range<gen_t>);
 
     httplib::headers h;
-    h.insert(httplib::field::content_type, "text/plain");
-    h.insert(httplib::field::accept, "*/*");
+    h.insert(httplib::http::field::content_type, "text/plain");
+    h.insert(httplib::http::field::accept, "*/*");
     h.insert("X-Custom", "v");
 
     // 每次调用 fields() 都是一个全新的生成器，所以可以反复取。
@@ -206,8 +206,8 @@ TEST_CASE("fields() returns a single pass input range")
 TEST_CASE("draining the generator yields every field in wire order")
 {
     httplib::headers h;
-    h.insert(httplib::field::set_cookie, "a=1");
-    h.insert(httplib::field::set_cookie, "b=2");
+    h.insert(httplib::http::field::set_cookie, "a=1");
+    h.insert(httplib::http::field::set_cookie, "b=2");
     h.insert("X-Custom", "v");
 
     // 重复头各占一条，顺序即线序。
@@ -217,9 +217,9 @@ TEST_CASE("draining the generator yields every field in wire order")
         drained.push_back(f);
     }
     REQUIRE(drained.size() == 3);
-    CHECK(drained[0].name() == httplib::field::set_cookie);
+    CHECK(drained[0].name() == httplib::http::field::set_cookie);
     CHECK(drained[0].value() == "a=1");
-    CHECK(drained[1].name() == httplib::field::set_cookie);
+    CHECK(drained[1].name() == httplib::http::field::set_cookie);
     CHECK(drained[1].value() == "b=2");
     CHECK(drained[2].name_string() == "X-Custom");
     CHECK(drained.size() == h.size());
@@ -241,31 +241,31 @@ TEST_CASE("draining the generator yields every field in wire order")
 TEST_CASE("headers copy is independent, view writes through")
 {
     httplib::headers h;
-    h.insert(httplib::field::content_type, "text/plain");
-    h.insert(httplib::field::set_cookie, "a=1");
-    h.insert(httplib::field::set_cookie, "b=2");
+    h.insert(httplib::http::field::content_type, "text/plain");
+    h.insert(httplib::http::field::set_cookie, "a=1");
+    h.insert(httplib::http::field::set_cookie, "b=2");
 
     auto copy = h;
-    copy.set(httplib::field::content_type, "application/json");
+    copy.set(httplib::http::field::content_type, "application/json");
 
-    CHECK(h[httplib::field::content_type] == "text/plain");
-    CHECK(copy[httplib::field::content_type] == "application/json");
+    CHECK(h[httplib::http::field::content_type] == "text/plain");
+    CHECK(copy[httplib::http::field::content_type] == "application/json");
     CHECK(h.size() == 3);
     CHECK(copy.size() == 3);
 
-    // set() 跟随 beast 的位置语义：先删同名再插入，被覆盖的字段移到末尾。
+    // set() 原地覆盖首个同名字段的值，字段在集合中的位置保持不变。
     CHECK(join(h) == "Content-Type=text/plain;Set-Cookie=a=1;Set-Cookie=b=2;");
-    CHECK(join(copy) == "Set-Cookie=a=1;Set-Cookie=b=2;Content-Type=application/json;");
+    CHECK(join(copy) == "Content-Type=application/json;Set-Cookie=a=1;Set-Cookie=b=2;");
 }
 
 TEST_CASE("headers merge duplicates another collection in wire order")
 {
     httplib::headers h;
-    h.insert(httplib::field::content_type, "text/plain");
-    h.insert(httplib::field::set_cookie, "a=1");
+    h.insert(httplib::http::field::content_type, "text/plain");
+    h.insert(httplib::http::field::set_cookie, "a=1");
 
     httplib::headers other;
-    other.insert(httplib::field::accept, "*/*");
+    other.insert(httplib::http::field::accept, "*/*");
     other.insert("X-Custom", "v");
 
     h.merge(other);
@@ -279,7 +279,7 @@ TEST_CASE("headers merge handles self-merge without looping")
     // merge 的实现是边遍历边插入；自合并时必须先快照，否则新节点会被同一次遍历
     // 再访问一遍，导致无限增长。
     httplib::headers h;
-    h.insert(httplib::field::set_cookie, "a=1");
+    h.insert(httplib::http::field::set_cookie, "a=1");
     h.insert("X-Custom", "v");
 
     h.merge(h);

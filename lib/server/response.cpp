@@ -1,6 +1,6 @@
 #include "httplib/server/response.hpp"
 #include "headers_impl.hpp"
-#include "http/field.hpp"
+#include "httplib/http/enums.hpp"
 #include "ndjson_writer_impl.hpp"
 #include "response_impl.hpp"
 #include "sse_writer_impl.hpp"
@@ -40,7 +40,7 @@ namespace httplib::server
     }
 
     void
-    response::set(httplib::field name, std::string_view value)
+    response::set(httplib::http::field name, std::string_view value)
     {
         impl_->base().set(httplib::http::field_name(name), value);
     }
@@ -52,7 +52,7 @@ namespace httplib::server
     }
 
     void
-    response::insert(httplib::field name, std::string_view value)
+    response::insert(httplib::http::field name, std::string_view value)
     {
         impl_->base().insert(httplib::http::field_name(name), value);
     }
@@ -64,7 +64,7 @@ namespace httplib::server
     }
 
     std::string_view
-    response::operator[](httplib::field name) const
+    response::operator[](httplib::http::field name) const
     {
         return impl_->base()[httplib::http::field_name(name)];
     }
@@ -76,7 +76,7 @@ namespace httplib::server
     }
 
     std::string_view
-    response::at(httplib::field name) const
+    response::at(httplib::http::field name) const
     {
         return impl_->base().at(httplib::http::field_name(name));
     }
@@ -88,7 +88,7 @@ namespace httplib::server
     }
 
     bool
-    response::has(httplib::field name) const
+    response::has(httplib::http::field name) const
     {
         return impl_->base().find(httplib::http::field_name(name)) != impl_->base().end();
     }
@@ -100,7 +100,7 @@ namespace httplib::server
     }
 
     void
-    response::erase(httplib::field name)
+    response::erase(httplib::http::field name)
     {
         impl_->base().erase(httplib::http::field_name(name));
     }
@@ -112,7 +112,7 @@ namespace httplib::server
     }
 
     std::size_t
-    response::count(httplib::field name) const
+    response::count(httplib::http::field name) const
     {
         return impl_->base().count(httplib::http::field_name(name));
     }
@@ -123,14 +123,14 @@ namespace httplib::server
         return impl_->base().count(name);
     }
 
-    httplib::status
+    httplib::http::status
     response::result() const
     {
         return impl_->base().result();
     }
 
     void
-    response::result(httplib::status status)
+    response::result(httplib::http::status status)
     {
         impl_->set_result(status);
     }
@@ -154,31 +154,31 @@ namespace httplib::server
     }
 
     void
-    response::set_empty_content(httplib::status status)
+    response::set_empty_content(httplib::http::status status)
     {
         impl_->set_empty_content(status);
     }
 
     void
-    response::set_error_content(httplib::status status)
+    response::set_error_content(httplib::http::status status)
     {
         impl_->set_error_content(status);
     }
 
     void
-    response::set_string_content(std::string&& data, std::string_view content_type, httplib::status status)
+    response::set_string_content(std::string&& data, std::string_view content_type, httplib::http::status status)
     {
         impl_->set_string_content(std::move(data), content_type, status);
     }
 
     void
-    response::set_json_content(boost::json::value const& data, httplib::status status)
+    response::set_json_content(boost::json::value const& data, httplib::http::status status)
     {
         set_json_content(boost::json::value(data), status);
     }
 
     void
-    response::set_json_content(boost::json::value&& data, httplib::status status)
+    response::set_json_content(boost::json::value&& data, httplib::http::status status)
     {
         impl_->set_json_content(std::move(data), status);
     }
@@ -196,7 +196,7 @@ namespace httplib::server
     }
 
     void
-    response::set_redirect(std::string_view url, httplib::status status)
+    response::set_redirect(std::string_view url, httplib::http::status status)
     {
         impl_->set_redirect(url, status);
     }

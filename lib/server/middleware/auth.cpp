@@ -78,7 +78,7 @@ namespace httplib::server::middleware
     bool
     basic_auth_middleware::before(request& req, response& resp)
     {
-        auto auth = std::string(req.base()[field::authorization]);
+        auto auth = std::string(req.base()[http::field::authorization]);
         if (auth.starts_with("Basic "))
         {
             auto creds = base64_decode(std::string_view(auth).substr(6));
@@ -92,12 +92,12 @@ namespace httplib::server::middleware
             }
         }
 
-        resp.set(field::www_authenticate, std::string("Basic realm=\"") + impl_->realm_ + '"');
+        resp.set(http::field::www_authenticate, std::string("Basic realm=\"") + impl_->realm_ + '"');
         resp.set_json_content(
             {
                 { "error", "unauthorized" }
         },
-            status::unauthorized);
+            http::status::unauthorized);
         return false;
     }
 
@@ -138,7 +138,7 @@ namespace httplib::server::middleware
     bool
     bearer_auth_middleware::before(request& req, response& resp)
     {
-        auto auth = std::string(req.base()[field::authorization]);
+        auto auth = std::string(req.base()[http::field::authorization]);
         if (auth.starts_with("Bearer "))
         {
             auto token = std::string_view(auth).substr(7);
@@ -148,12 +148,12 @@ namespace httplib::server::middleware
             }
         }
 
-        resp.set(field::www_authenticate, std::string("Bearer realm=\"") + impl_->realm_ + '"');
+        resp.set(http::field::www_authenticate, std::string("Bearer realm=\"") + impl_->realm_ + '"');
         resp.set_json_content(
             {
                 { "error", "unauthorized" }
         },
-            status::unauthorized);
+            http::status::unauthorized);
         return false;
     }
 

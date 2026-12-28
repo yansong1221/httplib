@@ -1,6 +1,6 @@
 #include "router_impl.h"
-#include "enum_conv.hpp"
 #include "http/message.h"
+#include "httplib/http/enums.hpp"
 #include "path_segments.hpp"
 #include "request_impl.hpp"
 #include "response_impl.hpp"
@@ -129,7 +129,7 @@ namespace httplib::server
             }
             if (node->ws_handler)
             {
-                mask |= router_impl::method_mask { 1 } << static_cast<unsigned>(httplib::method::get);
+                mask |= router_impl::method_mask { 1 } << static_cast<unsigned>(httplib::http::method::get);
             }
         }
 
@@ -160,7 +160,7 @@ namespace httplib::server
     router_impl::router_impl() : root_(std::make_unique<Node>()) {}
 
     void
-    router_impl::set_http_handler_impl(method m, std::string_view key, coro_http_handler_type&& handler)
+    router_impl::set_http_handler_impl(httplib::http::method m, std::string_view key, coro_http_handler_type&& handler)
     {
         auto segments = detail::split_path_segments(key);
         auto node = insert(root_.get(), segments, 0);
@@ -290,7 +290,7 @@ namespace httplib::server
                         {
                             if ((match.allow_mask & (method_mask { 1 } << i)) != 0)
                             {
-                                auto const name = httplib::http::method_name_text(static_cast<method>(i));
+                                auto const name = httplib::http::method_name(static_cast<httplib::http::method>(i));
                                 if (!name.empty())
                                 {
                                     names[count++] = name;
@@ -309,12 +309,12 @@ namespace httplib::server
                             }
                             allow.append(names[i].data(), names[i].size());
                         }
-                        resp.set(field::allow, allow);
-                        resp.set_error_content(httplib::status::method_not_allowed);
+                        resp.set(http::field::allow, allow);
+                        resp.set_error_content(httplib::http::status::method_not_allowed);
                     }
                     else
                     {
-                        resp.set_error_content(httplib::status::not_found);
+                        resp.set_error_content(httplib::http::status::not_found);
                     }
                 }
             }
@@ -327,7 +327,7 @@ namespace httplib::server
         // not-found 处理器不绑定「是否命中节点」：未命中路由、路由 handler / 静态挂载产出的
         // 404、以及 before 短路后留下的 404 都走这里。它在 global_after 之前执行，让 after
         // 看到最终响应体；已在流式写出后则不再介入。
-        if (not_found_handler_ && resp.result() == httplib::status::not_found && !get_impl(resp).header_sent())
+        if (not_found_handler_ && resp.result() == httplib::http::status::not_found && !get_impl(resp).header_sent())
         {
             try
             {
@@ -393,7 +393,7 @@ namespace httplib::server
         // 无论是否注册了用户处理器，都先收口成 500 并关闭 keep-alive：
         // after aspect 与之后上行的异常都能看到一个确定的错误响应。
         resp.keep_alive(false);
-        resp.set_error_content(httplib::status::internal_server_error);
+        resp.set_error_content(httplib::http::status::internal_server_error);
 
         if (!exception_handler_)
         {
@@ -596,7 +596,9 @@ namespace httplib::server
     }
 
     void
-    router_impl::set_lazy_http_handler_impl(method m, std::string_view key, coro_http_handler_type&& handler)
+    router_impl::set_lazy_http_handler_impl(httplib::http::method m,
+                                            std::string_view key,
+                                            coro_http_handler_type&& handler)
     {
         auto segments = detail::split_path_segments(key);
         auto node = insert(root_.get(), segments, 0);

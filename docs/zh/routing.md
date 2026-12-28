@@ -8,43 +8,43 @@
 auto& router = svr.router();
 
 // 固定路径
-router.set_http_handler<method::get>("/api/hello", handler);
+router.set_http_handler<http::method::get>("/api/hello", handler);
 
 // 一次注册多个动词
-router.set_http_handler<method::get, method::head>("/api/thing", handler);
+router.set_http_handler<http::method::get, http::method::head>("/api/thing", handler);
 
 // 命名参数（默认返回 string_view；其他类型用 path_param<int>("id")）
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/user/:id", [](server::request& req, server::response& resp) {
         auto id = req.path_param("id");
     });
 
 // 正则约束
-router.set_http_handler<method::get>("/api/item/{id:^\\d+$}", handler);
+router.set_http_handler<http::method::get>("/api/item/{id:^\\d+$}", handler);
 
 // 通配符
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/files/*", [](server::request& req, server::response& resp) {
         auto path = req.path_param("*");
     });
 
 // 成员函数处理器
-router.set_http_handler<method::get>("/api/member", &MyClass::handler, my_instance);
+router.set_http_handler<http::method::get>("/api/member", &MyClass::handler, my_instance);
 
 // CONNECT 与其它动词一样走普通路由
 router.set_connect_handler("/tunnel", handler);
 
 // 惰性处理器：请求体按需流式读取，不预先物化
-router.set_lazy_http_handler<method::post>("/api/buffer", handler);
+router.set_lazy_http_handler<http::method::post>("/api/buffer", handler);
 
 // 在每个路由处理器之后运行（例如注入全局响应头）
 router.set_post_routing_handler([](server::request&, server::response& resp) {
-    resp.set(httplib::field::server, "httplib");
+    resp.set(httplib::http::field::server, "httplib");
 });
 
 // 自定义 404：未命中路由，或任何 handler 产出 404 时执行（405 等不触发）。
 router.set_http_not_found_handler([](server::request& req, server::response& resp) {
-    resp.set_string_content("Not found", "text/plain", httplib::status::not_found);
+    resp.set_string_content("Not found", "text/plain", httplib::http::status::not_found);
 });
 
 // 自定义异常响应：路由 handler 抛出的异常会进来。
@@ -54,7 +54,7 @@ router.set_exception_handler([](server::request&, server::response& resp,
     try {
         std::rethrow_exception(eptr);
     } catch (const std::invalid_argument& e) {
-        resp.set_string_content(e.what(), "text/plain", httplib::status::bad_request);
+        resp.set_string_content(e.what(), "text/plain", httplib::http::status::bad_request);
     }
 });
 ```
@@ -65,11 +65,11 @@ router.set_exception_handler([](server::request&, server::response& resp,
 
 ```cpp
 auto api = router.group("/api", auth_middleware{});
-api.set_http_handler<method::get>("/users", list_users);
+api.set_http_handler<http::method::get>("/users", list_users);
 api.use(logging_middleware{});  // 对 api 及其子组的所有路由生效
 
 auto v1 = api.group("/v1", rate_limit_middleware{});
-v1.set_http_handler<method::get>("/items/:id", get_item);
+v1.set_http_handler<http::method::get>("/items/:id", get_item);
 ```
 
 - 根作用域句柄是 `router`，公开继承 `sub_router`；`group()` 返回一个 `sub_router` 子句柄。
@@ -82,7 +82,7 @@ v1.set_http_handler<method::get>("/items/:id", get_item);
 
 ## 控制器
 
-`controller<Controller>` 把控制器实例与一个路由作用域绑定，省去每条路由重复传实例和写 `set_http_handler<method::...>`：
+`controller<Controller>` 把控制器实例与一个路由作用域绑定，省去每条路由重复传实例和写 `set_http_handler<http::method::...>`：
 
 ```cpp
 struct user_controller {
@@ -101,7 +101,7 @@ routes.del("/:id", &user_controller::remove);
 routes.use(logging_middleware{});  // 控制器级中间件
 ```
 
-- `get` / `head` / `post` / `put` / `patch` / `del` / `options` 对应常用动词；其它动词或一次注册多个方法用 `set_http_handler<method::...>`，lazy handler 用 `set_lazy_http_handler<method::...>`。
+- `get` / `head` / `post` / `put` / `patch` / `del` / `options` 对应常用动词；其它动词或一次注册多个方法用 `set_http_handler<http::method::...>`，lazy handler 用 `set_lazy_http_handler<http::method::...>`。
 - handler 必须是 `Controller` 或其基类的成员函数指针，普通函数或协程均可；尾随 aspect 只作用于该条路由。
 - 绑定 `group()` 子作用域时继承前缀与组中间件，绑定根 `router` 时等价于根作用域注册；`use()` 作用于当前绑定作用域。
 - 控制器实例由调用方持有，必须比 `http_server` 活得久；`controller` 不接管所有权。需要 WebSocket 或静态挂载时可通过 `routes.router()` 访问底层 `sub_router`。
@@ -117,7 +117,7 @@ routes.use(logging_middleware{});  // 控制器级中间件
 通配符」的顺序匹配，同一类内按注册顺序。通配符 `*` 至少消费一个段，并保留剩余
 路径中的空段（`/files/*` 命中 `/files/`，不命中 `/files`）。
 
-注意：公共 API 使用库自身的枚举 `httplib::method` 与 `httplib::status`（并非 `boost::beast::http`），头字段使用 `httplib::headers` / `httplib::field`，因此 Boost 类型不会泄漏到用户代码中。
+注意：公共 API 使用库自身的枚举 `httplib::http::method` 与 `httplib::http::status`（并非 `boost::beast::http`），头字段使用 `httplib::headers` / `httplib::http::field`，因此 Boost 类型不会泄漏到用户代码中。
 
 ## 响应类型
 
@@ -129,13 +129,13 @@ resp.set_string_content("Hello", "text/plain");
 resp.set_json_content({{"ok", true}, {"data", 42}});
 
 // 空响应（204 No Content）
-resp.set_empty_content(httplib::status::no_content);
+resp.set_empty_content(httplib::http::status::no_content);
 
 // 错误（默认 HTML body）
-resp.set_error_content(httplib::status::internal_server_error);
+resp.set_error_content(httplib::http::status::internal_server_error);
 
 // 重定向（status 默认 moved_permanently）
-resp.set_redirect("/new-location", httplib::status::moved_permanently);
+resp.set_redirect("/new-location", httplib::http::status::moved_permanently);
 
 // 文件发送（支持 Range / ETag / If-Modified-Since）
 resp.set_file_content("/path/to/file.pdf", req.base());
@@ -149,13 +149,13 @@ resp.set_form_data_content({
 ## Chunked 流式响应
 
 ```cpp
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/stream",
     [](server::request&, server::response& resp) -> net::awaitable<void> {
         auto writer = resp.create_stream_writer();   // shared_ptr，弱持有 response
         httplib::headers headers;
-        headers.set(httplib::field::content_type, "text/plain");
-        co_await writer->write_header(httplib::status::ok, headers);
+        headers.set(httplib::http::field::content_type, "text/plain");
+        co_await writer->write_header(httplib::http::status::ok, headers);
         for (int i = 0; i < 5; ++i) {
             co_await writer->write_body(net::buffer(std::format("chunk #{}\n", i)), i < 4);
         }
@@ -165,7 +165,7 @@ router.set_http_handler<method::get>(
 ## SSE（Server-Sent Events）
 
 ```cpp
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/sse", [](server::request&, server::response& resp) -> net::awaitable<void> {
         auto sse = resp.create_sse_writer();
         co_await sse->begin();
@@ -183,7 +183,7 @@ router.set_http_handler<method::get>(
 ## NDJSON（Newline Delimited JSON）
 
 ```cpp
-router.set_http_handler<method::get>(
+router.set_http_handler<http::method::get>(
     "/api/ndjson", [](server::request&, server::response& resp) -> net::awaitable<void> {
         auto w = resp.create_ndjson_writer();
         co_await w->begin();

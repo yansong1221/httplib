@@ -16,7 +16,6 @@
 #include "ws_forward_impl.h"
 #include <algorithm>
 #include <boost/algorithm/string/join.hpp>
-#include <boost/algorithm/string/predicate.hpp>
 #include <boost/asio/async_result.hpp>
 #include <boost/asio/socket_base.hpp>
 #include <boost/asio/use_awaitable.hpp>
@@ -723,13 +722,13 @@ namespace httplib::server
 
         std::string prefix = detail::strip_proxy_prefix(location);
 
-        router_.set_lazy_http_handler<method::get,
-                                      method::head,
-                                      method::post,
-                                      method::put,
-                                      method::patch,
-                                      method::delete_,
-                                      method::options>(
+        router_.set_lazy_http_handler<http::method::get,
+                                      http::method::head,
+                                      http::method::post,
+                                      http::method::put,
+                                      http::method::patch,
+                                      http::method::delete_,
+                                      http::method::options>(
             location,
             [this,
              self = shared_from_this(),

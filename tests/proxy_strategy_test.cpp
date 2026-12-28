@@ -399,13 +399,13 @@ TEST_CASE("proxy[group]: distributes round-robin across upstreams", "[proxy][gro
         [&]() -> net::awaitable<void>
         {
             server::http_server upstream1;
-            upstream1.router().template set_http_handler<httplib::method::get>(
+            upstream1.router().template set_http_handler<httplib::http::method::get>(
                 "/who",
                 [](server::request&, server::response& resp)
                 { resp.set_string_content(std::string("u1"), "text/plain"); });
 
             server::http_server upstream2;
-            upstream2.router().template set_http_handler<httplib::method::get>(
+            upstream2.router().template set_http_handler<httplib::http::method::get>(
                 "/who",
                 [](server::request&, server::response& resp)
                 { resp.set_string_content(std::string("u2"), "text/plain"); });
@@ -434,7 +434,7 @@ TEST_CASE("proxy[group]: distributes round-robin across upstreams", "[proxy][gro
             for (int i = 0; i < 6; ++i)
             {
                 auto resp = UNWRAP(co_await c.async_get("/api/who"));
-                REQUIRE(resp.result() == httplib::status::ok);
+                REQUIRE(resp.result() == httplib::http::status::ok);
                 hits.push_back(as_string(resp));
             }
 
@@ -467,13 +467,13 @@ TEST_CASE("proxy[group]: least_connections picks least busy upstream", "[proxy][
         [&]() -> net::awaitable<void>
         {
             server::http_server upstream1;
-            upstream1.router().template set_http_handler<httplib::method::get>(
+            upstream1.router().template set_http_handler<httplib::http::method::get>(
                 "/who",
                 [](server::request&, server::response& resp)
                 { resp.set_string_content(std::string("u1"), "text/plain"); });
 
             server::http_server upstream2;
-            upstream2.router().template set_http_handler<httplib::method::get>(
+            upstream2.router().template set_http_handler<httplib::http::method::get>(
                 "/who",
                 [](server::request&, server::response& resp)
                 { resp.set_string_content(std::string("u2"), "text/plain"); });
@@ -528,13 +528,13 @@ TEST_CASE("proxy[url-provider]: per-request single upstream URL", "[proxy][url-p
         [&]() -> net::awaitable<void>
         {
             server::http_server upstream1;
-            upstream1.router().template set_http_handler<httplib::method::get>(
+            upstream1.router().template set_http_handler<httplib::http::method::get>(
                 "/u1",
                 [](server::request&, server::response& resp)
                 { resp.set_string_content(std::string("u1"), "text/plain"); });
 
             server::http_server upstream2;
-            upstream2.router().template set_http_handler<httplib::method::get>(
+            upstream2.router().template set_http_handler<httplib::http::method::get>(
                 "/u2",
                 [](server::request&, server::response& resp)
                 { resp.set_string_content(std::string("u2"), "text/plain"); });
@@ -647,7 +647,7 @@ TEST_CASE("proxy[ticket]: lifecycle provider gets success and release by ticket"
         [&]() -> net::awaitable<void>
         {
             server::http_server upstream;
-            upstream.router().template set_http_handler<httplib::method::get>(
+            upstream.router().template set_http_handler<httplib::http::method::get>(
                 "/who",
                 [](server::request&, server::response& resp)
                 { resp.set_string_content(std::string("ok"), "text/plain"); });
@@ -668,7 +668,7 @@ TEST_CASE("proxy[ticket]: lifecycle provider gets success and release by ticket"
             c.set_timeout(std::chrono::seconds(10));
 
             auto resp = UNWRAP(co_await c.async_get("/api/who"));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             CHECK(as_string(resp) == "ok");
             CHECK(provider->acquired.load() >= 1);
             CHECK(provider->succeeded.load() >= 1);
@@ -753,7 +753,7 @@ TEST_CASE("proxy[ticket]: upstream transport failure is reported", "[proxy][tick
             c.set_timeout(std::chrono::seconds(10));
 
             auto resp = UNWRAP(co_await c.async_get("/api/who"));
-            CHECK(resp.result() == httplib::status::bad_gateway);
+            CHECK(resp.result() == httplib::http::status::bad_gateway);
             CHECK(provider->acquired.load() >= 1);
             CHECK(provider->failed.load() >= 1);
             CHECK(provider->succeeded.load() == 0);

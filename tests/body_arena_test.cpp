@@ -66,7 +66,7 @@ TEST_CASE("body_writer: arena-backed source is released with the writer", "[aren
         httplib::detail::body_writer<false, dummy_task> writer(&res);
         writer.set_string("hello arena", "text/plain");
         CHECK(res.allocated > 0);
-        CHECK(writer.base()[httplib::field::content_type] == "text/plain");
+        CHECK(writer.base()[httplib::http::field::content_type] == "text/plain");
     }
     CHECK(res.deallocated == res.allocated);
 }
@@ -171,15 +171,19 @@ TEST_CASE("server: arena-backed request/response objects survive keep-alive reus
     test_common::run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/text",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("hello"sv, "text/plain"sv); });
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/json",
                 [](httplib::server::request&, httplib::server::response& resp)
-                { resp.set_json_content(boost::json::value { { "ok", 1 } }); });
-            server.router().template set_http_handler<httplib::method::post>(
+                {
+                    resp.set_json_content(boost::json::value {
+                        { "ok", 1 }
+                    });
+                });
+            server.router().template set_http_handler<httplib::http::method::post>(
                 "/echo",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {

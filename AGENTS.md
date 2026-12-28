@@ -47,7 +47,7 @@ All four feature combinations build and pass. Two mechanisms, pick per situation
 
 ### Shared-library builds test the public API only
 
-`HTTPLIB_API` is declared on `include/httplib/` and nothing else, so `HTTPLIB_SHARED_LIBRARY=ON` exports the public API and only that. A test file that `#include`s a `lib/` internal header (`body/`, `compress/`, `db/`, `server/`, `client/`, `http/`, `stream/`, `util/`, `enum_conv.hpp`) calls symbols the DLL does not export and fails to link with `LNK2019`. `add_httplib_test()` detects those files and drops them under a shared build (it prints a `skipping white-box <file>` line at configure time); they still run in the static configuration. That is also why a **public** header declaring a function must carry `HTTPLIB_API` — a declaration without it links in a static build and fails only once someone builds a DLL.
+`HTTPLIB_API` is declared on `include/httplib/` and nothing else, so `HTTPLIB_SHARED_LIBRARY=ON` exports the public API and only that. A test file that `#include`s a `lib/` internal header (`body/`, `compress/`, `db/`, `server/`, `client/`, `http/`, `stream/`, `util/`) calls symbols the DLL does not export and fails to link with `LNK2019`. `add_httplib_test()` detects those files and drops them under a shared build (it prints a `skipping white-box <file>` line at configure time); they still run in the static configuration. That is also why a **public** header declaring a function must carry `HTTPLIB_API` — a declaration without it links in a static build and fails only once someone builds a DLL.
 
 ### Shared output directory
 

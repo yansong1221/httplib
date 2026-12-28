@@ -94,7 +94,7 @@ namespace httplib::client
         /// 到达（read_response_lazy）才注销。
         boost::system::error_code begin_write(std::shared_ptr<lazy_request_impl> const& writer);
 
-        net::awaitable<http_client::response_result> read_response_lazy(httplib::method method);
+        net::awaitable<http_client::response_result> read_response_lazy(httplib::http::method method);
 
         // body_writer 的连接写入原语：
         //   write_header 只写头；write_some 单步写；write 写到 need_buffer/完成。

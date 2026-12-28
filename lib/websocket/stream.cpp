@@ -160,7 +160,7 @@ namespace httplib::websocket
             {
                 return err(error::bad_http_version);
             }
-            if (req.method() != httplib::method::get)
+            if (req.method() != httplib::http::method::get)
             {
                 return err(error::bad_method);
             }

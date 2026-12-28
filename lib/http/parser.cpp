@@ -128,7 +128,7 @@ namespace httplib::http
         auto const version
             = static_cast<unsigned>(llhttp_get_http_major(p)) * 10u + static_cast<unsigned>(llhttp_get_http_minor(p));
         self.message_.version(version);
-        self.message_.result(static_cast<httplib::status>(p->status_code));
+        self.message_.result(static_cast<status>(p->status_code));
         if (!self.reason_.empty())
         {
             self.message_.reason(self.reason_);

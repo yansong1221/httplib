@@ -32,8 +32,8 @@ namespace httplib
         ~header();
 
         /// \brief 标准头的字段名。
-        /// \return 非标准头为 \c field::unknown ，此时以 \ref name_string 为准。
-        field name() const noexcept;
+        /// \return 非标准头为 \c http::field::unknown ，此时以 \ref name_string 为准。
+        httplib::http::field name() const noexcept;
 
         /// \brief 字段名原文，即线上写法；对非标准头同样有效。
         std::string_view name_string() const noexcept;
@@ -76,31 +76,31 @@ namespace httplib
 
         /// \brief 取第一个值。
         /// \return 字段不存在时为空 \c string_view 。
-        std::string_view operator[](field name) const;
+        std::string_view operator[](httplib::http::field name) const;
         std::string_view operator[](std::string_view name) const;
         /// \brief 取第一个值。
         /// \return 字段不存在时抛 \c std::out_of_range 。
-        std::string_view at(field name) const;
+        std::string_view at(httplib::http::field name) const;
         std::string_view at(std::string_view name) const;
 
         /// \brief 覆盖写入，同名字段原有值全部丢弃。
-        void set(field name, std::string_view value);
+        void set(httplib::http::field name, std::string_view value);
         void set(std::string_view name, std::string_view value);
         /// \brief 追加一个同名字段，不影响已有值。
-        void insert(field name, std::string_view value);
+        void insert(httplib::http::field name, std::string_view value);
         void insert(std::string_view name, std::string_view value);
 
         /// \brief 清除该字段名的全部值。
-        void erase(field name);
+        void erase(httplib::http::field name);
         void erase(std::string_view name);
 
-        bool has(field name) const;
+        bool has(httplib::http::field name) const;
         bool has(std::string_view name) const;
         /// \brief 该字段名出现的次数，1 表示无重复头。
-        std::size_t count(field name) const;
+        std::size_t count(httplib::http::field name) const;
         std::size_t count(std::string_view name) const;
         /// \brief 该字段名的全部值，顺序即线上顺序。
-        std::vector<std::string_view> values(field name) const;
+        std::vector<std::string_view> values(httplib::http::field name) const;
         std::vector<std::string_view> values(std::string_view name) const;
 
         /**

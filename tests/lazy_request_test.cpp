@@ -34,7 +34,7 @@ TEST_CASE("server lazy: read_string", "[server-lazy]")
     run(
         [](auto& server)
         {
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/string",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -46,7 +46,7 @@ TEST_CASE("server lazy: read_string", "[server-lazy]")
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_post("/string", std::string_view("hello lazy"), "text/plain"sv));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "hello lazy");
         });
 }
@@ -56,7 +56,7 @@ TEST_CASE("server lazy: read_json", "[server-lazy]")
     run(
         [](auto& server)
         {
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/json",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -88,9 +88,9 @@ TEST_CASE("server lazy: read_json", "[server-lazy]")
                                                           boost::json::value({
                                                               { "msg", "hi" }
             })));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             spdlog::info("client json ct={} body={}",
-                         std::string(resp.base()[httplib::field::content_type]),
+                         std::string(resp.base()[httplib::http::field::content_type]),
                          boost::json::serialize(resp.as_json()));
             REQUIRE(resp.as_json().at("msg").as_string() == "hi");
         });
@@ -101,7 +101,7 @@ TEST_CASE("server lazy: read_body default content-type dispatch", "[server-lazy]
     run(
         [](auto& server)
         {
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/any",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -118,7 +118,7 @@ TEST_CASE("server lazy: read_body default content-type dispatch", "[server-lazy]
                                                           boost::json::value({
                                                               { "a", 1 }
             })));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
         });
 }
 
@@ -127,7 +127,7 @@ TEST_CASE("server lazy: read_form_urlencoded", "[server-lazy]")
     run(
         [](auto& server)
         {
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/params",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -139,10 +139,10 @@ TEST_CASE("server lazy: read_form_urlencoded", "[server-lazy]")
         {
             httplib::query::params params;
             params.add("key", "url-value");
-            auto req = httplib::client::request(httplib::method::post, "/params");
+            auto req = httplib::client::request(httplib::http::method::post, "/params");
             req.set_body(std::move(params));
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "url-value");
         });
 }
@@ -152,7 +152,7 @@ TEST_CASE("server lazy: read_some_body streaming", "[server-lazy]")
     run(
         [](auto& server)
         {
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/raw",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -184,7 +184,7 @@ TEST_CASE("server lazy: read_some_body streaming", "[server-lazy]")
         {
             auto big = big_payload();
             auto resp = UNWRAP(co_await client.async_post("/raw", std::string_view(big), "text/plain"sv));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == big);
         });
 }
@@ -194,7 +194,7 @@ TEST_CASE("server lazy: body not consumed forces connection close", "[server-laz
     run(
         [](auto& server)
         {
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/ignore",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -208,10 +208,10 @@ TEST_CASE("server lazy: body not consumed forces connection close", "[server-laz
             auto resp = UNWRAP(co_await client.async_post("/ignore",
                                                           std::string_view("a request body that is never consumed"),
                                                           "text/plain"sv));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             // 服务端已发 Connection: close，客户端下一请求应自动重连并成功
             auto resp2 = UNWRAP(co_await client.async_post("/ignore", std::string_view("second"), "text/plain"sv));
-            REQUIRE(resp2.result() == httplib::status::ok);
+            REQUIRE(resp2.result() == httplib::http::status::ok);
         });
 }
 
@@ -220,14 +220,14 @@ TEST_CASE("server lazy: re-registering the same route replaces the handler", "[s
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::post>(
+            server.router().template set_http_handler<httplib::http::method::post>(
                 "/both",
                 [](httplib::server::request& req, httplib::server::response& resp)
                 {
                     REQUIRE(req.is_body_done());
                     resp.set_string_content(std::string("first-handler"), "text/plain");
                 });
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/both",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -239,7 +239,7 @@ TEST_CASE("server lazy: re-registering the same route replaces the handler", "[s
         [](auto& client) -> net::awaitable<void>
         {
             auto resp = UNWRAP(co_await client.async_post("/both", std::string_view("body"), "text/plain"sv));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             // 同一 (path, method) 只保留一个 handler：后注册的 lazy handler 覆盖先注册的 regular handler
             REQUIRE(resp.as_string() == "second-handler:body");
         });
@@ -250,7 +250,7 @@ TEST_CASE("server lazy: read_form_data with file upload", "[server-lazy]")
     run(
         [](auto& server)
         {
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/upload",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -269,10 +269,10 @@ TEST_CASE("server lazy: read_form_data with file upload", "[server-lazy]")
             httplib::form_data form;
             form.boundary = "----TestFormBoundary";
             form.fields.push_back({ "file", "data.txt", "text/plain", "file-contents" });
-            auto req = httplib::client::request(httplib::method::post, "/upload");
+            auto req = httplib::client::request(httplib::http::method::post, "/upload");
             req.set_body(std::move(form));
             auto resp = UNWRAP(co_await client.async_send_request(req));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             REQUIRE(resp.as_string() == "file-contents");
         });
 }
@@ -282,7 +282,7 @@ TEST_CASE("server lazy: typed read with ec reports errors without throwing", "[s
     run(
         [](auto& server)
         {
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/ec-ok",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -291,7 +291,7 @@ TEST_CASE("server lazy: typed read with ec reports errors without throwing", "[s
                     REQUIRE_FALSE(ec);
                     resp.set_string_content(std::move(data), "text/plain");
                 });
-            server.router().template set_lazy_http_handler<httplib::method::post>(
+            server.router().template set_lazy_http_handler<httplib::http::method::post>(
                 "/ec-fail",
                 [](httplib::server::request& req, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -323,11 +323,11 @@ TEST_CASE("server lazy: typed read with ec reports errors without throwing", "[s
         [](auto& client) -> net::awaitable<void>
         {
             auto ok = UNWRAP(co_await client.async_post("/ec-ok", std::string_view("with ec"), "text/plain"sv));
-            REQUIRE(ok.result() == httplib::status::ok);
+            REQUIRE(ok.result() == httplib::http::status::ok);
             REQUIRE(ok.as_string() == "with ec");
 
             auto fail = UNWRAP(co_await client.async_post("/ec-fail", std::string_view("streamed"), "text/plain"sv));
-            REQUIRE(fail.result() == httplib::status::ok);
+            REQUIRE(fail.result() == httplib::http::status::ok);
             REQUIRE(fail.as_string() == "ec-set");
         });
 }

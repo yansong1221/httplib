@@ -87,7 +87,7 @@ namespace httplib::server
             std::optional<ws_handler_entry> ws_handler;
 
             http_handler_entry&
-            handler_slot(method m)
+            handler_slot(httplib::http::method m)
             {
                 auto const idx = static_cast<std::size_t>(m);
                 if (idx >= handlers.size())
@@ -98,7 +98,7 @@ namespace httplib::server
             }
 
             http_handler_entry const*
-            find_handler(method m) const
+            find_handler(httplib::http::method m) const
             {
                 auto const idx = static_cast<std::size_t>(m);
                 if (idx >= handlers.size() || !handlers[idx].handler)
@@ -142,7 +142,7 @@ namespace httplib::server
 
         void reset();
 
-        void set_http_handler_impl(method m, std::string_view key, coro_http_handler_type&& handler);
+        void set_http_handler_impl(httplib::http::method m, std::string_view key, coro_http_handler_type&& handler);
         void set_not_found_handler_impl(coro_http_handler_type&& handler);
         void set_exception_handler_impl(coro_exception_handler_type&& handler);
         net::awaitable<bool> handle_exception(request& req, response& resp, std::exception_ptr eptr);
@@ -151,7 +151,9 @@ namespace httplib::server
                                  websocket_conn::coro_message_handler_type&& message_handler,
                                  websocket_conn::coro_close_handler_type&& close_handler);
         void set_post_routing_handler_impl(coro_http_handler_type&& handler);
-        void set_lazy_http_handler_impl(method m, std::string_view key, coro_http_handler_type&& handler);
+        void set_lazy_http_handler_impl(httplib::http::method m,
+                                        std::string_view key,
+                                        coro_http_handler_type&& handler);
         void use_impl(coro_mw_handler_type&& before, coro_mw_handler_type&& after);
 
       private:

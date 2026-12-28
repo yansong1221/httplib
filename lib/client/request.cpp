@@ -1,6 +1,6 @@
 #include "httplib/client/request.hpp"
 #include "headers_impl.hpp"
-#include "http/field.hpp"
+#include "httplib/http/enums.hpp"
 #include "request_impl.h"
 #include "util/mime_types.hpp"
 #include <boost/json/value.hpp>
@@ -37,7 +37,7 @@ namespace httplib::client
         return *self.impl_;
     }
 
-    request::request(httplib::method method, std::string_view target, httplib::headers const& headers)
+    request::request(httplib::http::method method, std::string_view target, httplib::headers const& headers)
         : impl_(std::make_shared<impl>(method, target))
     {
         replace(headers);
@@ -49,7 +49,7 @@ namespace httplib::client
 
     request::request(std::shared_ptr<impl> impl) : impl_(std::move(impl)) {}
 
-    request::request(httplib::method method,
+    request::request(httplib::http::method method,
                      std::string_view path,
                      httplib::query::params const& params,
                      httplib::headers const& headers)
@@ -58,14 +58,14 @@ namespace httplib::client
         replace(headers);
     }
 
-    httplib::method
+    httplib::http::method
     request::method() const
     {
         return impl_->base().method();
     }
 
     void
-    request::method(httplib::method v)
+    request::method(httplib::http::method v)
     {
         impl_->base().method(v);
     }
@@ -83,7 +83,7 @@ namespace httplib::client
     }
 
     std::string_view
-    request::operator[](httplib::field name) const
+    request::operator[](httplib::http::field name) const
     {
         return impl_->base()[httplib::http::field_name(name)];
     }
@@ -95,7 +95,7 @@ namespace httplib::client
     }
 
     std::string_view
-    request::at(httplib::field name) const
+    request::at(httplib::http::field name) const
     {
         return impl_->base().at(httplib::http::field_name(name));
     }
@@ -106,7 +106,7 @@ namespace httplib::client
         return impl_->base().at(name);
     }
     void
-    request::insert(httplib::field name, std::string_view value)
+    request::insert(httplib::http::field name, std::string_view value)
     {
         impl_->base().insert(httplib::http::field_name(name), value);
     }
@@ -118,7 +118,7 @@ namespace httplib::client
     }
 
     void
-    request::set(httplib::field name, std::string_view value)
+    request::set(httplib::http::field name, std::string_view value)
     {
         impl_->base().set(httplib::http::field_name(name), value);
     }
@@ -130,7 +130,7 @@ namespace httplib::client
     }
 
     void
-    request::erase(httplib::field name)
+    request::erase(httplib::http::field name)
     {
         impl_->base().erase(httplib::http::field_name(name));
     }
@@ -142,7 +142,7 @@ namespace httplib::client
     }
 
     bool
-    request::has(httplib::field name) const
+    request::has(httplib::http::field name) const
     {
         return impl_->base().find(httplib::http::field_name(name)) != impl_->base().end();
     }
@@ -154,7 +154,7 @@ namespace httplib::client
     }
 
     std::size_t
-    request::count(httplib::field name) const
+    request::count(httplib::http::field name) const
     {
         return impl_->base().count(httplib::http::field_name(name));
     }

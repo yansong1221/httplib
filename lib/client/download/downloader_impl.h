@@ -66,7 +66,7 @@ namespace httplib::client
 
         downloader::config get_config() const;
         downloader::state current_state() const;
-        httplib::status http_status() const;
+        httplib::http::status http_status() const;
 
         net::awaitable<boost::system::error_code> async_download(std::string_view url,
                                                                  fs::path const& save_path,
@@ -114,7 +114,7 @@ namespace httplib::client
         /// different origin's If-None-Match / If-Modified-Since. `req_headers`
         /// must already contain the fully merged per-request headers.
         net::awaitable<boost::system::result<send_result>> send_request(url::url_info const& ui,
-                                                                        httplib::method m,
+                                                                        httplib::http::method m,
                                                                         httplib::headers req_headers);
 
         /// Single-stream download with resume-on-interruption. Streams the body
@@ -138,9 +138,9 @@ namespace httplib::client
         std::atomic<bool> cancelled_ { false };
 
         /// Terminal HTTP status of the current/most recent run, exposed through
-        /// the public http_status() accessor. `status::unknown` until a response
+        /// the public http_status() accessor. `http::status::unknown` until a response
         /// is parsed.
-        std::atomic<httplib::status> http_status_ { httplib::status::unknown };
+        std::atomic<httplib::http::status> http_status_ { httplib::http::status::unknown };
 
         /// Per-run cancellation source. async_download() installs a fresh signal
         /// for each run and binds it to the run's coroutine, so cancel() aborts

@@ -18,7 +18,7 @@ TEST_CASE("SSE: server sends single event", "[sse]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/events",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -31,9 +31,9 @@ TEST_CASE("SSE: server sends single event", "[sse]")
         {
             std::vector<httplib::client::sse_reader::sse_event> events;
 
-            httplib::client::request req(httplib::method::get, "/events");
+            httplib::client::request req(httplib::http::method::get, "/events");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             auto sse = resp.create_sse_reader();
 
             co_await collect_sse_events(*sse, events);
@@ -49,7 +49,7 @@ TEST_CASE("SSE: server sends multiple events", "[sse]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/events",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -64,9 +64,9 @@ TEST_CASE("SSE: server sends multiple events", "[sse]")
         {
             std::vector<httplib::client::sse_reader::sse_event> events;
 
-            httplib::client::request req(httplib::method::get, "/events");
+            httplib::client::request req(httplib::http::method::get, "/events");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             auto sse = resp.create_sse_reader();
 
             co_await collect_sse_events(*sse, events);
@@ -84,7 +84,7 @@ TEST_CASE("SSE: event with id and type", "[sse]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/events",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -97,9 +97,9 @@ TEST_CASE("SSE: event with id and type", "[sse]")
         {
             std::vector<httplib::client::sse_reader::sse_event> events;
 
-            httplib::client::request req(httplib::method::get, "/events");
+            httplib::client::request req(httplib::http::method::get, "/events");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             auto sse = resp.create_sse_reader();
 
             co_await collect_sse_events(*sse, events);
@@ -117,7 +117,7 @@ TEST_CASE("SSE: retry interval", "[sse]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/events",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -130,9 +130,9 @@ TEST_CASE("SSE: retry interval", "[sse]")
         {
             std::vector<httplib::client::sse_reader::sse_event> events;
 
-            httplib::client::request req(httplib::method::get, "/events");
+            httplib::client::request req(httplib::http::method::get, "/events");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             auto sse = resp.create_sse_reader();
 
             co_await collect_sse_events(*sse, events);
@@ -149,7 +149,7 @@ TEST_CASE("SSE: comment is ignored", "[sse]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/events",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -163,9 +163,9 @@ TEST_CASE("SSE: comment is ignored", "[sse]")
         {
             std::vector<httplib::client::sse_reader::sse_event> events;
 
-            httplib::client::request req(httplib::method::get, "/events");
+            httplib::client::request req(httplib::http::method::get, "/events");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             auto sse = resp.create_sse_reader();
 
             co_await collect_sse_events(*sse, events);
@@ -185,7 +185,7 @@ TEST_CASE("SSE: Content-Type is text/event-stream", "[sse]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/events",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -196,13 +196,13 @@ TEST_CASE("SSE: Content-Type is text/event-stream", "[sse]")
         },
         [](auto& client) -> net::awaitable<void>
         {
-            httplib::client::request req(httplib::method::get, "/events");
+            httplib::client::request req(httplib::http::method::get, "/events");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             auto sse = resp.create_sse_reader();
 
-            REQUIRE(resp[httplib::field::content_type] == "text/event-stream");
-            REQUIRE(resp[httplib::field::cache_control] == "no-cache");
+            REQUIRE(resp[httplib::http::field::content_type] == "text/event-stream");
+            REQUIRE(resp[httplib::http::field::cache_control] == "no-cache");
             co_return;
         });
 }
@@ -216,7 +216,7 @@ TEST_CASE("SSE: client can stop receiving by returning false", "[sse]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/events",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -231,9 +231,9 @@ TEST_CASE("SSE: client can stop receiving by returning false", "[sse]")
         {
             std::vector<httplib::client::sse_reader::sse_event> events;
 
-            httplib::client::request req(httplib::method::get, "/events");
+            httplib::client::request req(httplib::http::method::get, "/events");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             auto sse = resp.create_sse_reader();
 
             while (!sse->is_done())
@@ -263,7 +263,7 @@ TEST_CASE("SSE: multi-line data", "[sse]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/events",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -276,9 +276,9 @@ TEST_CASE("SSE: multi-line data", "[sse]")
         {
             std::vector<httplib::client::sse_reader::sse_event> events;
 
-            httplib::client::request req(httplib::method::get, "/events");
+            httplib::client::request req(httplib::http::method::get, "/events");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             auto sse = resp.create_sse_reader();
 
             co_await collect_sse_events(*sse, events);
@@ -298,7 +298,7 @@ TEST_CASE("SSE: lazy response reader", "[sse]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/events",
                 [](httplib::server::request&, httplib::server::response& resp) -> net::awaitable<void>
                 {
@@ -311,9 +311,9 @@ TEST_CASE("SSE: lazy response reader", "[sse]")
         {
             std::vector<httplib::client::sse_reader::sse_event> events;
 
-            httplib::client::request req(httplib::method::get, "/events");
+            httplib::client::request req(httplib::http::method::get, "/events");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
 
             auto sse = resp.create_sse_reader();
             co_await collect_sse_events(*sse, events);
@@ -328,7 +328,7 @@ TEST_CASE("SSE: reader flushes final event without trailing blank line", "[sse]"
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/events",
                 [](httplib::server::request&, httplib::server::response& resp)
                 {
@@ -338,9 +338,9 @@ TEST_CASE("SSE: reader flushes final event without trailing blank line", "[sse]"
         },
         [](auto& client) -> net::awaitable<void>
         {
-            httplib::client::request req(httplib::method::get, "/events");
+            httplib::client::request req(httplib::http::method::get, "/events");
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            REQUIRE(resp.result() == httplib::status::ok);
+            REQUIRE(resp.result() == httplib::http::status::ok);
             auto sse = resp.create_sse_reader();
 
             std::vector<httplib::client::sse_reader::sse_event> events;
@@ -427,7 +427,7 @@ TEST_CASE("SSE: reader decodes gzip-compressed event stream", "[sse]")
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/events-gzip",
                 [](httplib::server::request&, httplib::server::response& resp)
                 { resp.set_string_content("data: hello gzip\n\n"sv, "text/event-stream"sv); });
@@ -435,11 +435,11 @@ TEST_CASE("SSE: reader decodes gzip-compressed event stream", "[sse]")
         [](auto& client) -> net::awaitable<void>
         {
             httplib::headers headers;
-            headers.set(httplib::field::accept_encoding, "gzip");
-            httplib::client::request req(httplib::method::get, "/events-gzip", headers);
+            headers.set(httplib::http::field::accept_encoding, "gzip");
+            httplib::client::request req(httplib::http::method::get, "/events-gzip", headers);
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            REQUIRE(resp.result() == httplib::status::ok);
-            REQUIRE(resp[httplib::field::content_encoding] == "gzip");
+            REQUIRE(resp.result() == httplib::http::status::ok);
+            REQUIRE(resp[httplib::http::field::content_encoding] == "gzip");
 
             std::vector<httplib::client::sse_reader::sse_event> events;
             auto sse = resp.create_sse_reader();
@@ -459,7 +459,7 @@ TEST_CASE("SSE: reader decodes large gzip event stream without truncation", "[ss
     run(
         [](auto& server)
         {
-            server.router().template set_http_handler<httplib::method::get>(
+            server.router().template set_http_handler<httplib::http::method::get>(
                 "/events-gzip-large",
                 [](httplib::server::request&, httplib::server::response& resp)
                 {
@@ -475,11 +475,11 @@ TEST_CASE("SSE: reader decodes large gzip event stream without truncation", "[ss
         [](auto& client) -> net::awaitable<void>
         {
             httplib::headers headers;
-            headers.set(httplib::field::accept_encoding, "gzip");
-            httplib::client::request req(httplib::method::get, "/events-gzip-large", headers);
+            headers.set(httplib::http::field::accept_encoding, "gzip");
+            httplib::client::request req(httplib::http::method::get, "/events-gzip-large", headers);
             auto resp = UNWRAP(co_await client.async_send_request(req, httplib::client::http_client::body_mode::lazy));
-            REQUIRE(resp.result() == httplib::status::ok);
-            REQUIRE(resp[httplib::field::content_encoding] == "gzip");
+            REQUIRE(resp.result() == httplib::http::status::ok);
+            REQUIRE(resp[httplib::http::field::content_encoding] == "gzip");
 
             auto sse = resp.create_sse_reader();
             std::vector<httplib::client::sse_reader::sse_event> events;

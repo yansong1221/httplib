@@ -184,7 +184,7 @@ namespace httplib::server::middleware
                         {
                             { "error", "rate limit client table is full" }
                     },
-                        status::too_many_requests);
+                        http::status::too_many_requests);
                     return false;
                 }
 
@@ -214,7 +214,7 @@ namespace httplib::server::middleware
                 {
                     { "error", "too many requests" }
             },
-                status::too_many_requests);
+                http::status::too_many_requests);
             return false;
         }
 
