@@ -11,42 +11,25 @@
 #include <cstdint>
 #include <fstream>
 #include <memory>
+#include <memory_resource>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace httplib::detail
 {
     namespace json = boost::json;
 
-    /** 增量字节生产者（写方向的类型层）。
-
-        每次 `next` 产出一块字节；`more == true` 表示后面还有块。取代旧 per-type beast writer：
-        业务类型只负责产出字节，压缩与传输由外层 source 链 / `http::buffer_body` 负责。
-
-        source 自持产出所需的业务数据（string/json/query_params/form_data 各存一份），body_writer
-        只持有 source，不再另存 payload。
-    */
-    class source
+    /// 增量字节生产者的块类型（`more == true` 表示后面还有块）。
+    /// 各具体 source 非虚，由 @ref source_variant 标签联合分派；压缩与传输由 body_writer 负责。
+    struct source
     {
-      public:
         using chunk_t = std::optional<std::pair<net::const_buffer, bool>>;
-
-        virtual ~source() = default;
-        virtual chunk_t next(boost::system::error_code& ec) = 0;
-
-        /// 已知整体字节数时返回（供 body_writer 自动设置 Content-Length 与判断可否合并写出）；
-        /// 流式/压缩等未知时 nullopt。
-        virtual std::optional<std::uint64_t>
-        content_length() const
-        {
-            return std::nullopt;
-        }
     };
-
-    using source_ptr = std::shared_ptr<source>;
 
     /// 单块字符串，一次产出。
     class string_source : public source
@@ -55,7 +38,7 @@ namespace httplib::detail
         explicit string_source(std::string data) : data_(std::move(data)) {}
 
         chunk_t
-        next(boost::system::error_code& ec) override
+        next(boost::system::error_code& ec)
         {
             ec = {};
             if (done_)
@@ -67,7 +50,7 @@ namespace httplib::detail
         }
 
         std::optional<std::uint64_t>
-        content_length() const override
+        content_length() const
         {
             return data_.size();
         }
@@ -84,7 +67,7 @@ namespace httplib::detail
         explicit json_source(boost::json::value value) : value_(std::move(value)) { serializer_.reset(&value_); }
 
         chunk_t
-        next(boost::system::error_code& ec) override
+        next(boost::system::error_code& ec)
         {
             ec = {};
             // serializer::read 的前置条件是 done() == false，不能再对它调用。
@@ -101,6 +84,12 @@ namespace httplib::detail
             return std::make_pair(net::const_buffer(len.data(), len.size()), !done_);
         }
 
+        std::optional<std::uint64_t>
+        content_length() const
+        {
+            return std::nullopt;
+        }
+
       private:
         boost::json::value value_;
         json::serializer serializer_;
@@ -115,7 +104,7 @@ namespace httplib::detail
         explicit query_params_source(httplib::query::params value) : buffer_(value.encoded()) {}
 
         chunk_t
-        next(boost::system::error_code& ec) override
+        next(boost::system::error_code& ec)
         {
             ec = {};
             if (done_)
@@ -127,7 +116,7 @@ namespace httplib::detail
         }
 
         std::optional<std::uint64_t>
-        content_length() const override
+        content_length() const
         {
             return buffer_.size();
         }
@@ -142,27 +131,18 @@ namespace httplib::detail
     {
       public:
         chunk_t
-        next(boost::system::error_code& ec) override
+        next(boost::system::error_code& ec)
         {
             ec = {};
             return std::nullopt;
         }
 
         std::optional<std::uint64_t>
-        content_length() const override
+        content_length() const
         {
             return 0;
         }
     };
-
-    /// 共享的单例空 source：无状态（不产字节、长度恒 0），set_empty() 复用同一实例，
-    /// 避免每次造一个新的。
-    inline source_ptr
-    shared_empty_source()
-    {
-        static source_ptr instance = std::make_shared<empty_source>();
-        return instance;
-    }
 
     /// 递增构建 multipart/form-data（字段 + 文件流），自持 form_data。
     class form_data_source : public source
@@ -170,7 +150,13 @@ namespace httplib::detail
       public:
         explicit form_data_source(httplib::form_data body);
 
-        chunk_t next(boost::system::error_code& ec) override;
+        chunk_t next(boost::system::error_code& ec);
+
+        std::optional<std::uint64_t>
+        content_length() const
+        {
+            return std::nullopt;
+        }
 
       private:
         httplib::form_data body_;
@@ -206,7 +192,7 @@ namespace httplib::detail
                     std::string boundary);
 
         std::optional<std::uint64_t>
-        content_length() const override
+        content_length() const
         {
             if (!file_.is_open())
             {
@@ -225,7 +211,7 @@ namespace httplib::detail
             return std::nullopt;
         }
 
-        chunk_t next(boost::system::error_code& ec) override;
+        chunk_t next(boost::system::error_code& ec);
 
       private:
         std::size_t read(char* dest, std::size_t n);
@@ -248,6 +234,143 @@ namespace httplib::detail
         };
         step step_ = step::header;
         char buf_[file_source_chunk_size] = {};
+    };
+
+    /// body_writer 持有的内容 source（标签联合代替 shared_ptr<source> 虚多态）。
+    ///
+    /// 热路径的 monostate / empty_source / string_source / query_params_source 直接内联在
+    /// 联合中，无虚表、无单独分配；json_source（32KiB 缓冲）、form_data_source 与
+    /// file_source（64KiB 缓冲）用 unique_ptr 持有，避免撑大每个 response 对象。
+    template <typename T>
+    struct pmr_source_deleter
+    {
+        std::pmr::memory_resource* arena = nullptr;
+        void
+        operator()(T* p) const noexcept
+        {
+            if (!p)
+            {
+                return;
+            }
+            std::pmr::polymorphic_allocator<T> alloc { arena ? arena : std::pmr::get_default_resource() };
+            std::destroy_at(p);
+            alloc.deallocate(p, 1);
+        }
+    };
+
+    template <typename T>
+    using pmr_source_ptr = std::unique_ptr<T, pmr_source_deleter<T>>;
+
+    class source_variant
+    {
+      public:
+        using variant_type = std::variant<std::monostate,
+                                          empty_source,
+                                          string_source,
+                                          query_params_source,
+                                          pmr_source_ptr<json_source>,
+                                          pmr_source_ptr<form_data_source>,
+                                          pmr_source_ptr<file_source>>;
+
+        bool
+        has_value() const noexcept
+        {
+            return !std::holds_alternative<std::monostate>(value_);
+        }
+        explicit operator bool() const noexcept
+        {
+            return has_value();
+        }
+        void
+        reset() noexcept
+        {
+            value_.emplace<std::monostate>();
+        }
+
+        template <typename T, typename... Args>
+        void
+        emplace(std::pmr::memory_resource* arena, Args&&... args)
+        {
+            if constexpr (std::is_same_v<T, json_source> || std::is_same_v<T, form_data_source>
+                          || std::is_same_v<T, file_source>)
+            {
+                std::pmr::polymorphic_allocator<T> alloc { arena ? arena : std::pmr::get_default_resource() };
+                auto* p = alloc.allocate(1);
+                try
+                {
+                    std::construct_at(p, std::forward<Args>(args)...);
+                }
+                catch (...)
+                {
+                    alloc.deallocate(p, 1);
+                    throw;
+                }
+                value_.template emplace<pmr_source_ptr<T>>(p, pmr_source_deleter<T> { arena });
+            }
+            else
+            {
+                value_.template emplace<T>(std::forward<Args>(args)...);
+            }
+        }
+
+        source::chunk_t
+        next(boost::system::error_code& ec)
+        {
+            return std::visit(
+                [&](auto& s) -> source::chunk_t
+                {
+                    using T = std::decay_t<decltype(s)>;
+                    if constexpr (std::is_same_v<T, std::monostate>)
+                    {
+                        ec = {};
+                        return std::nullopt;
+                    }
+                    else if constexpr (std::is_same_v<T, pmr_source_ptr<json_source>>
+                                       || std::is_same_v<T, pmr_source_ptr<form_data_source>>
+                                       || std::is_same_v<T, pmr_source_ptr<file_source>>)
+                    {
+                        if (!s)
+                        {
+                            ec = {};
+                            return std::nullopt;
+                        }
+                        return s->next(ec);
+                    }
+                    else
+                    {
+                        return s.next(ec);
+                    }
+                },
+                value_);
+        }
+
+        std::optional<std::uint64_t>
+        content_length() const
+        {
+            return std::visit(
+                [](auto const& s) -> std::optional<std::uint64_t>
+                {
+                    using T = std::decay_t<decltype(s)>;
+                    if constexpr (std::is_same_v<T, std::monostate>)
+                    {
+                        return std::nullopt;
+                    }
+                    else if constexpr (std::is_same_v<T, pmr_source_ptr<json_source>>
+                                       || std::is_same_v<T, pmr_source_ptr<form_data_source>>
+                                       || std::is_same_v<T, pmr_source_ptr<file_source>>)
+                    {
+                        return s ? s->content_length() : std::nullopt;
+                    }
+                    else
+                    {
+                        return s.content_length();
+                    }
+                },
+                value_);
+        }
+
+      private:
+        variant_type value_;
     };
 
 } // namespace httplib::detail

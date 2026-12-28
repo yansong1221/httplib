@@ -163,7 +163,7 @@ namespace httplib::detail
         {
             reset();
             message_set(msg_, httplib::field::content_type, content_type);
-            source_ = make_source<httplib::detail::string_source>(std::move(data));
+            source_.emplace<httplib::detail::string_source>(arena_, std::move(data));
         }
 
         void
@@ -173,7 +173,7 @@ namespace httplib::detail
             message_set(msg_, httplib::field::content_type, "application/json; charset=utf-8");
             message_set(msg_, httplib::field::cache_control, "no-store");
 
-            source_ = make_source<httplib::detail::json_source>(std::move(data));
+            source_.emplace<httplib::detail::json_source>(arena_, std::move(data));
         }
 
         void
@@ -181,7 +181,7 @@ namespace httplib::detail
         {
             reset();
             message_set(msg_, httplib::field::content_type, "application/x-www-form-urlencoded");
-            source_ = make_source<httplib::detail::query_params_source>(std::move(data));
+            source_.emplace<httplib::detail::query_params_source>(arena_, std::move(data));
         }
 
         void
@@ -189,7 +189,7 @@ namespace httplib::detail
         {
             reset();
             message_set(msg_, httplib::field::content_type, "multipart/form-data; boundary=" + data.boundary);
-            source_ = make_source<httplib::detail::form_data_source>(std::move(data));
+            source_.emplace<httplib::detail::form_data_source>(arena_, std::move(data));
         }
 
         void
@@ -199,10 +199,11 @@ namespace httplib::detail
             if (ranges.empty() || ranges.size() == 1)
             {
                 message_set(msg_, httplib::field::content_type, content_type);
-                source_ = make_source<httplib::detail::file_source>(std::move(file),
-                                                                    std::move(ranges),
-                                                                    std::move(content_type),
-                                                                    "");
+                source_.emplace<httplib::detail::file_source>(arena_,
+                                                              std::move(file),
+                                                              std::move(ranges),
+                                                              std::move(content_type),
+                                                              "");
             }
             else
             {
@@ -210,19 +211,21 @@ namespace httplib::detail
                 message_set(msg_,
                             httplib::field::content_type,
                             std::format("multipart/byteranges; boundary={}", boundary));
-                source_ = make_source<httplib::detail::file_source>(std::move(file),
-                                                                    std::move(ranges),
-                                                                    std::move(content_type),
-                                                                    std::move(boundary));
+                source_.emplace<httplib::detail::file_source>(arena_,
+                                                              std::move(file),
+                                                              std::move(ranges),
+                                                              std::move(content_type),
+                                                              std::move(boundary));
             }
         }
+
         void
         set_empty()
         {
             reset();
             // 空 body 也挂一个 source（长度 0、不产字节），使分帧统一走 source 长度这条路径，
-            // 而不是在 prepare_payload() 里再对"无 source"分一种情况。空 source 无状态，共享单例。
-            source_ = httplib::detail::shared_empty_source();
+            // 而不是在 prepare_payload() 里再对"无 source"分一种情况。空 source 无状态，直接内联。
+            source_.emplace<httplib::detail::empty_source>(arena_);
         }
 
         /// 丢弃 body payload 与编码器状态，但保留 header（含 Content-Length 及其分帧）。
@@ -265,7 +268,7 @@ namespace httplib::detail
             // 而 HTTP/1.0 没有 chunked 传输编码，只能不写 Content-Length、靠关连接定界 body。
             // 空 body（长度已知为 0）无需编码，交给下面的长度分支记 CL:0。
             if (!message_get(msg_, httplib::field::content_encoding).empty() && source_
-                && source_->content_length() != 0)
+                && source_.content_length() != 0)
             {
                 message_erase(msg_, httplib::field::content_length);
                 msg_.body() = {};
@@ -273,7 +276,7 @@ namespace httplib::detail
             }
             else if (source_)
             {
-                if (auto length = source_->content_length())
+                if (auto length = source_.content_length())
                 {
                     // source 自己知道长度：以它为准，顺带覆盖上一个 body 可能残留的 Content-Length。
                     msg_.chunked(false);
@@ -423,14 +426,14 @@ namespace httplib::detail
             // 单块大小），header 与 body 可一次写出。
             // 空 body 不能走这条快路径：empty_source 不产块，且序列化器从初始状态一次
             // async_write 时不会驱动到 done，204 响应会让客户端一直等下去。
-            auto const body_length = source_->content_length();
+            auto const body_length = source_.content_length();
             if (!body_length || *body_length == 0 || *body_length > coalesce_limit_)
             {
                 co_return co_await write_message_locked(headers_only);
             }
 
             boost::system::error_code ec;
-            auto chunk = source_->next(ec);
+            auto chunk = source_.next(ec);
             // 已知正长度且未超阈值，内置 source 一次 next() 必然产出全部 body；
             // 违约（无块或仍有后续块）时不能写出残缺响应，直接关闭连接。
             if (ec || !chunk || chunk->second)
@@ -516,20 +519,6 @@ namespace httplib::detail
             return message_t(typename message_t::allocator_type { arena });
         }
 
-        /// 内容 source 在请求 arena 存在时从 arena 分配（响应路径），否则退回堆分配
-        /// （客户端等没有请求级 arena 的路径）。
-        template <typename T, typename... Args>
-        httplib::detail::source_ptr
-        make_source(Args&&... args)
-        {
-            if (arena_)
-            {
-                return std::allocate_shared<T>(std::pmr::polymorphic_allocator<T> {arena_},
-                                               std::forward<Args>(args)...);
-            }
-            return std::make_shared<T>(std::forward<Args>(args)...);
-        }
-
         net::awaitable<util::async_mutex::guard>
         lock_write()
         {
@@ -589,7 +578,7 @@ namespace httplib::detail
             // 是否为空），而正因为没有字节可编码，才更不能凭空造出一个压缩流。
             // 注意不能靠 sr.is_done() 判断——实测头写完后它仍是 false，还需再 consume 一次
             // 才认到 body 结束。
-            if (!source_ || source_->content_length() == 0)
+            if (!source_ || source_.content_length() == 0)
             {
                 co_return co_await write_raw_locked(net::const_buffer {}, false);
             }
@@ -603,7 +592,7 @@ namespace httplib::detail
                 httplib::detail::source::chunk_t chunk;
                 if (source_)
                 {
-                    chunk = source_->next(ec);
+                    chunk = source_.next(ec);
                     if (ec)
                     {
                         co_return ec;
@@ -757,7 +746,7 @@ namespace httplib::detail
         // 服务端路径的内部状态从请求 arena 分配，guard / waiter 必须在 arena reset 前销毁。
         std::optional<util::async_mutex> write_mutex_;
 
-        httplib::detail::source_ptr source_;
+        httplib::detail::source_variant source_;
 
         /// header 写出成功事实闩锁，见 @ref header_sent。
         bool header_sent_ = false;
