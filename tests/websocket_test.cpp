@@ -1217,3 +1217,76 @@ TEST_CASE("websocket: handshake unsupported version returns 426", "[websocket]")
             co_return;
         });
 }
+
+// ===========================================================================
+// 回调期出站合批：一次读批内的多条 frame 回显保持顺序，超 64KB 阈值自动分段写出
+// ===========================================================================
+
+TEST_CASE("websocket: pipelined frames are echoed in order with batched writes", "[websocket]")
+{
+    run_ws(
+        [](auto& server)
+        {
+            server.router().set_ws_handler(
+                "/ws-pipe",
+                [](httplib::server::websocket_conn::weak_ptr) -> net::awaitable<void> { co_return; },
+                [](httplib::server::websocket_conn::weak_ptr conn,
+                   httplib::websocket_message msg) -> net::awaitable<void>
+                {
+                    if (auto c = conn.lock())
+                    {
+                        boost::system::error_code ec;
+                        co_await c->async_send(msg, ec);
+                    }
+                    co_return;
+                },
+                [](httplib::server::websocket_conn::weak_ptr, boost::system::error_code) -> net::awaitable<void>
+                { co_return; });
+        },
+        [](auto& pool, auto& ep) -> net::awaitable<void>
+        {
+            boost::system::error_code ec;
+            raw_ws_conn conn(pool.get_executor());
+            co_await raw_ws_upgrade(conn, ep, "/ws-pipe", ec);
+            REQUIRE_FALSE(ec);
+
+            constexpr int kCount = 12;
+            constexpr std::size_t kBig = 12 * 1024;
+            std::vector<std::string> expected;
+            std::string wire;
+            wire.reserve(kCount * (kBig + 14));
+            for (int i = 0; i < kCount; ++i)
+            {
+                std::string payload = "msg-" + std::to_string(i);
+                if (i % 2 == 1)
+                {
+                    payload.assign(kBig, static_cast<char>('a' + i));
+                }
+                expected.push_back(payload);
+                wire += make_masked_frame(0x1, payload);
+            }
+            REQUIRE(wire.size() > 64 * 1024);
+
+            co_await raw_ws_send(conn, wire, ec);
+            REQUIRE_FALSE(ec);
+
+            for (int i = 0; i < kCount; ++i)
+            {
+                // 服务端默认 4096 自动分片：大消息会拆成首帧 + 续帧，按 fin 拼回整条消息。
+                std::string assembled;
+                for (;;)
+                {
+                    auto frame = co_await raw_ws_read_frame(conn);
+                    REQUIRE_FALSE(frame.ec);
+                    REQUIRE(frame.opcode == (assembled.empty() ? 0x1 : 0x0));
+                    assembled += frame.payload;
+                    if (frame.fin)
+                    {
+                        break;
+                    }
+                }
+                REQUIRE(assembled == expected[static_cast<std::size_t>(i)]);
+            }
+            co_return;
+        });
+}

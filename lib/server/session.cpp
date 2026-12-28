@@ -373,6 +373,12 @@ namespace httplib::server
 
         for (;;)
         {
+            // 进入请求边界：没有预读残留时把连接读缓冲归还池，空闲连接不再持有 16KB。
+            if (self.read_buffer_.size() == 0)
+            {
+                self.read_buffer_.release();
+            }
+
             auto const* config = server_impl->config();
             // 每 512 次请求在边界重建连接级槽位并 reset arena，限制长连接内存高水位；
             // 其余请求直接原地复用 request / response，保留 header map 与序列化器容量。
@@ -417,6 +423,7 @@ namespace httplib::server
                         auto const data = self.read_buffer_.data();
                         ws_prebuffer.assign(static_cast<char const*>(data.data()), data.size());
                         self.read_buffer_.clear();
+                        self.read_buffer_.release();
                     }
                     // 移交 request 的所有权，作废本连接的复用槽位（此连接不再解析 HTTP）。
                     auto req_owned = std::move(req);
@@ -706,6 +713,39 @@ namespace httplib::server
                 {
                     co_return;
                 }
+                continue;
+            }
+
+            // 连接空闲时不持有堆上读缓冲：先用栈上小块投机读取，常见的小请求头
+            // 在这一次读取内解析完，不分配 16KB 连接缓冲。
+            if (!read_buffer_.allocated())
+            {
+                char speculative[512];
+                auto const n = co_await stream.async_read_some(net::buffer(speculative), util::net_awaitable[ec]);
+                if (ec)
+                {
+                    co_return;
+                }
+                if (n == 0)
+                {
+                    ec = make_error_code(httplib::http::error::end_of_stream);
+                    co_return;
+                }
+                auto const consumed = parser.feed_head(speculative, n, ec);
+                if (ec)
+                {
+                    co_return;
+                }
+                // 头部之后的剩余字节（body 前缀或管道化的下一请求）留给连接读缓冲。
+                if (consumed < n)
+                {
+                    read_buffer_.append(speculative + consumed, n - consumed);
+                }
+                if (parser.headers_done())
+                {
+                    co_return;
+                }
+                continue;
             }
 
             if (read_buffer_.size() == read_buffer_.max_size())

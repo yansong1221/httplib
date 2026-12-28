@@ -99,6 +99,14 @@ namespace httplib::websocket
         /// 发送一条完整消息（单帧或自动分片）。
         net::awaitable<void> async_write(std::string_view data, bool binary, boost::system::error_code& ec);
 
+        /// 回调期出站合批开关。begin_batch 之后 async_write / 控制帧先追加到内部
+        /// 缓冲（达到 64KB 才中途写出），由 flush_batch 一次落到 socket。
+        /// 不引入等待窗口：调用方必须在重新阻塞读之前 flush 并 end_batch。
+        void begin_batch() noexcept;
+        void end_batch() noexcept;
+        /// 把合批缓冲中尚未写出的帧一次写出。
+        net::awaitable<void> flush_batch(boost::system::error_code& ec);
+
         net::awaitable<void> async_ping(std::string_view payload, boost::system::error_code& ec);
         net::awaitable<void> async_pong(std::string_view payload, boost::system::error_code& ec);
 

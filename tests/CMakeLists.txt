@@ -24,6 +24,12 @@ endif()
 # 镜像给测试 TU，供 tests/feature_flags.hpp 的 SKIP 判断使用；不进入导出接口。
 target_compile_definitions(httplib_test_support INTERFACE ${HTTPLIB_FEATURE_DEFINITIONS})
 
+# 全局 operator new 计数探针只能观察同一模块内的分配；shared 构建把库放进 DLL 后
+# 探针看不到库内分配，只有静态构建有意义。
+if(NOT HTTPLIB_SHARED_LIBRARY)
+    target_compile_definitions(httplib_test_support INTERFACE HTTPLIB_TEST_STATIC_BUILD=1)
+endif()
+
 # 白盒测试会直接 include lib 内部头（request_impl.hpp -> request_parser.hpp -> <llhttp.h>），
 # 而 llhttp 是库的 PRIVATE 依赖，include 目录不会自动传播到测试目标。
 if(NOT HTTPLIB_SHARED_LIBRARY)
@@ -95,6 +101,7 @@ endfunction()
 
 add_httplib_test(httplib_test_core core
     action_queue_test.cpp
+    allocation_probe_test.cpp
     aspect_test.cpp
     async_event_test.cpp
     async_mutex_test.cpp

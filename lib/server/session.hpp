@@ -245,7 +245,9 @@ namespace httplib::server
 
         /// 连接级读缓冲：TLS 探测/握手与 HTTP 头部、chunked 分帧共用，固定容量，
         /// 跨 keep-alive 请求保留未消费的预读字节（管道化下一请求、body 前缀）。
-        /// 必须声明在 state_ 之前：state_ 内的协议对象（如 websocket）不引用它。
+        /// 存储按需从线程本地池借用：空闲等下一请求时不持有，常见小请求走栈上
+        /// 投机读、完全不分配。必须声明在 state_ 之前：state_ 内的协议对象
+        /// （如 websocket）不引用它。
         httplib::detail::fixed_read_buffer read_buffer_;
 
         /// 仅在所属核线程上访问（run()、时间轮回调与 abort()）。

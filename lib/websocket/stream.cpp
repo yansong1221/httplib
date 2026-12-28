@@ -416,6 +416,12 @@ namespace httplib::websocket
         std::size_t wr_buf_opt = 4096; // write buffer size option (Beast default)
         opcode wr_opcode = opcode::text;
 
+        /// 回调期出站合批：batching_ 为真时 data/control 帧追加到 out_batch_，
+        /// 达到 batch_flush_limit 或显式 flush_batch 时一次写出。
+        bool batching_ = false;
+        std::string out_batch_;
+        static constexpr std::size_t batch_flush_limit = 64 * 1024;
+
         impl(http_stream&& s, std::string_view prebuffer)
             : http(std::move(s))
             , rx(prebuffer)
@@ -498,6 +504,29 @@ namespace httplib::websocket
                     co_return;
                 }
                 data.remove_prefix(n);
+            }
+        }
+
+        /// 写出合批缓冲；调用方必须已持有 write_mutex 且连接仍可写（open / closing）。
+        net::awaitable<void>
+        flush_batch_locked(boost::system::error_code& ec)
+        {
+            ec.clear();
+            if (out_batch_.empty())
+            {
+                co_return;
+            }
+            if (status_ == status::closed || status_ == status::failed)
+            {
+                out_batch_.clear();
+                ec = net::error::make_error_code(net::error::operation_aborted);
+                co_return;
+            }
+            co_await write_all(out_batch_, ec);
+            out_batch_.clear();
+            if (ec && status_ != status::closed)
+            {
+                status_ = status::failed;
             }
         }
 
@@ -665,6 +694,7 @@ namespace httplib::websocket
         {
             rx.clear();
             rx_pos = 0;
+            out_batch_.clear();
             rd_remain = 0;
             rd_cont = false;
             rd_done = true;
@@ -968,6 +998,15 @@ namespace httplib::websocket
                 ec = net::error::make_error_code(net::error::operation_aborted);
                 co_return;
             }
+            if (batching_)
+            {
+                append_frame(out_batch_, op, true, payload, !is_server_role);
+                if (out_batch_.size() >= batch_flush_limit)
+                {
+                    co_await flush_batch_locked(ec);
+                }
+                co_return;
+            }
             auto const frame = serialize_control(op, payload);
             co_await write_all(frame, ec);
             if (ec)
@@ -999,6 +1038,15 @@ namespace httplib::websocket
             if (status_ != status::open)
             {
                 ec = net::error::make_error_code(net::error::operation_aborted);
+                co_return;
+            }
+            if (batching_)
+            {
+                append_message_frames(out_batch_, data, binary);
+                if (out_batch_.size() >= batch_flush_limit)
+                {
+                    co_await flush_batch_locked(ec);
+                }
                 co_return;
             }
             std::string out;
@@ -1092,6 +1140,12 @@ namespace httplib::websocket
                 if (!guard)
                 {
                     ec = ev ? ev : make_error_code(error::closed);
+                    co_return;
+                }
+                // 关闭帧之前先把回调期攒下的出站数据落地，避免被 close 帧超越。
+                co_await flush_batch_locked(ec);
+                if (ec)
+                {
                     co_return;
                 }
                 if (!wr_close)
@@ -1499,6 +1553,7 @@ namespace httplib::websocket
             return;
         }
         impl_->status_ = impl::status::closed;
+        impl_->out_batch_.clear();
         auto& s = impl_->http.socket();
         s.shutdown(net::socket_base::shutdown_both, ec);
         boost::system::error_code close_ec;
@@ -1652,6 +1707,38 @@ namespace httplib::websocket
         co_await impl_->write_message(data, binary, ec);
     }
 
+    void
+    stream::begin_batch() noexcept
+    {
+        if (impl_)
+        {
+            impl_->batching_ = true;
+        }
+    }
+
+    void
+    stream::end_batch() noexcept
+    {
+        if (impl_)
+        {
+            impl_->batching_ = false;
+        }
+    }
+
+    net::awaitable<void>
+    stream::flush_batch(boost::system::error_code& ec)
+    {
+        ec.clear();
+        auto& self = *impl_;
+        auto guard = co_await self.write_mutex.lock();
+        if (!guard)
+        {
+            ec = net::error::make_error_code(net::error::operation_aborted);
+            co_return;
+        }
+        co_await self.flush_batch_locked(ec);
+    }
+
     net::awaitable<void>
     stream::async_ping(std::string_view payload, boost::system::error_code& ec)
     {
@@ -1708,6 +1795,13 @@ namespace httplib::websocket
             }
             self.wr_close = true;
             self.status_ = impl::status::closing;
+
+            // 先冲刷回调期合批缓冲：数据帧必须排在 close 帧之前。
+            co_await self.flush_batch_locked(ec);
+            if (ec)
+            {
+                co_return;
+            }
 
             close_reason cr;
             cr.code = close_code::normal;

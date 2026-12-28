@@ -308,21 +308,42 @@ namespace httplib::server
             note_activity();
             for (;;)
             {
-                // 一次底层读解出当前缓冲中所有完整帧，逐条立即交给 handler，
-                // 不攒包、不延迟发送。
+                // 一次底层读解出当前缓冲中所有完整帧，逐条立即交给 handler。
+                // 回调执行期开合批：handler 里的 send 先攒进 buffer，整批处理完
+                // （或单批超过 64KB）再落地；下一轮阻塞读之前必定已经 flush，
+                // 不引入等待窗口。
                 std::vector<httplib::websocket::batch_message> batch;
                 co_await ws_.async_read_batch(batch, ec);
-                for (auto& item : batch)
+                if (!batch.empty())
                 {
-                    note_activity();
-                    websocket_message msg(std::move(item.data), item.binary);
-                    try
+                    ws_.begin_batch();
+                    for (auto& item : batch)
                     {
-                        co_await entry.message_handler(weak_from_this(), std::move(msg));
+                        note_activity();
+                        websocket_message msg(std::move(item.data), item.binary);
+                        try
+                        {
+                            co_await entry.message_handler(weak_from_this(), std::move(msg));
+                        }
+                        catch (std::exception const& e)
+                        {
+                            get_logger()->error("websocket message handler failed: {}", e.what());
+                        }
                     }
-                    catch (std::exception const& e)
+                    ws_.end_batch();
+                    boost::system::error_code flush_ec;
+                    auto guard = co_await write_mutex_.lock();
+                    if (!guard)
                     {
-                        get_logger()->error("websocket message handler failed: {}", e.what());
+                        flush_ec = net::error::make_error_code(net::error::operation_aborted);
+                    }
+                    else
+                    {
+                        co_await ws_.flush_batch(flush_ec);
+                    }
+                    if (flush_ec && !ec)
+                    {
+                        ec = flush_ec;
                     }
                 }
                 if (ec)
