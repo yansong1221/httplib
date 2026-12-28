@@ -236,10 +236,11 @@ namespace httplib::server
                 it->second.assign(val.data(), val.size());
             }
         }
-        void
-        set_path_param(param_map&& params)
+        /// 路由匹配直接写入本容器，连接内复用桶容量，避免每请求新建再整体搬移。
+        param_map&
+        path_params() noexcept
         {
-            path_params_ = std::move(params);
+            return path_params_;
         }
 
         // 常规请求：header_parser 归入 lazy 读取栈，随时可流式读取或全量物化

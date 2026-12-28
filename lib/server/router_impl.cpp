@@ -4,11 +4,14 @@
 #include "path_segments.hpp"
 #include "request_impl.hpp"
 #include "response_impl.hpp"
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <exception>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace httplib::server
@@ -111,24 +114,22 @@ namespace httplib::server
             return false;
         }
 
-        /// 单遍匹配在叶子处顺带收集 Allow；与原先第二遍收集完全同构。
+        /// 单遍匹配在未命中叶子处顺带收集 Allow；用位掩码表示方法集合，
+        /// 零分配，且仅未命中时触发。
         void
-        collect_allows(router_impl::Node const* node, router_impl::allow_set& allows)
+        collect_allows(router_impl::Node const* node, router_impl::method_mask& mask)
         {
-            auto* resource = allows.get_allocator().resource();
-            auto add = [&](std::string_view name)
-            { allows.insert(httplib::detail::make_pmr_string(name, resource)); };
-
-            for (std::size_t i = 0; i < node->handlers.size(); ++i)
+            // 下标 0 是 unknown，没有线上方法名，跳过。
+            for (std::size_t i = 1; i < node->handlers.size(); ++i)
             {
                 if (node->handlers[i].handler)
                 {
-                    add(httplib::http::method_name_text(static_cast<method>(i)));
+                    mask |= router_impl::method_mask { 1 } << i;
                 }
             }
             if (node->ws_handler)
             {
-                add(httplib::http::method_name_text(httplib::method::get));
+                mask |= router_impl::method_mask { 1 } << static_cast<unsigned>(httplib::method::get);
             }
         }
 
@@ -274,7 +275,6 @@ namespace httplib::server
             {
                 if (match.node)
                 {
-                    get_impl(req).set_path_param(std::move(match.params));
                     if (auto* entry = match.node->find_handler(req.method()))
                     {
                         co_await entry->handler(req, resp);
@@ -282,16 +282,32 @@ namespace httplib::server
                 }
                 else
                 {
-                    if (!match.allows.empty())
+                    if (match.allow_mask != 0)
                     {
-                        std::string allow;
-                        for (auto const& name : match.allows)
+                        std::array<std::string_view, detail::method_count> names {};
+                        std::size_t count = 0;
+                        for (std::size_t i = 1; i < detail::method_count; ++i)
                         {
-                            if (!allow.empty())
+                            if ((match.allow_mask & (method_mask { 1 } << i)) != 0)
+                            {
+                                auto const name = httplib::http::method_name_text(static_cast<method>(i));
+                                if (!name.empty())
+                                {
+                                    names[count++] = name;
+                                }
+                            }
+                        }
+                        // 保持 Allow 的字典序输出，与原先 std::set<std::string> 一致。
+                        std::sort(names.begin(), names.begin() + static_cast<std::ptrdiff_t>(count));
+
+                        std::string allow;
+                        for (std::size_t i = 0; i < count; ++i)
+                        {
+                            if (i != 0)
                             {
                                 allow.push_back(',');
                             }
-                            allow.append(name.data(), name.size());
+                            allow.append(names[i].data(), names[i].size());
                         }
                         resp.set(field::allow, allow);
                         resp.set_error_content(httplib::status::method_not_allowed);
@@ -429,18 +445,20 @@ namespace httplib::server
     router_impl::route_match
     router_impl::pre_routing(request& req) const
     {
-        route_match result(get_impl(req).arena_resource());
+        route_match result;
 
         detail::path_segment_view segments(get_impl(req).path());
 
-        // allows 与命中判定合并为一遍：每个被访问的叶子先贡献 method，再由 handler
-        // 决定是否继续。命中时允许集不再被使用，未命中时则已完整收集。
+        // allows 与命中判定合并为一遍：每个被访问的叶子先尝试命中，未命中时才顺带
+        // 收集 method 位掩码。命中时掩码不再被使用，未命中时则已完整收集。
         match_context ctx;
-        ctx.allows = &result.allows;
+        ctx.allow_mask = &result.allow_mask;
+        auto& params = get_impl(req).path_params();
+        params.clear();
         result.node = match_nodes(root_.get(),
                                   segments.view(),
                                   0,
-                                  result.params,
+                                  params,
                                   [&](Node const* node)
                                   {
                                       if (auto const* entry = node->find_handler(req.method()))
@@ -476,11 +494,15 @@ namespace httplib::server
 
         if (index == segments.size())
         {
-            if (ctx.allows)
+            if (handler(parent))
             {
-                detail::collect_allows(parent, *ctx.allows);
+                return parent;
             }
-            return handler(parent) ? parent : nullptr;
+            if (ctx.allow_mask)
+            {
+                detail::collect_allows(parent, *ctx.allow_mask);
+            }
+            return nullptr;
         }
 
         auto const& seg = segments[index];

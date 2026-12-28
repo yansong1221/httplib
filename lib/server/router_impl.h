@@ -5,6 +5,7 @@
 #include "util/pmr_string_map.hpp"
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <memory_resource>
@@ -34,6 +35,8 @@ namespace httplib::server
 #undef HTTPLIB_METHOD_COUNT
             return n;
         }();
+
+        static_assert(method_count <= 64, "method bitmask cannot represent every method");
     } // namespace detail
 
     class router_impl
@@ -49,22 +52,16 @@ namespace httplib::server
         struct Node;
 
         using param_map = httplib::detail::pmr_string_map<std::pmr::string>;
-        using allow_set = httplib::detail::pmr_string_set;
+        /// 方法集合位掩码：第 i 位表示 method 枚举值 i，零分配。
+        using method_mask = std::uint64_t;
 
+        /// 单次匹配结果。路径参数直接写入 request 自身的 path_params 容器，
+        /// 不再在这里另建一份再整体搬移。
         struct route_match
         {
-            allow_set allows;
+            method_mask allow_mask = 0;
             bool lazy = false;
             Node const* node = nullptr;
-            param_map params;
-
-            route_match() = default;
-
-            explicit route_match(std::pmr::memory_resource* arena)
-                : allows(httplib::detail::make_pmr_string_set(arena))
-                , params(httplib::detail::make_pmr_string_map<std::pmr::string>(arena))
-            {
-            }
         };
 
         struct ws_handler_entry
@@ -123,8 +120,8 @@ namespace httplib::server
             std::size_t steps = 0;
             std::size_t max_steps = detail::match_step_limit;
             bool exhausted = false;
-            /// 非 null 时，叶子被调用即顺带收集该节点的 method / WS GET。
-            allow_set* allows = nullptr;
+            /// 非 null 时，未命中的叶子把其 method / WS GET 置入位掩码。
+            method_mask* allow_mask = nullptr;
         };
 
         using MatchHandlerType = std::function<bool(Node const* node)>;

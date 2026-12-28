@@ -2,7 +2,6 @@
 #include "httplib/util/string_hash.hpp"
 #include <functional>
 #include <memory_resource>
-#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -49,15 +48,5 @@ namespace httplib::detail
             result.assign(value.data(), value.size());
         }
         return result;
-    }
-
-    /// 与 pmr_string_map 对应的 set，显式接收 arena resource。
-    using pmr_string_set = std::pmr::set<std::pmr::string>;
-
-    inline pmr_string_set
-    make_pmr_string_set(std::pmr::memory_resource* resource)
-    {
-        return pmr_string_set { std::less<std::pmr::string> {},
-                                std::pmr::polymorphic_allocator<std::pmr::string> { resource } };
     }
 } // namespace httplib::detail
