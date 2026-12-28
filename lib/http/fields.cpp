@@ -1,20 +1,41 @@
 #include "http/fields.h"
+#include "enum_conv.hpp"
 #include <boost/algorithm/string/predicate.hpp>
+#include <variant>
 
 namespace httplib::http
 {
+    namespace
+    {
+        std::variant<std::string_view, std::pmr::string>
+        make_name(std::pmr::memory_resource* mr, std::string_view n)
+        {
+            // 标准头名直接使用公共字段表的静态字面量，省掉每头的名字分配与复制。
+            if (auto const f = httplib::detail::field_from_name(n); f != field::unknown)
+            {
+                return std::variant<std::string_view, std::pmr::string> { std::in_place_type<std::string_view>,
+                                                                          field_name(f) };
+            }
+            return std::variant<std::string_view, std::pmr::string> { std::in_place_type<std::pmr::string>, n, mr };
+        }
+    } // namespace
+
     fields::entry::entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v)
-        : name_text(mr)
+        : name_(make_name(mr, n))
         , value_text(mr)
     {
-        name_text.assign(n.data(), n.size());
         value_text.assign(v.data(), v.size());
     }
 
     std::string_view
     fields::entry::name_string() const noexcept
     {
-        return { name_text.data(), name_text.size() };
+        return std::visit(
+            [](auto const& n) noexcept -> std::string_view
+            {
+                return { n.data(), n.size() };
+            },
+            name_);
     }
 
     std::string_view
@@ -163,19 +184,32 @@ namespace httplib::http
         return it->value();
     }
 
-    void
-    fields::insert(std::string_view name, std::string_view value)
+    fields::entries_type::iterator
+    fields::insert_position(std::string_view name)
     {
-        entry e(resource(), name, value);
         auto pos = entries_.end();
         for (auto it = entries_.begin(), last = entries_.end(); it != last; ++it)
         {
-            if (boost::algorithm::iequals(it->name_string(), e.name_string()))
+            if (boost::algorithm::iequals(it->name_string(), name))
             {
                 pos = std::next(it);
             }
         }
-        entries_.insert(pos, std::move(e));
+        return pos;
+    }
+
+    void
+    fields::insert(std::string_view name, std::string_view value)
+    {
+        entry e(resource(), name, value);
+        entries_.insert(insert_position(e.name_string()), std::move(e));
+    }
+
+    std::pmr::string*
+    fields::begin_header(std::string_view name)
+    {
+        entry e(resource(), name, {});
+        return &entries_.insert(insert_position(e.name_string()), std::move(e))->value_text;
     }
 
     void

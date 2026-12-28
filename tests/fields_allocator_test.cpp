@@ -1,6 +1,8 @@
+#include "http/field.hpp"
 #include "http/fields.h"
 #include <catch2/catch_test_macros.hpp>
 #include <cstddef>
+#include <iterator>
 #include <memory_resource>
 
 namespace
@@ -80,4 +82,36 @@ TEST_CASE("httplib::http::allocator: move assignment across resources does not p
     CHECK(target.get_allocator().resource() == &target_res);
     CHECK(source.get_allocator().resource() == &source_res);
     CHECK(target_res.allocated > 0);
+}
+
+TEST_CASE("httplib::http::fields: streaming header keeps grouping and static standard names", "[fields-allocator]")
+{
+    counting_resource res;
+    {
+        httplib::http::fields f(httplib::http::allocator<char> {&res});
+
+        // 标准头名归一到 HTTPLIB_FIELD_TABLE 的静态字面量（大小写不敏感），不为名字分配。
+        auto* content_type = f.begin_header("cOnTeNt-TyPe");
+        content_type->append("text/plain");
+        auto const static_name = httplib::http::field_name(httplib::field::content_type);
+        REQUIRE(f.size() == 1);
+        CHECK(f.begin()->name_string() == static_name);
+        CHECK(f.begin()->name_string().data() == static_name.data());
+
+        // 交错出现的重复头仍按同名相邻归组，equal_range 覆盖全部值。
+        auto* x_a = f.begin_header("X-Dup");
+        x_a->append("1");
+        auto* accept = f.begin_header("Accept");
+        accept->append("*/*");
+        auto* x_b = f.begin_header("x-dup");
+        x_b->append("2");
+
+        auto const range = f.equal_range("X-DUP");
+        REQUIRE(std::distance(range.first, range.second) == 2);
+        CHECK(range.first->value() == "1");
+        CHECK(std::next(range.first)->value() == "2");
+        CHECK(std::next(range.first)->name_string() == "x-dup");
+        CHECK(f["Accept"] == "*/*");
+    }
+    CHECK(res.deallocated == res.allocated);
 }

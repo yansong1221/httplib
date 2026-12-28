@@ -17,7 +17,6 @@ namespace httplib::server
         , message_(httplib::http::allocator<char> { arena })
         , url_(arena)
         , field_(arena)
-        , value_(arena)
     {
         llhttp_init(&llhttp_, HTTP_REQUEST, &settings());
         llhttp_.data = this;
@@ -41,8 +40,9 @@ namespace httplib::server
         , message_(std::move(other.message_))
         , url_(std::move(other.url_))
         , field_(std::move(other.field_))
-        , value_(std::move(other.value_))
     {
+        // message_ 移动后其内部 entry 地址已变化，丢弃从中取得的旧值缓冲指针。
+        value_sink_ = nullptr;
         llhttp_.data = this;
     }
 
@@ -66,10 +66,10 @@ namespace httplib::server
         body_mode_ = body_mode::none;
         llhttp_reset(&llhttp_);
         llhttp_.data = this;
+        value_sink_ = nullptr;
         message_.clear();
         url_.clear();
         field_.clear();
-        value_.clear();
     }
 
     server_request_parser::~server_request_parser() = default;
@@ -83,6 +83,7 @@ namespace httplib::server
             llhttp_settings_init(&settings);
             settings.on_url = &server_request_parser::on_url;
             settings.on_header_field = &server_request_parser::on_header_field;
+            settings.on_header_field_complete = &server_request_parser::on_header_field_complete;
             settings.on_header_value = &server_request_parser::on_header_value;
             settings.on_header_value_complete = &server_request_parser::on_header_value_complete;
             settings.on_headers_complete = &server_request_parser::on_headers_complete;
@@ -110,21 +111,31 @@ namespace httplib::server
     }
 
     int
+    server_request_parser::on_header_field_complete(llhttp_t* p)
+    {
+        auto& self = from(p);
+        // 头名到齐后插入 entry，后续 on_header_value 直接追加到它的 value_text，
+        // 不再经过额外的暂存字符串与二次复制。
+        self.value_sink_ = self.message_.begin_header(std::string_view(self.field_.data(), self.field_.size()));
+        self.field_.clear();
+        return HPE_OK;
+    }
+
+    int
     server_request_parser::on_header_value(llhttp_t* p, char const* at, std::size_t len)
     {
         auto& self = from(p);
-        self.value_.append(at, len);
+        if (self.value_sink_)
+        {
+            self.value_sink_->append(at, len);
+        }
         return HPE_OK;
     }
 
     int
     server_request_parser::on_header_value_complete(llhttp_t* p)
     {
-        auto& self = from(p);
-        self.message_.insert(std::string_view(self.field_.data(), self.field_.size()),
-                             std::string_view(self.value_.data(), self.value_.size()));
-        self.field_.clear();
-        self.value_.clear();
+        from(p).value_sink_ = nullptr;
         return HPE_OK;
     }
 
@@ -133,10 +144,9 @@ namespace httplib::server
     {
         auto& self = from(p);
 
-        // 正常路径下上一个 header 的 value_complete 已清空累积缓冲；这里兜底清掉
-        // 任何残留，避免把半个字段塞进消息。
+        // 正常路径下 value_complete 已断开值缓冲；这里兜底清理，避免残留悬垂指针。
         self.field_.clear();
-        self.value_.clear();
+        self.value_sink_ = nullptr;
 
         char const* method_name = llhttp_method_name(static_cast<llhttp_method_t>(p->method));
         self.message_.method_string(std::string_view(method_name, std::strlen(method_name)));

@@ -121,6 +121,7 @@ namespace httplib::server
 
         static int on_url(llhttp_t* p, char const* at, std::size_t len);
         static int on_header_field(llhttp_t* p, char const* at, std::size_t len);
+        static int on_header_field_complete(llhttp_t* p);
         static int on_header_value(llhttp_t* p, char const* at, std::size_t len);
         static int on_header_value_complete(llhttp_t* p);
         static int on_headers_complete(llhttp_t* p);
@@ -152,6 +153,8 @@ namespace httplib::server
         message_type message_;
         std::pmr::string url_;
         std::pmr::string field_;
-        std::pmr::string value_;
+        // 当前头字段的值缓冲（在 message_ 的 entry 内）：on_header_field_complete
+        // 之后到下一次修改 message_ 之前有效，避免把 value 先收进暂存串再复制一遍。
+        std::pmr::string* value_sink_ = nullptr;
     };
 } // namespace httplib::server

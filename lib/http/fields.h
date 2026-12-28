@@ -7,6 +7,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace httplib::http
@@ -109,7 +110,8 @@ namespace httplib::http
 
         struct entry
         {
-            std::pmr::string name_text;
+            // 标准头名指向静态字面量，未知头名落在 arena 上，避免每个头都为名字分配。
+            std::variant<std::string_view, std::pmr::string> name_;
             std::pmr::string value_text;
 
             entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v);
@@ -123,7 +125,8 @@ namespace httplib::http
             std::string_view value() const noexcept;
         };
 
-        using const_iterator = std::vector<entry, allocator<entry>>::const_iterator;
+        using entries_type = std::vector<entry, allocator<entry>>;
+        using const_iterator = entries_type::const_iterator;
 
         fields();
         explicit fields(allocator_type alloc);
@@ -153,6 +156,11 @@ namespace httplib::http
         /// 没有同名字段时追加到集合末尾。
         void insert(std::string_view name, std::string_view value);
 
+        /// 流式写入一个字段：在同名组末尾插入空值 entry，返回其值缓冲供逐块追加。
+        /// 指针仅在下一次修改本集合（begin_header / insert / set / erase / clear）前有效。
+        std::pmr::string*
+        begin_header(std::string_view name);
+
         /// 覆盖写入：丢弃同名字段的全部旧值，把新值追加到集合末尾。
         /// 先构造新条目再删除旧值，因此 value 可以指向集合内部的旧值。
         void set(std::string_view name, std::string_view value);
@@ -161,9 +169,10 @@ namespace httplib::http
         void clear() noexcept;
 
       private:
+        entries_type::iterator insert_position(std::string_view name);
         void erase_impl(std::string_view name);
         void copy_entries(fields const& other);
 
-        std::vector<entry, allocator<entry>> entries_;
+        entries_type entries_;
     };
 } // namespace httplib::http
