@@ -118,32 +118,21 @@ namespace httplib::http
             explicit borrow_value_t() = default;
         };
 
-        /// 解析期栈上头数组的元素：两个 string_view + 枚举（32B），
-        /// 名称与值都直接借用连接读缓冲，成功后一次性批量装载进 fields。
-        struct borrowed_header
-        {
-            httplib::http::field field = httplib::http::field::unknown;
-            std::string_view name;
-            std::string_view value;
-        };
-
         struct entry
         {
             // 标准头字段的枚举标签；未知头为 unknown，靠 name_ 做大小写不敏感比较。
             // 标准头之间的查找/覆盖/删除只比较这个整数，免去逐条 iequals 与 variant visit。
             httplib::http::field field_ = httplib::http::field::unknown;
-            // 头名统一为 string_view：标准头指向静态字面量，未知头指向本集合的
-            // name_pool_（共享连续池，不再为每头单独分配 pmr::string）。
-            std::string_view name_;
+            // 标准头名指向静态字面量，未知头名落在 arena 上，避免每个头都为名字分配。
+            std::variant<std::string_view, std::pmr::string> name_;
             // 值同样支持借用：请求头值指向连接读缓冲，Server/Date 指向静态或线程本地
             // 缓存，避免每请求为每个头值做一次 arena 分配与复制。
             std::variant<std::string_view, std::pmr::string> value_text;
 
+            entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v);
             entry(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view v);
-            /// owned_name 必须是本集合 name_pool_ 或静态字面量中的稳定视图。
-            entry(std::pmr::memory_resource* mr, std::string_view owned_name, std::string_view v);
+            entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v, borrow_value_t);
             entry(httplib::http::field f, std::string_view v, borrow_value_t);
-            entry(std::string_view owned_name, std::string_view v, borrow_value_t);
 
             entry(entry const&) = delete;
             entry& operator=(entry const&) = delete;
@@ -153,7 +142,11 @@ namespace httplib::http
             std::string_view
             name_string() const noexcept
             {
-                return name_;
+                if (name_.index() == 0)
+                {
+                    return std::get<0>(name_);
+                }
+                return std::get<1>(name_);
             }
 
             std::string_view
@@ -233,10 +226,6 @@ namespace httplib::http
         /// 将所有借用值转为自有缓冲（借用内存即将失效前调用）。
         void materialize_borrowed_values();
 
-        /// 用解析期栈上头数组一次性填充本集合（要求本集合为空，头已按同名相邻排好）。
-        /// 每次请求只做一次 reserve，再按线序直接写入，省掉逐头插入扫描与扩容搬移。
-        void assign_borrowed_headers(borrowed_header const* headers, std::size_t count);
-
         /// 流式写入一个字段：在同名组末尾插入空值 entry，返回其值缓冲供逐块追加。
         /// 指针仅在下一次修改本集合（begin_header / insert / set / erase / clear）前有效。
         std::pmr::string*
@@ -296,12 +285,8 @@ namespace httplib::http
         entries_type::iterator insert_position(httplib::http::field f);
         void erase_impl(std::string_view name);
         void copy_entries(fields const& other);
-        std::string_view store_name(std::string_view n);
-        void rebase_names(char const* old, std::size_t old_size, char const* now) noexcept;
 
-        std::pmr::memory_resource* resource_ = nullptr;
         entries_type entries_;
-        std::pmr::string name_pool_;
         std::array<std::uint64_t, field_mask_words> present_ {};
     };
 } // namespace httplib::http

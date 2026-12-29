@@ -1,6 +1,5 @@
 #include "request_parser.hpp"
 #include "http/error.h"
-#include "httplib/util/string_util.hpp"
 #include <algorithm>
 #include <array>
 #include <boost/system/error_code.hpp>
@@ -263,19 +262,6 @@ namespace httplib::server
         }
 
         constexpr std::size_t kMaxFastHeaders = 64;
-
-        /// 栈上头数组的同名归组判定：标准头比较枚举，未知头做大小写不敏感比较。
-        inline bool
-        same_header(httplib::http::fields::borrowed_header const& h,
-                    httplib::http::field f,
-                    std::string_view name) noexcept
-        {
-            if (f != httplib::http::field::unknown)
-            {
-                return h.field == f;
-            }
-            return h.field == httplib::http::field::unknown && httplib::util::iequals(h.name, name);
-        }
     } // namespace
 
     server_request_parser::server_request_parser(std::pmr::memory_resource* arena,
@@ -571,7 +557,6 @@ namespace httplib::server
             return false;
         }
 
-        std::array<httplib::http::fields::borrowed_header, kMaxFastHeaders> headers {};
         std::size_t header_count = 0;
         bool has_host = false;
         bool has_content_length = false;
@@ -678,30 +663,27 @@ namespace httplib::server
                 ok = false;
                 break;
             }
-            // 在栈上 32B 头数组内完成同名归组，整次解析不触碰 fields 容器。
-            std::size_t slot = header_count;
-            for (std::size_t i = 0; i < header_count; ++i)
-            {
-                if (same_header(headers[i], f, name))
-                {
-                    slot = i + 1;
-                }
-            }
-            for (std::size_t i = header_count; i > slot; --i)
-            {
-                headers[i] = headers[i - 1];
-            }
-            headers[slot] = { f, name, value };
             ++header_count;
+            if (f != httplib::http::field::unknown)
+            {
+                message_.insert_borrowed(f, value);
+            }
+            else
+            {
+                message_.insert_borrowed(name, value);
+            }
             pos = header_line_end + 2;
         }
-        // 回退 llhttp 前未写入任何字段，保证解析器状态与调用前一致。
+        // 回退 llhttp 前撤销已写入的字段，保证解析器状态与调用前一致。
         if (!ok || pos != header_lines_end || (version == 11 && !has_host))
         {
+            if (header_count != 0)
+            {
+                message_.clear();
+            }
             return false;
         }
 
-        message_.assign_borrowed_headers(headers.data(), header_count);
         message_.method(method);
         message_.target(target);
         message_.version(version);
