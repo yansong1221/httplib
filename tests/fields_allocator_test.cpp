@@ -49,11 +49,15 @@ TEST_CASE("httplib::http::allocator: copy preserves the memory resource", "[fiel
     {
         httplib::http::fields f(httplib::http::allocator<char> {&res});
         f.set("X-Test", "value");
+        // 小头值落在 SSO / 内联数组上，用长头值确认确实走指定 arena。
+        std::string const long_value(64, 'v');
+        f.set("X-Long", long_value);
         REQUIRE(res.allocated > 0);
 
         httplib::http::fields clone(f);
         CHECK(clone.get_allocator().resource() == &res);
         CHECK(clone["X-Test"] == "value");
+        CHECK(clone["X-Long"] == long_value);
         CHECK(res.allocated > 0);
 
         // 拷贝赋值同样不传播 allocator：目标保留自己的 resource。
@@ -72,13 +76,14 @@ TEST_CASE("httplib::http::allocator: move assignment across resources does not p
     counting_resource source_res;
     counting_resource target_res;
 
+    std::string const long_value(64, 's');
     httplib::http::fields source(httplib::http::allocator<char> {&source_res});
-    source.set("X-From", "source");
+    source.set("X-From", long_value);
 
     httplib::http::fields target(httplib::http::allocator<char> {&target_res});
     target = std::move(source);
 
-    CHECK(target["X-From"] == "source");
+    CHECK(target["X-From"] == long_value);
     CHECK(target.get_allocator().resource() == &target_res);
     CHECK(source.get_allocator().resource() == &source_res);
     CHECK(target_res.allocated > 0);

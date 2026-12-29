@@ -65,6 +65,8 @@ TEST_CASE("body_writer: arena-backed source is released with the writer", "[aren
     {
         httplib::detail::body_writer<false, dummy_task> writer(&res);
         writer.set_string("hello arena", "text/plain");
+        // 小字段落在内联头数组与 SSO 上；长头值确保走 arena 并验证归还平衡。
+        writer.base().set("X-Arena", std::string(64, 'a'));
         CHECK(res.allocated > 0);
         CHECK(writer.base()[httplib::http::field::content_type] == "text/plain");
     }
