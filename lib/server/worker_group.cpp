@@ -5,10 +5,6 @@
 #ifndef _WIN32
 #include <sched.h>
 #endif
-#ifdef __linux__
-#include <pthread.h>
-#endif
-
 namespace httplib::server
 {
     namespace
@@ -72,54 +68,6 @@ namespace httplib::server
             return io_threads == 0 ? available_cpu_count() : io_threads;
         }
 
-#ifdef __linux__
-        /// 当前进程 affinity 掩码内的 CPU 编号（升序）。
-        std::vector<int>
-        allowed_cpu_ids()
-        {
-            std::vector<int> ids;
-            cpu_set_t set;
-            CPU_ZERO(&set);
-            if (::sched_getaffinity(0, sizeof(set), &set) != 0)
-            {
-                return ids;
-            }
-            for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
-            {
-                if (CPU_ISSET(cpu, &set))
-                {
-                    ids.push_back(cpu);
-                }
-            }
-            return ids;
-        }
-
-        /// 把当前线程绑到指定 CPU；容器/权限限制导致失败时静默保持原样。
-        void
-        pin_current_thread_to_cpu(int cpu) noexcept
-        {
-            if (cpu < 0)
-            {
-                return;
-            }
-            cpu_set_t set;
-            CPU_ZERO(&set);
-            CPU_SET(cpu, &set);
-            (void)::pthread_setaffinity_np(pthread_self(), sizeof(set), &set);
-        }
-#else
-        /// 非 Linux 平台暂不做线程绑核：cpu_ids 为空，pin 为空操作。
-        std::vector<int>
-        allowed_cpu_ids()
-        {
-            return {};
-        }
-
-        void
-        pin_current_thread_to_cpu(int) noexcept
-        {
-        }
-#endif
     } // namespace
 
     std::vector<std::shared_ptr<worker_group::core_state>>
@@ -187,17 +135,10 @@ namespace httplib::server
         std::call_once(once_,
                        [this]()
                        {
-                           auto const cpu_ids = allowed_cpu_ids();
                            worker_threads_.reserve(cores_.size());
                            for (auto& core : cores_)
                            {
-                               int const cpu = cpu_ids.empty() ? -1 : cpu_ids[core->index % cpu_ids.size()];
-                               worker_threads_.emplace_back(
-                                   [core, cpu]()
-                                   {
-                                       pin_current_thread_to_cpu(cpu);
-                                       core->ioc.run();
-                                   });
+                               worker_threads_.emplace_back([core]() { core->ioc.run(); });
                            }
                            started_.store(true, std::memory_order_release);
                        });
