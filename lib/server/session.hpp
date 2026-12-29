@@ -179,6 +179,9 @@ namespace httplib::server
         std::uint64_t body_limit() const;
         trusted_proxies const* get_trusted_proxies() const;
 
+        /// 由所属核的空闲扫描器调用：等待读期间超过读超时则关闭底层 socket。
+        void check_read_idle(std::chrono::steady_clock::time_point now) noexcept;
+
       private:
         static state_t make_initial_state(tcp::socket&& stream, http_server::impl const& server_impl);
 
@@ -254,6 +257,9 @@ namespace httplib::server
         std::atomic_bool abort_ = false;
         std::uint64_t read_timeout_token_ = 0;
         std::uint64_t write_timeout_token_ = 0;
+        /// 最后一次读到数据的时刻与是否正在等待读；仅所属核线程访问。
+        std::chrono::steady_clock::time_point last_activity_;
+        bool awaiting_read_ = false;
 
         /// 连接级 arena：供复用的 request/response 字段集合、序列化器缓存使用，
         /// 跨 keep-alive 请求保留容量；每 512 次请求在请求边界重建槽位后 reset 一次，

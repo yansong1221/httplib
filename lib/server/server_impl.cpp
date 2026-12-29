@@ -147,6 +147,7 @@ namespace httplib::server
         , stop_event_(workers_.control_executor())
         , session_event_(workers_.control_executor())
     {
+        set_read_timeout(read_timeout());
     }
 
     http_server::impl::~impl()
@@ -355,6 +356,7 @@ namespace httplib::server
                 {
                     net::post(core->ioc.get_executor(),
                               [self, index = core->index]() { self->workers_.core(index).stopping = false; });
+                    net::post(core->ioc.get_executor(), [c = core.get()]() { c->start_idle_scan(); });
                     // 每核时间轮为 single_threaded：启停必须回到所属核线程执行并等待完成。
                     co_await core->scheduler->async_start();
                 }
@@ -437,6 +439,7 @@ namespace httplib::server
 
                 for (auto& core : workers_.cores())
                 {
+                    net::post(core->ioc.get_executor(), [c = core.get()]() { c->stop_idle_scan(); });
                     co_await core->scheduler->async_stop();
                 }
                 router_backend_->reset();
@@ -587,6 +590,11 @@ namespace httplib::server
     http_server::impl::set_read_timeout(std::chrono::steady_clock::duration const& dur)
     {
         read_timeout_.store(dur);
+        auto const ns = static_cast<std::int64_t>(dur.count());
+        for (auto& core : workers_.cores())
+        {
+            core->idle_timeout_ns.store(ns, std::memory_order_relaxed);
+        }
     }
 
     void

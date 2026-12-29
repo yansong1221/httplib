@@ -6,9 +6,12 @@
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/intrusive/list.hpp>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -38,13 +41,23 @@ namespace httplib::server
                 , scheduler(std::make_shared<timeout_scheduler>(
                       ioc.get_executor(),
                       timeout_scheduler_options { .single_threaded = true }))
+                , idle_timer(ioc.get_executor())
                 , index(index)
             {
             }
 
+            /// 周期性扫描本核活跃会话的读空闲时间，替代每请求的超时排程/取消。
+            /// 只在所属核线程启停与回调，回调期间可安全遍历 sessions。
+            void start_idle_scan();
+            void stop_idle_scan();
+            void arm_idle_scan();
+
             net::io_context ioc;
             net::executor_work_guard<net::io_context::executor_type> work;
             std::shared_ptr<timeout_scheduler> scheduler;
+            net::steady_timer idle_timer;
+            /// 当前读超时（纳秒），<=0 表示关闭空闲扫描；由 set_read_timeout 更新。
+            std::atomic<std::int64_t> idle_timeout_ns { 0 };
             session_list sessions;
             bool stopping = false;
             /// 本核自有的监听 acceptor，接受循环运行在本核线程上。

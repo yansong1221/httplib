@@ -168,6 +168,7 @@ namespace httplib::server
         , core_index_(core_index)
         , read_timeout_entry_(server_impl_->scheduler_for(core_index))
         , write_timeout_entry_(server_impl_->scheduler_for(core_index))
+        , last_activity_(std::chrono::steady_clock::now())
         , state_(make_initial_state(std::move(stream), *server_impl_))
     {
     }
@@ -407,6 +408,7 @@ namespace httplib::server
                 self.connection_arena_.reset();
             }
             ++self.http_requests_;
+            self.last_activity_ = std::chrono::steady_clock::now();
 
             // 解析器随 request::impl 连接级复用；头部字段由 llhttp 填充到其消息字段集合。
             auto& req = self.acquire_request(local_endp,
@@ -425,7 +427,8 @@ namespace httplib::server
                 assert(current_executor == net::any_io_executor(self.executor())
                        && "session::step(http_state) must run on the connection's core executor");
 #endif
-                timeout_scope guard(self.read_timeout_entry_, self.read_timeout_token_, self.read_timeout());
+                // 读空闲超时由本核周期性扫描器统一判定，避免每请求两次时间轮操作。
+                self.awaiting_read_ = true;
                 ec.clear();
                 auto& parser = get_impl(req).parser();
                 auto& read_buffer = self.read_buffer_;
@@ -459,6 +462,7 @@ namespace httplib::server
                             ec = make_error_code(httplib::http::error::end_of_stream);
                             break;
                         }
+                        self.last_activity_ = std::chrono::steady_clock::now();
                         auto const consumed = parser.feed_head(st.speculative, n, ec);
                         if (ec)
                         {
@@ -491,8 +495,10 @@ namespace httplib::server
                         ec = make_error_code(httplib::http::error::end_of_stream);
                         break;
                     }
+                    self.last_activity_ = std::chrono::steady_clock::now();
                     read_buffer.commit(n);
                 }
+                self.awaiting_read_ = false;
             }
             if (ec)
             {
@@ -823,8 +829,14 @@ namespace httplib::server
             ec = net::error::operation_aborted;
             co_return;
         }
+        // 读空闲超时交由本核扫描器；本作用域仅标记「正在等待读」。
+        struct read_wait_scope
+        {
+            session* self;
+            explicit read_wait_scope(session* s) noexcept : self(s) { self->awaiting_read_ = true; }
+            ~read_wait_scope() noexcept { self->awaiting_read_ = false; }
+        } guard(this);
         auto& stream = st->stream;
-        timeout_scope guard(read_timeout_entry_, read_timeout_token_, read_timeout());
         ec.clear();
 
         auto& body = parser.get().body();
@@ -877,6 +889,7 @@ namespace httplib::server
                 }
                 else
                 {
+                    last_activity_ = std::chrono::steady_clock::now();
                     written += n;
                     parser.consume_content_body(n);
                 }
@@ -929,6 +942,7 @@ namespace httplib::server
                     ec = make_error_code(httplib::http::error::end_of_stream);
                     break;
                 }
+                last_activity_ = std::chrono::steady_clock::now();
                 read_buffer_.commit(n);
             }
             body.size = cap - written;
@@ -1152,6 +1166,31 @@ namespace httplib::server
             co_return false;
         }
         co_return true;
+    }
+
+    void
+    session::check_read_idle(std::chrono::steady_clock::time_point now) noexcept
+    {
+        if (!awaiting_read_)
+        {
+            return;
+        }
+        auto const timeout_ns = server_impl_->workers_.core(core_index_).idle_timeout_ns.load(std::memory_order_relaxed);
+        if (timeout_ns <= 0 || now - last_activity_ < std::chrono::nanoseconds(timeout_ns))
+        {
+            return;
+        }
+        boost::system::error_code ec;
+        std::visit(
+            [&](auto& st)
+            {
+                using T = std::decay_t<decltype(st)>;
+                if constexpr (std::is_same_v<T, http_state>)
+                {
+                    st.stream.socket().close(ec);
+                }
+            },
+            state_);
     }
 
     // 时间轮挂在连接所属核的单线程 io_context 上，到期回调与 run()/step() 天然在

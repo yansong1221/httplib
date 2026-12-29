@@ -134,6 +134,46 @@ namespace httplib::server
         return cores;
     }
 
+    void
+    worker_group::core_state::start_idle_scan()
+    {
+        arm_idle_scan();
+    }
+
+    void
+    worker_group::core_state::stop_idle_scan()
+    {
+        idle_timer.cancel();
+    }
+
+    void
+    worker_group::core_state::arm_idle_scan()
+    {
+        auto const timeout_ns = idle_timeout_ns.load(std::memory_order_relaxed);
+        if (timeout_ns <= 0)
+        {
+            return;
+        }
+        // 扫描粒度为超时的 1/4，夹在 [10ms, 250ms]：超时触发偏差不超过 1/4，
+        // 而每核每次只遍历本核会话（4096 连接 / 64 核约 64 个），开销可忽略。
+        auto const interval_ms
+            = std::clamp<std::int64_t>(timeout_ns / 4 / 1000000, 10, 250);
+        idle_timer.expires_after(std::chrono::milliseconds(interval_ms));
+        idle_timer.async_wait([this](boost::system::error_code const& ec)
+                              {
+                                  if (ec)
+                                  {
+                                      return;
+                                  }
+                                  auto const now = std::chrono::steady_clock::now();
+                                  for (auto& s : sessions)
+                                  {
+                                      s.check_read_idle(now);
+                                  }
+                                  arm_idle_scan();
+                              });
+    }
+
     worker_group::worker_group(std::size_t io_threads) : cores_(make_cores(resolve_io_threads(io_threads))) {}
 
     worker_group::~worker_group()
@@ -172,6 +212,7 @@ namespace httplib::server
         // 某个 io 线程上，对应的 io_context 也会存活到 run() 退出后才释放。
         for (auto& core : cores_)
         {
+            core->stop_idle_scan();
             core->work.reset();
         }
 
