@@ -61,6 +61,9 @@ namespace httplib::server
         struct http_state
         {
             httplib::detail::http_stream stream;
+            // 空闲连接上的投机读取缓冲：作为连接成员保持跨请求稳定，使请求头值
+            // 可直接借用其中字节，且无需为常见小请求分配连接级 16KB 读缓冲。
+            char speculative[512];
 
             explicit http_state(httplib::detail::http_stream&& s) : stream(std::move(s)) {}
         };

@@ -391,8 +391,7 @@ namespace httplib::server
 
         for (;;)
         {
-            // 进入请求边界：解除上一条请求头值的借用，没有预读残留时把连接读缓冲归还池。
-            self.read_buffer_.unpin();
+            // 进入请求边界：没有预读残留时把连接读缓冲归还池，空闲连接不再持有 16KB。
             if (self.read_buffer_.size() == 0)
             {
                 self.read_buffer_.release();
@@ -418,6 +417,7 @@ namespace httplib::server
                                              &config->form_data);
 
             // 原地读取并解析请求头：不再每请求套一层 read_header 协程帧。
+            bool borrowed_read_buffer = false;
             {
 #ifndef NDEBUG
                 // socket I/O 直接在调用方协程上执行，必须在连接所属核执行器上。
@@ -433,6 +433,7 @@ namespace httplib::server
                 {
                     if (read_buffer.size() != 0)
                     {
+                        borrowed_read_buffer = true;
                         auto const data = read_buffer.data();
                         auto const consumed = parser.feed_head(static_cast<char const*>(data.data()), data.size(), ec);
                         read_buffer.consume(consumed);
@@ -443,13 +444,12 @@ namespace httplib::server
                         continue;
                     }
 
-                    // 连接空闲时不持有堆上读缓冲：先用栈上小块投机读取，再把字节转入
-                    // 连接读缓冲解析，使请求头值可直接借用其中字节，免去每头一次分配。
+                    // 连接空闲时不持有堆上读缓冲：用连接内稳定的投机缓冲读取，
+                    // 请求头值可直接借用其中字节；仅当头部后有残留时才转入连接读缓冲。
                     if (!read_buffer.allocated())
                     {
-                        char speculative[512];
                         auto const n
-                            = co_await stream.async_read_some(net::buffer(speculative), util::net_awaitable[ec]);
+                            = co_await stream.async_read_some(net::buffer(st.speculative), util::net_awaitable[ec]);
                         if (ec)
                         {
                             break;
@@ -459,7 +459,19 @@ namespace httplib::server
                             ec = make_error_code(httplib::http::error::end_of_stream);
                             break;
                         }
-                        read_buffer.append(speculative, n);
+                        auto const consumed = parser.feed_head(st.speculative, n, ec);
+                        if (ec)
+                        {
+                            break;
+                        }
+                        if (consumed < n)
+                        {
+                            read_buffer.append(st.speculative + consumed, n - consumed);
+                        }
+                        if (parser.headers_done())
+                        {
+                            break;
+                        }
                         continue;
                     }
 
@@ -488,17 +500,11 @@ namespace httplib::server
                 co_return state_t { std::in_place_type<closed_state> };
             }
 
-            // 请求头值借用连接读缓冲：无 body 且无残留时 pin 住已消费区间直到下一请求边界；
-            // 否则（后续读取可能 compact 或复用缓冲）先把借用值转为自有缓冲。
-            if (get_impl(req).parser().kind() == server_request_parser::body_mode::none
-                && (!self.read_buffer_.allocated() || self.read_buffer_.size() == 0))
-            {
-                self.read_buffer_.pin();
-            }
-            else
+            // 投机缓冲跨请求稳定，头值可直接借用；若头来自连接读缓冲（半包续读/管道化
+            // 残留），后续读取可能 compact 该缓冲，先把借用值转为自有缓冲。
+            if (borrowed_read_buffer)
             {
                 get_impl(req).get().materialize_borrowed_values();
-                self.read_buffer_.unpin();
             }
 
             if (httplib::http::is_websocket_upgrade(get_impl(req).get()))
@@ -515,13 +521,14 @@ namespace httplib::server
                     std::string ws_prebuffer;
                     if (self.read_buffer_.size() != 0)
                     {
-                        self.read_buffer_.unpin();
                         auto const data = self.read_buffer_.data();
                         ws_prebuffer.assign(static_cast<char const*>(data.data()), data.size());
                         self.read_buffer_.clear();
                         self.read_buffer_.release();
                     }
-                    // 移交 request 的所有权，作废本连接的复用槽位（此连接不再解析 HTTP）。
+                    // 移交 request 的所有权：先把借用投机缓冲的头值转为自有，
+                    // 否则 http_state 销毁后这些 string_view 将悬垂。
+                    get_impl(req).get().materialize_borrowed_values();
                     auto req_owned = std::move(req);
                     self.req_slot_.reset();
                     self.resp_slot_.reset();
@@ -651,7 +658,9 @@ namespace httplib::server
                 // 放行(<300)进入隧道；否则回写拒绝响应后结束本会话（不再继续读下一个请求）。
                 if (resp.result_int() < 300)
                 {
-                    // CONNECT 升级：移交 request 所有权并作废复用槽位。
+                    // CONNECT 升级：移交 request 所有权并作废复用槽位；
+                    // 头值借用投机缓冲，须先转为自有。
+                    get_impl(req).get().materialize_borrowed_values();
                     auto req_owned = std::move(req);
                     self.req_slot_.reset();
                     self.resp_slot_.reset();

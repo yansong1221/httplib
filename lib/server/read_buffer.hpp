@@ -127,17 +127,6 @@ namespace httplib::detail
             {
                 return net::mutable_buffer {};
             }
-            // 有借用请求头值指向本缓冲已消费区间时禁止 compact，避免 memmove 覆写。
-            if (pinned_ && head_ != 0)
-            {
-                auto const base = head_ + size_;
-                auto const available = capacity_value > base ? capacity_value - base : 0;
-                if (n > available)
-                {
-                    n = available;
-                }
-                return net::mutable_buffer(data_ + base, n);
-            }
             compact();
             auto const available = capacity_value - size_;
             if (n > available)
@@ -145,19 +134,6 @@ namespace httplib::detail
                 n = available;
             }
             return net::mutable_buffer(data_ + size_, n);
-        }
-
-        /// 标记当前请求头值借用了本缓冲的字节；借用期间 prepare() 不 compact。
-        void
-        pin() noexcept
-        {
-            pinned_ = true;
-        }
-
-        void
-        unpin() noexcept
-        {
-            pinned_ = false;
         }
 
         void
@@ -248,7 +224,6 @@ namespace httplib::detail
         char* data_ = nullptr;
         std::size_t head_ = 0;
         std::size_t size_ = 0;
-        bool pinned_ = false;
     };
 
     /// 读块大小计算：`async_detect_ssl` 每次读取的字节数上限。
