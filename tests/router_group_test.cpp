@@ -378,7 +378,7 @@ TEST_CASE("Router group: expired handle throws std::logic_error", "[router][grou
     std::optional<httplib::server::sub_router> saved;
 
     {
-        httplib::server::http_server server(ioc.get_executor());
+        httplib::server::http_server server;
         auto api = server.router().group("/api");
         saved.emplace(api);
         api.template set_http_handler<httplib::http::method::get>("/ok",
@@ -412,7 +412,7 @@ TEST_CASE("Router group: websocket inherits prefix but not group middleware", "[
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            httplib::server::http_server server(pool.get_executor());
+            httplib::server::http_server server;
             test_common::setup_logger(server);
 
             auto api = server.router().group("/api", counting_mw { calls });

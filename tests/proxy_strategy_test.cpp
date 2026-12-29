@@ -398,13 +398,13 @@ TEST_CASE("proxy[group]: distributes round-robin across upstreams", "[proxy][gro
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            server::http_server upstream1(pool.get_executor());
+            server::http_server upstream1;
             upstream1.router().template set_http_handler<httplib::http::method::get>(
                 "/who",
                 [](server::request&, server::response& resp)
                 { resp.set_string_content(std::string("u1"), "text/plain"); });
 
-            server::http_server upstream2(pool.get_executor());
+            server::http_server upstream2;
             upstream2.router().template set_http_handler<httplib::http::method::get>(
                 "/who",
                 [](server::request&, server::response& resp)
@@ -418,7 +418,7 @@ TEST_CASE("proxy[group]: distributes round-robin across upstreams", "[proxy][gro
                 upstream_backend { std::format("http://{}:{}", e2.address().to_string(), e2.port()) },
             };
 
-            server::http_server proxy(pool.get_executor());
+            server::http_server proxy;
             proxy.set_reverse_proxy("/api/*", backends, upstream_locator::round_robin);
             proxy.listen("127.0.0.1", 0);
             auto pep = proxy.local_endpoint();
@@ -466,13 +466,13 @@ TEST_CASE("proxy[group]: least_connections picks least busy upstream", "[proxy][
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            server::http_server upstream1(pool.get_executor());
+            server::http_server upstream1;
             upstream1.router().template set_http_handler<httplib::http::method::get>(
                 "/who",
                 [](server::request&, server::response& resp)
                 { resp.set_string_content(std::string("u1"), "text/plain"); });
 
-            server::http_server upstream2(pool.get_executor());
+            server::http_server upstream2;
             upstream2.router().template set_http_handler<httplib::http::method::get>(
                 "/who",
                 [](server::request&, server::response& resp)
@@ -486,7 +486,7 @@ TEST_CASE("proxy[group]: least_connections picks least busy upstream", "[proxy][
                 upstream_backend { std::format("http://{}:{}", e2.address().to_string(), e2.port()) },
             };
 
-            server::http_server proxy(pool.get_executor());
+            server::http_server proxy;
             proxy.set_reverse_proxy("/api/*", backends, upstream_locator::least_connections);
             proxy.listen("127.0.0.1", 0);
             auto pep = proxy.local_endpoint();
@@ -527,13 +527,13 @@ TEST_CASE("proxy[url-provider]: per-request single upstream URL", "[proxy][url-p
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            server::http_server upstream1(pool.get_executor());
+            server::http_server upstream1;
             upstream1.router().template set_http_handler<httplib::http::method::get>(
                 "/u1",
                 [](server::request&, server::response& resp)
                 { resp.set_string_content(std::string("u1"), "text/plain"); });
 
-            server::http_server upstream2(pool.get_executor());
+            server::http_server upstream2;
             upstream2.router().template set_http_handler<httplib::http::method::get>(
                 "/u2",
                 [](server::request&, server::response& resp)
@@ -557,7 +557,7 @@ TEST_CASE("proxy[url-provider]: per-request single upstream URL", "[proxy][url-p
                 std::string url2_;
             };
 
-            server::http_server proxy(pool.get_executor());
+            server::http_server proxy;
             proxy.set_reverse_proxy("/api/*", std::make_shared<pick_provider>(url1, url2));
             proxy.listen("127.0.0.1", 0);
             auto pep = proxy.local_endpoint();
@@ -646,7 +646,7 @@ TEST_CASE("proxy[ticket]: lifecycle provider gets success and release by ticket"
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            server::http_server upstream(pool.get_executor());
+            server::http_server upstream;
             upstream.router().template set_http_handler<httplib::http::method::get>(
                 "/who",
                 [](server::request&, server::response& resp)
@@ -656,7 +656,7 @@ TEST_CASE("proxy[ticket]: lifecycle provider gets success and release by ticket"
             auto provider = std::make_shared<recording_provider>(
                 std::format("http://{}:{}", ep.address().to_string(), ep.port()));
 
-            server::http_server proxy(pool.get_executor());
+            server::http_server proxy;
             proxy.set_reverse_proxy("/api/*", provider);
             proxy.listen("127.0.0.1", 0);
             auto pep = proxy.local_endpoint();
@@ -742,7 +742,7 @@ TEST_CASE("proxy[ticket]: upstream transport failure is reported", "[proxy][tick
         {
             auto provider = std::make_shared<failing_provider>();
 
-            server::http_server proxy(pool.get_executor());
+            server::http_server proxy;
             proxy.set_reverse_proxy("/api/*", provider);
             proxy.listen("127.0.0.1", 0);
             auto pep = proxy.local_endpoint();

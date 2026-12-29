@@ -46,7 +46,7 @@ namespace
             pool.get_executor(),
             [&]() -> net::awaitable<void>
             {
-                httplib::server::http_server server(pool.get_executor());
+                httplib::server::http_server server;
                 setup_logger(server);
                 setup(server);
                 server.listen("127.0.0.1", 0);
@@ -81,7 +81,7 @@ namespace
             pool.get_executor(),
             [&]() -> net::awaitable<void>
             {
-                httplib::server::http_server server(pool.get_executor());
+                httplib::server::http_server server;
                 setup_logger(server);
                 setup(server);
                 server.listen("127.0.0.1", 0);
@@ -116,7 +116,7 @@ namespace
             pool.get_executor(),
             [&]() -> net::awaitable<void>
             {
-                httplib::server::http_server server(pool.get_executor());
+                httplib::server::http_server server;
                 setup_logger(server);
                 setup(server);
                 server.set_ssl(kTestCert, kTestKey, "test");
@@ -303,7 +303,7 @@ TEST_CASE("client: URL constructor", "[client]")
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            httplib::server::http_server server(pool.get_executor());
+            httplib::server::http_server server;
             setup_logger(server);
             server.router().template set_http_handler<httplib::http::method::get>(
                 "/url-test",
@@ -1025,7 +1025,7 @@ TEST_CASE("client: strips sensitive headers on cross-origin redirect", "[client]
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            httplib::server::http_server target(pool.get_executor());
+            httplib::server::http_server target;
             setup_logger(target);
             target.router().template set_http_handler<httplib::http::method::get>(
                 "/target",
@@ -1039,7 +1039,7 @@ TEST_CASE("client: strips sensitive headers on cross-origin redirect", "[client]
             auto target_port = target.local_endpoint().port();
             target.run();
 
-            httplib::server::http_server origin(pool.get_executor());
+            httplib::server::http_server origin;
             setup_logger(origin);
             origin.router().template set_http_handler<httplib::http::method::get>(
                 "/start",
@@ -1089,7 +1089,7 @@ TEST_CASE("client: cross-origin redirect budget is shared", "[client]")
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            httplib::server::http_server target(pool.get_executor());
+            httplib::server::http_server target;
             setup_logger(target);
             target.router().template set_http_handler<httplib::http::method::get>(
                 "/back",
@@ -1102,7 +1102,7 @@ TEST_CASE("client: cross-origin redirect budget is shared", "[client]")
             auto target_port = target.local_endpoint().port();
             target.run();
 
-            httplib::server::http_server origin(pool.get_executor());
+            httplib::server::http_server origin;
             setup_logger(origin);
             origin.router().template set_http_handler<httplib::http::method::get>(
                 "/loop",

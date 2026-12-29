@@ -144,7 +144,7 @@ TEST_CASE("Router: not-found handler is not invoked for non-404 responses", "[ro
 TEST_CASE("Router: regex pattern with catastrophic backtracking shape is rejected", "[router]")
 {
     net::thread_pool pool { 1 };
-    httplib::server::http_server server(pool.get_executor());
+    httplib::server::http_server server;
     auto noop = [](httplib::server::request&, httplib::server::response&) {};
 
     // 量词嵌套：经典 ReDoS 形态，注册期即应报错，而不是在请求期挂死线程。
@@ -181,7 +181,7 @@ TEST_CASE("Router: regex pattern with catastrophic backtracking shape is rejecte
 TEST_CASE("Router: regex segment without a parameter name is rejected", "[router]")
 {
     net::thread_pool pool { 1 };
-    httplib::server::http_server server(pool.get_executor());
+    httplib::server::http_server server;
     auto noop = [](httplib::server::request&, httplib::server::response&) {};
 
     REQUIRE_THROWS_AS(server.router().set_http_handler<httplib::http::method::get>(R"(/regex/{\d+})", noop),
@@ -196,7 +196,7 @@ TEST_CASE("Router: regex segment without a parameter name is rejected", "[router
 TEST_CASE("Router: safe regex patterns are still accepted", "[router]")
 {
     net::thread_pool pool { 1 };
-    httplib::server::http_server server(pool.get_executor());
+    httplib::server::http_server server;
     auto noop = [](httplib::server::request&, httplib::server::response&) {};
 
     // 无分组的字符类/量词/锚点。
@@ -221,7 +221,7 @@ TEST_CASE("Router: safe regex patterns are still accepted", "[router]")
 TEST_CASE("Router: over-long regex pattern is rejected", "[router]")
 {
     net::thread_pool pool { 1 };
-    httplib::server::http_server server(pool.get_executor());
+    httplib::server::http_server server;
     auto noop = [](httplib::server::request&, httplib::server::response&) {};
 
     std::string pattern = "^";
@@ -617,7 +617,7 @@ TEST_CASE("Router: static path priority over param", "[router]")
 TEST_CASE("Router: regex param error in pre_routing", "[router]")
 {
     net::thread_pool pool { 1 };
-    httplib::server::http_server server(pool.get_executor());
+    httplib::server::http_server server;
     REQUIRE_THROWS_AS(server.router().set_http_handler<httplib::http::method::get>(
                           "/bad/{id:[}",
                           [](httplib::server::request&, httplib::server::response&) {}),

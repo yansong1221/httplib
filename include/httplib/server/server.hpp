@@ -23,14 +23,15 @@ namespace httplib::server
     /**
      * @brief 基于 Boost.Asio 的异步 HTTP 服务器。
      *
-     * 服务器绑定到调用方提供的执行器，不创建内部工作线程。`listen()` 在传入
-     * 执行器上创建单个监听 acceptor，`run()` / `async_run()` 在其上预挂多个
-     * accept 循环并行接受连接；每条连接独占一个 strand，连接内串行、连接间并行。
-     * 控制协程、会话链表与超时调度器由内部互斥量与 strand 保护。
+     * 服务器自行创建并拥有执行器与工作线程，不接受外部执行器。每个 worker 核
+     * 拥有单线程 io_context、自己的监听 acceptor、会话链表与超时时间轮：连接在
+     * 所属核的线程上被接受并自接受起固定绑定到该核，由该核的单线程 io_context
+     * 串行推进，不需要每连接 strand，会话链表也无锁。
      *
      * 一个服务器分为两个阶段：配置阶段与运行阶段。
      * @ref run "run()" / @ref async_run "async_run()" 使服务器进入运行
-     * 阶段；修改 acceptor 或路由表的成员属于配置阶段，不与在途请求做同步。
+     * 阶段并启动内部工作线程；修改 acceptor 或路由表的成员属于配置阶段，
+     * 不与在途请求做同步。
      *
      * @par 线程安全
      * @li <b>配置阶段</b>。以下成员必须在服务器启动前、由同一线程串行调用：
@@ -42,7 +43,8 @@ namespace httplib::server
      *     这些成员会修改 acceptor 或路由表，在服务器运行期间调用不安全。
      * @li <b>运行阶段</b>。以下成员可随时从任意线程调用，包括服务器运行
      *     期间。它们内部使用原子量或只读缓存，不影响在途连接：
-     *     - @ref http_server::executor "executor()"
+     *     - @ref http_server::executor "executor()" / @ref
+     *       http_server::executors "executors()"
      *     - @ref http_server::local_endpoint "local_endpoint()"
      *     - @ref http_server::read_timeout "read_timeout()" / @ref
      *       http_server::set_read_timeout "set_read_timeout()"
@@ -60,8 +62,7 @@ namespace httplib::server
      * @li <b>生命周期</b>。每个实例只允许一个运行周期。运行期间再次调用
      *     @ref run "run()" 会返回 @c already_started 错误码。@ref stop
      *     "stop()" 与 @ref async_stop "async_stop()" 可从任意线程调用，
-     *     其返回的 future 在服务器完全停止、所有会话排空后变为就绪（前提是
-     *     外部执行器仍被驱动）。
+     *     其返回的 future 在服务器完全停止、所有会话排空后变为就绪。
      *
      * @par 反向代理 location
      * @ref set_reverse_proxy "set_reverse_proxy()" 与 @ref set_ws_forward
@@ -71,8 +72,9 @@ namespace httplib::server
      * 上游路径按字面前缀重写。通配符至少消费一个路径段，因此 @c "/api/*" 不匹配
      * @c /api 本身；需要同时代理两者时，分别注册 @c "/api" 与 @c "/api/*"。
      *
-     * @note 单 acceptor + 预挂 accept 循环 + 每连接 strand。完整拓扑与停机时序见
-     *       \c docs/zh/thread-model.md。
+     * @note 每核一个单线程 worker 并自持监听 acceptor，接受后即时登记本核会话，
+     *       无跨核移交，也无需每连接 strand：连接内串行、核间并行。完整拓扑与
+     *       停机时序见 \c docs/zh/thread-model.md。
      */
     class HTTPLIB_API http_server
     {
@@ -85,50 +87,53 @@ namespace httplib::server
 
       public:
         /**
-         * @brief 构造一个绑定到外部 I/O 上下文的 HTTP 服务器。
+         * @brief 构造一个自持 I/O 上下文的 HTTP 服务器。
          *
-         * 服务器不创建工作线程；调用方负责驱动 @p ioc（例如调用 @c ioc.run()），
-         * 并在停止完成后再销毁 @p ioc。
+         * 服务器为每个 reactor 创建独立的 io_context 与工作线程，不依赖外部
+         * 执行器；工作线程在 @ref run "run()" / @ref async_run "async_run()"
+         * 首次启动时创建，每个核一个，没有单独的 accept 线程。
          *
-         * @param ioc 由调用方持有并驱动的 I/O 上下文。
+         * @param io_threads worker 核数量（也就是线程数）。0 表示自动探测可用
+         *                   CPU 数，1 表示单核（默认）。
          */
-        explicit http_server(net::io_context& ioc);
-        /**
-         * @brief 构造一个绑定到外部 I/O 执行器的 HTTP 服务器。
-         *
-         * 与上一重载相同，只是直接接受任意执行器（例如线程池或 strand 的执行器）。
-         *
-         * @param ex 由调用方持有并驱动的执行器。
-         */
-        explicit http_server(net::any_io_executor const& ex);
+        explicit http_server(std::size_t io_threads = 1);
         /**
          * @brief 销毁 HTTP 服务器。
          *
-         * 析构**不等待**停止完成：若服务器仍在运行，仅发出停止请求后立即返回。
+         * 在外部线程析构时同步等待 @ref stop "stop()" 完成，并停止内部
+         * io_context、回收所有工作线程。
          *
-         * @par 为什么不能等待
-         * 析构可能发生在 io 线程上（例如服务器由 handler 持有的最后一份引用
-         * 释放），此时等待自己所在的 strand 会自锁；若 io_context 已停转，
-         * 停止协程也永远不会执行。因此等待义务属于调用方，而不是析构。
-         *
-         * @par 前置条件
-         * 建议在观察到 @ref stop "stop()" 的 future（或 @ref run "run()" 的
-         * future）就绪后再销毁，资源才会确定性地回收。若必须在 handler 中释放
-         * 服务器的最后一份持有，请把释放动作 post 到 io_context 之外的线程。
+         * @par 内部线程上的析构
+         * 若析构发生在服务器自己的 io 线程上（例如 handler 释放了最后一份
+         * 持有），不能自等待停止协程，改为尽力而为：停止请求排队，实现由在途
+         * 协程的 shared_ptr 维持存活，最后一份引用释放时停止内部 io_context
+         * 并回收线程。需要确定性回收时，请把释放动作 post 到服务器之外的线程。
          */
         ~http_server();
 
         /**
-         * @brief 获取构造时传入的执行器。
+         * @brief 借用服务器首个 reactor 的执行器。
          *
-         * 所有权仍归调用方；仅可在执行器存活期间使用。
+         * 该执行器由服务器内部持有，仅用于投递或构造与服务器共享 reactor 的
+         * 客户端等对象；调用方不得依赖其生命周期长于服务器实例。
          *
-         * @return 服务器绑定的执行器。
+         * @return 首个 reactor 的执行器。
          *
          * @par 线程安全
          * 可随时从任意线程调用。
          */
         net::any_io_executor executor() const noexcept;
+        /**
+         * @brief 借用服务器所有 reactor 的执行器。
+         *
+         * 顺序与 reactor 编号一致；所有权仍属于服务器。
+         *
+         * @return 每核执行器的向量。
+         *
+         * @par 线程安全
+         * 可随时从任意线程调用。
+         */
+        std::vector<net::any_io_executor> executors() const noexcept;
 
         /**
          * @brief 绑定到本地端点并开始监听连接。
@@ -180,8 +185,8 @@ namespace httplib::server
         /**
          * @brief 启动服务器并返回停止时就绪的 future。
          *
-         * 在构造时传入的执行器上投递控制协程与 accept 循环，由调用方驱动该
-         * 执行器。本成员不阻塞调用线程。
+         * 首次调用会启动内部每核工作线程，各自驱动所属 reactor 的 io_context。
+         * 本成员不阻塞调用线程。
          *
          * @return 一个 future，在服务器停止后变为就绪，其中携带结果错误码。
          * 若服务器已在运行，该 future 解析为 @c already_started 错误码。

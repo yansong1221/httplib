@@ -17,13 +17,14 @@ namespace httplib::server
     websocket_conn_impl::websocket_conn_impl(std::shared_ptr<http_server::impl> server_impl,
                                              httplib::websocket::stream&& stream,
                                              request&& req,
-                                             router_impl::ws_handler_entry entry)
+                                             router_impl::ws_handler_entry entry,
+                                             std::size_t core_index)
 
         : server_impl_(std::move(server_impl))
         , req_(std::move(req))
         , entry_(std::move(entry))
         , ws_(std::move(stream))
-        , idle_entry_(server_impl_->scheduler())
+        , idle_entry_(server_impl_->scheduler_for(core_index))
         , write_mutex_(ws_.get_executor())
         , idle_timeout_(server_impl_->websocket_idle_timeout())
     {

@@ -319,8 +319,7 @@ namespace
             SKIP("allocation probe requires a static-library build");
         }
 
-        net::thread_pool pool { 2 };
-        httplib::server::http_server server(pool.get_executor());
+        httplib::server::http_server server(1);
         {
             auto null_sink = std::make_shared<spdlog::sinks::null_sink_mt>();
             auto lg = std::make_shared<spdlog::logger>("alloc_probe", null_sink);
@@ -380,7 +379,6 @@ namespace
         sock.close(ec);
         server.stop();
         run_future.wait();
-        pool.join();
         // 基线护栏：阈值留足余量，首要作用是防止异常膨胀。
         REQUIRE(per_request < 500.0);
     }

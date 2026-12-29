@@ -24,9 +24,10 @@ strand。反过来，凡是「可以交错、但不能同时」的（如 socket 
 
 所有 `async_read` / `async_write` / `async_read_some` / `async_write_some` 都在目标执行器
 上执行，底层 socket 操作期间**不持有任何 mutex**。客户端的读写模板内部 `co_spawn` 到连接
-strand；服务端 `session` 的读写入口要求调用方已经在连接所属的 strand 上，直接 `co_await`
-底层 I/O，不再额外 `co_spawn` 一层。这样做的收益是：读写路径上没有锁竞争，且 `close()` 从任意
-线程投递进来时会被所属 strand 排队到当前 I/O 之后，不会撕裂。
+strand；服务端 `session` 的读写入口要求调用方已经在连接所属核的执行器上（该核的
+`io_context` 由单线程驱动，同一核上的连接天然串行），直接 `co_await` 底层 I/O，不再额外
+`co_spawn` 一层。这样做的收益是：读写路径上没有锁竞争，且 `close()` 从任意线程投递进来时
+会被所属执行器排队到当前 I/O 之后，不会撕裂。
 
 配套的硬性约定：**每个 socket 操作前都要重新 `stream_->load()` 取快照**。并发
 `async_close()` 把 `stream_` 置空只会让在途操作以错误码返回，不会空指针解引用。
@@ -48,93 +49,86 @@ strand；服务端 `session` 的读写入口要求调用方已经在连接所属
 
 ## 2. 服务端 `http_server`
 
-### 2.1 单 acceptor + 每连接 strand
+### 2.1 每核一个 acceptor，接受循环跑在本核线程上
 
 ```
-调用方执行器（io_context / thread_pool，由调用方驱动）
-  ├── 控制 strand（run() / stop() / stop_event_ / session_event_）
-  ├── 32 个预挂 accept 循环 ── 同一个 tcp::acceptor（accept_mutex_ 串行化发起）
-  └── 每条连接一个 make_strand(executor) ── socket / session / handler / 超时回调
+core 0: io_context（1 个线程）── acceptor / accept 循环 / sessions / timeout_scheduler
+core 1: io_context（1 个线程）── acceptor / accept 循环 / sessions / timeout_scheduler
+...
 ```
 
-`http_server(net::io_context&)` / `http_server(net::any_io_executor const&)` 只绑定
-调用方提供的执行器，不创建内部线程，也不驱动执行器。`listen()` 在该执行器上创建
-**一个** `tcp::acceptor`；`async_run()` 预挂 32 个 `co_accept()` 循环并发接受连接，
-acceptor 的 `async_accept` 发起与 `cancel()`/`close()` 由 `accept_mutex_` 串行化。
-每条连接接受时 `net::make_strand(executor_)` 建独立 strand，socket、session 与
-`co_spawn(conn->run())` 全部绑定到该 strand：连接内所有 I/O、handler 与 abort/超时
-回调串行，连接之间在不同线程上并行。accepted socket 一律设为非阻塞，使响应侧的乐观同步写
-在发送缓冲满时立即回退异步写，不会阻塞驱动该连接 strand 的线程。`executor()` 返回构造时
-传入的执行器，所有权仍归调用方。
+`http_server(std::size_t io_threads = 1)` 自行创建并拥有每核 worker `io_context`，不接受
+外部执行器；`0` 自动探测可用 CPU 数。每个核一个线程、一个监听 acceptor，没有独立的
+accept 线程。每核的 `io_context` 只由自己的一个线程驱动，因此同一核上的连接读写、abort
+天然串行，不同核之间完全并行，不需要每连接 strand。`executor()` / `executors()` 只借用
+worker 执行器，不转移所有权。
 
-### 2.2 活跃会话链表与超时调度
+`listen()` 为每核创建绑定同一地址端口的监听 acceptor（`port == 0` 时首核先绑定拿到端口，
+其余核绑同一端口）。`async_run()` 在每核启动接受循环：核线程只在本核 acceptor 上
+`async_accept`，接受后调用 `install_session()` 就地 `assign()` socket、构造 `session`
+并 `co_spawn(conn->run())`，不跨核投递。控制协程（`run()` / `stop()`）与 `stop_event_` /
+`session_event_` 挂在 core 0 的执行器上，与 core 0 接受循环共线程串行。
 
-每份 `impl` 持有一个侵入式 `session_list`、`stopping_` 标志与 `accept_mutex_` /
-`sessions_mutex_`：接受完成与连接关闭分布多个线程，故链表由 `sessions_mutex_`
-保护。`co_spawn(conn->run())` 之前完成注册，保证停机排空一定看到所有已接受会话；
-`conn->run()` 完成回调调用 `unlink_session()` 摘链并在链表清空时通知
-`session_event_`。`async_run()` / `async_stop()` 只通过 `session_event_` 与
-`stop_event_` 跨线程观察排空与停机状态。
+平台差异只在监听套接字选项与绑核：
 
-读/写超时由所有连接共享的 `timeout_scheduler`（16 分片哈希时间轮，分片互斥锁 +
-分片 strand）调度：每次 I/O 之前用连接内嵌的 `entry` 排程、退出时取消；到期回调
-在分片 strand 上执行，再 `net::post` 回本连接 strand 调用 `handle_timeout()`，
-避免跨线程访问 `session::state_`。
+- **Linux / BSD / macOS**：设置 `SO_REUSEPORT`，内核按四元组哈希把新连接分发到各核；Linux
+  上 worker 线程启动时还会按 affinity 掩码逐个绑到不同 CPU（绑定失败静默跳过）。
+- **Windows**：没有 `SO_REUSEPORT`，改用 `SO_REUSEADDR` 允许同端口多绑定。内核不做负载
+  均衡，新连接可能集中到某一个 acceptor，接受并行度退化；换来的是两端同一套线程拓扑与
+  未处理连接管理。
+
+### 2.2 `sessions` 只归所属核线程
+
+每核持有一个侵入式 `session_list` 与 `stopping` 标志，两者都只在核线程读写，无需加锁。
+`co_spawn(conn->run())` 之前完成注册，保证停机排空一定看到所有已接受会话；`conn->run()`
+的完成回调调用 `unlink_session()` 注销并递减全局原子计数 `active_sessions_`，归零时通知
+`session_event_`。`async_run()` / `async_stop()` 只通过 `active_sessions_` 原子量与
+`util::async_event`（内部并发 channel + 锁）跨线程观察排空状态。
 
 ### 2.3 停机时序
 
-`http_server::stop()` / `async_stop()` 可从任意线程调用，内部 `co_spawn` 到控制
-strand：
+`http_server::stop()` / `async_stop()` 可从任意线程调用，内部 `co_spawn` 到控制执行器（core 0 线程）：
 
-1. 在 `accept_mutex_` 下取消并关闭 acceptor（打断所有挂起的 `async_accept`）
-2. 在 `sessions_mutex_` 下置 `stopping_` 并快照活跃会话，逐条 `abort()`（内部
-   `net::post` 回各自连接 strand 关闭 socket）；尚未登记的连接会因 `stopping_`
-   直接关闭
-3. `co_await stop_event_.wait()` —— `async_run()` 退出时关闭
+1. 向每核 `post` 回调：在本核线程取消并关闭本核 acceptor（打断挂起的 `async_accept`），设置 `stopping` 并中止在途会话；尚未登记的连接会因 `stopping` 直接关闭 fd。之后不再有新连接
+2. `co_await stop_event_.wait()` —— `async_run()` 退出时关闭
 
-`async_run()` 侧在启动阶段 `timeout_scheduler_->start()`，等 32 个 accept 循环全部
-返回后再排空活跃会话，随后按顺序做：
+`async_run()` 侧在启动阶段对每核依次 `co_await core->scheduler->async_start()`
+（`single_threaded` 时间轮的无锁分片操作必须回到所属核线程执行并等待完成）；accept 循环
+全部返回后按顺序做：
 
 ```
 accept 循环结束
-  → while (sessions_ 非空) co_await session_event_.wait();  // 排空在途会话
-  → timeout_scheduler_->stop();
-  → router_backend_->reset();                               // 此时确无并发读者
+  → while (active_sessions_ != 0) co_await session_event_.wait();  // 排空在途会话
+  → 每核 co_await core->scheduler->async_stop();                    // 同样回到所属核线程执行
+  → router_backend_->reset();                                      // 此时确无并发读者
   → running_ = false;
 ```
 
 `router_backend_->reset()` 之所以不需要锁：accept 已停 ⇒ 不会再有新会话；
-`sessions_` 排空 ⇒ 所有连接协程都已结束。这是 router 能安全裸奔的前提。
-
-析构只发出 `stop()` 请求而**不等待**：等待可能在析构发生于 io 线程上时自锁，
-或在调用方已停止驱动执行器时永不完成。需要确定性回收时，先观察 `stop()` /
-`run()` 的 future 就绪，再销毁服务器与其执行器。
+`active_sessions_` 归零 ⇒ 所有连接协程都已结束。这是 router 能安全裸奔的前提。
 
 ### 2.4 `session::abort()` 不跨线程碰 socket
 
-`session::abort()` 先 `abort_.exchange(true)` 做幂等门闩，再 `net::post` 回本连接
-strand 关闭对应 socket / 取消任务，因此从不从停机调用线程直接触碰连接对象。
+`session::abort()`（`lib/server/session.cpp`）先 `abort_.exchange(true)` 做幂等门闩，
+再按当前 state 分支关闭对应 socket / 取消任务。它只在所属核线程上被调用
+（`async_stop` 投递到核线程的停机回调），因此可直接操作连接资源。
 
 ### 2.5 request / response / writer 的线程与使用窗口
 
-`session` 的 `read_*` / `write_*` 直接在调用方当前协程上执行，要求调用方本身就在
-本连接 strand 上；这**只串行化 I/O**，不保护对象内存状态：`request` / `response`
-的 headers、私有 HTTP message、serializer，以及 `stream_writer` / `sse_writer` /
-`ndjson_writer` 的 `mode_` 都没有同步。
+`session` 的 `read_*` / `write_*` 直接在调用方当前协程上执行，要求调用方本身就在所属核
+执行器上；这**只串行化 I/O**，不保护对象内存状态：`request` / `response` 的 headers、
+私有 HTTP message、serializer，以及 `stream_writer` / `sse_writer` / `ndjson_writer` 的
+`mode_` 都没有同步。
 
 契约：
 
-- handler 在本连接 strand 上执行；`request`、`response` 及其所有 writer 都只在该
-  strand 上访问。
-- 需要跨线程写入时，调用方必须自行 `post` / `net::dispatch` 回该 strand，且不能与
-  handler 并发。
-- 使用窗口：`request` / `response` 及其 lazy reader / writer 必须在 handler 协程
-  返回前用完，不得移入 detached / 延迟协程带出 handler。handler 返回后连接进入
-  下一请求，`session` 的 `buffer_` / parser 会被复用；跨窗口读写会与下一请求竞争
-  同一缓冲。`response` 销毁后 writer 返回 `operation_aborted` 只是兜底，不是跨窗口
-  使用的许可。
-- `response::create_stream_writer()` 的懒初始化缓存（`stream_writer_`）同样受此
-  约束，不为它单独加锁。
+- handler 在所属核执行器上执行；`request`、`response` 及其所有 writer 都只在该执行器上访问。
+- 需要跨线程写入时，调用方必须自行 `post` / `net::dispatch` 回该执行器，且不能与 handler 并发。
+- 使用窗口：`request` / `response` 及其 lazy reader / writer 必须在 handler 协程返回前用完，
+  不得移入 detached / 延迟协程带出 handler。handler 返回后连接进入下一请求，`session`
+  的 `buffer_` / parser 会被复用；跨窗口读写会与下一请求竞争同一缓冲。
+  `response` 销毁后 writer 返回 `operation_aborted` 只是兜底，不是跨窗口使用的许可。
+- `response::create_stream_writer()` 的懒初始化缓存（`stream_writer_`）同样受此约束，不为它单独加锁。
 
 ---
 
@@ -242,9 +236,9 @@ lazy 响应），且不得与 `close()` 并发：
 
 | 组件 | strand | mutex | atomic | 备注 |
 | --- | --- | --- | --- | --- |
-| `server::impl` | 控制 strand | `accept_mutex_` / `sessions_mutex_` | 超时/压缩/表单/可信代理 | 单 acceptor + 32 预挂 accept 循环；连接独占 strand；共享分片时间轮 |
-| `session` | 每连接独立 strand | — | `abort_` | `abort()` / 超时回调投递回连接 strand |
-| `websocket_conn` | — | `write_mutex_` | — | 背压式串行写；idle 到期回调切回连接 strand |
+| `server::impl` | —（控制协程在 core 0 线程上） | — | 超时/压缩/表单/可信代理 | 每核独立 `io_context` 与时间轮；会话链表按核线程独占、无锁；每核接受循环与 core 0 控制协程共线程串行 |
+| `session` | — | — | — | 运行在所属核线程上；`abort()` 由核线程停机回调调用 |
+| `websocket_conn` | — | `write_mutex_` | — | 背压式串行写；idle 到期回调切回所属核执行器 |
 | `client::impl` | `strand_` | `stream_mutex_`（仅 lazy 配对） | 超时/limits/SSL/`stream_` | 单飞行为硬约束 |
 | `client_pool` | 池 strand | — | 计数 | 不碰 socket |
 | `ws_client::impl` | `strand_` | — | `stream_` | 收发同 strand |

@@ -9,8 +9,7 @@
 /// \code
 ///     #include <httplib/server.hpp>
 ///
-///     httplib::net::io_context ioc;
-///     httplib::server::http_server svr(ioc);
+///     httplib::server::http_server svr;
 ///     svr.router().set_http_handler<httplib::http::method::get>("/ping", handler);
 /// \endcode
 
