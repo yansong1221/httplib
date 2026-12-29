@@ -30,11 +30,10 @@ executor.
 Every `async_read` / `async_write` / `async_read_some` / `async_write_some` operation runs on
 the target executor and holds **no mutex** during the underlying socket operation. The client's
 read/write templates `co_spawn` onto the connection strand internally; the server's `session`
-read/write helpers require the caller to already be on the executor of the core owning the
-connection (that core's `io_context` is driven by a single thread, so connections on the same
-core are naturally serialized) and directly `co_await` the underlying I/O without an extra `co_spawn`
-layer. The benefit is no lock contention on the I/O path, and a `close()` posted from any thread
-is queued behind the in-flight I/O by the owning executor rather than tearing it apart.
+read/write helpers require the caller to already be on the connection's strand and directly
+`co_await` the underlying I/O without an extra `co_spawn` layer. The benefit is no lock contention
+on the I/O path, and a `close()` posted from any thread is queued behind the in-flight I/O by the
+owning strand rather than tearing it apart.
 
 The matching hard rule: **re-snapshot `stream_->load()` before every socket operation**. A
 concurrent `async_close()` that nulls `stream_` only makes in-flight operations return an error
@@ -61,103 +60,103 @@ code; it never dereferences a null pointer.
 
 ## 2. Server `http_server`
 
-### 2.1 One acceptor per core, accept loop on the core's own thread
+### 2.1 Single acceptor, one strand per connection
 
 ```
-core 0: io_context (1 thread) ── acceptor / accept loop / sessions / timeout_scheduler
-core 1: io_context (1 thread) ── acceptor / accept loop / sessions / timeout_scheduler
-...
+caller's executor (io_context / thread_pool, driven by the caller)
+  ├── control strand (run() / stop() / stop_event_ / session_event_)
+  ├── 32 prearmed accept loops ── one tcp::acceptor (accept_mutex_ serializes initiation)
+  └── one make_strand(executor) per connection ── socket / session / handler / timeout callbacks
 ```
 
-`http_server(std::size_t io_threads = 1)` creates and owns one worker `io_context` per core; it
-does not accept an external executor. `0` auto-detects the available CPU count. Each core has one
-thread and one listening acceptor; there is no dedicated accept thread. Each worker `io_context`
-is driven by exactly one thread, so reads, writes and `abort()` for connections on the same core
-are serialized with no per-connection strand, while different cores run in parallel.
-`executor()` / `executors()` only borrow worker executors.
+`http_server(net::io_context&)` / `http_server(net::any_io_executor const&)` only binds
+to the caller's executor; it creates no internal threads and never drives the executor.
+`listen()` creates **one** `tcp::acceptor` on that executor; `async_run()` prearms 32
+`co_accept()` loops to accept concurrently, with `accept_mutex_` serializing
+`async_accept` initiation and `cancel()`/`close()`. On each accepted connection
+`net::make_strand(executor_)` creates a dedicated strand; the socket, `session` and
+`co_spawn(conn->run())` all bind to it: all I/O, handlers, abort and timeout callbacks
+for that connection are serialized, while different connections run in parallel across
+threads. Accepted sockets are always non-blocking so the optimistic synchronous response
+write falls back to an async write instead of blocking the thread driving that connection's
+strand when the send buffer is full. `executor()` returns the executor passed at
+construction, still owned by the caller.
 
-`listen()` creates one acceptor per core bound to the same address/port (`port == 0`: the first
-core binds to obtain the port, the rest bind to that port). `async_run()` starts an accept loop
-per core: a core thread only `async_accept`s on its own acceptor, then calls `install_session()`
-to `assign()` the socket, construct the `session` and `co_spawn(conn->run())` locally, with no
-cross-core handoff. Control coroutines (`run()` / `stop()`) and `stop_event_` / `session_event_`
-are attached to core 0's executor, sharing its thread with core 0's accept loop.
+### 2.2 Active session list and timeout scheduling
 
-Platform differences are limited to the listening socket option and CPU pinning:
+Each `impl` owns one intrusive `session_list`, a `stopping_` flag, and `accept_mutex_` /
+`sessions_mutex_`: accept completions and connection teardown happen on different
+threads, so the list is protected by `sessions_mutex_`. Registration happens **before**
+`co_spawn(conn->run())`, which makes the shutdown drain reliable; the completion
+handler of `conn->run()` calls `unlink_session()` to unregister and notifies
+`session_event_` when the list becomes empty. `async_run()` / `async_stop()` observe
+drain and shutdown status only through `session_event_` and `stop_event_`.
 
-- **Linux / BSD / macOS**: set `SO_REUSEPORT`, so the kernel hashes new connections to the
-  acceptors by 4-tuple. On Linux, worker threads are also pinned to distinct CPUs from the
-  process affinity mask at startup (failures are ignored).
-- **Windows**: there is no `SO_REUSEPORT`, so `SO_REUSEADDR` allows binding the same port on
-  every socket. The kernel does no load balancing, so new connections may concentrate on one
-  acceptor and accept parallelism degrades; in exchange both platforms share one thread topology
-  and one pending-connection lifecycle.
-
-### 2.2 `sessions` belongs only to its core thread
-
-Each core owns an intrusive `session_list` and a `stopping` flag, both accessed only on that
-core's thread without locking. Registration happens **before** `co_spawn(conn->run())`, which
-makes the shutdown drain reliable; the completion handler of `conn->run()` calls
-`unlink_session()` to unregister and decrements the global atomic `active_sessions_`, notifying
-`session_event_` when it reaches zero. `async_run()` / `async_stop()` observe drain state
-cross-thread only through that atomic counter and `util::async_event` (concurrent channel +
-internal mutex).
+Read/write timeouts are scheduled on one shared `timeout_scheduler` (16-shard hashed
+timing wheel with per-shard mutex + strand): each I/O schedules its embedded `entry`
+and cancels it on exit. Expiration callbacks run on the shard strand, then `net::post`
+back to the connection's strand before calling `handle_timeout()`, so `session::state_`
+is never accessed across threads.
 
 ### 2.3 Shutdown sequence
 
-`http_server::stop()` / `async_stop()` can be called from any thread; internally they `co_spawn`
-onto the control executor (core 0's thread):
+`http_server::stop()` / `async_stop()` can be called from any thread; internally they
+`co_spawn` onto the control strand:
 
-1. `post` to every core: on its own thread it cancels and closes that core's acceptor (waking a
-   pending `async_accept`), sets `stopping` and aborts in-flight sessions; a connection not yet
-   registered is closed directly when it sees `stopping` — no new connections afterwards
-2. `co_await stop_event_.wait()` — closed when `async_run()` exits
+1. Under `accept_mutex_`, cancel and close the acceptor (waking all pending
+   `async_accept` calls)
+2. Under `sessions_mutex_`, set `stopping_` and snapshot active sessions, then call
+   `abort()` on each (which `net::post`s back to each connection's strand to close its
+   socket); a connection not yet registered is closed directly when it sees `stopping_`
+3. `co_await stop_event_.wait()` — closed when `async_run()` exits
 
-On the `async_run()` side, startup awaits `core->scheduler->async_start()` for each core in turn
-(a `single_threaded` timing wheel must run lock-free shard changes, including start/stop, on its
-own core's thread and wait for completion). After all accept loops return, it runs in order:
+`async_run()` calls `timeout_scheduler_->start()` on startup, waits for all 32 accept
+loops to return, then drains active sessions and runs:
 
 ```
-accept loop finished
-  → while (active_sessions_ != 0) co_await session_event_.wait();  // drain
-  → await core->scheduler->async_stop() for every core;            // on each core's own thread
-  → router_backend_->reset();                                      // no concurrent readers
+accept loops finished
+  → while (sessions_ not empty) co_await session_event_.wait();  // drain
+  → timeout_scheduler_->stop();
+  → router_backend_->reset();                                   // no concurrent readers now
   → running_ = false;
 ```
 
-`router_backend_->reset()` needs no lock because: accepting has stopped ⇒ no new sessions can
-arrive; `active_sessions_` is zero ⇒ all connection coroutines have finished. That is the premise
-that lets the router run without internal locking.
+`router_backend_->reset()` needs no lock: accepts have stopped, so there are no new
+sessions, and `sessions_` is empty, so all connection coroutines have finished. That is
+the premise allowing the router to run lock-free.
 
-### 2.4 `session::abort()` never touches the socket from another thread
+Destruction only issues `stop()` and **does not wait**: waiting would self-deadlock if
+destruction occurs on an I/O thread, or never complete if the caller stopped driving the
+executor. For deterministic cleanup, wait for the `stop()` / `run()` future before
+destroying the server and its executor.
 
-`session::abort()` (`lib/server/session.cpp`) first uses `abort_.exchange(true)` as an idempotent
-latch, then closes the resource for the current state (socket / cancel the pending operation). It
-is only called on its core's thread (from the stop handler posted to that core by `async_stop`),
-so it can touch the connection's resources directly.
+### 2.4 `session::abort()` never touches a socket from another thread
 
-### 2.5 Request / response / writer threads and usage window
+`session::abort()` first flips `abort_.exchange(true)` as an idempotent latch, then
+`net::post`s back to the connection's strand to close the socket / cancel pending work.
+It never touches connection objects directly from the shutdown caller's thread.
 
-`session`'s `read_*` / `write_*` helpers run directly on the caller's current coroutine and
-require the caller to already be on its core's executor. This **only serializes I/O** and does
-not protect in-memory object state: the headers, the private HTTP message, and serializers of `request` /
-`response`, as well as the `mode_` of `stream_writer` / `sse_writer` / `ndjson_writer`, have no
-synchronization.
+### 2.5 request / response / writer thread and lifetime window
+
+`session` `read_*` / `write_*` run directly on the caller's coroutine, which must
+already be on the connection's strand; this **only serializes I/O** and does not protect
+object state: `request` / `response` headers, private HTTP message, serializer, and
+`stream_writer` / `sse_writer` / `ndjson_writer` `mode_` have no synchronization.
 
 Contract:
 
-- The handler runs on its core's executor; `request`, `response`, and all their writers may only
-  be accessed on that executor.
-- To write from another thread, the caller must `post` / `net::dispatch` back to that executor
-  and must not overlap with the handler.
-- Usage window: `request` / `response` and their lazy readers / writers must be finished before
-  the handler coroutine returns, and must not be moved into detached / deferred coroutines that
-  outlive the handler. After the handler returns, the connection moves on to the next request and
-  `session`'s `buffer_` / parser are reused; reading or writing across that window races with the
-  next request on the same buffer. A writer returning `operation_aborted` after `response` is
-  destroyed is only a fallback, not permission to cross the window.
-- The lazy initialization cache of `response::create_stream_writer()` (`stream_writer_`) is
-  bound by the same rule and does not get its own lock.
+- Handlers run on the connection's strand; `request`, `response` and all their writers
+  may only be accessed on that strand.
+- Cross-thread writes require the caller to `post` / `net::dispatch` back to that
+  strand, without overlapping the handler.
+- Lifetime window: `request` / `response` and their lazy readers / writers must be
+  consumed before the handler coroutine returns and must not be moved into detached /
+  deferred coroutines. After the handler returns the connection proceeds to the next
+  request and reuses `session`'s `buffer_` / parser; accessing across windows races
+  with the next request. `operation_aborted` after `response` destruction is only a
+  fallback, not permission for cross-window use.
+- `response::create_stream_writer()`'s lazy cache (`stream_writer_`) follows the same
+  rule and has no separate lock.
 
 ---
 
@@ -281,9 +280,9 @@ network coroutine only does `co_await disk_.write(...)` and never touches the fi
 
 | Component | strand | mutex | atomic | Notes |
 | --- | --- | --- | --- | --- |
-| `server::impl` | — (control coroutines on core 0's thread) | — | timeouts / compression / form / trusted proxies | one `io_context` and timing wheel per core; session lists are lock-free and core-thread-owned; each core's accept loop shares its thread with the core 0 control coroutines |
-| `session` | — | — | — | runs on its core's thread; `abort()` is called by the core's stop handler |
-| `websocket_conn` | — | `write_mutex_` | — | backpressure-serialized writes; idle expiry callback hops back to its core's executor |
+| `server::impl` | control strand | `accept_mutex_` / `sessions_mutex_` | timeouts / compression / form / trusted proxies | single acceptor with 32 prearmed accept loops; one strand per connection; shared sharded timing wheel |
+| `session` | dedicated per-connection strand | — | `abort_` | `abort()` / timeout callbacks post back to the connection's strand |
+| `websocket_conn` | — | `write_mutex_` | — | backpressure-serialized writes; idle expiry callback hops back to the connection's strand |
 | `client::impl` | `strand_` | `stream_mutex_` (lazy pairing only) | timeouts / limits / SSL / `stream_` | single-flight is a hard contract |
 | `client_pool` | pool strand | — | counters | never touches sockets |
 | `ws_client::impl` | `strand_` | — | `stream_` | send and receive share the strand |

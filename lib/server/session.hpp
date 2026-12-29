@@ -121,25 +121,23 @@ namespace httplib::server
             proxy_state,
             closed_state>;
 
-        explicit session(tcp::socket&& stream,
-                         std::shared_ptr<http_server::impl> server_impl,
-                         std::size_t core_index = 0);
+        explicit session(tcp::socket&& stream, std::shared_ptr<http_server::impl> server_impl);
         ~session();
 
       public:
-        /// 中止本连接；必须在所属核线程上调用。
+        /// 中止本连接；投递回本连接的 strand 与 run()/step() 串行执行。
         void abort();
         net::awaitable<void> run();
 
-        /// 本连接所属核的执行器；连接的启动与中止都投递到它上面执行。
-        net::io_context::executor_type executor() const noexcept;
+        /// 本连接所属 strand；连接的启动、中止与超时回调都投递到它上面执行。
+        net::any_io_executor executor() const noexcept;
 
         // 连接级读取接口（对照 client 的 http_client::impl::async_read_some）
         // session 拥有当前协议阶段与本连接的读取超时；request::impl 的 lazy body
-        // 读取与 header/body 解析都经由这里完成。调用方必须已经在所属核执行器上
+        // 读取与 header/body 解析都经由这里完成。调用方必须已经在本连接的 strand 上
         // （handler / session::step 的协程），这里直接执行底层 I/O，不再额外
         // co_spawn，避免每次读写都分配一层协程帧；debug 构建下入口会断言当前
-        // 协程 executor 与所属核执行器一致，跨执行器调用会直接触发断言。
+        // 协程 executor 与本连接 strand 一致，跨执行器调用会直接触发断言。
         //
         // 请求解析由 llhttp 驱动的 server_request_parser 完成：头部读完后停在头部
         // 结束处，body 由这里按分帧模式直接写入调用方目标缓冲（Content-Length 直读，
@@ -150,7 +148,7 @@ namespace httplib::server
         // ---- 连接级写入接口（与读取接口对称，内部统一带写超时）----
         // response 的 stream_writer 与 connection 的全量回写都经由这里调用。
         // 实现同样在 session.cpp（serializer 恒为服务端 response_serializer）；
-        // 与读取接口一样要求调用方位于所属核执行器上，debug 构建下入口有断言。
+        // 与读取接口一样要求调用方位于本连接 strand 上，debug 构建下入口有断言。
         net::awaitable<void> write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec);
         net::awaitable<void> write(httplib::http::response_serializer& sr, boost::system::error_code& ec);
 
@@ -178,9 +176,6 @@ namespace httplib::server
         // 读取/写入配置由本连接统一提供（request 的 reader_ / response 的 session_ 均经此取值）。
         std::uint64_t body_limit() const;
         trusted_proxies const* get_trusted_proxies() const;
-
-        /// 由所属核的空闲扫描器调用：等待读期间超过读超时则关闭底层 socket。
-        void check_read_idle(std::chrono::steady_clock::time_point now) noexcept;
 
       private:
         static state_t make_initial_state(tcp::socket&& stream, http_server::impl const& server_impl);
@@ -244,22 +239,20 @@ namespace httplib::server
             write,
         };
 
-        // ---- 时间轮到期回调：在分片 strand 上触发，投递回所属核执行器后再处理 ----
+        // ---- 时间轮到期回调：在分片 strand 上触发，投递回本连接 strand 后再处理 ----
         static void on_read_timeout(void* owner, std::uint64_t token);
         static void on_write_timeout(void* owner, std::uint64_t token);
         void handle_timeout(std::uint64_t token, timeout_kind kind);
 
       private:
         std::shared_ptr<http_server::impl> server_impl_;
-        std::size_t core_index_ = 0;
+        /// 本连接独占的 strand，由 socket 构造时绑定。
+        net::any_io_executor executor_;
         timeout_scheduler::entry read_timeout_entry_;
         timeout_scheduler::entry write_timeout_entry_;
         std::atomic_bool abort_ = false;
         std::uint64_t read_timeout_token_ = 0;
         std::uint64_t write_timeout_token_ = 0;
-        /// 最后一次读到数据的时刻与是否正在等待读；仅所属核线程访问。
-        std::chrono::steady_clock::time_point last_activity_;
-        bool awaiting_read_ = false;
 
         /// 连接级 arena：供复用的 request/response 字段集合、序列化器缓存使用，
         /// 跨 keep-alive 请求保留容量；每 512 次请求在请求边界重建槽位后 reset 一次，
@@ -279,14 +272,13 @@ namespace httplib::server
         /// （如 websocket）不引用它。
         httplib::detail::fixed_read_buffer read_buffer_;
 
-        /// 仅在所属核线程上访问（run()、时间轮回调与 abort()）。
+        /// 仅在本连接 strand 上访问（run()、时间轮回调与 abort() 投递的回调）。
         state_t state_;
 
-        /// 用于挂入所属核的活跃会话侵入式链表；链表只在该核线程访问，无锁。
+        /// 用于挂入活跃会话侵入式链表；链表由 server_impl 的 sessions_mutex_ 保护。
         boost::intrusive::list_member_hook<> sessions_hook_;
 
         friend class http_server::impl;
-        friend class worker_group;
     };
 
 } // namespace httplib::server

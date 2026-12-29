@@ -17,7 +17,7 @@ TEST_CASE("http_server: async_stop waits for the run loop to finish", "[server]"
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            httplib::server::http_server server;
+            httplib::server::http_server server(pool.get_executor());
             test_common::setup_logger(server);
             server.listen("127.0.0.1", 0);
 
@@ -52,7 +52,7 @@ TEST_CASE("http_server: can be run again after async_stop", "[server]")
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            httplib::server::http_server server;
+            httplib::server::http_server server(pool.get_executor());
             test_common::setup_logger(server);
 
             for (int i = 0; i < 2; ++i)
@@ -81,15 +81,11 @@ TEST_CASE("http_server: can be run again after async_stop", "[server]")
     REQUIRE(completed_runs == 2);
 }
 
-TEST_CASE("http_server: multiple worker cores share one listening port", "[server]")
+TEST_CASE("http_server: prearmed accept loops share one listening port", "[server]")
 {
-    constexpr std::size_t core_count = 3;
-
-    httplib::server::http_server server(core_count);
-    auto exs = server.executors();
-    REQUIRE(exs.size() == core_count);
-    REQUIRE(server.executor() == exs.front());
-    REQUIRE(exs[0] != exs[1]);
+    net::thread_pool pool { 4 };
+    httplib::server::http_server server(pool.get_executor());
+    REQUIRE(server.executor() == pool.get_executor());
     test_common::setup_logger(server);
     server.router().set_http_handler<httplib::http::method::get>(
         "/ping",
@@ -108,13 +104,15 @@ TEST_CASE("http_server: multiple worker cores share one listening port", "[serve
 
     server.stop();
     run_future.wait();
+    pool.join();
 }
 
-TEST_CASE("http_server: multi-core restart with pending read timeouts", "[server]")
+TEST_CASE("http_server: restart with pending read timeouts", "[server]")
 {
-    constexpr std::size_t core_count = 4;
+    constexpr std::size_t stalled_count = 8;
 
-    httplib::server::http_server server(core_count);
+    net::thread_pool pool { 4 };
+    httplib::server::http_server server(pool.get_executor());
     test_common::setup_logger(server);
     server.set_read_timeout(std::chrono::milliseconds(200));
 
@@ -129,11 +127,11 @@ TEST_CASE("http_server: multi-core restart with pending read timeouts", "[server
         auto ep = server.local_endpoint();
         auto run_future = server.run();
 
-        // 建立多条只连接不发送请求的连接，让各核都挂起读超时 entry，再直接停机。
+        // 建立多条只连接不发送请求的连接，让它们挂起读超时 entry，再直接停机。
         net::io_context client_ioc;
         std::vector<net::ip::tcp::socket> stalled;
-        stalled.reserve(core_count * 2);
-        for (std::size_t i = 0; i < core_count * 2; ++i)
+        stalled.reserve(stalled_count);
+        for (std::size_t i = 0; i < stalled_count; ++i)
         {
             stalled.emplace_back(client_ioc);
             boost::system::error_code ec;
@@ -150,4 +148,65 @@ TEST_CASE("http_server: multi-core restart with pending read timeouts", "[server
         run_future.wait();
         REQUIRE(run_future.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
     }
+    pool.join();
+}
+
+TEST_CASE("http_server: external io_context drives the server", "[server]")
+{
+    net::io_context ioc;
+    httplib::server::http_server server(ioc);
+    test_common::setup_logger(server);
+    REQUIRE(&net::query(server.executor(), net::execution::context) == &ioc);
+
+    server.router().set_http_handler<httplib::http::method::get>(
+        "/ping",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content("pong"sv, "text/plain"sv); });
+    server.listen("127.0.0.1", 0);
+    auto ep = server.local_endpoint();
+
+    auto run_future = server.run();
+    std::thread driver([&]() { ioc.run(); });
+
+    for (int i = 0; i < 16; ++i)
+    {
+        auto response = test_common::raw_request(ep, "GET /ping HTTP/1.0\r\nHost: localhost\r\n\r\n");
+        REQUIRE(response.find("200 OK") != std::string::npos);
+        REQUIRE(response.ends_with("pong"));
+    }
+
+    server.stop().wait();
+    run_future.wait();
+    driver.join();
+    REQUIRE(run_future.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
+}
+
+TEST_CASE("http_server: external any_io_executor with multi-threaded io_context", "[server]")
+{
+    net::io_context ioc;
+    httplib::server::http_server server(net::any_io_executor(ioc.get_executor()));
+    test_common::setup_logger(server);
+
+    server.router().set_http_handler<httplib::http::method::get>(
+        "/ping",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content("pong"sv, "text/plain"sv); });
+    server.listen("127.0.0.1", 0);
+    auto ep = server.local_endpoint();
+
+    auto run_future = server.run();
+    std::thread driver_a([&]() { ioc.run(); });
+    std::thread driver_b([&]() { ioc.run(); });
+
+    for (int i = 0; i < 32; ++i)
+    {
+        auto response = test_common::raw_request(ep, "GET /ping HTTP/1.0\r\nHost: localhost\r\n\r\n");
+        REQUIRE(response.find("200 OK") != std::string::npos);
+        REQUIRE(response.ends_with("pong"));
+    }
+
+    server.stop().wait();
+    run_future.wait();
+    driver_a.join();
+    driver_b.join();
 }

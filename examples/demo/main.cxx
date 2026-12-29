@@ -739,7 +739,7 @@ main(int argc, char** argv)
     }
     else
     {
-        httplib::server::http_server svr(0);
+        httplib::server::http_server svr(ex);
         svr.logger()->set_level(spdlog::level::debug);
 
 #ifdef HTTPLIB_ENABLED_SSL

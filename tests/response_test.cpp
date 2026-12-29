@@ -1097,7 +1097,7 @@ TEST_CASE("Response: malformed gzip request body errors cleanly, no exception", 
         pool.get_executor(),
         [&]() -> net::awaitable<void>
         {
-            httplib::server::http_server server;
+            httplib::server::http_server server(pool.get_executor());
             test_common::setup_logger(server);
             server.router().template set_http_handler<httplib::http::method::post>(
                 "/bomb",

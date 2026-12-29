@@ -1,6 +1,7 @@
 #pragma once
 #include "httplib/forward.hpp"
 #include "httplib/util/use_awaitable.hpp"
+#include <array>
 #include <cstddef>
 #include <exception>
 #include <variant>
@@ -16,8 +17,9 @@
 #include <unordered_map>
 #include <utility>
 #endif
-#include "plain_stream.hpp"
 #include "boost/asio/use_awaitable.hpp"
+#include "plain_stream.hpp"
+#include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/system/result.hpp>
 #include <type_traits>
@@ -258,7 +260,7 @@ namespace httplib::detail
 
         /**
          * \brief 优雅收尾：TLS 下先发送 close_notify 并限时等待对端回包，
-         * 再半关闭并释放底层 socket；plain 连接等价于 close()。
+         * 再半关闭写侧、排空读侧未读数据并释放底层 socket。
          * \details 仅用于“主动结束连接且希望对端看到干净 EOF”的正常路径
          * （如服务端写完整响应后按 Connection: close 收场）。
          * 超时或对端不回包时自动降级为硬关闭，不会无限等待。
@@ -281,6 +283,33 @@ namespace httplib::detail
 #endif
                     co_return;
                 });
+
+            auto& sock = socket();
+            sock.shutdown(net::socket_base::shutdown_send, ec);
+            // Windows 下在仍有在途数据时 closesocket() 会发 RST，可能把刚写出的响应
+            // 一起冲掉（例如未消费请求体的 405 / lazy 请求）。半关闭写侧后等待对端
+            // 读完并关闭，期间顺带丢弃尚未消费的请求数据；超时兜底避免挂住协程。
+            if (!ec)
+            {
+                using namespace net::experimental::awaitable_operators;
+                net::steady_timer timer(sock.get_executor());
+                timer.expires_after(timeout);
+                boost::system::error_code timer_ec;
+                boost::system::error_code drain_ec;
+                std::array<char, 1024> drain {};
+                for (;;)
+                {
+                    auto const winner
+                        = co_await (sock.async_read_some(net::buffer(drain), util::net_awaitable[drain_ec])
+                                    || timer.async_wait(util::net_awaitable[timer_ec]));
+                    if (winner.index() != 0 || drain_ec)
+                    {
+                        break;
+                    }
+                }
+                timer.cancel();
+                ec.clear();
+            }
             close(ec);
         }
 

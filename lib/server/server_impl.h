@@ -6,16 +6,20 @@
 #include "router_impl.h"
 #include "runtime_config.hpp"
 #include "session.hpp"
+#include "timeout_scheduler.hpp"
 #include "trusted_proxies.hpp"
-#include "worker_group.h"
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/strand.hpp>
+#include <boost/intrusive/list.hpp>
 #include <cstddef>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <spdlog/spdlog.h>
 #include <string_view>
@@ -29,7 +33,7 @@ namespace httplib::server
         /// 监听端口的协议模式：明文、专用 TLS、或混合探测。
         enum class listen_protocol { plain, tls, detect };
 
-        explicit impl(std::size_t io_threads);
+        explicit impl(net::any_io_executor const& ex);
         ~impl();
 
       public:
@@ -40,15 +44,11 @@ namespace httplib::server
         void listen_impl(std::string_view host, uint16_t port, listen_protocol protocol);
 
       public:
-
         std::future<boost::system::error_code> run();
         net::awaitable<void> async_run(boost::system::error_code& ec);
 
         std::future<void> stop();
         net::awaitable<void> async_stop();
-        bool is_open() const;
-        /// 当前线程是否为服务器自己创建的 worker 线程。
-        bool on_internal_thread() const noexcept;
 
         httplib::server::router& router();
         router_impl& router_backend();
@@ -83,14 +83,7 @@ namespace httplib::server
         timeout_scheduler&
         scheduler() const noexcept
         {
-            return *workers_.core(0).scheduler;
-        }
-
-        /// 取会话所属核的时间轮。
-        timeout_scheduler&
-        scheduler_for(std::size_t core_index) const noexcept
-        {
-            return *workers_.core(core_index).scheduler;
+            return *timeout_scheduler_;
         }
 
         listen_protocol
@@ -102,10 +95,8 @@ namespace httplib::server
         net::any_io_executor
         executor() const noexcept
         {
-            return workers_.executor();
+            return executor_;
         }
-
-        std::vector<net::any_io_executor> executors() const noexcept;
 
         spdlog::logger*
         get_logger() const noexcept
@@ -182,31 +173,40 @@ namespace httplib::server
         }
 #endif
       private:
-        /// 在指定核线程上就地完成 socket 接管、session 注册与运行。
-        void install_session(tcp::socket::native_handle_type fd,
-                             std::size_t core_index,
-                             tcp::endpoint const& remote_endp);
+        using session_list = boost::intrusive::list<
+            session,
+            boost::intrusive::member_hook<session, boost::intrusive::list_member_hook<>, &session::sessions_hook_>>;
 
-        /// 每核接受循环：只在本核 acceptor 上接受连接，就地登记本核 session。
-        net::awaitable<boost::system::error_code> accept_loop_core(std::size_t core_index);
-
-        void unlink_session(session& s);
+        net::awaitable<boost::system::error_code> co_accept();
+        std::size_t unlink_session(session& s);
 
       private:
         std::shared_ptr<spdlog::logger> default_logger_;
         runtime_config_store config_;
 
-        /// 每核 worker 状态与全部线程的所有权/生命周期。
-        /// 必须在依赖首个执行器的成员之前构造。
-        worker_group workers_;
-        /// 活跃会话总数，供协调协程无锁等待排空；增减均发生在核线程。
-        std::atomic<std::size_t> active_sessions_ { 0 };
+        /// 调用方提供的执行器与在其上派生的控制 strand；服务器不拥有底层执行器。
+        net::any_io_executor executor_;
+        std::shared_ptr<timeout_scheduler> timeout_scheduler_;
+        net::strand<net::any_io_executor> strand_;
+        /// 预挂在同一个 acceptor 上的并发 accept 循环数。
+        static constexpr auto acceptor_count_ = 32;
 
         std::shared_ptr<router_impl> router_backend_;
         httplib::server::router router_;
+        tcp::acceptor acceptor_;
         tcp::endpoint local_endpoint_;
 
-        /// 活跃会话链表清空时通知，供 async_run() 排空等待。
+        /// 串行化 acceptor 的 async_accept 发起与 cancel/close：accept 循环在底层
+        /// 执行器上并行运行，而 Asio 的共享 acceptor 对象不支持并发成员调用。
+        mutable std::mutex accept_mutex_;
+
+        /// 保护活跃会话链表与停止标志：accept 完成与连接关闭分布在多个线程上。
+        std::mutex sessions_mutex_;
+        session_list sessions_;
+        bool stopping_ = false;
+
+        /// Notified when `sessions_` transitions to empty; awaited by `async_run()`
+        /// while draining in-flight sessions.
         util::async_event session_event_;
 
         std::atomic<std::chrono::steady_clock::duration> read_timeout_ { std::chrono::seconds(30) };
@@ -220,8 +220,7 @@ namespace httplib::server
         std::atomic<bool> running_ = false;
 
         /// 可信代理来源。默认空指针 = 不信任任何代理，请求只按 TCP 对端地址识别
-        /// 客户端。仅配置期可替换（见 set_trusted_proxies 的线程安全说明），请求期
-        /// 直接读取裸指针，不产生引用计数流量。
+        /// 客户端。仅配置期可替换（见 set_trusted_proxies 的线程安全说明）。
         std::shared_ptr<trusted_proxies const> trusted_proxies_;
 
         /// Closed by `async_run()` when it exits; awaited by `async_stop()`.

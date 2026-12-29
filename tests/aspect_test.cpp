@@ -175,7 +175,7 @@ TEST_CASE("Aspect: multiple aspects chain in order", "[aspect]")
 TEST_CASE("Aspect: lvalue is copied into the route at registration", "[aspect]")
 {
     net::io_context ioc;
-    httplib::server::http_server server;
+    httplib::server::http_server server(ioc.get_executor());
 
     int copies = 0;
     std::string log;

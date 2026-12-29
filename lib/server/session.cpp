@@ -161,14 +161,11 @@ namespace httplib::server
         return state_t { std::in_place_type<detect_state>, std::move(stream) };
     }
 
-    session::session(tcp::socket&& stream,
-                     std::shared_ptr<http_server::impl> server_impl,
-                     std::size_t core_index)
+    session::session(tcp::socket&& stream, std::shared_ptr<http_server::impl> server_impl)
         : server_impl_(std::move(server_impl))
-        , core_index_(core_index)
-        , read_timeout_entry_(server_impl_->scheduler_for(core_index))
-        , write_timeout_entry_(server_impl_->scheduler_for(core_index))
-        , last_activity_(std::chrono::steady_clock::now())
+        , executor_(stream.get_executor())
+        , read_timeout_entry_(server_impl_->scheduler())
+        , write_timeout_entry_(server_impl_->scheduler())
         , state_(make_initial_state(std::move(stream), *server_impl_))
     {
     }
@@ -180,10 +177,10 @@ namespace httplib::server
         server_impl_->unlink_session(*this);
     }
 
-    net::io_context::executor_type
+    net::any_io_executor
     session::executor() const noexcept
     {
-        return server_impl_->workers_.core(core_index_).ioc.get_executor();
+        return executor_;
     }
 
     void
@@ -193,42 +190,47 @@ namespace httplib::server
         {
             return;
         }
-        // 唯一调用方是核线程上的停机流程，已在本连接所属核线程上，可直接关闭连接资源。
-        std::visit(
-            [](auto& st)
-            {
-                using T = std::decay_t<decltype(st)>;
-                boost::system::error_code ec;
-                if constexpr (std::is_same_v<T, detect_state>)
-                {
-                    st.stream.socket().close(ec);
-                }
+        // 不能从调用线程直接 cancel/close 连接对象；投递回本连接的 strand，
+        // 与 run()/step() 的 I/O 串行执行，避免跨线程竞争。
+        net::post(executor_,
+                  [self = shared_from_this()]()
+                  {
+                      std::visit(
+                          [](auto& st)
+                          {
+                              using T = std::decay_t<decltype(st)>;
+                              boost::system::error_code ec;
+                              if constexpr (std::is_same_v<T, detect_state>)
+                              {
+                                  st.stream.socket().close(ec);
+                              }
 #ifdef HTTPLIB_ENABLED_SSL
-                else if constexpr (std::is_same_v<T, tls_handshake_state>)
-                {
-                    st.stream->shutdown(ec);
-                }
+                              else if constexpr (std::is_same_v<T, tls_handshake_state>)
+                              {
+                                  st.stream->shutdown(ec);
+                              }
 #endif
-                else if constexpr (std::is_same_v<T, http_state>)
-                {
-                    st.stream.close(ec);
-                }
-                else if constexpr (std::is_same_v<T, websocket_state>)
-                {
-                    if (st.conn)
-                    {
-                        st.conn->abort();
-                    }
-                }
-                else if constexpr (std::is_same_v<T, proxy_state>)
-                {
-                    st.stream.close(ec);
-                    st.details_->resolver.cancel();
-                    st.details_->proxy_socket.close(ec);
-                }
-                // closed_state: 无操作
-            },
-            state_);
+                              else if constexpr (std::is_same_v<T, http_state>)
+                              {
+                                  st.stream.close(ec);
+                              }
+                              else if constexpr (std::is_same_v<T, websocket_state>)
+                              {
+                                  if (st.conn)
+                                  {
+                                      st.conn->abort();
+                                  }
+                              }
+                              else if constexpr (std::is_same_v<T, proxy_state>)
+                              {
+                                  st.stream.close(ec);
+                                  st.details_->resolver.cancel();
+                                  st.details_->proxy_socket.close(ec);
+                              }
+                              // closed_state: 无操作
+                          },
+                          self->state_);
+                  });
     }
 
     httplib::net::awaitable<void>
@@ -237,7 +239,7 @@ namespace httplib::server
         read_timeout_entry_.bind(weak_from_this(), &session::on_read_timeout);
         write_timeout_entry_.bind(weak_from_this(), &session::on_write_timeout);
 
-        // run() 在所属核线程上执行，state_ 只在此处、时间轮回调与 abort() 中访问。
+        // run() 在本连接 strand 上执行，state_ 只在此处与时间轮/abort 投递的回调中访问。
         for (;;)
         {
             if (abort_)
@@ -408,7 +410,6 @@ namespace httplib::server
                 self.connection_arena_.reset();
             }
             ++self.http_requests_;
-            self.last_activity_ = std::chrono::steady_clock::now();
 
             // 解析器随 request::impl 连接级复用；头部字段由 llhttp 填充到其消息字段集合。
             auto& req = self.acquire_request(local_endp,
@@ -422,13 +423,14 @@ namespace httplib::server
             bool borrowed_read_buffer = false;
             {
 #ifndef NDEBUG
-                // socket I/O 直接在调用方协程上执行，必须在连接所属核执行器上。
+                // socket I/O 直接在调用方协程上执行，必须在本连接 strand 上。
                 auto const current_executor = co_await net::this_coro::executor;
                 assert(current_executor == net::any_io_executor(self.executor())
-                       && "session::step(http_state) must run on the connection's core executor");
+                       && "session::step(http_state) must run on the connection's strand");
 #endif
-                // 读空闲超时由本核周期性扫描器统一判定，避免每请求两次时间轮操作。
-                self.awaiting_read_ = true;
+                timeout_scope guard(self.read_timeout_entry_,
+                                    self.read_timeout_token_,
+                                    self.server_impl_->read_timeout());
                 ec.clear();
                 auto& parser = get_impl(req).parser();
                 auto& read_buffer = self.read_buffer_;
@@ -462,7 +464,6 @@ namespace httplib::server
                             ec = make_error_code(httplib::http::error::end_of_stream);
                             break;
                         }
-                        self.last_activity_ = std::chrono::steady_clock::now();
                         auto const consumed = parser.feed_head(st.speculative, n, ec);
                         if (ec)
                         {
@@ -495,10 +496,8 @@ namespace httplib::server
                         ec = make_error_code(httplib::http::error::end_of_stream);
                         break;
                     }
-                    self.last_activity_ = std::chrono::steady_clock::now();
                     read_buffer.commit(n);
                 }
-                self.awaiting_read_ = false;
             }
             if (ec)
             {
@@ -542,8 +541,7 @@ namespace httplib::server
                         server_impl,
                         httplib::websocket::stream(std::move(stream), ws_prebuffer),
                         std::move(req_owned),
-                        std::move(*ws_entry),
-                        self.core_index_);
+                        std::move(*ws_entry));
                     co_return state_t { std::in_place_type<websocket_state>, std::move(conn) };
                 }
                 LOG_DEBUG(config->logger, "ws upgrade miss ws routes, downgrade to http {}", req.target());
@@ -817,7 +815,8 @@ namespace httplib::server
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
-        assert(current_executor == net::any_io_executor(executor()) && "session::read_some must run on the connection's core executor");
+        assert(current_executor == net::any_io_executor(executor())
+               && "session::read_some must run on the connection's strand");
 #endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
@@ -825,13 +824,7 @@ namespace httplib::server
             ec = net::error::operation_aborted;
             co_return;
         }
-        // 读空闲超时交由本核扫描器；本作用域仅标记「正在等待读」。
-        struct read_wait_scope
-        {
-            session* self;
-            explicit read_wait_scope(session* s) noexcept : self(s) { self->awaiting_read_ = true; }
-            ~read_wait_scope() noexcept { self->awaiting_read_ = false; }
-        } guard(this);
+        timeout_scope guard(read_timeout_entry_, read_timeout_token_, read_timeout());
         auto& stream = st->stream;
         ec.clear();
 
@@ -885,7 +878,6 @@ namespace httplib::server
                 }
                 else
                 {
-                    last_activity_ = std::chrono::steady_clock::now();
                     written += n;
                     parser.consume_content_body(n);
                 }
@@ -938,7 +930,6 @@ namespace httplib::server
                     ec = make_error_code(httplib::http::error::end_of_stream);
                     break;
                 }
-                last_activity_ = std::chrono::steady_clock::now();
                 read_buffer_.commit(n);
             }
             body.size = cap - written;
@@ -1100,7 +1091,8 @@ namespace httplib::server
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
-        assert(current_executor == net::any_io_executor(executor()) && "session::write_header must run on the connection's core executor");
+        assert(current_executor == net::any_io_executor(executor())
+               && "session::write_header must run on the connection's strand");
 #endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
@@ -1118,7 +1110,8 @@ namespace httplib::server
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
-        assert(current_executor == net::any_io_executor(executor()) && "session::write must run on the connection's core executor");
+        assert(current_executor == net::any_io_executor(executor())
+               && "session::write must run on the connection's strand");
 #endif
         auto* st = std::get_if<http_state>(&state_);
         if (!st)
@@ -1164,43 +1157,24 @@ namespace httplib::server
         co_return true;
     }
 
-    void
-    session::check_read_idle(std::chrono::steady_clock::time_point now) noexcept
-    {
-        if (!awaiting_read_)
-        {
-            return;
-        }
-        auto const timeout_ns = server_impl_->workers_.core(core_index_).idle_timeout_ns.load(std::memory_order_relaxed);
-        if (timeout_ns <= 0 || now - last_activity_ < std::chrono::nanoseconds(timeout_ns))
-        {
-            return;
-        }
-        boost::system::error_code ec;
-        std::visit(
-            [&](auto& st)
-            {
-                using T = std::decay_t<decltype(st)>;
-                if constexpr (std::is_same_v<T, http_state>)
-                {
-                    st.stream.socket().close(ec);
-                }
-            },
-            state_);
-    }
-
-    // 时间轮挂在连接所属核的单线程 io_context 上，到期回调与 run()/step() 天然在
-    // 同一线程串行执行；调度器在回调期间还持有 owner 的 shared_ptr，可直接处理。
+    // 时间轮的分片 strand 与连接 strand 不同：到期回调必须投递回本连接 strand
+    // 后才能访问 state_；调度器在回调期间持有 owner 的 shared_ptr。
     void
     session::on_read_timeout(void* owner, std::uint64_t token)
     {
-        static_cast<session*>(owner)->handle_timeout(token, timeout_kind::read);
+        auto* session_ptr = static_cast<session*>(owner);
+        net::post(session_ptr->executor_,
+                  [self = session_ptr->shared_from_this(), token]()
+                  { self->handle_timeout(token, timeout_kind::read); });
     }
 
     void
     session::on_write_timeout(void* owner, std::uint64_t token)
     {
-        static_cast<session*>(owner)->handle_timeout(token, timeout_kind::write);
+        auto* session_ptr = static_cast<session*>(owner);
+        net::post(session_ptr->executor_,
+                  [self = session_ptr->shared_from_this(), token]()
+                  { self->handle_timeout(token, timeout_kind::write); });
     }
 
     void
