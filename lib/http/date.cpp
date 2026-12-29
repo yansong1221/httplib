@@ -1,5 +1,4 @@
 #include "date.hpp"
-#include "httplib/version.hpp"
 #include "util/time_compat.hpp"
 #include <array>
 #include <cstdio>
@@ -7,31 +6,11 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
-#include <string>
-#if defined(__linux__)
-#include <time.h>
-#endif
 
 namespace httplib::http
 {
     using httplib::detail::gmtime_safe;
     using httplib::detail::localtime_safe;
-
-    namespace
-    {
-        inline std::time_t
-        coarse_now_seconds() noexcept
-        {
-#if defined(__linux__)
-            timespec ts {};
-            if (::clock_gettime(CLOCK_REALTIME_COARSE, &ts) == 0)
-            {
-                return static_cast<std::time_t>(ts.tv_sec);
-            }
-#endif
-            return std::time(nullptr);
-        }
-    } // namespace
 
     namespace
     {
@@ -99,67 +78,6 @@ namespace httplib::http
 
         // Convert time_t to system_clock::time_point
         return tt;
-    }
-
-    std::string_view
-    server_name()
-    {
-        static std::string const value = std::string("httplib/") + HTTPLIB_VERSION_STRING;
-        return value;
-    }
-
-    namespace
-    {
-        struct date_cache
-        {
-            std::time_t last_time = 0;
-            std::string date;
-            std::string prefix;
-
-            void
-            refresh()
-            {
-                auto const now = coarse_now_seconds();
-                if (now != last_time)
-                {
-                    date = format_date(now);
-                    auto const name = server_name();
-                    prefix.clear();
-                    prefix.append("Server: ");
-                    prefix.append(name.data(), name.size());
-                    prefix.append("\r\nDate: ");
-                    prefix.append(date);
-                    prefix.append("\r\n");
-                    last_time = now;
-                }
-            }
-        };
-    } // namespace
-
-    std::string_view
-    current_http_date()
-    {
-        static thread_local date_cache cache = []()
-        {
-            date_cache c;
-            c.refresh();
-            return c;
-        }();
-        cache.refresh();
-        return cache.date;
-    }
-
-    std::string_view
-    common_response_prefix()
-    {
-        static thread_local date_cache cache = []()
-        {
-            date_cache c;
-            c.refresh();
-            return c;
-        }();
-        cache.refresh();
-        return cache.prefix;
     }
 
 } // namespace httplib::http

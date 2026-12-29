@@ -68,12 +68,6 @@ namespace httplib::http
             auto const phrase = msg_.reason();
             header_buf_.append(phrase.data(), phrase.size());
             header_buf_.append(kCrlf, kCrlfLen);
-            // 通用 Server/Date 头以线程本地预拼前缀一次追加，避免逐字段格式化。
-            auto const prefix = msg_.prefix();
-            if (!prefix.empty())
-            {
-                header_buf_.append(prefix.data(), prefix.size());
-            }
         }
         else
         {
