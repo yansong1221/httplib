@@ -11,6 +11,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace httplib::http
 {
@@ -128,7 +129,6 @@ namespace httplib::http
             // 缓存，避免每请求为每个头值做一次 arena 分配与复制。
             std::variant<std::string_view, std::pmr::string> value_text;
 
-            entry() noexcept = default;
             entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v);
             entry(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view v);
             entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v, borrow_value_t);
@@ -182,7 +182,8 @@ namespace httplib::http
             }
         };
 
-        using const_iterator = entry const*;
+        using entries_type = std::vector<entry, allocator<entry>>;
+        using const_iterator = entries_type::const_iterator;
 
         fields();
         explicit fields(allocator_type alloc);
@@ -280,24 +281,12 @@ namespace httplib::http
             }
         }
 
-        /// 内联扁平头数组容量：常见请求的头数都在内联区，免去每请求一次 vector
-        /// 分配与释放；超出后按 2 倍扩容到 arena，析构/clear 仍保持 O(n) 原地重置。
-        static constexpr std::size_t inline_capacity = 12;
-
-        std::size_t insert_position(std::string_view name) const;
-        std::size_t insert_position(httplib::http::field f) const;
-        void insert_at(std::size_t pos, entry e);
-        void grow();
+        entries_type::iterator insert_position(std::string_view name);
+        entries_type::iterator insert_position(httplib::http::field f);
         void erase_impl(std::string_view name);
         void copy_entries(fields const& other);
-        void destroy_entries() noexcept;
-        void release_heap() noexcept;
 
-        entry* data_ = nullptr;
-        std::size_t size_ = 0;
-        std::size_t capacity_ = inline_capacity;
-        std::pmr::memory_resource* resource_ = nullptr;
-        std::array<entry, inline_capacity> inline_entries_;
+        entries_type entries_;
         std::array<std::uint64_t, field_mask_words> present_ {};
     };
 } // namespace httplib::http

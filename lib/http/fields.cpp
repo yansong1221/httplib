@@ -1,7 +1,6 @@
 #include "http/fields.h"
 #include "httplib/http/enums.hpp"
 #include "httplib/util/string_util.hpp"
-#include <new>
 #include <variant>
 
 namespace httplib::http
@@ -81,42 +80,14 @@ namespace httplib::http
     {
     }
 
-    fields::fields()
-    {
-        data_ = inline_entries_.data();
-    }
+    fields::fields() = default;
 
-    fields::fields(allocator_type alloc) : resource_(alloc.resource())
-    {
-        data_ = inline_entries_.data();
-    }
+    fields::fields(allocator_type alloc) : entries_(alloc) {}
 
-    fields::fields(fields const& other) : resource_(other.resource_)
-    {
-        data_ = inline_entries_.data();
-        copy_entries(other);
-    }
+    fields::fields(fields const& other) : entries_(other.entries_.get_allocator()) { copy_entries(other); }
 
-    fields::fields(fields&& other) noexcept : resource_(other.resource_)
+    fields::fields(fields&& other) noexcept : entries_(std::move(other.entries_))
     {
-        if (other.data_ == other.inline_entries_.data())
-        {
-            data_ = inline_entries_.data();
-            for (std::size_t i = 0; i < other.size_; ++i)
-            {
-                data_[i] = std::move(other.data_[i]);
-            }
-            size_ = other.size_;
-        }
-        else
-        {
-            data_ = other.data_;
-            size_ = other.size_;
-            capacity_ = other.capacity_;
-            other.data_ = other.inline_entries_.data();
-            other.size_ = 0;
-            other.capacity_ = inline_capacity;
-        }
         present_ = other.present_;
         other.present_.fill(0);
     }
@@ -126,7 +97,7 @@ namespace httplib::http
     {
         if (this != &other)
         {
-            clear();
+            entries_.clear();
             copy_entries(other);
         }
         return *this;
@@ -135,86 +106,63 @@ namespace httplib::http
     fields&
     fields::operator=(fields&& other)
     {
-        if (this == &other)
+        if (this != &other)
         {
-            return *this;
-        }
-        if (resource_ == other.resource_)
-        {
-            clear();
-            release_heap();
-            if (other.data_ != other.inline_entries_.data())
+            if (entries_.get_allocator() == other.entries_.get_allocator())
             {
-                data_ = other.data_;
-                size_ = other.size_;
-                capacity_ = other.capacity_;
-                other.data_ = other.inline_entries_.data();
-                other.size_ = 0;
-                other.capacity_ = inline_capacity;
+                entries_ = std::move(other.entries_);
+                present_ = other.present_;
+                other.present_.fill(0);
             }
             else
             {
-                data_ = inline_entries_.data();
-                capacity_ = inline_capacity;
-                for (std::size_t i = 0; i < other.size_; ++i)
-                {
-                    data_[i] = std::move(other.data_[i]);
-                }
-                size_ = other.size_;
+                // 分配器不传播且资源不同：逐项复制到本集合的资源上，保留本集合的 resource。
+                entries_.clear();
+                copy_entries(other);
+                other.entries_.clear();
+                other.present_.fill(0);
             }
-            present_ = other.present_;
-            other.present_.fill(0);
-        }
-        else
-        {
-            // 分配器不传播且资源不同：逐项复制到本集合的资源上，保留本集合的 resource。
-            clear();
-            copy_entries(other);
-            other.clear();
         }
         return *this;
     }
 
-    fields::~fields()
-    {
-        destroy_entries();
-        release_heap();
-    }
+    fields::~fields() = default;
 
     fields::allocator_type
     fields::get_allocator() const noexcept
     {
-        return allocator_type(resource_);
+        return allocator_type(entries_.get_allocator());
     }
 
     std::pmr::memory_resource*
     fields::resource() const noexcept
     {
-        return resource_ ? resource_ : std::pmr::get_default_resource();
+        auto* r = entries_.get_allocator().resource();
+        return r ? r : std::pmr::get_default_resource();
     }
 
     fields::const_iterator
     fields::begin() const noexcept
     {
-        return data_;
+        return entries_.begin();
     }
 
     fields::const_iterator
     fields::end() const noexcept
     {
-        return data_ + size_;
+        return entries_.end();
     }
 
     std::size_t
     fields::size() const noexcept
     {
-        return size_;
+        return entries_.size();
     }
 
     bool
     fields::empty() const noexcept
     {
-        return size_ == 0;
+        return entries_.empty();
     }
 
     fields::const_iterator
@@ -225,14 +173,14 @@ namespace httplib::http
         {
             return find(f);
         }
-        for (std::size_t i = 0; i < size_; ++i)
+        for (auto it = entries_.begin(), last = entries_.end(); it != last; ++it)
         {
-            if (data_[i].field_ == httplib::http::field::unknown && httplib::util::iequals(data_[i].name_string(), name))
+            if (it->field_ == httplib::http::field::unknown && httplib::util::iequals(it->name_string(), name))
             {
-                return data_ + i;
+                return it;
             }
         }
-        return end();
+        return entries_.end();
     }
 
     fields::const_iterator
@@ -244,28 +192,29 @@ namespace httplib::http
         }
         if (!has_field(f))
         {
-            return end();
+            return entries_.end();
         }
-        for (std::size_t i = 0; i < size_; ++i)
+        for (auto it = entries_.begin(), last = entries_.end(); it != last; ++it)
         {
-            if (data_[i].field_ == f)
+            if (it->field_ == f)
             {
-                return data_ + i;
+                return it;
             }
         }
-        return end();
+        return entries_.end();
     }
 
     std::pair<fields::const_iterator, fields::const_iterator>
     fields::equal_range(std::string_view name) const noexcept
     {
         auto first = find(name);
-        if (first == end())
+        if (first == entries_.end())
         {
             return { first, first };
         }
-        auto last = first + 1;
-        while (last != end() && httplib::util::iequals(last->name_string(), name))
+        auto last = first;
+        ++last;
+        while (last != entries_.end() && httplib::util::iequals(last->name_string(), name))
         {
             ++last;
         }
@@ -281,9 +230,9 @@ namespace httplib::http
             return count(f);
         }
         std::size_t n = 0;
-        for (std::size_t i = 0; i < size_; ++i)
+        for (auto const& e : entries_)
         {
-            if (data_[i].field_ == httplib::http::field::unknown && httplib::util::iequals(data_[i].name_string(), name))
+            if (e.field_ == httplib::http::field::unknown && httplib::util::iequals(e.name_string(), name))
             {
                 ++n;
             }
@@ -303,9 +252,9 @@ namespace httplib::http
             return 0;
         }
         std::size_t n = 0;
-        for (std::size_t i = 0; i < size_; ++i)
+        for (auto const& e : entries_)
         {
-            if (data_[i].field_ == f)
+            if (e.field_ == f)
             {
                 ++n;
             }
@@ -317,21 +266,21 @@ namespace httplib::http
     fields::operator[](std::string_view name) const noexcept
     {
         auto it = find(name);
-        return it == end() ? std::string_view {} : it->value();
+        return it == entries_.end() ? std::string_view {} : it->value();
     }
 
     std::string_view
     fields::operator[](httplib::http::field f) const noexcept
     {
         auto it = find(f);
-        return it == end() ? std::string_view {} : it->value();
+        return it == entries_.end() ? std::string_view {} : it->value();
     }
 
     std::string_view
     fields::at(std::string_view name) const
     {
         auto it = find(name);
-        if (it == end())
+        if (it == entries_.end())
         {
             throw std::out_of_range("httplib::fields: field not found");
         }
@@ -342,29 +291,29 @@ namespace httplib::http
     fields::at(httplib::http::field f) const
     {
         auto it = find(f);
-        if (it == end())
+        if (it == entries_.end())
         {
             throw std::out_of_range("httplib::fields: field not found");
         }
         return it->value();
     }
 
-    std::size_t
-    fields::insert_position(std::string_view name) const
+    fields::entries_type::iterator
+    fields::insert_position(std::string_view name)
     {
-        auto pos = size_;
-        for (std::size_t i = 0; i < size_; ++i)
+        auto pos = entries_.end();
+        for (auto it = entries_.begin(), last = entries_.end(); it != last; ++it)
         {
-            if (httplib::util::iequals(data_[i].name_string(), name))
+            if (httplib::util::iequals(it->name_string(), name))
             {
-                pos = i + 1;
+                pos = std::next(it);
             }
         }
         return pos;
     }
 
-    std::size_t
-    fields::insert_position(httplib::http::field f) const
+    fields::entries_type::iterator
+    fields::insert_position(httplib::http::field f)
     {
         if (f == httplib::http::field::unknown)
         {
@@ -372,103 +321,28 @@ namespace httplib::http
         }
         if (!has_field(f))
         {
-            return size_;
+            return entries_.end();
         }
         // 同名字段相邻：找到首个后越过整组即可（插入点即组尾）。
-        std::size_t i = 0;
-        for (; i < size_; ++i)
+        auto it = entries_.begin();
+        auto const last = entries_.end();
+        for (; it != last; ++it)
         {
-            if (data_[i].field_ == f)
+            if (it->field_ == f)
             {
                 break;
             }
         }
-        if (i == size_)
+        if (it == last)
         {
-            return size_;
+            return last;
         }
-        auto pos = i + 1;
-        while (pos < size_ && data_[pos].field_ == f)
+        auto pos = std::next(it);
+        while (pos != last && pos->field_ == f)
         {
             ++pos;
         }
         return pos;
-    }
-
-    void
-    fields::destroy_entries() noexcept
-    {
-        // 槽位始终处于已构造状态，赋空 entry 即释放持有的 pmr::string 并复位 variant。
-        for (std::size_t i = 0; i < size_; ++i)
-        {
-            data_[i] = entry {};
-        }
-        size_ = 0;
-    }
-
-    void
-    fields::release_heap() noexcept
-    {
-        if (data_ == inline_entries_.data())
-        {
-            return;
-        }
-        allocator<entry> alloc(resource_);
-        for (std::size_t i = 0; i < capacity_; ++i)
-        {
-            data_[i].~entry();
-        }
-        alloc.deallocate(data_, capacity_);
-        data_ = inline_entries_.data();
-        capacity_ = inline_capacity;
-    }
-
-    void
-    fields::grow()
-    {
-        auto const new_capacity = capacity_ * 2;
-        allocator<entry> alloc(resource_);
-        auto* p = alloc.allocate(new_capacity);
-        std::size_t constructed = 0;
-        try
-        {
-            for (; constructed < new_capacity; ++constructed)
-            {
-                ::new (static_cast<void*>(p + constructed)) entry();
-            }
-            for (std::size_t i = 0; i < size_; ++i)
-            {
-                p[i] = std::move(data_[i]);
-            }
-        }
-        catch (...)
-        {
-            for (std::size_t i = 0; i < constructed; ++i)
-            {
-                p[i].~entry();
-            }
-            alloc.deallocate(p, new_capacity);
-            throw;
-        }
-        destroy_entries();
-        release_heap();
-        data_ = p;
-        capacity_ = new_capacity;
-    }
-
-    void
-    fields::insert_at(std::size_t pos, entry e)
-    {
-        if (size_ == capacity_)
-        {
-            grow();
-        }
-        for (std::size_t i = size_; i > pos; --i)
-        {
-            data_[i] = std::move(data_[i - 1]);
-        }
-        data_[pos] = std::move(e);
-        ++size_;
     }
 
     void
@@ -481,7 +355,7 @@ namespace httplib::http
             return;
         }
         entry e(resource(), name, value);
-        insert_at(insert_position(e.name_string()), std::move(e));
+        entries_.insert(insert_position(e.name_string()), std::move(e));
     }
 
     void
@@ -492,8 +366,8 @@ namespace httplib::http
             insert(std::string_view(field_name(f)), value);
             return;
         }
-        entry e(resource(), f, value);
-        insert_at(insert_position(f), std::move(e));
+        auto pos = insert_position(f);
+        entries_.emplace(pos, resource(), f, value);
         mark_field(f);
     }
 
@@ -507,7 +381,7 @@ namespace httplib::http
             return;
         }
         entry e(resource(), name, value, borrow_value_t {});
-        insert_at(insert_position(e.name_string()), std::move(e));
+        entries_.insert(insert_position(e.name_string()), std::move(e));
     }
 
     void
@@ -518,7 +392,8 @@ namespace httplib::http
             insert_borrowed(std::string_view(field_name(f)), value);
             return;
         }
-        insert_at(insert_position(f), entry(f, value, borrow_value_t {}));
+        auto pos = insert_position(f);
+        entries_.emplace(pos, f, value, borrow_value_t {});
         mark_field(f);
     }
 
@@ -532,74 +407,66 @@ namespace httplib::http
         }
         if (!has_field(f))
         {
-            insert_at(size_, entry(f, value, borrow_value_t {}));
+            entries_.emplace_back(f, value, borrow_value_t {});
             mark_field(f);
             return;
         }
-        std::size_t first = 0;
-        for (; first < size_; ++first)
+        auto it = entries_.begin();
+        for (auto last = entries_.end(); it != last; ++it)
         {
-            if (data_[first].field_ == f)
+            if (it->field_ == f)
             {
                 break;
             }
         }
-        if (first == size_)
+        if (it == entries_.end())
         {
-            insert_at(size_, entry(f, value, borrow_value_t {}));
+            entries_.emplace_back(f, value, borrow_value_t {});
             mark_field(f);
             return;
         }
-        data_[first].value_text = value_variant { std::in_place_type<std::string_view>, value };
-
-        // 原地压缩后续同名字段；保留首个条目及其在集合中的位置。
-        auto write = first + 1;
-        for (std::size_t cur = write; cur < size_; ++cur)
+        it->value_text = value_variant { std::in_place_type<std::string_view>, value };
+        auto write = it + 1;
+        for (auto cur = write, last = entries_.end(); cur != last; ++cur)
         {
-            if (data_[cur].field_ == f)
+            if (cur->field_ == f)
             {
                 continue;
             }
             if (cur != write)
             {
-                data_[write] = std::move(data_[cur]);
+                *write = std::move(*cur);
             }
             ++write;
         }
-        for (std::size_t i = write; i < size_; ++i)
-        {
-            data_[i] = entry {};
-        }
-        size_ = write;
+        entries_.erase(write, entries_.end());
     }
 
     void
     fields::materialize_borrowed_values()
     {
         auto* mr = resource();
-        for (std::size_t i = 0; i < size_; ++i)
+        for (auto& e : entries_)
         {
-            data_[i].materialize_value(mr);
+            e.materialize_value(mr);
         }
     }
 
     std::pmr::string*
     fields::begin_header(std::string_view name)
     {
-        // 标准头名走枚举快路径：插入位置只比较 field_ 整数，并直接就地构造 entry，
-        // 省掉逐条 iequals 扫描与临时 entry 的移动。
+        // 标准头名走枚举快路径：插入位置只比较 field_ 整数，并直接在目标位置就地
+        // 构造 entry，省掉逐条 iequals 扫描与临时 entry 的移动。
         auto const f = httplib::http::field_from_name(name);
         if (f != httplib::http::field::unknown)
         {
             auto pos = insert_position(f);
-            insert_at(pos, entry(resource(), f, std::string_view {}));
+            auto inserted = entries_.emplace(pos, resource(), f, std::string_view {});
             mark_field(f);
-            return &data_[pos].mutable_value(resource());
+            return &inserted->mutable_value(resource());
         }
         entry e(resource(), name, {});
-        auto const pos = insert_position(e.name_string());
-        insert_at(pos, std::move(e));
-        return &data_[pos].mutable_value(resource());
+        return &entries_.insert(insert_position(e.name_string()), std::move(e))->mutable_value(resource());
     }
 
     void
@@ -611,46 +478,42 @@ namespace httplib::http
             set(f, value);
             return;
         }
-        std::size_t first = 0;
-        for (; first < size_; ++first)
+        auto it = entries_.begin();
+        for (auto last = entries_.end(); it != last; ++it)
         {
-            if (data_[first].field_ == httplib::http::field::unknown
-                && httplib::util::iequals(data_[first].name_string(), name))
+            if (it->field_ == httplib::http::field::unknown && httplib::util::iequals(it->name_string(), name))
             {
                 break;
             }
         }
-        if (first == size_)
+
+        if (it == entries_.end())
         {
-            // 先构造条目再插入：扩容会移动已有条目，name/value 可能指向内部旧值。
+            // 先构造条目再追加：name/value 可能指向本集合内部，push_back 扩容会使其失效。
             entry e(resource(), name, value);
-            insert_at(size_, std::move(e));
+            entries_.push_back(std::move(e));
             return;
         }
 
         // 原地覆盖：丢弃后续同名字段，保留首个条目的位置与名字，只替换值。
         // 先完成赋值再删重复项，因此 value 可以指向本集合内部的任意旧值（含自身缓冲）。
-        assign_value(resource(), data_[first].value_text, value);
+        assign_value(resource(), it->value_text, value);
 
-        auto const key = data_[first].name_string();
-        auto write = first + 1;
-        for (std::size_t cur = write; cur < size_; ++cur)
+        auto const key = it->name_string();
+        auto write = it + 1;
+        for (auto cur = write, last = entries_.end(); cur != last; ++cur)
         {
-            if (httplib::util::iequals(data_[cur].name_string(), key))
+            if (httplib::util::iequals(cur->name_string(), key))
             {
                 continue;
             }
             if (cur != write)
             {
-                data_[write] = std::move(data_[cur]);
+                *write = std::move(*cur);
             }
             ++write;
         }
-        for (std::size_t i = write; i < size_; ++i)
-        {
-            data_[i] = entry {};
-        }
-        size_ = write;
+        entries_.erase(write, entries_.end());
     }
 
     void
@@ -663,45 +526,42 @@ namespace httplib::http
         }
         if (!has_field(f))
         {
-            insert_at(size_, entry(resource(), f, value));
+            entries_.emplace_back(resource(), f, value);
             mark_field(f);
             return;
         }
-        std::size_t first = 0;
-        for (; first < size_; ++first)
+        auto it = entries_.begin();
+        for (auto last = entries_.end(); it != last; ++it)
         {
-            if (data_[first].field_ == f)
+            if (it->field_ == f)
             {
                 break;
             }
         }
-        if (first == size_)
+
+        if (it == entries_.end())
         {
-            insert_at(size_, entry(resource(), f, value));
+            entries_.emplace_back(resource(), f, value);
             mark_field(f);
             return;
         }
 
-        assign_value(resource(), data_[first].value_text, value);
+        assign_value(resource(), it->value_text, value);
 
-        auto write = first + 1;
-        for (std::size_t cur = write; cur < size_; ++cur)
+        auto write = it + 1;
+        for (auto cur = write, last = entries_.end(); cur != last; ++cur)
         {
-            if (data_[cur].field_ == f)
+            if (cur->field_ == f)
             {
                 continue;
             }
             if (cur != write)
             {
-                data_[write] = std::move(data_[cur]);
+                *write = std::move(*cur);
             }
             ++write;
         }
-        for (std::size_t i = write; i < size_; ++i)
-        {
-            data_[i] = entry {};
-        }
-        size_ = write;
+        entries_.erase(write, entries_.end());
     }
 
     void
@@ -730,71 +590,53 @@ namespace httplib::http
         {
             return;
         }
-        auto write = std::size_t { 0 };
-        for (std::size_t cur = 0; cur < size_; ++cur)
+        for (auto it = entries_.begin(); it != entries_.end();)
         {
-            if (data_[cur].field_ == f)
+            if (it->field_ == f)
             {
-                continue;
+                it = entries_.erase(it);
             }
-            if (cur != write)
+            else
             {
-                data_[write] = std::move(data_[cur]);
+                ++it;
             }
-            ++write;
         }
-        for (std::size_t i = write; i < size_; ++i)
-        {
-            data_[i] = entry {};
-        }
-        size_ = write;
         unmark_field(f);
     }
 
     void
     fields::clear() noexcept
     {
-        destroy_entries();
+        entries_.clear();
         present_.fill(0);
     }
 
     void
     fields::erase_impl(std::string_view name)
     {
-        auto write = std::size_t { 0 };
-        for (std::size_t cur = 0; cur < size_; ++cur)
+        for (auto it = entries_.begin(); it != entries_.end();)
         {
-            if (httplib::util::iequals(data_[cur].name_string(), name))
+            if (httplib::util::iequals(it->name_string(), name))
             {
-                continue;
+                it = entries_.erase(it);
             }
-            if (cur != write)
+            else
             {
-                data_[write] = std::move(data_[cur]);
+                ++it;
             }
-            ++write;
         }
-        for (std::size_t i = write; i < size_; ++i)
-        {
-            data_[i] = entry {};
-        }
-        size_ = write;
     }
 
     void
     fields::copy_entries(fields const& other)
     {
         auto* mr = resource();
-        while (capacity_ < other.size_)
+        present_.fill(0);
+        entries_.reserve(other.entries_.size());
+        for (auto const& e : other.entries_)
         {
-            grow();
-        }
-        for (std::size_t i = 0; i < other.size_; ++i)
-        {
-            auto const& e = other.data_[i];
-            data_[size_] = entry(mr, e.name_string(), e.value());
+            entries_.emplace_back(mr, e.name_string(), e.value());
             mark_field(e.field_);
-            ++size_;
         }
     }
 } // namespace httplib::http
