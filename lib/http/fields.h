@@ -111,6 +111,13 @@ namespace httplib::http
       public:
         using allocator_type = allocator<char>;
 
+        /// 构造标签：值直接借用外部稳定内存（静态字面量 / 线程本地缓存 / 连接读缓冲），
+        /// 不归本集合所有，调用方借用期间不得释放或覆写该内存。
+        struct borrow_value_t
+        {
+            explicit borrow_value_t() = default;
+        };
+
         struct entry
         {
             // 标准头字段的枚举标签；未知头为 unknown，靠 name_ 做大小写不敏感比较。
@@ -118,10 +125,14 @@ namespace httplib::http
             httplib::http::field field_ = httplib::http::field::unknown;
             // 标准头名指向静态字面量，未知头名落在 arena 上，避免每个头都为名字分配。
             std::variant<std::string_view, std::pmr::string> name_;
-            std::pmr::string value_text;
+            // 值同样支持借用：请求头值指向连接读缓冲，Server/Date 指向静态或线程本地
+            // 缓存，避免每请求为每个头值做一次 arena 分配与复制。
+            std::variant<std::string_view, std::pmr::string> value_text;
 
             entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v);
             entry(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view v);
+            entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v, borrow_value_t);
+            entry(httplib::http::field f, std::string_view v, borrow_value_t);
 
             entry(entry const&) = delete;
             entry& operator=(entry const&) = delete;
@@ -141,7 +152,33 @@ namespace httplib::http
             std::string_view
             value() const noexcept
             {
-                return { value_text.data(), value_text.size() };
+                if (value_text.index() == 0)
+                {
+                    return std::get<0>(value_text);
+                }
+                return { std::get<1>(value_text).data(), std::get<1>(value_text).size() };
+            }
+
+            /// 转为自有字符串缓冲，供 begin_header / 流式追加写入。
+            std::pmr::string&
+            mutable_value(std::pmr::memory_resource* mr)
+            {
+                if (value_text.index() != 1)
+                {
+                    value_text.emplace<1>(mr);
+                }
+                return std::get<1>(value_text);
+            }
+
+            /// 借用结束前把值复制到自有缓冲（连接读缓冲将要 compact 时调用）。
+            void
+            materialize_value(std::pmr::memory_resource* mr)
+            {
+                if (value_text.index() == 0)
+                {
+                    auto const v = std::get<0>(value_text);
+                    value_text.emplace<1>(v.data(), v.size(), mr);
+                }
             }
         };
 
@@ -180,6 +217,14 @@ namespace httplib::http
         /// 没有同名字段时追加到集合末尾。
         void insert(std::string_view name, std::string_view value);
         void insert(httplib::http::field f, std::string_view value);
+
+        /// 追加一个值直接借用外部稳定内存的字段（名字若为未知头仍落在 arena 上）。
+        void insert_borrowed(std::string_view name, std::string_view value);
+        void insert_borrowed(httplib::http::field f, std::string_view value);
+        /// 覆盖写入借用值；value 必须指向调用方保证在本集合清空前稳定的内存。
+        void set_borrowed(httplib::http::field f, std::string_view value);
+        /// 将所有借用值转为自有缓冲（借用内存即将失效前调用）。
+        void materialize_borrowed_values();
 
         /// 流式写入一个字段：在同名组末尾插入空值 entry，返回其值缓冲供逐块追加。
         /// 指针仅在下一次修改本集合（begin_header / insert / set / erase / clear）前有效。

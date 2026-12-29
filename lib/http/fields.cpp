@@ -7,33 +7,77 @@ namespace httplib::http
 {
     namespace
     {
-        std::variant<std::string_view, std::pmr::string>
+        using name_variant = std::variant<std::string_view, std::pmr::string>;
+        using value_variant = std::variant<std::string_view, std::pmr::string>;
+
+        name_variant
         make_name(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view n)
         {
             // 标准头名直接使用公共字段表的静态字面量，省掉每头的名字分配与复制。
             if (f != httplib::http::field::unknown)
             {
-                return std::variant<std::string_view, std::pmr::string> { std::in_place_type<std::string_view>,
-                                                                          field_name(f) };
+                return name_variant { std::in_place_type<std::string_view>, field_name(f) };
             }
-            return std::variant<std::string_view, std::pmr::string> { std::in_place_type<std::pmr::string>, n, mr };
+            return name_variant { std::in_place_type<std::pmr::string>, n.data(), n.size(), mr };
+        }
+
+        void
+        assign_value(std::pmr::memory_resource* mr, value_variant& dst, std::string_view v)
+        {
+            if (dst.index() == 0)
+            {
+                // 借用值不属于 entry：value 指向同一借用范围时是无操作，否则改为自有缓冲。
+                auto const old = std::get<0>(dst);
+                if (v.data() == old.data() && v.size() == old.size())
+                {
+                    return;
+                }
+                dst.emplace<1>(v.data(), v.size(), mr);
+                return;
+            }
+            auto& buf = std::get<1>(dst);
+            auto const* const src = v.data();
+            auto const* const begin = buf.data();
+            auto const* const end = begin + buf.size() + 1;
+            bool const self_alias = !v.empty() && src >= begin && src < end;
+            if (self_alias)
+            {
+                std::pmr::string tmp(v.data(), v.size(), mr);
+                buf = std::move(tmp);
+            }
+            else
+            {
+                buf.assign(v.data(), v.size());
+            }
         }
     } // namespace
 
     fields::entry::entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v)
         : field_(httplib::http::field_from_name(n))
         , name_(make_name(mr, field_, n))
-        , value_text(mr)
+        , value_text(std::in_place_type<std::pmr::string>, v.data(), v.size(), mr)
     {
-        value_text.assign(v.data(), v.size());
     }
 
     fields::entry::entry(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view v)
         : field_(f)
         , name_(std::in_place_type<std::string_view>, field_name(f))
-        , value_text(mr)
+        , value_text(std::in_place_type<std::pmr::string>, v.data(), v.size(), mr)
     {
-        value_text.assign(v.data(), v.size());
+    }
+
+    fields::entry::entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v, borrow_value_t)
+        : field_(httplib::http::field_from_name(n))
+        , name_(make_name(mr, field_, n))
+        , value_text(std::in_place_type<std::string_view>, v)
+    {
+    }
+
+    fields::entry::entry(httplib::http::field f, std::string_view v, borrow_value_t)
+        : field_(f)
+        , name_(std::in_place_type<std::string_view>, field_name(f))
+        , value_text(std::in_place_type<std::string_view>, v)
+    {
     }
 
     fields::fields() = default;
@@ -327,6 +371,87 @@ namespace httplib::http
         mark_field(f);
     }
 
+    void
+    fields::insert_borrowed(std::string_view name, std::string_view value)
+    {
+        auto const f = httplib::http::field_from_name(name);
+        if (f != httplib::http::field::unknown)
+        {
+            insert_borrowed(f, value);
+            return;
+        }
+        entry e(resource(), name, value, borrow_value_t {});
+        entries_.insert(insert_position(e.name_string()), std::move(e));
+    }
+
+    void
+    fields::insert_borrowed(httplib::http::field f, std::string_view value)
+    {
+        if (f == httplib::http::field::unknown)
+        {
+            insert_borrowed(std::string_view(field_name(f)), value);
+            return;
+        }
+        auto pos = insert_position(f);
+        entries_.emplace(pos, f, value, borrow_value_t {});
+        mark_field(f);
+    }
+
+    void
+    fields::set_borrowed(httplib::http::field f, std::string_view value)
+    {
+        if (f == httplib::http::field::unknown)
+        {
+            set(std::string_view(field_name(f)), value);
+            return;
+        }
+        if (!has_field(f))
+        {
+            entries_.emplace_back(f, value, borrow_value_t {});
+            mark_field(f);
+            return;
+        }
+        auto it = entries_.begin();
+        for (auto last = entries_.end(); it != last; ++it)
+        {
+            if (it->field_ == f)
+            {
+                break;
+            }
+        }
+        if (it == entries_.end())
+        {
+            entries_.emplace_back(f, value, borrow_value_t {});
+            mark_field(f);
+            return;
+        }
+        it->value_text = value_variant { std::in_place_type<std::string_view>, value };
+        auto write = it + 1;
+        for (auto cur = write, last = entries_.end(); cur != last; ++cur)
+        {
+            if (cur->field_ == f)
+            {
+                continue;
+            }
+            if (cur != write)
+            {
+                *write = std::move(*cur);
+            }
+            ++write;
+        }
+        entries_.erase(write, entries_.end());
+    }
+
+    void
+    fields::materialize_borrowed_values()
+    {
+        auto* mr = resource();
+        for (auto& e : entries_)
+        {
+            e.materialize_value(mr);
+        }
+    }
+
     std::pmr::string*
     fields::begin_header(std::string_view name)
     {
@@ -338,10 +463,10 @@ namespace httplib::http
             auto pos = insert_position(f);
             auto inserted = entries_.emplace(pos, resource(), f, std::string_view {});
             mark_field(f);
-            return &inserted->value_text;
+            return &inserted->mutable_value(resource());
         }
         entry e(resource(), name, {});
-        return &entries_.insert(insert_position(e.name_string()), std::move(e))->value_text;
+        return &entries_.insert(insert_position(e.name_string()), std::move(e))->mutable_value(resource());
     }
 
     void
@@ -372,21 +497,7 @@ namespace httplib::http
 
         // 原地覆盖：丢弃后续同名字段，保留首个条目的位置与名字，只替换值。
         // 先完成赋值再删重复项，因此 value 可以指向本集合内部的任意旧值（含自身缓冲）。
-        auto& dst = it->value_text;
-        auto const* const src = value.data();
-        auto const* const dst_begin = dst.data();
-        auto const* const dst_end = dst_begin + dst.size() + 1;
-        bool const self_alias = !value.empty() && src >= dst_begin && src < dst_end;
-        if (self_alias)
-        {
-            std::pmr::string tmp(resource());
-            tmp.assign(value.data(), value.size());
-            dst = std::move(tmp);
-        }
-        else
-        {
-            dst.assign(value.data(), value.size());
-        }
+        assign_value(resource(), it->value_text, value);
 
         auto const key = it->name_string();
         auto write = it + 1;
@@ -435,21 +546,7 @@ namespace httplib::http
             return;
         }
 
-        auto& dst = it->value_text;
-        auto const* const src = value.data();
-        auto const* const dst_begin = dst.data();
-        auto const* const dst_end = dst_begin + dst.size() + 1;
-        bool const self_alias = !value.empty() && src >= dst_begin && src < dst_end;
-        if (self_alias)
-        {
-            std::pmr::string tmp(resource());
-            tmp.assign(value.data(), value.size());
-            dst = std::move(tmp);
-        }
-        else
-        {
-            dst.assign(value.data(), value.size());
-        }
+        assign_value(resource(), it->value_text, value);
 
         auto write = it + 1;
         for (auto cur = write, last = entries_.end(); cur != last; ++cur)

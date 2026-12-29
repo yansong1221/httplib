@@ -666,11 +666,11 @@ namespace httplib::server
             ++header_count;
             if (f != httplib::http::field::unknown)
             {
-                message_.insert(f, value);
+                message_.insert_borrowed(f, value);
             }
             else
             {
-                message_.insert(name, value);
+                message_.insert_borrowed(name, value);
             }
             pos = header_line_end + 2;
         }
