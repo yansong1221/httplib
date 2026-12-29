@@ -274,27 +274,15 @@ namespace httplib::server
     router_impl::router_impl() : root_(std::make_unique<Node>()) {}
 
     void
-    router_impl::set_http_handler_impl(httplib::http::method m, std::string_view key, coro_http_handler_type&& handler)
+    router_impl::set_http_handler_impl(httplib::http::method m,
+                                       std::string_view key,
+                                       coro_http_handler_type&& handler,
+                                       bool lazy)
     {
         auto segments = detail::split_path_segments(key);
         auto node = insert(root_.get(), segments, 0);
         auto& slot = node->handler_slot(m);
         slot.handler = std::move(handler);
-        slot.sync_handler = nullptr;
-        slot.lazy = false;
-    }
-
-    void
-    router_impl::set_sync_http_handler_impl(httplib::http::method m,
-                                            std::string_view key,
-                                            std::function<void(request&, response&)>&& handler,
-                                            bool lazy)
-    {
-        auto segments = detail::split_path_segments(key);
-        auto node = insert(root_.get(), segments, 0);
-        auto& slot = node->handler_slot(m);
-        slot.handler = nullptr;
-        slot.sync_handler = std::move(handler);
         slot.lazy = lazy;
     }
 
@@ -408,26 +396,7 @@ namespace httplib::server
                 {
                     if (auto* entry = match.node->find_handler(req.method()))
                     {
-                        if (entry->sync_handler)
-                        {
-                            std::exception_ptr inner;
-                            try
-                            {
-                                entry->sync_handler(req, resp);
-                            }
-                            catch (...)
-                            {
-                                inner = std::current_exception();
-                            }
-                            if (inner && !co_await handle_exception(req, resp, inner))
-                            {
-                                std::rethrow_exception(inner);
-                            }
-                        }
-                        else
-                        {
-                            co_await entry->handler(req, resp);
-                        }
+                        co_await entry->handler(req, resp);
                     }
                 }
                 else
@@ -516,24 +485,6 @@ namespace httplib::server
             std::rethrow_exception(eptr);
         }
         co_return executed;
-    }
-
-    bool
-    router_impl::try_dispatch_sync(route_match const& match, request& req, response& resp) const
-    {
-        // 有任何全局钩子或异常处理器时仍走协程 dispatch，保持切面/异常收口语义一致。
-        if (!match.node || not_found_handler_ || post_routing_handler_ || exception_handler_ || !global_before_.empty()
-            || !global_after_.empty())
-        {
-            return false;
-        }
-        auto* entry = match.node->find_handler(req.method());
-        if (!entry || !entry->sync_handler)
-        {
-            return false;
-        }
-        entry->sync_handler(req, resp);
-        return true;
     }
 
     void
@@ -669,19 +620,6 @@ namespace httplib::server
     router_impl::set_post_routing_handler_impl(coro_http_handler_type&& handler)
     {
         post_routing_handler_ = std::move(handler);
-    }
-
-    void
-    router_impl::set_lazy_http_handler_impl(httplib::http::method m,
-                                            std::string_view key,
-                                            coro_http_handler_type&& handler)
-    {
-        auto segments = detail::split_path_segments(key);
-        auto node = insert(root_.get(), segments, 0);
-        auto& slot = node->handler_slot(m);
-        slot.handler = std::move(handler);
-        slot.sync_handler = nullptr;
-        slot.lazy = true;
     }
 
 } // namespace httplib::server

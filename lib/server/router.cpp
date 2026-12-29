@@ -265,24 +265,7 @@ namespace httplib::server
                                       bool lazy)
     {
         auto backend = get_impl(*this).require_backend();
-        if (lazy)
-        {
-            backend->set_lazy_http_handler_impl(method, route, std::move(handler));
-        }
-        else
-        {
-            backend->set_http_handler_impl(method, route, std::move(handler));
-        }
-    }
-
-    void
-    sub_router::register_sync_http_handler(httplib::http::method method,
-                                           std::string_view route,
-                                           sync_http_handler_type handler,
-                                           bool lazy)
-    {
-        auto backend = get_impl(*this).require_backend();
-        backend->set_sync_http_handler_impl(method, route, std::move(handler), lazy);
+        backend->set_http_handler_impl(method, route, std::move(handler), lazy);
     }
 
     void

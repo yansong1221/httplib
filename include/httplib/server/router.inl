@@ -273,21 +273,6 @@ namespace httplib::server
     {
         require_backend();
         auto route = join_key(key);
-        if constexpr (sizeof...(Aspects) == 0
-                      && !util::is_awaitable_v<std::invoke_result_t<std::decay_t<Func>&, request&, response&>>)
-        {
-            // 同步 handler 且无切面、无组作用域：直接存普通可调用对象，请求期免去协程包装。
-            if (is_root_scope())
-            {
-                register_sync_http_handler(
-                    method,
-                    route,
-                    [h = std::forward<Func>(handler)](request& req, response& resp) mutable
-                    { std::invoke(h, req, resp); },
-                    false);
-                return;
-            }
-        }
         auto wrapped = make_coro_http_handler(std::forward<Func>(handler), std::forward<Aspects>(asps)...);
         register_http_handler(method, route, std::move(wrapped), false);
     }
@@ -411,20 +396,6 @@ namespace httplib::server
     {
         require_backend();
         auto route = join_key(key);
-        if constexpr (sizeof...(Aspects) == 0
-                      && !util::is_awaitable_v<std::invoke_result_t<std::decay_t<Func>&, request&, response&>>)
-        {
-            if (is_root_scope())
-            {
-                register_sync_http_handler(
-                    method,
-                    route,
-                    [h = std::forward<Func>(handler)](request& req, response& resp) mutable
-                    { std::invoke(h, req, resp); },
-                    true);
-                return;
-            }
-        }
         auto wrapped = make_coro_http_handler(std::forward<Func>(handler), std::forward<Aspects>(asps)...);
         register_http_handler(method, route, std::move(wrapped), true);
     }

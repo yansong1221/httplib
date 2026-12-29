@@ -604,11 +604,7 @@ namespace httplib::server
                 // 全局切面、路由处理器（或 404/405）、not-found / post-routing handler
                 // 统一由 dispatch 收口，未命中路由也走同一条管线。
                 detail::debug_timer handler_timer(config->logger.get());
-                bool executed = true;
-                if (!_router.try_dispatch_sync(match, req, resp))
-                {
-                    executed = co_await _router.dispatch(std::move(match), req, resp);
-                }
+                bool executed = co_await _router.dispatch(std::move(match), req, resp);
                 handler_ms = handler_timer.stop();
 
                 if (!executed && resp.result() == httplib::http::status::not_found && !get_impl(resp).header_sent())

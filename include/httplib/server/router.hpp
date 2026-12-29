@@ -242,7 +242,6 @@ namespace httplib::server
 
       protected:
         using coro_http_handler_type = std::function<net::awaitable<void>(request& req, response& resp)>;
-        using sync_http_handler_type = std::function<void(request& req, response& resp)>;
         using coro_exception_handler_type
             = std::function<net::awaitable<void>(request& req, response& resp, std::exception_ptr eptr)>;
         using coro_mw_handler_type = std::function<net::awaitable<bool>(request& req, response& resp)>;
@@ -283,10 +282,6 @@ namespace httplib::server
                                    std::string_view route,
                                    coro_http_handler_type handler,
                                    bool lazy);
-        void register_sync_http_handler(httplib::http::method method,
-                                        std::string_view route,
-                                        sync_http_handler_type handler,
-                                        bool lazy);
         void register_ws_handler(std::string_view route,
                                  websocket_conn::coro_open_handler_type open_handler,
                                  websocket_conn::coro_message_handler_type message_handler,

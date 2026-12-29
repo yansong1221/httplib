@@ -73,15 +73,12 @@ namespace httplib::server
         struct http_handler_entry
         {
             coro_http_handler_type handler;
-            /// 同步 handler 快速路径：无 aspect、无组中间件的 route 直接存成普通可调用对象，
-            /// 请求期免去协程帧与 make_ready_awaitable 包装。
-            std::function<void(request&, response&)> sync_handler;
             bool lazy = false;
 
             explicit
             operator bool() const noexcept
             {
-                return static_cast<bool>(handler) || static_cast<bool>(sync_handler);
+                return static_cast<bool>(handler);
             }
         };
 
@@ -148,17 +145,12 @@ namespace httplib::server
         route_match pre_routing(request& req) const;
         /// \return 后续 handler 是否被执行（false 表示被全局 before 短路，供 session 侧诊断）。
         net::awaitable<bool> dispatch(route_match&& match, request& req, response& resp) const;
-        /// 无全局钩子/异常处理器且命中的是同步 handler 时直接同步执行，返回 true；
-        /// 其余情况返回 false 由调用方回退协程 dispatch。
-        bool try_dispatch_sync(route_match const& match, request& req, response& resp) const;
-
         void reset();
 
-        void set_http_handler_impl(httplib::http::method m, std::string_view key, coro_http_handler_type&& handler);
-        void set_sync_http_handler_impl(httplib::http::method m,
-                                        std::string_view key,
-                                        std::function<void(request&, response&)>&& handler,
-                                        bool lazy);
+        void set_http_handler_impl(httplib::http::method m,
+                                   std::string_view key,
+                                   coro_http_handler_type&& handler,
+                                   bool lazy);
         void set_not_found_handler_impl(coro_http_handler_type&& handler);
         void set_exception_handler_impl(coro_exception_handler_type&& handler);
         net::awaitable<bool> handle_exception(request& req, response& resp, std::exception_ptr eptr) const;
@@ -167,9 +159,6 @@ namespace httplib::server
                                  websocket_conn::coro_message_handler_type&& message_handler,
                                  websocket_conn::coro_close_handler_type&& close_handler);
         void set_post_routing_handler_impl(coro_http_handler_type&& handler);
-        void set_lazy_http_handler_impl(httplib::http::method m,
-                                        std::string_view key,
-                                        coro_http_handler_type&& handler);
         void use_impl(coro_mw_handler_type&& before, coro_mw_handler_type&& after);
 
       private:
