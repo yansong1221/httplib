@@ -146,9 +146,50 @@ namespace httplib::http
         /// 无 body 的状态码（1xx/204/304）调用会抛 std::invalid_argument。
         void prepare_payload();
 
+        /// 启用预拼的通用响应头前缀（Server/Date，线程本地按秒重建），
+        /// 序列化时一次追加，不进入字段集合；任何对这两个字段的覆写都会令前缀失效。
+        void set_common_prefix() noexcept;
+        std::string_view prefix() const noexcept
+        {
+            return prefix_;
+        }
+        bool has_prefix_field(field f) const noexcept
+        {
+            return common_prefix_ && (f == field::server || f == field::date);
+        }
+
+        using message_base<response>::set;
+        using message_base<response>::insert;
+        using message_base<response>::erase;
+        using message_base<response>::clear;
+        using message_base<response>::operator[];
+        using message_base<response>::at;
+        using message_base<response>::count;
+
+        void set(field f, std::string_view v);
+        void set(std::string_view name, std::string_view v);
+        void insert(field f, std::string_view v);
+        void insert(std::string_view name, std::string_view v);
+        void erase(field f);
+        void erase(std::string_view name);
+        void clear() noexcept;
+
+        std::string_view operator[](std::string_view name) const;
+        std::string_view operator[](field f) const noexcept;
+        std::string_view at(std::string_view name) const;
+        std::string_view at(field f) const;
+        bool has(std::string_view name) const;
+        std::size_t count(std::string_view name) const noexcept;
+        std::size_t count(field f) const noexcept;
+
       private:
+        void invalidate_prefix(field f) noexcept;
+        void invalidate_prefix(std::string_view name) noexcept;
+
         status status_ = status::ok;
         std::pmr::string reason_;
+        std::string_view prefix_;
+        bool common_prefix_ = false;
     };
 
     /// 与 Beast websocket::is_upgrade 相同的判定：HTTP/1.1 + GET +

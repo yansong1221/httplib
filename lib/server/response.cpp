@@ -42,7 +42,7 @@ namespace httplib::server
     void
     response::set(httplib::http::field name, std::string_view value)
     {
-        impl_->base().set(httplib::http::field_name(name), value);
+        impl_->base().set(name, value);
     }
 
     void
@@ -54,7 +54,7 @@ namespace httplib::server
     void
     response::insert(httplib::http::field name, std::string_view value)
     {
-        impl_->base().insert(httplib::http::field_name(name), value);
+        impl_->base().insert(name, value);
     }
 
     void
@@ -66,7 +66,7 @@ namespace httplib::server
     std::string_view
     response::operator[](httplib::http::field name) const
     {
-        return impl_->base()[httplib::http::field_name(name)];
+        return impl_->base()[name];
     }
 
     std::string_view
@@ -78,7 +78,7 @@ namespace httplib::server
     std::string_view
     response::at(httplib::http::field name) const
     {
-        return impl_->base().at(httplib::http::field_name(name));
+        return impl_->base().at(name);
     }
 
     std::string_view
@@ -90,19 +90,19 @@ namespace httplib::server
     bool
     response::has(httplib::http::field name) const
     {
-        return impl_->base().find(httplib::http::field_name(name)) != impl_->base().end();
+        return impl_->base().has_prefix_field(name) || impl_->base().find(name) != impl_->base().end();
     }
 
     bool
     response::has(std::string_view name) const
     {
-        return impl_->base().find(name) != impl_->base().end();
+        return impl_->base().has(name);
     }
 
     void
     response::erase(httplib::http::field name)
     {
-        impl_->base().erase(httplib::http::field_name(name));
+        impl_->base().erase(name);
     }
 
     void
@@ -114,7 +114,7 @@ namespace httplib::server
     std::size_t
     response::count(httplib::http::field name) const
     {
-        return impl_->base().count(httplib::http::field_name(name));
+        return impl_->base().count(name);
     }
 
     std::size_t

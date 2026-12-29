@@ -1,4 +1,5 @@
 #include "http/message.h"
+#include "http/date.hpp"
 #include "httplib/http/enums.hpp"
 #include "httplib/util/string_util.hpp"
 #include <algorithm>
@@ -514,6 +515,8 @@ namespace httplib::http
         : message_base(other)
         , status_(other.status_)
         , reason_(other.reason_, other.reason_.get_allocator())
+        , prefix_(other.prefix_)
+        , common_prefix_(other.common_prefix_)
     {
     }
 
@@ -521,6 +524,8 @@ namespace httplib::http
         : message_base(std::move(other))
         , status_(other.status_)
         , reason_(std::move(other.reason_))
+        , prefix_(other.prefix_)
+        , common_prefix_(other.common_prefix_)
     {
     }
 
@@ -532,6 +537,8 @@ namespace httplib::http
             message_base::operator=(other);
             status_ = other.status_;
             reason_.assign(other.reason_.data(), other.reason_.size());
+            prefix_ = other.prefix_;
+            common_prefix_ = other.common_prefix_;
         }
         return *this;
     }
@@ -544,11 +551,165 @@ namespace httplib::http
             message_base::operator=(std::move(other));
             status_ = other.status_;
             reason_ = std::move(other.reason_);
+            prefix_ = other.prefix_;
+            common_prefix_ = other.common_prefix_;
         }
         return *this;
     }
 
     response::~response() = default;
+
+    void
+    response::set_common_prefix() noexcept
+    {
+        prefix_ = common_response_prefix();
+        common_prefix_ = true;
+    }
+
+    void
+    response::invalidate_prefix(field f) noexcept
+    {
+        if (common_prefix_ && (f == field::server || f == field::date))
+        {
+            prefix_ = {};
+            common_prefix_ = false;
+        }
+    }
+
+    void
+    response::invalidate_prefix(std::string_view name) noexcept
+    {
+        if (common_prefix_)
+        {
+            invalidate_prefix(httplib::http::field_from_name(name));
+        }
+    }
+
+    void
+    response::set(field f, std::string_view v)
+    {
+        invalidate_prefix(f);
+        message_base::set(f, v);
+    }
+
+    void
+    response::set(std::string_view name, std::string_view v)
+    {
+        invalidate_prefix(name);
+        message_base::set(name, v);
+    }
+
+    void
+    response::insert(field f, std::string_view v)
+    {
+        invalidate_prefix(f);
+        message_base::insert(f, v);
+    }
+
+    void
+    response::insert(std::string_view name, std::string_view v)
+    {
+        invalidate_prefix(name);
+        message_base::insert(name, v);
+    }
+
+    void
+    response::erase(field f)
+    {
+        invalidate_prefix(f);
+        message_base::erase(f);
+    }
+
+    void
+    response::erase(std::string_view name)
+    {
+        invalidate_prefix(name);
+        message_base::erase(name);
+    }
+
+    void
+    response::clear() noexcept
+    {
+        prefix_ = {};
+        common_prefix_ = false;
+        fields::clear();
+    }
+
+    std::string_view
+    response::operator[](field f) const noexcept
+    {
+        if (common_prefix_)
+        {
+            if (f == field::server)
+            {
+                return server_name();
+            }
+            if (f == field::date)
+            {
+                return current_http_date();
+            }
+        }
+        return message_base::operator[](f);
+    }
+
+    std::string_view
+    response::operator[](std::string_view name) const
+    {
+        auto const f = httplib::http::field_from_name(name);
+        if (has_prefix_field(f))
+        {
+            return operator[](f);
+        }
+        return message_base::operator[](name);
+    }
+
+    std::string_view
+    response::at(field f) const
+    {
+        if (common_prefix_ && (f == field::server || f == field::date))
+        {
+            return operator[](f);
+        }
+        return message_base::at(f);
+    }
+
+    std::string_view
+    response::at(std::string_view name) const
+    {
+        auto const f = httplib::http::field_from_name(name);
+        if (has_prefix_field(f))
+        {
+            return operator[](f);
+        }
+        return message_base::at(name);
+    }
+
+    bool
+    response::has(std::string_view name) const
+    {
+        return has_prefix_field(httplib::http::field_from_name(name)) || find(name) != end();
+    }
+
+    std::size_t
+    response::count(field f) const noexcept
+    {
+        if (common_prefix_ && (f == field::server || f == field::date))
+        {
+            return 1;
+        }
+        return message_base::count(f);
+    }
+
+    std::size_t
+    response::count(std::string_view name) const noexcept
+    {
+        auto const f = httplib::http::field_from_name(name);
+        if (has_prefix_field(f))
+        {
+            return 1;
+        }
+        return message_base::count(name);
+    }
 
     status
     response::result() const noexcept
