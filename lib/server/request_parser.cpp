@@ -262,7 +262,7 @@ namespace httplib::server
             return method::unknown;
         }
 
-        constexpr std::size_t kMaxFastHeaders = 64;
+        constexpr std::size_t kMaxFastHeaders = 32;
 
         /// 栈上头数组的同名归组判定：标准头比较枚举，未知头做大小写不敏感比较。
         inline bool
@@ -571,7 +571,8 @@ namespace httplib::server
             return false;
         }
 
-        std::array<httplib::http::fields::borrowed_header, kMaxFastHeaders> headers {};
+        // 只读取 [0, header_count)，省掉每请求对整数组的零初始化。
+        std::array<httplib::http::fields::borrowed_header, kMaxFastHeaders> headers;
         std::size_t header_count = 0;
         bool has_host = false;
         bool has_content_length = false;
