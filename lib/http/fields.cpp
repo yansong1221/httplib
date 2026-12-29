@@ -7,19 +7,7 @@ namespace httplib::http
 {
     namespace
     {
-        using name_variant = std::variant<std::string_view, std::pmr::string>;
         using value_variant = std::variant<std::string_view, std::pmr::string>;
-
-        name_variant
-        make_name(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view n)
-        {
-            // 标准头名直接使用公共字段表的静态字面量，省掉每头的名字分配与复制。
-            if (f != httplib::http::field::unknown)
-            {
-                return name_variant { std::in_place_type<std::string_view>, field_name(f) };
-            }
-            return name_variant { std::in_place_type<std::pmr::string>, n.data(), n.size(), mr };
-        }
 
         void
         assign_value(std::pmr::memory_resource* mr, value_variant& dst, std::string_view v)
@@ -52,43 +40,63 @@ namespace httplib::http
         }
     } // namespace
 
-    fields::entry::entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v)
-        : field_(httplib::http::field_from_name(n))
-        , name_(make_name(mr, field_, n))
-        , value_text(std::in_place_type<std::pmr::string>, v.data(), v.size(), mr)
-    {
-    }
-
     fields::entry::entry(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view v)
         : field_(f)
-        , name_(std::in_place_type<std::string_view>, field_name(f))
+        , name_(field_name(f))
         , value_text(std::in_place_type<std::pmr::string>, v.data(), v.size(), mr)
     {
     }
 
-    fields::entry::entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v, borrow_value_t)
-        : field_(httplib::http::field_from_name(n))
-        , name_(make_name(mr, field_, n))
-        , value_text(std::in_place_type<std::string_view>, v)
+    fields::entry::entry(std::pmr::memory_resource* mr, std::string_view owned_name, std::string_view v)
+        : field_(httplib::http::field::unknown)
+        , name_(owned_name)
+        , value_text(std::in_place_type<std::pmr::string>, v.data(), v.size(), mr)
     {
     }
 
     fields::entry::entry(httplib::http::field f, std::string_view v, borrow_value_t)
         : field_(f)
-        , name_(std::in_place_type<std::string_view>, field_name(f))
+        , name_(field_name(f))
         , value_text(std::in_place_type<std::string_view>, v)
     {
     }
 
-    fields::fields() = default;
-
-    fields::fields(allocator_type alloc) : entries_(alloc) {}
-
-    fields::fields(fields const& other) : entries_(other.entries_.get_allocator()) { copy_entries(other); }
-
-    fields::fields(fields&& other) noexcept : entries_(std::move(other.entries_))
+    fields::entry::entry(std::string_view owned_name, std::string_view v, borrow_value_t)
+        : field_(httplib::http::field::unknown)
+        , name_(owned_name)
+        , value_text(std::in_place_type<std::string_view>, v)
     {
+    }
+
+    fields::fields() : name_pool_(resource()) {}
+
+    fields::fields(allocator_type alloc)
+        : resource_(alloc.resource())
+        , entries_(alloc)
+        , name_pool_(resource())
+    {
+    }
+
+    fields::fields(fields const& other)
+        : resource_(other.resource_)
+        , entries_(allocator<entry>(resource_))
+        , name_pool_(resource())
+    {
+        copy_entries(other);
+    }
+
+    fields::fields(fields&& other) noexcept
+        : resource_(other.resource_)
+        , entries_(allocator<entry>(resource_))
+        , name_pool_(resource())
+    {
+        // name_pool_ 若处于 SSO，move 会复制字节导致旧 name_ 视图失效，需要重定位。
+        auto const* const old = other.name_pool_.data();
+        auto const old_size = other.name_pool_.size();
+        entries_ = std::move(other.entries_);
+        name_pool_ = std::move(other.name_pool_);
         present_ = other.present_;
+        rebase_names(old, old_size, name_pool_.data());
         other.present_.fill(0);
     }
 
@@ -97,7 +105,7 @@ namespace httplib::http
     {
         if (this != &other)
         {
-            entries_.clear();
+            clear();
             copy_entries(other);
         }
         return *this;
@@ -108,19 +116,22 @@ namespace httplib::http
     {
         if (this != &other)
         {
-            if (entries_.get_allocator() == other.entries_.get_allocator())
+            if (resource_ == other.resource_)
             {
+                auto const* const old = other.name_pool_.data();
+                auto const old_size = other.name_pool_.size();
                 entries_ = std::move(other.entries_);
+                name_pool_ = std::move(other.name_pool_);
                 present_ = other.present_;
+                rebase_names(old, old_size, name_pool_.data());
                 other.present_.fill(0);
             }
             else
             {
                 // 分配器不传播且资源不同：逐项复制到本集合的资源上，保留本集合的 resource。
-                entries_.clear();
+                clear();
                 copy_entries(other);
-                other.entries_.clear();
-                other.present_.fill(0);
+                other.clear();
             }
         }
         return *this;
@@ -131,14 +142,13 @@ namespace httplib::http
     fields::allocator_type
     fields::get_allocator() const noexcept
     {
-        return allocator_type(entries_.get_allocator());
+        return allocator_type(resource_);
     }
 
     std::pmr::memory_resource*
     fields::resource() const noexcept
     {
-        auto* r = entries_.get_allocator().resource();
-        return r ? r : std::pmr::get_default_resource();
+        return resource_ ? resource_ : std::pmr::get_default_resource();
     }
 
     fields::const_iterator
@@ -354,7 +364,9 @@ namespace httplib::http
             insert(f, value);
             return;
         }
-        entry e(resource(), name, value);
+        // 先存入共享名字池（可能重分配并调整已有条目的 name_），再按新视图构造条目。
+        auto const stored = store_name(name);
+        entry e(resource(), stored, value);
         entries_.insert(insert_position(e.name_string()), std::move(e));
     }
 
@@ -380,7 +392,8 @@ namespace httplib::http
             insert_borrowed(f, value);
             return;
         }
-        entry e(resource(), name, value, borrow_value_t {});
+        auto const stored = store_name(name);
+        entry e(stored, value, borrow_value_t {});
         entries_.insert(insert_position(e.name_string()), std::move(e));
     }
 
@@ -465,7 +478,8 @@ namespace httplib::http
             mark_field(f);
             return &inserted->mutable_value(resource());
         }
-        entry e(resource(), name, {});
+        auto const stored = store_name(name);
+        entry e(resource(), stored, {});
         return &entries_.insert(insert_position(e.name_string()), std::move(e))->mutable_value(resource());
     }
 
@@ -489,8 +503,10 @@ namespace httplib::http
 
         if (it == entries_.end())
         {
-            // 先构造条目再追加：name/value 可能指向本集合内部，push_back 扩容会使其失效。
-            entry e(resource(), name, value);
+            // 先存入名字池并构造条目再追加：name/value 可能指向本集合内部，
+            // push_back 扩容会使其失效。
+            auto const stored = store_name(name);
+            entry e(resource(), stored, value);
             entries_.push_back(std::move(e));
             return;
         }
@@ -608,6 +624,7 @@ namespace httplib::http
     fields::clear() noexcept
     {
         entries_.clear();
+        name_pool_.clear();
         present_.fill(0);
     }
 
@@ -635,8 +652,72 @@ namespace httplib::http
         entries_.reserve(other.entries_.size());
         for (auto const& e : other.entries_)
         {
-            entries_.emplace_back(mr, e.name_string(), e.value());
+            if (e.field_ != httplib::http::field::unknown)
+            {
+                entries_.emplace_back(mr, e.field_, e.value());
+            }
+            else
+            {
+                entries_.emplace_back(mr, store_name(e.name_string()), e.value());
+            }
             mark_field(e.field_);
+        }
+    }
+
+    void
+    fields::rebase_names(char const* old, std::size_t old_size, char const* now) noexcept
+    {
+        if (now == old || old == nullptr || old_size == 0 || entries_.empty())
+        {
+            return;
+        }
+        auto const* const old_end = old + old_size;
+        for (auto& e : entries_)
+        {
+            if (e.name_.data() >= old && e.name_.data() < old_end)
+            {
+                e.name_ = std::string_view(now + (e.name_.data() - old), e.name_.size());
+            }
+        }
+    }
+
+    std::string_view
+    fields::store_name(std::string_view n)
+    {
+        if (n.empty())
+        {
+            return {};
+        }
+        auto const* const old = name_pool_.data();
+        auto const old_size = name_pool_.size();
+        // name 可能指向名字池内部；扩容前先快照，避免 append 使来源失效。
+        std::string tmp;
+        if (old != nullptr && n.data() >= old && n.data() < old + old_size)
+        {
+            tmp.assign(n.data(), n.size());
+            n = tmp;
+        }
+        name_pool_.append(n.data(), n.size());
+        rebase_names(old, old_size, name_pool_.data());
+        return { name_pool_.data() + old_size, n.size() };
+    }
+
+    void
+    fields::assign_borrowed_headers(borrowed_header const* headers, std::size_t count)
+    {
+        entries_.reserve(count);
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            auto const& h = headers[i];
+            if (h.field != httplib::http::field::unknown)
+            {
+                entries_.emplace_back(h.field, h.value, borrow_value_t {});
+                mark_field(h.field);
+            }
+            else
+            {
+                entries_.emplace_back(store_name(h.name), h.value, borrow_value_t {});
+            }
         }
     }
 } // namespace httplib::http
