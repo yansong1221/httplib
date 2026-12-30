@@ -1,5 +1,6 @@
 #include "worker_group.h"
 #include <algorithm>
+#include <boost/asio/post.hpp>
 #include <fstream>
 #include <string>
 #ifndef _WIN32
@@ -70,14 +71,38 @@ namespace httplib::server
 
     } // namespace
 
-    std::vector<std::shared_ptr<worker_group::core_state>>
-    worker_group::make_cores(std::size_t io_threads)
+    std::vector<std::shared_ptr<worker_group::owned_core>>
+    worker_group::make_owned_cores(std::size_t io_threads)
     {
-        std::vector<std::shared_ptr<core_state>> cores;
+        std::vector<std::shared_ptr<owned_core>> cores;
         cores.reserve(io_threads);
         for (std::size_t i = 0; i < io_threads; ++i)
         {
-            cores.push_back(std::make_shared<core_state>(i));
+            cores.push_back(std::make_shared<owned_core>());
+        }
+        return cores;
+    }
+
+    std::vector<std::shared_ptr<worker_group::core_state>>
+    worker_group::make_cores(std::vector<std::shared_ptr<owned_core>> const& owned)
+    {
+        std::vector<std::shared_ptr<core_state>> cores;
+        cores.reserve(owned.size());
+        for (std::size_t i = 0; i < owned.size(); ++i)
+        {
+            cores.push_back(std::make_shared<core_state>(i, owned[i]->executor()));
+        }
+        return cores;
+    }
+
+    std::vector<std::shared_ptr<worker_group::core_state>>
+    worker_group::make_strand_cores(net::any_io_executor const& ex, std::size_t concurrency)
+    {
+        std::vector<std::shared_ptr<core_state>> cores;
+        cores.reserve(concurrency);
+        for (std::size_t i = 0; i < concurrency; ++i)
+        {
+            cores.push_back(std::make_shared<core_state>(i, net::make_strand(ex)));
         }
         return cores;
     }
@@ -85,18 +110,24 @@ namespace httplib::server
     void
     worker_group::core_state::start_idle_scan()
     {
+        idle_scan_active = true;
         arm_idle_scan();
     }
 
     void
     worker_group::core_state::stop_idle_scan()
     {
+        idle_scan_active = false;
         idle_timer.cancel();
     }
 
     void
     worker_group::core_state::arm_idle_scan()
     {
+        if (!idle_scan_active)
+        {
+            return;
+        }
         auto const timeout_ns = idle_timeout_ns.load(std::memory_order_relaxed);
         if (timeout_ns <= 0)
         {
@@ -107,22 +138,40 @@ namespace httplib::server
         auto const interval_ms
             = std::clamp<std::int64_t>(timeout_ns / 4 / 1000000, 10, 250);
         idle_timer.expires_after(std::chrono::milliseconds(interval_ms));
-        idle_timer.async_wait([this](boost::system::error_code const& ec)
+        // 借用模式下本核资源可能在别的线程上销毁（最后一个 server_impl 引用在
+        // 控制 strand 上释放），回调必须弱引用 core_state，避免在已析构对象上
+        // 遍历 sessions / 操作 timer。
+        idle_timer.async_wait([weak = weak_from_this()](boost::system::error_code const& ec)
                               {
                                   if (ec)
                                   {
                                       return;
                                   }
-                                  auto const now = std::chrono::steady_clock::now();
-                                  for (auto& s : sessions)
+                                  if (auto self = weak.lock())
                                   {
-                                      s.check_read_idle(now);
+                                      auto const now = std::chrono::steady_clock::now();
+                                      for (auto& s : self->sessions)
+                                      {
+                                          s.check_read_idle(now);
+                                      }
+                                      if (self->idle_scan_active)
+                                      {
+                                          self->arm_idle_scan();
+                                      }
                                   }
-                                  arm_idle_scan();
                               });
     }
 
-    worker_group::worker_group(std::size_t io_threads) : cores_(make_cores(resolve_io_threads(io_threads))) {}
+    worker_group::worker_group(std::size_t io_threads)
+        : owned_(make_owned_cores(resolve_io_threads(io_threads)))
+        , cores_(make_cores(owned_))
+    {
+    }
+
+    worker_group::worker_group(net::any_io_executor const& ex, std::size_t concurrency)
+        : cores_(make_strand_cores(ex, resolve_io_threads(concurrency)))
+    {
+    }
 
     worker_group::~worker_group()
     {
@@ -135,10 +184,9 @@ namespace httplib::server
         std::call_once(once_,
                        [this]()
                        {
-                           worker_threads_.reserve(cores_.size());
-                           for (auto& core : cores_)
+                           for (auto& owned : owned_)
                            {
-                               worker_threads_.emplace_back([core]() { core->ioc.run(); });
+                               owned->start();
                            }
                            started_.store(true, std::memory_order_release);
                        });
@@ -147,35 +195,33 @@ namespace httplib::server
     void
     worker_group::shutdown() noexcept
     {
-        // 不直接 ioc.stop()：置空 work guard 后 run() 会处理完已排队的 handler 与
-        // 在途操作再自然返回（关 acceptor、abort 会话、停时间轮等业务停机由 impl 的
-        // async_stop 在析构前完成）。线程函数只捕获各自的共享状态，因此即使析构发生在
-        // 某个 io 线程上，对应的 io_context 也会存活到 run() 退出后才释放。
-        for (auto& core : cores_)
+        // 借用模式 owned_ 为空：不触碰外部执行器上的定时器与驱动线程，
+        // 核内资源随自身析构自然释放。
+        if (owned_.empty())
         {
-            core->stop_idle_scan();
-            core->work.reset();
+            return;
         }
-
-        auto const self = std::this_thread::get_id();
-        auto stop_thread = [&](std::thread& t)
+        // 只有 worker 线程真正在跑时才需要撤销空闲扫描；投递到各核执行器执行，
+        // 避免在析构调用线程上跨线程操作 timer。第二次调用时线程已回收，不再投递。
+        bool threads_live = false;
+        for (auto const& owned : owned_)
         {
-            if (!t.joinable())
+            if (owned->thread.joinable())
             {
-                return;
+                threads_live = true;
+                break;
             }
-            if (t.get_id() == self)
-            {
-                t.detach();
-            }
-            else
-            {
-                t.join();
-            }
-        };
-        for (auto& worker : worker_threads_)
+        }
+        if (threads_live)
         {
-            stop_thread(worker);
+            for (auto const& core : cores_)
+            {
+                net::post(core->executor, [c = core]() { c->stop_idle_scan(); });
+            }
+        }
+        for (auto& owned : owned_)
+        {
+            owned->shutdown();
         }
     }
 
@@ -186,7 +232,7 @@ namespace httplib::server
         exs.reserve(cores_.size());
         for (auto const& core : cores_)
         {
-            exs.push_back(core->ioc.get_executor());
+            exs.push_back(core->executor);
         }
         return exs;
     }
@@ -195,9 +241,9 @@ namespace httplib::server
     worker_group::on_internal_thread() const noexcept
     {
         auto const id = std::this_thread::get_id();
-        for (auto const& worker : worker_threads_)
+        for (auto const& owned : owned_)
         {
-            if (worker.joinable() && worker.get_id() == id)
+            if (owned->thread.joinable() && owned->thread.get_id() == id)
             {
                 return true;
             }

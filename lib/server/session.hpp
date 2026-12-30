@@ -131,7 +131,7 @@ namespace httplib::server
         net::awaitable<void> run();
 
         /// 本连接所属核的执行器；连接的启动与中止都投递到它上面执行。
-        net::io_context::executor_type executor() const noexcept;
+        net::any_io_executor executor() const noexcept;
 
         // 连接级读取接口（对照 client 的 http_client::impl::async_read_some）
         // session 拥有当前协议阶段与本连接的读取超时；request::impl 的 lazy body

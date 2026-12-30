@@ -60,33 +60,49 @@ code; it never dereferences a null pointer.
 
 ## 2. Server `http_server`
 
-### 2.1 One acceptor per core, accept loop on the core's own thread
+### 2.1 One acceptor per core, accept loop on the core's own executor
 
 ```
+Owned mode:
 core 0: io_context (1 thread) ── acceptor / accept loop / sessions / timeout_scheduler
 core 1: io_context (1 thread) ── acceptor / accept loop / sessions / timeout_scheduler
 ...
+
+Borrowed mode (external executor ex, possibly driven by several threads):
+strand 0 ── acceptor / accept loop / sessions / timeout_scheduler
+strand 1 ── acceptor / accept loop / sessions / timeout_scheduler
 ```
 
-`http_server(std::size_t io_threads = 1)` creates and owns one worker `io_context` per core; it
-does not accept an external executor. `0` auto-detects the available CPU count. Each core has one
-thread and one listening acceptor; there is no dedicated accept thread. Each worker `io_context`
-is driven by exactly one thread, so reads, writes and `abort()` for connections on the same core
-are serialized with no per-connection strand, while different cores run in parallel.
-`executor()` / `executors()` only borrow worker executors.
+`http_server(std::size_t io_threads = 1)` creates and owns one worker `io_context` and thread per
+core; `0` auto-detects the available CPU count. `http_server(net::io_context&)` and
+`http_server(net::any_io_executor const&, std::size_t concurrency = 1)` borrow a caller-owned
+executor instead: no threads are created, and each logical core is one `make_strand(ex)` over
+that executor, driven by the caller. Both modes share one per-core topology: one listening
+acceptor and no dedicated accept thread. In owned mode each worker `io_context` is driven by
+exactly one thread; in borrowed mode core state is only touched inside that core's strand, so
+reads, writes and `abort()` for connections on the same core are serialized with no
+per-connection strand, while different cores run in parallel. `executor()` / `executors()`
+return the per-core executors (owned by the server in owned mode, strands over the external
+executor in borrowed mode).
 
 `listen()` creates one acceptor per core bound to the same address/port (`port == 0`: the first
 core binds to obtain the port, the rest bind to that port). `async_run()` starts an accept loop
-per core: a core thread only `async_accept`s on its own acceptor, then calls `install_session()`
-to `assign()` the socket, construct the `session` and `co_spawn(conn->run())` locally, with no
-cross-core handoff. Control coroutines (`run()` / `stop()`) and `stop_event_` / `session_event_`
-are attached to core 0's executor, sharing its thread with core 0's accept loop.
+per core: a core executor only `async_accept`s on its own acceptor, then calls
+`install_session()` to `assign()` the socket, construct the `session` and
+`co_spawn(conn->run())` locally, with no cross-core handoff. Control coroutines (`run()` /
+`stop()`) and `stop_event_` / `session_event_` are attached to core 0's executor, sharing it
+with core 0's accept loop.
+
+In borrowed mode the server does not own the external executor: stopping only closes its own
+acceptors, stops its time wheels and aborts sessions, never calling `io_context::stop()` on the
+external context. `~http_server()` only posts the stop request and returns; the caller must wait
+for the future returned by `stop()` and destroy the external executor afterwards.
 
 Platform differences are limited to the listening socket option and CPU pinning:
 
 - **Linux / BSD / macOS**: set `SO_REUSEPORT`, so the kernel hashes new connections to the
-  acceptors by 4-tuple. On Linux, worker threads are also pinned to distinct CPUs from the
-  process affinity mask at startup (failures are ignored).
+  acceptors by 4-tuple. On Linux, worker threads in owned mode are also pinned to distinct CPUs
+  from the process affinity mask at startup (failures are ignored).
 - **Windows**: there is no `SO_REUSEPORT`, so `SO_REUSEADDR` allows binding the same port on
   every socket. The kernel does no load balancing, so new connections may concentrate on one
   acceptor and accept parallelism degrades; in exchange both platforms share one thread topology

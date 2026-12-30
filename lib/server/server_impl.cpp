@@ -142,6 +142,20 @@ namespace httplib::server
         set_read_timeout(read_timeout());
     }
 
+    http_server::impl::impl(net::any_io_executor const& ex, std::size_t concurrency)
+        : default_logger_(httplib::detail::make_console_logger("httplib.server"))
+        , logger_(default_logger_)
+        , compress_(http_server::compress_predicate(&detail::default_compress_content_type))
+        , form_data_(httplib::form_data::param { .max_file_size = 10 * 1024 * 1024, .remove_uploaded_files = true })
+        , workers_(ex, concurrency)
+        , router_backend_(std::make_shared<router_impl>())
+        , router_(sub_router::impl::make_root(router_backend_))
+        , stop_event_(workers_.control_executor())
+        , session_event_(workers_.control_executor())
+    {
+        set_read_timeout(read_timeout());
+    }
+
     http_server::impl::~impl()
     {
         workers_.shutdown();
@@ -196,7 +210,7 @@ namespace httplib::server
         boost::system::error_code ec;
         for (auto& core : workers_.cores())
         {
-            auto ac = std::make_unique<tcp::acceptor>(core->ioc.get_executor());
+            auto ac = std::make_unique<tcp::acceptor>(core->executor);
             ac->open(endp.protocol());
             ac->set_option(tcp::acceptor::reuse_address(true));
 #ifdef SO_REUSEPORT
@@ -251,18 +265,24 @@ namespace httplib::server
     std::future<void>
     http_server::impl::stop()
     {
-        // 从未 run() 过时没有任何线程驱动 io_context，不能向它投递停止协程。
+        // 从未 run() 过时没有任何线程驱动执行器，不能向它投递停止协程。
         if (!workers_.started())
         {
             std::promise<void> ready;
             ready.set_value();
             return ready.get_future();
         }
+        auto weak = weak_from_this();
         return net::co_spawn(
             workers_.control_executor(),
-            [self = shared_from_this(), this]() -> net::awaitable<void>
+            [weak]() -> net::awaitable<void>
             {
-                co_await async_stop();
+                // 借用外部执行器时，停止请求可能投递到已停转的 io_context 上永不执行；
+                // 只持 weak_ptr，避免析构路径让 impl 被挂起的停止协程拖住。
+                if (auto self = weak.lock())
+                {
+                    co_await self->async_stop();
+                }
                 co_return;
             },
             boost::asio::use_future);
@@ -284,7 +304,7 @@ namespace httplib::server
                 // 在途会话，尚未登记的连接会因 stopping 被直接关闭。
                 for (auto& core : workers_.cores())
                 {
-                    net::post(core->ioc.get_executor(),
+                    net::post(core->executor,
                               [self, index = core->index]()
                               {
                                   auto& c = self->workers_.core(index);
@@ -346,9 +366,9 @@ namespace httplib::server
 
                 for (auto& core : workers_.cores())
                 {
-                    net::post(core->ioc.get_executor(),
+                    net::post(core->executor,
                               [self, index = core->index]() { self->workers_.core(index).stopping = false; });
-                    net::post(core->ioc.get_executor(), [c = core.get()]() { c->start_idle_scan(); });
+                    net::post(core->executor, [c = core.get()]() { c->start_idle_scan(); });
                     // 每核时间轮为 single_threaded：启停必须回到所属核线程执行并等待完成。
                     co_await core->scheduler->async_start();
                 }
@@ -363,7 +383,7 @@ namespace httplib::server
                     // 若先调用成 awaitable 再传，闭包仍在本轮循环的栈上，下一轮覆写
                     // 捕获值会让各核协程读到同一个 index。
                     net::co_spawn(
-                        core->ioc.get_executor(),
+                        core->executor,
                         [self = shared_from_this(), index = core->index, group]() -> net::awaitable<void>
                         {
                             boost::system::error_code loop_ec;
@@ -391,7 +411,7 @@ namespace httplib::server
                                     {
                                         continue;
                                     }
-                                    net::post(other->ioc.get_executor(),
+                                    net::post(other->executor,
                                               [self, other_index = other->index]()
                                               {
                                                   auto& c = self->workers_.core(other_index);
@@ -431,7 +451,7 @@ namespace httplib::server
 
                 for (auto& core : workers_.cores())
                 {
-                    net::post(core->ioc.get_executor(), [c = core.get()]() { c->stop_idle_scan(); });
+                    net::post(core->executor, [c = core.get()]() { c->stop_idle_scan(); });
                     co_await core->scheduler->async_stop();
                 }
                 router_backend_->reset();
@@ -460,7 +480,7 @@ namespace httplib::server
                 accept_err = net::error::make_error_code(net::error::operation_aborted);
                 break;
             }
-            tcp::socket sock(core.ioc.get_executor());
+            tcp::socket sock(core.executor);
             co_await core.acceptor->async_accept(sock, util::net_awaitable[err]);
             if (err)
             {
@@ -513,7 +533,7 @@ namespace httplib::server
             detail::close_native_handle(fd);
             return;
         }
-        tcp::socket sock(core.ioc.get_executor());
+        tcp::socket sock(core.executor);
         boost::system::error_code ec;
         sock.assign(local_endpoint_.protocol(), fd, ec);
         if (ec)
@@ -537,7 +557,7 @@ namespace httplib::server
         LOG_TRACE(get_logger(), "[session] running on core {}, total={}", core_index, core.active_sessions);
 
         net::co_spawn(
-            core.ioc.get_executor(),
+            core.executor,
             conn->run(),
             [self, conn, remote_endp](std::exception_ptr e)
             {
@@ -801,13 +821,25 @@ namespace httplib::server
 
     http_server::http_server(std::size_t io_threads) : impl_(std::make_shared<impl>(io_threads)) {}
 
+    http_server::http_server(net::io_context& ioc, std::size_t concurrency)
+        : impl_(std::make_shared<impl>(net::any_io_executor(ioc.get_executor()), concurrency))
+    {
+    }
+
+    http_server::http_server(net::any_io_executor const& ex, std::size_t concurrency)
+        : impl_(std::make_shared<impl>(ex, concurrency))
+    {
+    }
+
     http_server::~http_server()
     {
-        // 析构在外部线程上同步等待 stop() 完成，使资源确定性回收；若析构发生在
-        // 内部 io 线程上（例如 handler 释放最后一份持有），则不能自等待，停止
-        // 请求排队后由在途协程维持 impl 存活并收敛。
         auto future = stop();
-        if (!impl_->on_internal_thread())
+        // 自持模式在外部线程上同步等待 stop() 完成，使资源确定性回收；若析构发生在
+        // 内部 io 线程上（例如 handler 释放最后一份持有），则不能自等待，停止
+        // 请求排队后由在途协程维持 impl 存活并收敛。借用模式同理只投递停止请求：
+        // 外部执行器可能已停转或尚未被驱动，同步等待会死锁，由调用方保证 stop()
+        // 就绪后再销毁执行器。
+        if (!impl_->borrowed_executor() && !impl_->on_internal_thread())
         {
             future.wait();
         }

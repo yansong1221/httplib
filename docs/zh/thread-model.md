@@ -48,30 +48,43 @@ strand；服务端 `session` 的读写入口要求调用方已经在连接所属
 
 ## 2. 服务端 `http_server`
 
-### 2.1 每核一个 acceptor，接受循环跑在本核线程上
+### 2.1 每核一个 acceptor，接受循环跑在本核执行器上
 
 ```
+自持模式：
 core 0: io_context（1 个线程）── acceptor / accept 循环 / sessions / timeout_scheduler
 core 1: io_context（1 个线程）── acceptor / accept 循环 / sessions / timeout_scheduler
 ...
+
+借用模式（外部执行器 ex，可多线程驱动）：
+strand 0 ── acceptor / accept 循环 / sessions / timeout_scheduler
+strand 1 ── acceptor / accept 循环 / sessions / timeout_scheduler
 ```
 
-`http_server(std::size_t io_threads = 1)` 自行创建并拥有每核 worker `io_context`，不接受
-外部执行器；`0` 自动探测可用 CPU 数。每个核一个线程、一个监听 acceptor，没有独立的
-accept 线程。每核的 `io_context` 只由自己的一个线程驱动，因此同一核上的连接读写、abort
-天然串行，不同核之间完全并行，不需要每连接 strand。`executor()` / `executors()` 只借用
-worker 执行器，不转移所有权。
+`http_server(std::size_t io_threads = 1)` 自行创建并拥有每核 worker `io_context` 与工作
+线程；`0` 自动探测可用 CPU 数。`http_server(net::io_context&)` 与
+`http_server(net::any_io_executor const&, std::size_t concurrency = 1)` 借用调用方已有的
+执行器：不创建线程，每个逻辑核是外部执行器上的一条 `make_strand(ex)`，由调用方驱动
+`ex`。两种模式每核拓扑一致：一个监听 acceptor、没有独立的 accept 线程；自持模式每核
+`io_context` 只由自己的一个线程驱动，借用模式的核状态只在该核 strand 内访问，因此同一
+核上的连接读写、abort 天然串行，不同核之间完全并行，不需要每连接 strand。
+`executor()` / `executors()` 返回各核执行器（自持模式由服务器持有，借用模式是外部
+执行器上的 strand）。
 
 `listen()` 为每核创建绑定同一地址端口的监听 acceptor（`port == 0` 时首核先绑定拿到端口，
-其余核绑同一端口）。`async_run()` 在每核启动接受循环：核线程只在本核 acceptor 上
+其余核绑同一端口）。`async_run()` 在每核启动接受循环：核执行器只在本核 acceptor 上
 `async_accept`，接受后调用 `install_session()` 就地 `assign()` socket、构造 `session`
 并 `co_spawn(conn->run())`，不跨核投递。控制协程（`run()` / `stop()`）与 `stop_event_` /
 `session_event_` 挂在 core 0 的执行器上，与 core 0 接受循环共线程串行。
 
+借用模式下服务器不拥有外部执行器：停机只关闭自己的 acceptor、停时间轮并 abort 会话，
+不调用外部 `io_context::stop()`；`~http_server()` 只投递停止请求即返回，调用方须等
+`stop()` 的 future 就绪后再销毁外部执行器。
+
 平台差异只在监听套接字选项与绑核：
 
 - **Linux / BSD / macOS**：设置 `SO_REUSEPORT`，内核按四元组哈希把新连接分发到各核；Linux
-  上 worker 线程启动时还会按 affinity 掩码逐个绑到不同 CPU（绑定失败静默跳过）。
+  上自持模式的 worker 线程启动时还会按 affinity 掩码逐个绑到不同 CPU（绑定失败静默跳过）。
 - **Windows**：没有 `SO_REUSEPORT`，改用 `SO_REUSEADDR` 允许同端口多绑定。内核不做负载
   均衡，新连接可能集中到某一个 acceptor，接受并行度退化；换来的是两端同一套线程拓扑与
   未处理连接管理。

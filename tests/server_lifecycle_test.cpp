@@ -206,3 +206,77 @@ TEST_CASE("http_server: runtime config setters are safe under concurrent request
     server.stop().wait();
     run_future.wait();
 }
+
+TEST_CASE("http_server: borrows an external io_context", "[server]")
+{
+    net::io_context ioc;
+    std::future<boost::system::error_code> run_future;
+    {
+        httplib::server::http_server server(ioc);
+        test_common::setup_logger(server);
+        server.router().set_http_handler<httplib::http::method::get>(
+            "/ping",
+            [](httplib::server::request&, httplib::server::response& resp)
+            { resp.set_string_content("pong"sv, "text/plain"sv); });
+        server.listen("127.0.0.1", 0);
+        auto ep = server.local_endpoint();
+        run_future = server.run();
+
+        std::atomic<bool> run_exited { false };
+        std::atomic<bool> forced_stop { false };
+        std::thread io([&]
+                       {
+                           ioc.run();
+                           run_exited.store(true);
+                       });
+        for (int i = 0; i < 8; ++i)
+        {
+            auto response = test_common::raw_request(ep, "GET /ping HTTP/1.0\r\nHost: localhost\r\n\r\n");
+            REQUIRE(response.find("200 OK") != std::string::npos);
+            REQUIRE(response.ends_with("pong"));
+        }
+
+        server.stop().wait();
+        REQUIRE(run_future.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
+        // 停止后服务器不应在外部执行器上残留保活工作：io_context.run() 应自然返回。
+        auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!run_exited.load() && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        if (!run_exited.load())
+        {
+            forced_stop.store(true);
+            ioc.stop();
+        }
+        io.join();
+        REQUIRE_FALSE(forced_stop.load());
+    }
+}
+
+TEST_CASE("http_server: borrows an external thread_pool across multiple strands", "[server]")
+{
+    net::thread_pool pool(2);
+    {
+        httplib::server::http_server server(pool.get_executor(), 2);
+        test_common::setup_logger(server);
+        server.router().set_http_handler<httplib::http::method::get>(
+            "/ping",
+            [](httplib::server::request&, httplib::server::response& resp)
+            { resp.set_string_content("pong"sv, "text/plain"sv); });
+        server.listen("127.0.0.1", 0);
+        auto ep = server.local_endpoint();
+        auto run_future = server.run();
+
+        for (int i = 0; i < 16; ++i)
+        {
+            auto response = test_common::raw_request(ep, "GET /ping HTTP/1.0\r\nHost: localhost\r\n\r\n");
+            REQUIRE(response.find("200 OK") != std::string::npos);
+            REQUIRE(response.ends_with("pong"));
+        }
+
+        server.stop().wait();
+        REQUIRE(run_future.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
+    }
+    pool.join();
+}

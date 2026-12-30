@@ -182,10 +182,10 @@ namespace httplib::server
         server_impl_->unlink_session(*this);
     }
 
-    net::io_context::executor_type
+    net::any_io_executor
     session::executor() const noexcept
     {
-        return server_impl_->workers_.core(core_index_).ioc.get_executor();
+        return server_impl_->workers_.core(core_index_).executor;
     }
 
     void

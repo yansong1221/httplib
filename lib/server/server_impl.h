@@ -30,6 +30,7 @@ namespace httplib::server
         enum class listen_protocol { plain, tls, detect };
 
         explicit impl(std::size_t io_threads);
+        impl(net::any_io_executor const& ex, std::size_t concurrency);
         ~impl();
 
       public:
@@ -47,8 +48,14 @@ namespace httplib::server
         std::future<void> stop();
         net::awaitable<void> async_stop();
         bool is_open() const;
-        /// 当前线程是否为服务器自己创建的 worker 线程。
+        /// 当前线程是否为服务器自己创建的 worker 线程（借用模式恒为 false）。
         bool on_internal_thread() const noexcept;
+        /// 执行器是否归调用方所有（借用模式）。
+        bool
+        borrowed_executor() const noexcept
+        {
+            return workers_.borrowed();
+        }
 
         httplib::server::router& router();
         router_impl& router_backend();

@@ -23,10 +23,11 @@ namespace httplib::server
     /**
      * @brief 基于 Boost.Asio 的异步 HTTP 服务器。
      *
-     * 服务器自行创建并拥有执行器与工作线程，不接受外部执行器。每个 worker 核
-     * 拥有单线程 io_context、自己的监听 acceptor、会话链表与超时时间轮：连接在
-     * 所属核的线程上被接受并自接受起固定绑定到该核，由该核的单线程 io_context
-     * 串行推进，不需要每连接 strand，会话链表也无锁。
+     * 服务器默认自行创建并拥有执行器与工作线程；也可通过接受外部 io_context /
+     * 执行器的构造函数借用调用方已有的执行器，此时不创建线程。每个逻辑核拥有
+     * 自己的监听 acceptor、会话链表与超时时间轮：自持模式下核是单线程 io_context，
+     * 借用模式下核是外部执行器上的一条 strand；连接在所属核上被接受并自接受起
+     * 固定绑定到该核，由该核串行推进，不需要每连接 strand，会话链表也无锁。
      *
      * 一个服务器分为两个阶段：配置阶段与运行阶段。
      * @ref run "run()" / @ref async_run "async_run()" 使服务器进入运行
@@ -98,9 +99,38 @@ namespace httplib::server
          */
         explicit http_server(std::size_t io_threads = 1);
         /**
+         * @brief 构造一个借用外部 I/O 上下文的 HTTP 服务器。
+         *
+         * 服务器不创建线程，也不拥有 @p ioc：它把 @p concurrency 个逻辑核分别
+         * 绑定到 @p ioc 执行器上的独立 strand，由调用方驱动 @p ioc（例如调用
+         * @c ioc.run()）。每个逻辑核仍拥有自己的监听 acceptor、会话链表、时间轮
+         * 与空闲扫描，核内串行、核间并行；不同 strand 可并发跑在驱动 @p ioc 的
+         * 多个线程上。
+         *
+         * @param ioc 由调用方持有并驱动的 I/O 上下文。
+         * @param concurrency 逻辑核数量（即 strand 数量）。0 表示自动探测可用
+         *                    CPU 数，1 表示单核（默认）。
+         *
+         * @warning 调用方负责驱动 @p ioc，并保证它在 @ref stop "stop()" 返回的
+         *          future 就绪后再销毁。
+         */
+        explicit http_server(net::io_context& ioc, std::size_t concurrency = 1);
+        /**
+         * @brief 构造一个借用任意外部执行器的 HTTP 服务器。
+         *
+         * 与上一重载相同，只是直接接受任意执行器（例如线程池的、strand 或
+         * @c net::any_io_executor）。@p ex 必须由调用方驱动并在服务器停止前
+         * 保持存活。
+         *
+         * @param ex 由调用方持有并驱动的执行器。
+         * @param concurrency 逻辑核数量（strand 数量）。0 表示自动探测可用 CPU
+         *                    数，1 表示单核（默认）。
+         */
+        explicit http_server(net::any_io_executor const& ex, std::size_t concurrency = 1);
+        /**
          * @brief 销毁 HTTP 服务器。
          *
-         * 在外部线程析构时同步等待 @ref stop "stop()" 完成，并停止内部
+         * 自持模式在外部线程析构时同步等待 @ref stop "stop()" 完成，并停止内部
          * io_context、回收所有工作线程。
          *
          * @par 内部线程上的析构
@@ -108,13 +138,19 @@ namespace httplib::server
          * 持有），不能自等待停止协程，改为尽力而为：停止请求排队，实现由在途
          * 协程的 shared_ptr 维持存活，最后一份引用释放时停止内部 io_context
          * 并回收线程。需要确定性回收时，请把释放动作 post 到服务器之外的线程。
+         *
+         * @par 借用执行器时的析构
+         * 外部执行器可能已停转或尚未被驱动，同步等待停止协程会死锁；因此析构
+         * 只投递停止请求即返回。需要确定性回收时，请先等待 @ref stop "stop()"
+         * 返回的 future 就绪，再销毁外部执行器。
          */
         ~http_server();
 
         /**
          * @brief 借用服务器首个 reactor 的执行器。
          *
-         * 该执行器由服务器内部持有，仅用于投递或构造与服务器共享 reactor 的
+         * 自持模式下该执行器由服务器内部持有；借用模式下它是外部执行器上的
+         * strand，所有权仍属调用方。仅用于投递或构造与服务器共享 reactor 的
          * 客户端等对象；调用方不得依赖其生命周期长于服务器实例。
          *
          * @return 首个 reactor 的执行器。
@@ -126,7 +162,8 @@ namespace httplib::server
         /**
          * @brief 借用服务器所有 reactor 的执行器。
          *
-         * 顺序与 reactor 编号一致；所有权仍属于服务器。
+         * 顺序与 reactor 编号一致；自持模式下所有权仍属于服务器，借用模式下
+         * 是外部执行器上的 strand。
          *
          * @return 每核执行器的向量。
          *

@@ -7,6 +7,7 @@
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/steady_timer.hpp>
+#include <boost/asio/strand.hpp>
 #include <boost/intrusive/list.hpp>
 #include <atomic>
 #include <chrono>
@@ -19,7 +20,8 @@
 
 namespace httplib::server
 {
-    /// 服务端内部线程拓扑：每核一个单线程 worker（自持监听 acceptor）与驱动它们的线程。
+    /// 服务端线程拓扑：自持模式每核一个单线程 worker io_context 与驱动线程；
+    /// 借用模式不创建线程，每个逻辑核是外部执行器上的一条 strand。
     /// 只负责状态所有权与启停/回收生命周期；accept 循环与各核调度器的启停编排留在
     /// http_server::impl。
     class worker_group
@@ -31,61 +33,75 @@ namespace httplib::server
                                           boost::intrusive::list_member_hook<>,
                                           &session::sessions_hook_>>;
 
-        /// 一个 worker 核的完整状态：单线程 io_context、时间轮、监听 acceptor 与活跃会话。
-        /// sessions 与 stopping 仅在所属核线程访问，不需要锁；core_state 整体由
-        /// shared_ptr 持有并被核线程捕获，io_context 作为成员随之存活到 run() 退出之后。
-        struct core_state
+        /// 一个逻辑核的运行态：核执行器、时间轮、监听 acceptor 与活跃会话。
+        /// sessions 与 stopping 仅在所属核串行执行，不需要锁；core_state 整体由
+        /// shared_ptr 持有并被核执行器上的协程捕获。执行器的来源（自持的
+        /// io_context 或外部执行器上的 strand）由 worker_group 的 owned_ 决定。
+        struct core_state : std::enable_shared_from_this<core_state>
         {
-            explicit core_state(std::size_t index)
-                : work(net::make_work_guard(ioc.get_executor()))
+            core_state(std::size_t index, net::any_io_executor ex)
+                : executor(std::move(ex))
                 , scheduler(std::make_shared<timeout_scheduler>(
-                      ioc.get_executor(),
+                      executor,
                       timeout_scheduler_options { .single_threaded = true, .shard_count = 1 }))
-                , idle_timer(ioc.get_executor())
+                , idle_timer(executor)
                 , index(index)
             {
             }
 
             /// 周期性扫描本核活跃会话的读空闲时间，替代每请求的超时排程/取消。
-            /// 只在所属核线程启停与回调，回调期间可安全遍历 sessions。
+            /// 只在所属核执行器上启停与回调，回调期间可安全遍历 sessions。
             void start_idle_scan();
             void stop_idle_scan();
             void arm_idle_scan();
 
-            net::io_context ioc;
-            net::executor_work_guard<net::io_context::executor_type> work;
+            net::any_io_executor executor;
             std::shared_ptr<timeout_scheduler> scheduler;
             net::steady_timer idle_timer;
+            /// 空闲扫描是否处于启用态，只在所属核执行器上读写；用于挡住取消与
+            /// 已完成的到期回调并发时后者把 timer 重新挂起来。
+            bool idle_scan_active = false;
             /// 当前读超时（纳秒），<=0 表示关闭空闲扫描；由 set_read_timeout 更新。
             std::atomic<std::int64_t> idle_timeout_ns { 0 };
             session_list sessions;
-            /// 本核活跃会话数，仅核线程读写；0↔1 转换时同步更新 impl 的活跃核计数。
+            /// 本核活跃会话数，仅在所属核执行器上读写；0↔1 转换时同步更新 impl 的活跃核计数。
             std::size_t active_sessions = 0;
             bool stopping = false;
-            /// 本核自有的监听 acceptor，接受循环运行在本核线程上。
+            /// 本核的监听 acceptor，接受循环运行在本核执行器上。
             std::unique_ptr<tcp::acceptor> acceptor;
 
             std::size_t index = 0;
         };
 
-        /// io_threads 为 0 时自动探测可用 CPU 数；不创建线程，线程在 start() 时启动。
+        /// 自持模式：io_threads 个单线程 io_context 与工作线程（0 自动探测可用 CPU 数）；
+        /// 不创建线程，线程在 start() 时启动。
         explicit worker_group(std::size_t io_threads);
+        /// 借用模式：不创建线程与 io_context，concurrency 个逻辑核各绑定到 ex 上的一条 strand
+        /// （0 自动探测可用 CPU 数）。调用方负责驱动 ex 并保证其在服务器停止前存活。
+        explicit worker_group(net::any_io_executor const& ex, std::size_t concurrency);
         ~worker_group();
 
         worker_group(worker_group const&) = delete;
         worker_group& operator=(worker_group const&) = delete;
 
-        /// 启动每核工作线程；幂等，首次 run()/async_run() 时调用。
+        /// 自持模式启动每核工作线程，借用模式仅置 started_；幂等，首次 run()/async_run() 时调用。
         void start();
 
-        /// 线程是否已启动过。
+        /// 是否已启动过（借用模式下指 start() 已调用）。
         bool
         started() const noexcept
         {
             return started_.load(std::memory_order_acquire);
         }
 
-        /// 停止全部 worker 的 io_context 并回收线程；幂等。
+        /// 执行器是否归调用方所有。
+        bool
+        borrowed() const noexcept
+        {
+            return owned_.empty();
+        }
+
+        /// 自持模式停止全部 worker 的 io_context 并回收线程；借用模式不动外部执行器。幂等。
         void shutdown() noexcept;
 
         void
@@ -130,30 +146,87 @@ namespace httplib::server
         net::any_io_executor
         executor() const noexcept
         {
-            return cores_.front()->ioc.get_executor();
+            return cores_.front()->executor;
         }
 
         /// 控制协程（run/stop/完成事件）的执行器：落在 core 0 上。
         net::any_io_executor
         control_executor() const noexcept
         {
-            return cores_.front()->ioc.get_executor();
+            return cores_.front()->executor;
         }
 
-        /// 当前线程是否为服务器自己创建的 worker 线程。
+        /// 当前线程是否为服务器自己创建的 worker 线程（借用模式恒为 false）。
         bool on_internal_thread() const noexcept;
 
       private:
-        static std::vector<std::shared_ptr<core_state>>
-        make_cores(std::size_t io_threads);
+        /// 自持模式一个核的执行资源：自有 io_context、保活守卫与驱动线程。
+        /// 借用模式不存在本对象，owned_ 为空。
+        struct owned_core : std::enable_shared_from_this<owned_core>
+        {
+            owned_core() : work(net::make_work_guard(ioc.get_executor())) {}
 
+            owned_core(owned_core const&) = delete;
+            owned_core& operator=(owned_core const&) = delete;
+
+            net::any_io_executor
+            executor() noexcept
+            {
+                return ioc.get_executor();
+            }
+
+            /// 启动本核驱动线程；只由 start() 在 once_flag 内调用。
+            void
+            start()
+            {
+                auto self = shared_from_this();
+                thread = std::thread([self]() { self->ioc.run(); });
+            }
+
+            /// 释放保活守卫并回收线程；幂等。若回收发生在本线程上则 detach，
+            /// 由线程闭包持有的 shared_ptr 让 io_context 活到 run() 返回。
+            void
+            shutdown() noexcept
+            {
+                work.reset();
+                if (!thread.joinable())
+                {
+                    return;
+                }
+                if (thread.get_id() == std::this_thread::get_id())
+                {
+                    thread.detach();
+                }
+                else
+                {
+                    thread.join();
+                }
+            }
+
+            net::io_context ioc;
+            /// 阻止 run() 在服务器运行期间因无待办操作提前返回。
+            net::executor_work_guard<net::io_context::executor_type> work;
+            std::thread thread;
+        };
+
+        static std::vector<std::shared_ptr<owned_core>>
+        make_owned_cores(std::size_t io_threads);
+
+        static std::vector<std::shared_ptr<core_state>>
+        make_cores(std::vector<std::shared_ptr<owned_core>> const& owned);
+
+        static std::vector<std::shared_ptr<core_state>>
+        make_strand_cores(net::any_io_executor const& ex, std::size_t concurrency);
+
+        /// 自持模式的执行器与线程；借用模式为空。模式分界只此一处：
+        /// start() / shutdown() / on_internal_thread() 都只遍历它。
+        std::vector<std::shared_ptr<owned_core>> owned_;
         std::vector<std::shared_ptr<core_state>> cores_;
 
-        /// 每核一个工作线程；通过 once_flag 幂等启动。
+        /// 保证 start() 幂等：首次 run()/async_run() 时启动自持模式的驱动线程。
         std::once_flag once_;
         std::atomic<bool> started_ { false };
         std::atomic<bool> listening_ { false };
-        std::vector<std::thread> worker_threads_;
     };
 
 } // namespace httplib::server
