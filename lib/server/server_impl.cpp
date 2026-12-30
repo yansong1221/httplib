@@ -313,7 +313,7 @@ namespace httplib::server
                                   }
                               });
                 }
-                LOG_TRACE(get_logger(), "[server] stopping, {} sessions remaining", active_sessions_.load());
+                LOG_TRACE(get_logger(), "[server] stopping, {} cores with active sessions", active_cores_.load());
 
                 // `async_run()` closes `stop_event_` on exit, so every caller observes
                 // completion without polling.
@@ -350,7 +350,7 @@ namespace httplib::server
                 // 重新打开完成事件，使实例在 stop() 之后可再次运行。
                 stop_event_.reset();
                 session_event_.reset();
-                active_sessions_.store(0, std::memory_order_release);
+                active_cores_.store(0, std::memory_order_release);
 
                 for (auto& core : workers_.cores())
                 {
@@ -427,8 +427,8 @@ namespace httplib::server
                 LOG_TRACE(get_logger(), "async_accept: {}", accept_err.message());
 
                 // accept 循环退出后不再有新会话；等待各核活跃会话排空。
-                // `unlink_session()` 在活跃总数归零时通知 `session_event_`，无需轮询。
-                while (active_sessions_.load(std::memory_order_acquire) != 0)
+                // `unlink_session()` 在活跃核数归零时通知 `session_event_`，无需轮询。
+                while (active_cores_.load(std::memory_order_acquire) != 0)
                 {
                     auto result = co_await session_event_.wait();
                     if (result != util::async_event::wait_result::notified)
@@ -538,8 +538,11 @@ namespace httplib::server
         auto self = shared_from_this();
         auto conn = std::make_shared<session>(std::move(sock), self, core_index);
         core.sessions.push_front(*conn);
-        active_sessions_.fetch_add(1, std::memory_order_relaxed);
-        LOG_TRACE(get_logger(), "[session] running, total={}", active_sessions_.load(std::memory_order_relaxed));
+        if (core.active_sessions++ == 0)
+        {
+            active_cores_.fetch_add(1, std::memory_order_acq_rel);
+        }
+        LOG_TRACE(get_logger(), "[session] running on core {}, total={}", core_index, core.active_sessions);
 
         net::co_spawn(
             core.ioc.get_executor(),
@@ -550,7 +553,10 @@ namespace httplib::server
                 LOG_TRACE(logger, "close connection [{}:{}]", remote_endp.address().to_string(), remote_endp.port());
 
                 self->unlink_session(*conn);
-                LOG_TRACE(logger, "[session] done, total={}", self->active_sessions_.load(std::memory_order_relaxed));
+                LOG_TRACE(logger,
+                          "[session] done on core {}, total={}",
+                          conn->core_index_,
+                          self->workers_.core(conn->core_index_).active_sessions);
                 if (!e)
                 {
                     return;
@@ -580,9 +586,12 @@ namespace httplib::server
         }
         auto& core = workers_.core(s.core_index_);
         core.sessions.erase(core.sessions.iterator_to(s));
-        if (active_sessions_.fetch_sub(1, std::memory_order_acq_rel) == 1)
+        if (--core.active_sessions == 0)
         {
-            session_event_.notify_all();
+            if (active_cores_.fetch_sub(1, std::memory_order_acq_rel) == 1)
+            {
+                session_event_.notify_all();
+            }
         }
     }
 

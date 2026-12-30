@@ -199,14 +199,15 @@ namespace httplib::server
         /// 每核 worker 状态与全部线程的所有权/生命周期。
         /// 必须在依赖首个执行器的成员之前构造。
         worker_group workers_;
-        /// 活跃会话总数，供协调协程无锁等待排空；增减均发生在核线程。
-        std::atomic<std::size_t> active_sessions_ { 0 };
+        /// 仍有活跃会话的核数：每核自己维护普通计数，只在 0↔1 转换时碰这条
+        /// 原子量，避免每条连接建立/关闭都争用同一条全局缓存行。
+        std::atomic<std::size_t> active_cores_ { 0 };
 
         std::shared_ptr<router_impl> router_backend_;
         httplib::server::router router_;
         tcp::endpoint local_endpoint_;
 
-        /// 活跃会话链表清空时通知，供 async_run() 排空等待。
+        /// 活跃核数归零时通知，供 async_run() 排空等待。
         util::async_event session_event_;
 
         std::atomic<std::chrono::steady_clock::duration> read_timeout_ { std::chrono::seconds(30) };

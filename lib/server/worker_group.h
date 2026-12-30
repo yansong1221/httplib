@@ -40,7 +40,7 @@ namespace httplib::server
                 : work(net::make_work_guard(ioc.get_executor()))
                 , scheduler(std::make_shared<timeout_scheduler>(
                       ioc.get_executor(),
-                      timeout_scheduler_options { .single_threaded = true }))
+                      timeout_scheduler_options { .single_threaded = true, .shard_count = 1 }))
                 , idle_timer(ioc.get_executor())
                 , index(index)
             {
@@ -59,6 +59,8 @@ namespace httplib::server
             /// 当前读超时（纳秒），<=0 表示关闭空闲扫描；由 set_read_timeout 更新。
             std::atomic<std::int64_t> idle_timeout_ns { 0 };
             session_list sessions;
+            /// 本核活跃会话数，仅核线程读写；0↔1 转换时同步更新 impl 的活跃核计数。
+            std::size_t active_sessions = 0;
             bool stopping = false;
             /// 本核自有的监听 acceptor，接受循环运行在本核线程上。
             std::unique_ptr<tcp::acceptor> acceptor;

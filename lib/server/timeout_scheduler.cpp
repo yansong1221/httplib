@@ -34,9 +34,15 @@ namespace httplib::server
         {
             throw std::invalid_argument("timeout_scheduler: slot_count must be a power of two >= 2");
         }
-        for (auto& shard_ptr : shards_)
+        if (opt_.shard_count == 0 || (opt_.shard_count & (opt_.shard_count - 1)) != 0)
         {
-            shard_ptr = std::make_unique<shard>(executor_, opt_.slot_count, opt_.single_threaded);
+            throw std::invalid_argument("timeout_scheduler: shard_count must be a power of two >= 1");
+        }
+        shards_.reserve(opt_.shard_count);
+        for (std::size_t index = 0; index < opt_.shard_count; ++index)
+        {
+            auto strand_ex = opt_.single_threaded ? executor_ : net::any_io_executor(net::make_strand(executor_));
+            shards_.push_back(std::make_unique<shard>(strand_ex, opt_.slot_count, opt_.single_threaded));
         }
     }
 
@@ -57,7 +63,7 @@ namespace httplib::server
         generation_.fetch_add(1, std::memory_order_acq_rel);
         auto const now_tick = floor_tick(clock::now());
         auto self = weak_from_this().lock();
-        for (std::size_t index = 0; index < shard_count; ++index)
+        for (std::size_t index = 0; index < shards_.size(); ++index)
         {
             auto& s = *shards_[index];
             {
@@ -69,7 +75,12 @@ namespace httplib::server
                     s.now_tick = now_tick;
                 }
             }
-            if (self)
+            if (opt_.single_threaded)
+            {
+                // 已在本调度器的单线程执行器上，直接挂载，省一次 post。
+                arm(index);
+            }
+            else if (self)
             {
                 net::post(s.strand, [self, index]() { self->arm(index); });
             }
@@ -86,7 +97,7 @@ namespace httplib::server
         // 析构期间 weak_from_this() 已失效：挂起的 tick 会随 shard 析构自动取消，
         // 无需也不能再投递到 strand。
         auto self = weak_from_this().lock();
-        for (std::size_t index = 0; index < shard_count; ++index)
+        for (std::size_t index = 0; index < shards_.size(); ++index)
         {
             auto& s = *shards_[index];
             {
@@ -101,7 +112,12 @@ namespace httplib::server
                 }
                 s.pending = 0;
             }
-            if (self)
+            if (opt_.single_threaded)
+            {
+                // async_stop() 已把调用投递到所属单线程执行器，可直接取消 timer。
+                s.timer.cancel();
+            }
+            else if (self)
             {
                 // timer 不是线程安全的，取消必须回到分片 strand；挂起的 tick 以
                 // operation_aborted 完成，on_tick 看到 stopping_ 后不会再 arm。

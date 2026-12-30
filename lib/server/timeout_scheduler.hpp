@@ -31,6 +31,9 @@ namespace httplib::server
         /// 且 entry 的排程、取消与析构也须在该线程进行；跨线程启停应使用
         /// async_start()/async_stop()。
         bool single_threaded { false };
+        /// 分片数（2 的幂）；多线程执行器下用于分散锁争用，单线程每核 worker 用 1
+        /// 即可省掉全部多余分片的时间轮 bucket、strand 与 tick timer。
+        std::size_t shard_count { 16 };
     };
 
     /** 服务端连接超时用的分片哈希时间轮。
@@ -135,8 +138,6 @@ namespace httplib::server
         net::awaitable<void> async_stop();
 
       private:
-        static constexpr std::size_t shard_count = 16;
-
         struct expired_callback
         {
             std::shared_ptr<void> owner;
@@ -179,15 +180,16 @@ namespace httplib::server
 
         struct shard
         {
-            shard(net::any_io_executor const& ex, std::size_t slots, bool single_threaded)
-                : strand(ex)
+            shard(net::any_io_executor const& strand_ex, std::size_t slots, bool single_threaded)
+                : strand(strand_ex)
                 , timer(strand)
                 , mutex(!single_threaded)
                 , buckets(std::make_unique<entry::bucket_t[]>(slots))
             {
             }
 
-            net::strand<net::any_io_executor> strand;
+            // single_threaded 时直接是所属 io_context 的执行器，不另建 strand。
+            net::any_io_executor strand;
             net::steady_timer timer;
             mutable shard_mutex mutex;
             std::unique_ptr<entry::bucket_t[]> buckets;
@@ -225,7 +227,7 @@ namespace httplib::server
         net::any_io_executor executor_;
         options opt_;
         clock::time_point epoch_;
-        std::array<std::unique_ptr<shard>, shard_count> shards_;
+        std::vector<std::unique_ptr<shard>> shards_;
         std::atomic<std::uint64_t> generation_ { 0 };
         std::atomic<bool> stopping_ { true };
         std::atomic<bool> started_ { false };
@@ -365,6 +367,6 @@ namespace httplib::server
         x ^= x >> 16;
         x *= 0x7feb352dU;
         x ^= x >> 15;
-        return static_cast<std::size_t>(x) & (shard_count - 1);
+        return static_cast<std::size_t>(x) & (shards_.size() - 1);
     }
 } // namespace httplib::server
