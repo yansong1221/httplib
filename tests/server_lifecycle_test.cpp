@@ -1,5 +1,6 @@
 #include "common.hpp"
 #include "httplib/server/response.hpp"
+#include <atomic>
 #include <boost/asio/use_awaitable.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
@@ -150,4 +151,58 @@ TEST_CASE("http_server: multi-core restart with pending read timeouts", "[server
         run_future.wait();
         REQUIRE(run_future.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
     }
+}
+
+TEST_CASE("http_server: runtime config setters are safe under concurrent requests", "[server]")
+{
+    httplib::server::http_server server(2);
+    test_common::setup_logger(server);
+    server.router().set_http_handler<httplib::http::method::get>(
+        "/ping",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content("pong"sv, "text/plain"sv); });
+    server.listen("127.0.0.1", 0);
+    auto ep = server.local_endpoint();
+    auto run_future = server.run();
+
+    std::atomic<bool> done { false };
+    std::exception_ptr setter_err;
+    std::thread setter(
+        [&]
+        {
+            try
+            {
+                auto sink = std::make_shared<spdlog::sinks::null_sink_mt>();
+                httplib::form_data::param params;
+                params.max_file_size = 1024;
+                for (int i = 0; i < 200 && !done.load(); ++i)
+                {
+                    server.set_logger(std::make_shared<spdlog::logger>("churn", sink));
+                    server.set_compress_content_types([](std::string_view) { return false; });
+                    server.set_form_data_config(params);
+                }
+                server.set_compress_content_types({});
+                server.set_logger(nullptr);
+            }
+            catch (...)
+            {
+                setter_err = std::current_exception();
+            }
+        });
+
+    for (int i = 0; i < 60; ++i)
+    {
+        auto response = test_common::raw_request(ep, "GET /ping HTTP/1.0\r\nHost: localhost\r\n\r\n");
+        REQUIRE(response.find("200 OK") != std::string::npos);
+        REQUIRE(response.ends_with("pong"));
+    }
+    done.store(true);
+    setter.join();
+    if (setter_err)
+    {
+        std::rethrow_exception(setter_err);
+    }
+
+    server.stop().wait();
+    run_future.wait();
 }

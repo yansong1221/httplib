@@ -2,6 +2,7 @@
 #include "http/message.h"
 #include "httplib/client/ws_client.hpp"
 #include "request_impl.hpp"
+#include "util/logging.hpp"
 #include "ws_forward_impl.h"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/detached.hpp>
@@ -166,7 +167,7 @@ namespace httplib::server
 
                 if (ec && ec != net::error::operation_aborted)
                 {
-                    get_logger()->debug("websocket async_close failed: {}", ec.message());
+                    LOG_DEBUG(get_logger(), "websocket async_close failed: {}", ec.message());
                 }
 
                 co_await async_abort();
@@ -253,7 +254,7 @@ namespace httplib::server
         }
         idle_stopped_ = true;
         ++idle_timeout_token_;
-        get_logger()->debug("websocket idle timeout, closing connection");
+        LOG_DEBUG(get_logger(), "websocket idle timeout, closing connection");
         net::co_spawn(
             ws_.get_executor(),
             [self = std::static_pointer_cast<websocket_conn_impl>(shared_from_this())]() -> net::awaitable<void>
@@ -285,11 +286,11 @@ namespace httplib::server
         ws_.expires_never();
         if (ec)
         {
-            get_logger()->error("websocket handshake failed: {}", ec.message());
+            LOG_ERROR(get_logger(), "websocket handshake failed: {}", ec.message());
             co_return;
         }
 
-        get_logger()->debug("websocket new connection: [{}:{}]", remote_endp.address().to_string(), remote_endp.port());
+        LOG_DEBUG(get_logger(), "websocket new connection: [{}:{}]", remote_endp.address().to_string(), remote_endp.port());
 
         bool open_failed = false;
         try
@@ -298,7 +299,7 @@ namespace httplib::server
         }
         catch (std::exception const& e)
         {
-            get_logger()->error("websocket open handler failed: {}", e.what());
+            LOG_ERROR(get_logger(), "websocket open handler failed: {}", e.what());
             close_ec = net::error::make_error_code(net::error::operation_aborted);
             open_failed = true;
         }
@@ -327,7 +328,7 @@ namespace httplib::server
                         }
                         catch (std::exception const& e)
                         {
-                            get_logger()->error("websocket message handler failed: {}", e.what());
+                            LOG_ERROR(get_logger(), "websocket message handler failed: {}", e.what());
                         }
                     }
                     ws_.end_batch();
@@ -349,10 +350,11 @@ namespace httplib::server
                 if (ec)
                 {
                     close_ec = ec;
-                    get_logger()->debug("websocket disconnect: [{}:{}] what: {}",
-                                        remote_endp.address().to_string(),
-                                        remote_endp.port(),
-                                        ec.message());
+                    LOG_DEBUG(get_logger(),
+                              "websocket disconnect: [{}:{}] what: {}",
+                              remote_endp.address().to_string(),
+                              remote_endp.port(),
+                              ec.message());
                     break;
                 }
             }
@@ -365,14 +367,14 @@ namespace httplib::server
         }
         catch (std::exception const& e)
         {
-            get_logger()->error("websocket close handler failed: {}", e.what());
+            LOG_ERROR(get_logger(), "websocket close handler failed: {}", e.what());
         }
     }
 
-    std::shared_ptr<spdlog::logger>
+    spdlog::logger*
     websocket_conn_impl::get_logger() const
     {
-        return server_impl_->shared_logger();
+        return server_impl_->get_logger();
     }
 
 } // namespace httplib::server

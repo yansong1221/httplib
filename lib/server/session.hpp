@@ -31,7 +31,6 @@ namespace httplib::server
 
     class websocket_conn_impl;
     class trusted_proxies;
-    struct runtime_config;
     class server_request_parser;
 
     class session : public std::enable_shared_from_this<session>
@@ -169,11 +168,8 @@ namespace httplib::server
             done,
             resume,
         };
-        sync_write_status try_write_response(request const& req,
-                                             response& resp,
-                                             runtime_config const* config,
-                                             boost::system::error_code& ec);
-        net::awaitable<boost::system::error_code> resume_write_response(response& resp, runtime_config const* config);
+        sync_write_status try_write_response(request const& req, response& resp, boost::system::error_code& ec);
+        net::awaitable<boost::system::error_code> resume_write_response(response& resp);
 
         // 读取/写入配置由本连接统一提供（request 的 reader_ / response 的 session_ 均经此取值）。
         std::uint64_t body_limit() const;
@@ -195,7 +191,7 @@ namespace httplib::server
         static net::awaitable<state_t> step(session& self, proxy_state& st);
         static net::awaitable<state_t> step(session& self, closed_state& st);
 
-        net::awaitable<bool> async_write(request const& req, response& resp, runtime_config const* config);
+        net::awaitable<bool> async_write(request const& req, response& resp);
 
         /// 取出/原地复用本连接的 request 与 response；每 512 次请求重建一次以限制 arena 高水位。
         request& acquire_request(tcp::endpoint const& local_endp,

@@ -80,16 +80,6 @@ namespace httplib::server
                    || content_type.starts_with("application/ld+json");
         }
 
-        static runtime_config
-        make_initial_config(std::shared_ptr<spdlog::logger> logger)
-        {
-            runtime_config cfg;
-            cfg.logger = std::move(logger);
-            cfg.compress = &default_compress_content_type;
-            cfg.form_data = { .max_file_size = 10 * 1024 * 1024, .remove_uploaded_files = true };
-            return cfg;
-        }
-
         static std::string
         read_file_fast(fs::path const& path)
         {
@@ -140,7 +130,9 @@ namespace httplib::server
 
     http_server::impl::impl(std::size_t io_threads)
         : default_logger_(httplib::detail::make_console_logger("httplib.server"))
-        , config_(detail::make_initial_config(default_logger_))
+        , logger_(default_logger_)
+        , compress_(http_server::compress_predicate(&detail::default_compress_content_type))
+        , form_data_(httplib::form_data::param { .max_file_size = 10 * 1024 * 1024, .remove_uploaded_files = true })
         , workers_(io_threads)
         , router_backend_(std::make_shared<router_impl>())
         , router_(sub_router::impl::make_root(router_backend_))
@@ -633,15 +625,17 @@ namespace httplib::server
     void
     http_server::impl::set_compress_content_types(http_server::compress_predicate predicate)
     {
-        config_.update([&](runtime_config& cfg) {
-            cfg.compress = predicate ? std::move(predicate) : &detail::default_compress_content_type;
-        });
+        if (!predicate)
+        {
+            predicate = &detail::default_compress_content_type;
+        }
+        compress_.update([&](http_server::compress_predicate& cur) { cur = std::move(predicate); });
     }
 
     void
     http_server::impl::set_form_data_params(httplib::form_data::param const& params)
     {
-        config_.update([&](runtime_config& cfg) { cfg.form_data = params; });
+        form_data_.update([&](httplib::form_data::param& cur) { cur = params; });
     }
 
     void
@@ -651,7 +645,7 @@ namespace httplib::server
         {
             logger = default_logger_;
         }
-        config_.update([&](runtime_config& cfg) { cfg.logger = std::move(logger); });
+        logger_.update([&](std::shared_ptr<spdlog::logger>& cur) { cur = std::move(logger); });
     }
 
     void

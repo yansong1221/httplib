@@ -112,7 +112,9 @@ namespace httplib::server
         /// 内容协商：命中可压缩类型时设置 Content-Encoding，body_writer 写 body 时自动压缩。
         /// Range 响应必须跳过，否则传输字节与 Content-Range 不再对应。
         inline void
-        apply_content_negotiation(request const& req, response& resp, runtime_config const* config)
+        apply_content_negotiation(request const& req,
+                                  response& resp,
+                                  http_server::compress_predicate const& compress)
         {
             if (is_range_response(resp))
             {
@@ -123,7 +125,7 @@ namespace httplib::server
                 if (auto encoding = httplib::http::encoding_content::select_encoding(accept_encoding);
                     !encoding.empty())
                 {
-                    if (auto content_type = resp[http::field::content_type]; config->compress(content_type))
+                    if (auto content_type = resp[http::field::content_type]; compress(content_type))
                     {
                         resp.set(http::field::content_encoding, encoding);
                     }
@@ -398,7 +400,7 @@ namespace httplib::server
                 self.read_buffer_.release();
             }
 
-            auto const* config = server_impl->config();
+            auto* logger = server_impl->get_logger();
             // 每 512 次请求在边界重建连接级槽位并 reset arena，限制长连接内存高水位；
             // 其余请求直接原地复用 request / response，保留 header map 与序列化器容量。
             if (self.http_requests_ != 0 && self.http_requests_ % 512 == 0)
@@ -416,7 +418,7 @@ namespace httplib::server
                                              stream.is_ssl(),
                                              server_impl->header_limit(),
                                              server_impl->body_limit(),
-                                             &config->form_data);
+                                             server_impl->get_form_data_params());
 
             // 原地读取并解析请求头：不再每请求套一层 read_header 协程帧。
             bool borrowed_read_buffer = false;
@@ -502,7 +504,7 @@ namespace httplib::server
             }
             if (ec)
             {
-                LOG_TRACE(config->logger, "read http header failed: {}", ec.message());
+                LOG_TRACE(logger, "read http header failed: {}", ec.message());
                 co_return state_t { std::in_place_type<closed_state> };
             }
 
@@ -515,7 +517,7 @@ namespace httplib::server
 
             if (httplib::http::is_websocket_upgrade(get_impl(req).get()))
             {
-                LOG_TRACE(config->logger, "ws upgrade {}", req.target());
+                LOG_TRACE(logger, "ws upgrade {}", req.target());
 
                 // 路由在此一次判定并随构造移交：未命中 WS 路由的升级请求按普通
                 // HTTP 请求处理（中间件与 404/405 语义照常），绝不静默关闭连接。
@@ -546,11 +548,11 @@ namespace httplib::server
                         self.core_index_);
                     co_return state_t { std::in_place_type<websocket_state>, std::move(conn) };
                 }
-                LOG_DEBUG(config->logger, "ws upgrade miss ws routes, downgrade to http {}", req.target());
+                LOG_DEBUG(logger, "ws upgrade miss ws routes, downgrade to http {}", req.target());
             }
             auto& resp = self.acquire_response(get_impl(req).get().version(),
                                                 get_impl(req).get().keep_alive());
-            detail::debug_timer total_timer(config->logger.get());
+            detail::debug_timer total_timer(logger);
             auto handler_ms = std::chrono::milliseconds::zero();
 
             try
@@ -580,7 +582,7 @@ namespace httplib::server
                                                                 self_ptr,
                                                                 self.connection_arena_.resource());
                         cont_resp.set_empty_content(http::status::continue_);
-                        if (!co_await self.async_write(req, cont_resp, config))
+                        if (!co_await self.async_write(req, cont_resp))
                         {
                             co_return state_t { std::in_place_type<closed_state> };
                         }
@@ -595,7 +597,7 @@ namespace httplib::server
                         co_await req.read_body(body_ec);
                         if (body_ec)
                         {
-                            LOG_TRACE(config->logger, "read http body failed: {}", body_ec.message());
+                            LOG_TRACE(logger, "read http body failed: {}", body_ec.message());
                             co_return state_t { std::in_place_type<closed_state> };
                         }
                     }
@@ -603,14 +605,14 @@ namespace httplib::server
 
                 // 全局切面、路由处理器（或 404/405）、not-found / post-routing handler
                 // 统一由 dispatch 收口，未命中路由也走同一条管线。
-                detail::debug_timer handler_timer(config->logger.get());
+                detail::debug_timer handler_timer(logger);
                 bool executed = co_await _router.dispatch(std::move(match), req, resp);
                 handler_ms = handler_timer.stop();
 
                 if (!executed && resp.result() == httplib::http::status::not_found && !get_impl(resp).header_sent())
                 {
                     // before 返回 false 却没写响应：会落回默认 404 页，通常是中间件的 bug。
-                    LOG_DEBUG(config->logger,
+                    LOG_DEBUG(logger,
                               "{} {} global before short-circuited without writing a response; serving default 404",
                               req.method_string(),
                               req.target());
@@ -618,7 +620,7 @@ namespace httplib::server
 
                 if (!match.node)
                 {
-                    LOG_DEBUG(config->logger,
+                    LOG_DEBUG(logger,
                               "{} {} {} {} not matched",
                               req.method_string(),
                               req.target(),
@@ -635,7 +637,7 @@ namespace httplib::server
             }
             catch (std::exception const& e)
             {
-                LOG_ERROR(config->logger,
+                LOG_ERROR(logger,
                           "exception in handler for {} {} {}: {}",
                           req.method_string(),
                           req.target(),
@@ -646,7 +648,7 @@ namespace httplib::server
             }
             catch (...)
             {
-                LOG_ERROR(config->logger,
+                LOG_ERROR(logger,
                           "unknown exception in handler for {} {} {}",
                           req.method_string(),
                           req.target(),
@@ -675,10 +677,10 @@ namespace httplib::server
             }
 
             boost::system::error_code write_ec;
-            auto const wres = self.try_write_response(req, resp, config, write_ec);
+            auto const wres = self.try_write_response(req, resp, write_ec);
             if (wres == sync_write_status::fallback)
             {
-                if (!co_await self.async_write(req, resp, config))
+                if (!co_await self.async_write(req, resp))
                 {
                     co_return state_t { std::in_place_type<closed_state> };
                 }
@@ -687,7 +689,7 @@ namespace httplib::server
             {
                 if (wres == sync_write_status::resume)
                 {
-                    write_ec = co_await self.resume_write_response(resp, config);
+                    write_ec = co_await self.resume_write_response(resp);
                 }
                 if (write_ec)
                 {
@@ -697,7 +699,7 @@ namespace httplib::server
 
             auto const total_ms = total_timer.stop();
             using namespace std::chrono_literals;
-            LOG_DEBUG(config->logger,
+            LOG_DEBUG(logger,
                       "{} {} {} {} handler={}ms total={}ms",
                       req.method_string(),
                       req.target(),
@@ -961,10 +963,7 @@ namespace httplib::server
     }
 
     session::sync_write_status
-    session::try_write_response(request const& req,
-                                response& resp,
-                                runtime_config const* config,
-                                boost::system::error_code& ec)
+    session::try_write_response(request const& req, response& resp, boost::system::error_code& ec)
     {
         ec.clear();
         auto& impl = get_impl(resp);
@@ -977,7 +976,7 @@ namespace httplib::server
             return sync_write_status::done;
         }
 #ifdef HTTPLIB_ENABLED_COMPRESS
-        detail::apply_content_negotiation(req, resp, config);
+        detail::apply_content_negotiation(req, resp, server_impl_->get_compress_predicate());
 #endif
         using sync_write_result = httplib::detail::body_writer<false, session>::sync_write_result;
         switch (impl.writer().try_write_message_coalesced_sync(req.method() == http::method::head, ec))
@@ -985,7 +984,7 @@ namespace httplib::server
             case sync_write_result::done:
                 if (ec)
                 {
-                    LOG_TRACE(config->logger, "write http body failed: {}", ec.message());
+                    LOG_TRACE(server_impl_->get_logger(), "write http body failed: {}", ec.message());
                 }
                 return sync_write_status::done;
             case sync_write_result::resume_async:
@@ -996,12 +995,12 @@ namespace httplib::server
     }
 
     net::awaitable<boost::system::error_code>
-    session::resume_write_response(response& resp, runtime_config const* config)
+    session::resume_write_response(response& resp)
     {
         auto ec = co_await get_impl(resp).writer().resume_write_after_partial();
         if (ec)
         {
-            LOG_TRACE(config->logger, "write http body failed: {}", ec.message());
+            LOG_TRACE(server_impl_->get_logger(), "write http body failed: {}", ec.message());
         }
         co_return ec;
     }
@@ -1132,7 +1131,7 @@ namespace httplib::server
     }
 
     net::awaitable<bool>
-    session::async_write(request const& req, response& resp, runtime_config const* config)
+    session::async_write(request const& req, response& resp)
     {
         auto& impl = get_impl(resp);
         if (get_impl(resp).stream_incomplete())
@@ -1146,7 +1145,7 @@ namespace httplib::server
         }
 
 #ifdef HTTPLIB_ENABLED_COMPRESS
-        detail::apply_content_negotiation(req, resp, config);
+        detail::apply_content_negotiation(req, resp, server_impl_->get_compress_predicate());
 #endif
         auto& writer = get_impl(resp).writer();
 
@@ -1158,7 +1157,7 @@ namespace httplib::server
         auto ec = co_await writer.write_message_coalesced(req.method() == http::method::head);
         if (ec)
         {
-            LOG_TRACE(config->logger, "write http body failed: {}", ec.message());
+            LOG_TRACE(server_impl_->get_logger(), "write http body failed: {}", ec.message());
             co_return false;
         }
         co_return true;

@@ -46,13 +46,12 @@ code; it never dereferences a null pointer.
   registration. See the thread-safety notes on `httplib::server::router` — the router has **no**
   synchronization internally, and registering routes at runtime is undefined behavior.
 - **Mutable at runtime**: scalar configuration is always `std::atomic`; `compress_predicate`,
-  `form_data_config`, and `logger` are grouped into an immutable `server::runtime_config`
-  snapshot published by `runtime_config_store`. Setters copy the current snapshot under a mutex,
-  mutate one field, append the new snapshot to a grow-only `deque`, and publish its raw pointer
-  atomically (old versions are retained until the server is destroyed). Each request captures the
-  snapshot pointer once and reuses it throughout, so readers perform one lock-free atomic
-  raw-pointer load and never see a torn value, without the libstdc++ spinlock and refcount
-  contention of `std::atomic<std::shared_ptr<T>>`.
+  `form_data_config`, and `logger` are unrelated, so each has its own immutable snapshot slot
+  (`detail::snapshot_store<T>`). A setter copies the current value under a mutex, mutates it,
+  appends the new version to a grow-only `deque`, and atomically publishes its raw pointer (old
+  versions are retained until the server is destroyed). Readers do a single lock-free acquire
+  load of the raw pointer where needed and never see a torn value, without the libstdc++ spinlock
+  and refcount contention of `std::atomic<std::shared_ptr<T>>`.
 - **Configuration time only**: `trusted_proxies` and `ssl_context` are replaced before `run()` and
   read directly as a raw pointer or shared_ptr reference on the request/connection path, with no
   runtime synchronization.

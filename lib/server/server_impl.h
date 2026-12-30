@@ -4,9 +4,9 @@
 #include "httplib/server/server.hpp"
 #include "httplib/util/async_event.hpp"
 #include "router_impl.h"
-#include "runtime_config.hpp"
 #include "session.hpp"
 #include "trusted_proxies.hpp"
+#include "util/snapshot_store.hpp"
 #include "worker_group.h"
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>
@@ -74,10 +74,16 @@ namespace httplib::server
         void set_compress_content_types(http_server::compress_predicate predicate);
         void set_form_data_params(httplib::form_data::param const& params);
 
-        runtime_config const*
-        config() const noexcept
+        http_server::compress_predicate const&
+        get_compress_predicate() const noexcept
         {
-            return config_.load();
+            return *compress_.load();
+        }
+
+        httplib::form_data::param const*
+        get_form_data_params() const noexcept
+        {
+            return form_data_.load();
         }
 
         timeout_scheduler&
@@ -110,13 +116,13 @@ namespace httplib::server
         spdlog::logger*
         get_logger() const noexcept
         {
-            return config()->logger.get();
+            return logger_.load()->get();
         }
 
         std::shared_ptr<spdlog::logger>
         shared_logger() const
         {
-            return config()->logger;
+            return *logger_.load();
         }
 
         void set_logger(std::shared_ptr<spdlog::logger> logger);
@@ -193,8 +199,15 @@ namespace httplib::server
         void unlink_session(session& s);
 
       private:
+        using logger_store = httplib::detail::snapshot_store<std::shared_ptr<spdlog::logger>>;
+        using compress_store = httplib::detail::snapshot_store<http_server::compress_predicate>;
+        using form_data_store = httplib::detail::snapshot_store<httplib::form_data::param>;
+
         std::shared_ptr<spdlog::logger> default_logger_;
-        runtime_config_store config_;
+        /// 三个互不相关的运行期可替换配置各自独立发布，读侧无锁且零引用计数。
+        logger_store logger_;
+        compress_store compress_;
+        form_data_store form_data_;
 
         /// 每核 worker 状态与全部线程的所有权/生命周期。
         /// 必须在依赖首个执行器的成员之前构造。

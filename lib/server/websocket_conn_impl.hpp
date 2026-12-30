@@ -63,7 +63,7 @@ namespace httplib::server
         net::awaitable<void> run();
 
       private:
-        std::shared_ptr<spdlog::logger> get_logger() const;
+        spdlog::logger* get_logger() const;
         void note_activity();
         static void on_idle_timeout(void* owner, std::uint64_t token);
         void handle_idle_timeout(std::uint64_t token);

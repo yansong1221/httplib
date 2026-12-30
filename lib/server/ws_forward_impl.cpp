@@ -3,6 +3,7 @@
 #include "httplib/util/misc.hpp"
 #include "proxy_util.hpp"
 #include "server_impl.h"
+#include "util/logging.hpp"
 
 namespace httplib::server::detail
 {
@@ -42,7 +43,7 @@ namespace httplib::server::detail
                                                             upstream_.host,
                                                             upstream_.port,
                                                             upstream_.ssl ? url::scheme::tls : url::scheme::plain);
-        upstream->set_logger(get_logger());
+        upstream->set_logger(ser_->shared_logger());
 
         boost::system::error_code ec;
         co_await upstream->async_run(
@@ -73,7 +74,7 @@ namespace httplib::server::detail
 
         if (ec)
         {
-            get_logger()->trace("[ws-forward] upstream connect failed: {}", ec.message());
+            LOG_TRACE(get_logger(), "[ws-forward] upstream connect failed: {}", ec.message());
             if (lease_)
             {
                 lease_->failure(ec);
@@ -107,7 +108,7 @@ namespace httplib::server::detail
         auto result = co_await resolve_upstream(provider_, req, prefix_, true);
         if (result.rc == upstream_resolve_rc::no_target)
         {
-            get_logger()->warn("[ws-forward] provider is null");
+            LOG_WARN(get_logger(), "[ws-forward] provider is null");
             conn.close("resolver failed");
             co_return false;
         }
@@ -122,14 +123,14 @@ namespace httplib::server::detail
 
         if (result.rc == upstream_resolve_rc::bad_url)
         {
-            get_logger()->warn("[ws-forward] invalid upstream url: {}", result.value.raw_url);
+            LOG_WARN(get_logger(), "[ws-forward] invalid upstream url: {}", result.value.raw_url);
             conn.close("bad upstream");
             co_return false;
         }
 
         upstream_ = std::move(result.value);
 
-        get_logger()->debug("[ws-forward] {} -> {}", req.target(), upstream_.url);
+        LOG_DEBUG(get_logger(), "[ws-forward] {} -> {}", req.target(), upstream_.url);
 
         // req.base() 只是请求头的借用视图，直接赋值会让 upstream_headers_ 也变成
         // 借用视图，后面 erase/set 就会就地改写下游请求自己的头。要的是独立副本。
@@ -217,10 +218,10 @@ namespace httplib::server::detail
         release_upstream_accounting(state);
     }
 
-    std::shared_ptr<spdlog::logger>
+    spdlog::logger*
     ws_forward_context::get_logger() const
     {
-        return ser_->shared_logger();
+        return ser_->get_logger();
     }
 
 } // namespace httplib::server::detail
