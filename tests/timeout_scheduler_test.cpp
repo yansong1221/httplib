@@ -214,6 +214,64 @@ TEST_CASE("timeout_scheduler: entries scheduled while stopped fire after restart
     REQUIRE(owner->token.load() == 5);
 }
 
+TEST_CASE("timeout_scheduler: restart rebases pending entries on the current tick", "[timeout_scheduler]")
+{
+    scheduler_fixture fx(fast_options());
+    fx.scheduler->start();
+    fx.scheduler->stop();
+
+    auto owner = std::make_shared<probe>();
+    timeout_scheduler::entry entry(*fx.scheduler);
+    entry.bind(owner, &probe::on_timeout);
+
+    // 停机期间排一个跨整圈的延迟；重启后按原到期时刻触发，而不是从重启再等满一圈或提前一圈。
+    entry.schedule_after(80ms, 9);
+    std::this_thread::sleep_for(30ms);
+    auto const restarted = clock::now();
+    fx.scheduler->start();
+
+    REQUIRE(wait_until(1s, [&] { return owner->fired.load() == 1; }));
+    REQUIRE(clock::now() - restarted >= 35ms);
+    REQUIRE(clock::now() - restarted < 200ms);
+    REQUIRE(owner->token.load() == 9);
+}
+
+TEST_CASE("timeout_scheduler: stop racing with start leaves the scheduler stopped", "[timeout_scheduler]")
+{
+    // 百万槽时间轮把 start() 的对齐窗口拉到毫秒级，使 stop() 稳定落在 starting 阶段。
+    scheduler_fixture fx({ 1ms, 1u << 20, false, 1 });
+    auto owner = std::make_shared<probe>();
+    timeout_scheduler::entry entry(*fx.scheduler);
+    entry.bind(owner, &probe::on_timeout);
+
+    for (int round = 0; round < 20; ++round)
+    {
+        // 停机期间留一个长延迟节点，使 start() 对齐时实际遍历槽位。
+        entry.schedule_after(10s, 0);
+        std::atomic<bool> entered { false };
+        std::thread starter(
+            [&]()
+            {
+                entered.store(true, std::memory_order_release);
+                fx.scheduler->start();
+            });
+        while (!entered.load(std::memory_order_acquire))
+        {
+            std::this_thread::yield();
+        }
+        std::this_thread::sleep_for(1ms);
+        fx.scheduler->stop();
+        starter.join();
+
+        // 若 start() 在对齐后被 stop() 打断却仍把状态切成 running，这条排程会被误触发。
+        owner->fired.store(0);
+        owner->token.store(0);
+        entry.schedule_after(5ms, 100 + static_cast<std::uint64_t>(round));
+        REQUIRE_FALSE(wait_until(30ms, [&] { return owner->fired.load() != 0; }));
+        entry.cancel();
+    }
+}
+
 TEST_CASE("timeout_scheduler: concurrent scheduling and cancellation stays consistent", "[timeout_scheduler]")
 {
     scheduler_fixture fx(fast_options());
