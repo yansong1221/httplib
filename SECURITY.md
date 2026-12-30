@@ -2,8 +2,8 @@
 
 ## 支持版本
 
-安全修复只发布到 `dev` 分支的最新提交。当前项目尚未发布正式版本（`CMakeLists.txt` 中
-`project(httplib VERSION 1.0.5)`，尚未打 tag），因此不提供 LTS 分支。
+安全修复只发布到 `dev` 分支的最新提交。当前正式版本为 `v1.0.5`（与 `CMakeLists.txt` 中
+`project(httplib VERSION 1.0.5)` 对应），暂未提供 LTS 分支。
 
 | 版本 | 收到漏洞报告后的响应 |
 | --- | --- |
