@@ -25,9 +25,9 @@ namespace httplib::server
      *
      * 服务器默认自行创建并拥有执行器与工作线程；也可通过接受外部 io_context /
      * 执行器的构造函数借用调用方已有的执行器，此时不创建线程。每个逻辑核拥有
-     * 自己的监听 acceptor、会话链表与超时时间轮：自持模式下核是单线程 io_context，
-     * 借用模式下核是外部执行器上的一条 strand；连接在所属核上被接受并自接受起
-     * 固定绑定到该核，由该核串行推进，不需要每连接 strand，会话链表也无锁。
+     * 自己的会话链表与超时时间轮：自持模式下核是单线程 io_context，
+     * 借用模式下核是外部执行器上的一条 strand；连接自登记起固定绑定到该核，由该核
+     * 串行推进，不需要每连接 strand，会话链表也无锁。监听方式见 @note。
      *
      * 一个服务器分为两个阶段：配置阶段与运行阶段。
      * @ref run "run()" / @ref async_run "async_run()" 使服务器进入运行
@@ -73,9 +73,10 @@ namespace httplib::server
      * 上游路径按字面前缀重写。通配符至少消费一个路径段，因此 @c "/api/*" 不匹配
      * @c /api 本身；需要同时代理两者时，分别注册 @c "/api" 与 @c "/api/*"。
      *
-     * @note 每核一个单线程 worker 并自持监听 acceptor，接受后即时登记本核会话，
-     *       无跨核移交，也无需每连接 strand：连接内串行、核间并行。完整拓扑与
-     *       停机时序见 \c docs/zh/thread-model.md。
+     * @note 每核一个单线程 worker，会话自登记起固定归属某核，无需每连接 strand：
+     *       连接内串行、核间并行。非 Windows 下每核一个监听 acceptor，由内核分流；
+     *       Windows 只在 core 0 建一个监听 acceptor，接受后轮询投递到各核登记会话。
+     *       完整拓扑与停机时序见 \c docs/zh/thread-model.md。
      */
     class HTTPLIB_API http_server
     {
@@ -103,9 +104,9 @@ namespace httplib::server
          *
          * 服务器不创建线程，也不拥有 @p ioc：它把 @p concurrency 个逻辑核分别
          * 绑定到 @p ioc 执行器上的独立 strand，由调用方驱动 @p ioc（例如调用
-         * @c ioc.run()）。每个逻辑核仍拥有自己的监听 acceptor、会话链表、时间轮
-         * 与空闲扫描，核内串行、核间并行；不同 strand 可并发跑在驱动 @p ioc 的
-         * 多个线程上。
+         * @c ioc.run()）。每个逻辑核仍拥有自己的会话链表、时间轮与空闲扫描，
+         * 监听方式与自持模式一致（Windows 为单 acceptor 分发）；核内串行、核间
+         * 并行，不同 strand 可并发跑在驱动 @p ioc 的多个线程上。
          *
          * @param ioc 由调用方持有并驱动的 I/O 上下文。
          * @param concurrency 逻辑核数量（即 strand 数量）。0 表示自动探测可用

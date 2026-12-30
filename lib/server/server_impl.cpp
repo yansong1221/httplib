@@ -203,13 +203,19 @@ namespace httplib::server
         auto endp = tcp::endpoint(*results.begin());
         // 每核一个绑定同一地址端口的监听 acceptor，接受循环跑在本核线程上，接受后
         // 就地登记本核 session，无跨核投递。Linux/BSD/macOS 用 SO_REUSEPORT，内核按
-        // 四元组哈希把新连接分发到各核；Windows 没有 SO_REUSEPORT，用 SO_REUSEADDR
-        // 允许同端口多绑定（内核不做分发，连接可能集中到一个 acceptor，用接受并行度
-        // 换取同一套线程拓扑）。
+        // 四元组哈希把新连接分发到各核；Windows 没有 SO_REUSEPORT，多监听同端口时
+        // 连接会集中到单个 acceptor，因此只在 core 0 建立一个监听 acceptor，接受后
+        // 再把连接轮询投递到各核（见 accept_loop_core）。
         tcp::endpoint bind_endp = endp;
         boost::system::error_code ec;
         for (auto& core : workers_.cores())
         {
+#ifdef _WIN32
+            if (core->index != 0)
+            {
+                break;
+            }
+#endif
             auto ac = std::make_unique<tcp::acceptor>(core->executor);
             ac->open(endp.protocol());
             ac->set_option(tcp::acceptor::reuse_address(true));
@@ -240,11 +246,17 @@ namespace httplib::server
         local_endpoint_ = workers_.core(0).acceptor->local_endpoint(ec);
         protocol_ = protocol;
         workers_.set_listening(true);
+#ifdef _WIN32
+        constexpr char const* acceptor_desc = "single acceptor";
+#else
+        constexpr char const* acceptor_desc = "per-core acceptors";
+#endif
         LOG_INFO(get_logger(),
-                 "Http Server Listen on: [{}:{}] ({} workers, per-core acceptors)",
+                 "Http Server Listen on: [{}:{}] ({} workers, {})",
                  local_endpoint_.address().to_string(),
                  local_endpoint_.port(),
-                 workers_.core_count());
+                 workers_.core_count(),
+                 acceptor_desc);
     }
 
     std::future<boost::system::error_code>
@@ -473,6 +485,10 @@ namespace httplib::server
         auto& core = workers_.core(core_index);
         boost::system::error_code accept_err;
         boost::system::error_code err;
+#ifdef _WIN32
+        auto self = shared_from_this();
+        std::size_t next_core = 0;
+#endif
         for (;;)
         {
             if (!core.acceptor)
@@ -517,7 +533,25 @@ namespace httplib::server
                       "accept new connection [{}:{}]",
                       remote_endp.address().to_string(),
                       remote_endp.port());
+#ifdef _WIN32
+            // Windows 单 acceptor：释放 fd 后轮询投递到目标核，由目标核在自身 strand
+            // 上完成 socket assign 与会话登记（跨 io_context 的句柄会重新绑定到
+            // 目标核的 IOCP）。
+            auto const target_core = next_core++ % workers_.core_count();
+            auto const fd = sock.release();
+            if (target_core == core_index)
+            {
+                install_session(fd, core_index, remote_endp);
+            }
+            else
+            {
+                net::post(workers_.core(target_core).executor,
+                          [self, fd, target_core, remote_endp]()
+                          { self->install_session(fd, target_core, remote_endp); });
+            }
+#else
             install_session(sock.release(), core_index, remote_endp);
+#endif
         }
         co_return accept_err;
     }

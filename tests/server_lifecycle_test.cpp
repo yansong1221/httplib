@@ -207,6 +207,29 @@ TEST_CASE("http_server: runtime config setters are safe under concurrent request
     run_future.wait();
 }
 
+TEST_CASE("http_server: serves connections across multiple cores", "[server]")
+{
+    httplib::server::http_server server(2);
+    test_common::setup_logger(server);
+    server.router().set_http_handler<httplib::http::method::get>(
+        "/ping",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content("pong"sv, "text/plain"sv); });
+    server.listen("127.0.0.1", 0);
+    auto ep = server.local_endpoint();
+    auto run_future = server.run();
+
+    for (int i = 0; i < 16; ++i)
+    {
+        auto response = test_common::raw_request(ep, "GET /ping HTTP/1.0\r\nHost: localhost\r\n\r\n");
+        REQUIRE(response.find("200 OK") != std::string::npos);
+        REQUIRE(response.ends_with("pong"));
+    }
+
+    server.stop().wait();
+    REQUIRE(run_future.wait_for(std::chrono::seconds(1)) == std::future_status::ready);
+}
+
 TEST_CASE("http_server: borrows an external io_context", "[server]")
 {
     net::io_context ioc;
@@ -224,11 +247,12 @@ TEST_CASE("http_server: borrows an external io_context", "[server]")
 
         std::atomic<bool> run_exited { false };
         std::atomic<bool> forced_stop { false };
-        std::thread io([&]
-                       {
-                           ioc.run();
-                           run_exited.store(true);
-                       });
+        std::thread io(
+            [&]
+            {
+                ioc.run();
+                run_exited.store(true);
+            });
         for (int i = 0; i < 8; ++i)
         {
             auto response = test_common::raw_request(ep, "GET /ping HTTP/1.0\r\nHost: localhost\r\n\r\n");

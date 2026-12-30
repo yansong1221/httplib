@@ -60,7 +60,7 @@ code; it never dereferences a null pointer.
 
 ## 2. Server `http_server`
 
-### 2.1 One acceptor per core, accept loop on the core's own executor
+### 2.1 Listening acceptor and accept loop
 
 ```
 Owned mode:
@@ -77,36 +77,43 @@ strand 1 ── acceptor / accept loop / sessions / timeout_scheduler
 core; `0` auto-detects the available CPU count. `http_server(net::io_context&)` and
 `http_server(net::any_io_executor const&, std::size_t concurrency = 1)` borrow a caller-owned
 executor instead: no threads are created, and each logical core is one `make_strand(ex)` over
-that executor, driven by the caller. Both modes share one per-core topology: one listening
-acceptor and no dedicated accept thread. In owned mode each worker `io_context` is driven by
-exactly one thread; in borrowed mode core state is only touched inside that core's strand, so
-reads, writes and `abort()` for connections on the same core are serialized with no
-per-connection strand, while different cores run in parallel. `executor()` / `executors()`
-return the per-core executors (owned by the server in owned mode, strands over the external
-executor in borrowed mode).
+that executor, driven by the caller. On non-Windows platforms both modes share one per-core
+topology: one listening acceptor per core and no dedicated accept thread. In owned mode each
+worker `io_context` is driven by exactly one thread; in borrowed mode core state is only touched
+inside that core's strand, so reads, writes and `abort()` for connections on the same core are
+serialized with no per-connection strand, while different cores run in parallel.
+`executor()` / `executors()` return the per-core executors (owned by the server in owned mode,
+strands over the external executor in borrowed mode).
 
-`listen()` creates one acceptor per core bound to the same address/port (`port == 0`: the first
-core binds to obtain the port, the rest bind to that port). `async_run()` starts an accept loop
-per core: a core executor only `async_accept`s on its own acceptor, then calls
-`install_session()` to `assign()` the socket, construct the `session` and
+On non-Windows platforms `listen()` creates one acceptor per core bound to the same address/port
+(`port == 0`: the first core binds to obtain the port, the rest bind to that port). `async_run()`
+starts an accept loop per core: a core executor only `async_accept`s on its own acceptor, then
+calls `install_session()` to `assign()` the socket, construct the `session` and
 `co_spawn(conn->run())` locally, with no cross-core handoff. Control coroutines (`run()` /
 `stop()`) and `stop_event_` / `session_event_` are attached to core 0's executor, sharing it
 with core 0's accept loop.
+
+On Windows only core 0 creates a listening acceptor (no more binding the same port on every
+socket): the accept loop runs `async_accept` on core 0, releases the native fd and round-robin
+posts it to the target core's strand, where `install_session()` does the `assign()` (which
+reassociates the socket handle with the target core's IOCP), constructs the `session` and
+spawns `conn->run()`. A connection stays bound to its target core once registered. Borrowed
+mode uses the same dispatch, with accept and core strands sharing the external executor.
 
 In borrowed mode the server does not own the external executor: stopping only closes its own
 acceptors, stops its time wheels and aborts sessions, never calling `io_context::stop()` on the
 external context. `~http_server()` only posts the stop request and returns; the caller must wait
 for the future returned by `stop()` and destroy the external executor afterwards.
 
-Platform differences are limited to the listening socket option and CPU pinning:
+Platform differences are limited to the listening mode and CPU pinning:
 
 - **Linux / BSD / macOS**: set `SO_REUSEPORT`, so the kernel hashes new connections to the
   acceptors by 4-tuple. On Linux, worker threads in owned mode are also pinned to distinct CPUs
   from the process affinity mask at startup (failures are ignored).
-- **Windows**: there is no `SO_REUSEPORT`, so `SO_REUSEADDR` allows binding the same port on
-  every socket. The kernel does no load balancing, so new connections may concentrate on one
-  acceptor and accept parallelism degrades; in exchange both platforms share one thread topology
-  and one pending-connection lifecycle.
+- **Windows**: there is no `SO_REUSEPORT`, and multiple listeners on one port do not load
+  balance, so a single acceptor is created and core 0 accepts then round-robin posts accepted
+  sockets to the target core; the socket handle is reassociated with that core's IOCP when the
+  target `assign()`s it.
 
 ### 2.2 `sessions` belongs only to its core thread
 
