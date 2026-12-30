@@ -119,6 +119,8 @@ Violating any of these introduces a data race or undefined behavior. `docs/zh/th
 
 - `.clang-format` exists — Microsoft base, `BreakBeforeBraces: Allman` (with `AfterClass: false`), `NamespaceIndentation: All`, `PointerAlignment: Left`, IndentWidth 4 (default). ColumnLimit is not overridden (Microsoft default 120).
 - No `.github` CI (gitignored). Format manually or via clang-format before commit.
+- **Run `clang-format` with the repository `.clang-format` on every file you create or edit (`clang-format -i <files>`) after finishing the code change; do not hand-format.**
+- **Write comments in Boost.Asio Doxygen style**: use `/** ... */` blocks with `@brief`, `@param`, `@return`, `@par`, `@note`, `@warning` for public declarations and documented types; use brief `//` comments for non-public implementation rationale (explain intent, invariants and concurrency contracts rather than restating the code).
 - MSVC requires `/bigobj` (set in CMake for the library, tests and every example).
 
 ## Optional features
