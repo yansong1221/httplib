@@ -333,6 +333,9 @@ namespace httplib::server
             {
                 self.req_slot_.reset();
                 self.resp_slot_.reset();
+                // 解析器消息与响应序列化器都从 request arena 分配；必须先销毁它们，
+                // 再 reset arena，否则残留对象会引用已归还的块（UAF）。
+                self.exchange_->shutdown();
                 self.connection_arena_.reset();
             }
             ++self.http_requests_;

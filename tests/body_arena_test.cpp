@@ -210,3 +210,24 @@ TEST_CASE("server: arena-backed request/response objects survive keep-alive reus
             }
         });
 }
+
+TEST_CASE("server: connection arena reset across 512 requests keeps exchange objects valid", "[arena][server]")
+{
+    test_common::run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::http::method::get>(
+                "/ping",
+                [](httplib::server::request&, httplib::server::response& resp)
+                { resp.set_string_content("pong"sv, "text/plain"sv); });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            // 单连接跨过 512 请求边界（parser / response_serializer 与请求槽位都被重建）。
+            for (int i = 0; i < 600; ++i)
+            {
+                auto text = UNWRAP(co_await client.async_get("/ping"));
+                REQUIRE(text.as_string() == "pong");
+            }
+        });
+}
