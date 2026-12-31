@@ -1,36 +1,42 @@
 #include "http/message.h"
 #include "httplib/http/enums.hpp"
-#include "httplib/util/string_util.hpp"
+#include "util/simd.hpp"
 #include <algorithm>
 #include <charconv>
 #include <stdexcept>
 #include <string>
-#include <vector>
 
 namespace httplib::http
 {
     namespace
     {
-        /// 按逗号切分 token 列表并去掉 OWS；空项忽略。
-        std::vector<std::string_view>
-        split_tokens(std::string_view value)
+        /// 去掉 HTTP 头字段 token 两侧的可选空白（OWS 只包含 SP/HTAB）。
+        std::string_view
+        trim_ows(std::string_view part) noexcept
         {
-            std::vector<std::string_view> out;
+            while (!part.empty() && (part.front() == ' ' || part.front() == '\t'))
+            {
+                part.remove_prefix(1);
+            }
+            while (!part.empty() && (part.back() == ' ' || part.back() == '\t'))
+            {
+                part.remove_suffix(1);
+            }
+            return part;
+        }
+
+        /// 依次访问逗号分隔列表中的非空 token（已去 OWS），不构造临时容器。
+        template <typename Fn>
+        void
+        for_each_token(std::string_view value, Fn&& fn)
+        {
             while (!value.empty())
             {
                 auto const comma = value.find(',');
-                auto part = value.substr(0, comma);
-                while (!part.empty() && (part.front() == ' ' || part.front() == '\t'))
-                {
-                    part.remove_prefix(1);
-                }
-                while (!part.empty() && (part.back() == ' ' || part.back() == '\t'))
-                {
-                    part.remove_suffix(1);
-                }
+                auto part = trim_ows(value.substr(0, comma));
                 if (!part.empty())
                 {
-                    out.push_back(part);
+                    fn(part);
                 }
                 if (comma == std::string_view::npos)
                 {
@@ -38,7 +44,6 @@ namespace httplib::http
                 }
                 value.remove_prefix(comma + 1);
             }
-            return out;
         }
 
         /// 逗号分隔的 token 列表里是否存在给定 token（忽略大小写与 OWS）。
@@ -49,16 +54,8 @@ namespace httplib::http
             while (!value.empty())
             {
                 auto const comma = value.find(',');
-                auto part = value.substr(0, comma);
-                while (!part.empty() && (part.front() == ' ' || part.front() == '\t'))
-                {
-                    part.remove_prefix(1);
-                }
-                while (!part.empty() && (part.back() == ' ' || part.back() == '\t'))
-                {
-                    part.remove_suffix(1);
-                }
-                if (!part.empty() && httplib::util::iequals(part, token))
+                auto part = trim_ows(value.substr(0, comma));
+                if (!part.empty() && ::httplib::detail::simd::iequals_ascii(part, token))
                 {
                     return true;
                 }
@@ -77,18 +74,19 @@ namespace httplib::http
         filter_tokens(std::string_view value, Pred pred)
         {
             std::string out;
-            for (auto part : split_tokens(value))
-            {
-                if (pred(part))
-                {
-                    continue;
-                }
-                if (!out.empty())
-                {
-                    out.append(", ");
-                }
-                out.append(part);
-            }
+            for_each_token(value,
+                           [&](std::string_view part)
+                           {
+                               if (pred(part))
+                               {
+                                   return;
+                               }
+                               if (!out.empty())
+                               {
+                                   out.append(", ");
+                               }
+                               out.append(part);
+                           });
             return out;
         }
 
@@ -96,19 +94,23 @@ namespace httplib::http
         std::string
         filter_last_token(std::string_view value, std::string_view drop)
         {
-            auto tokens = split_tokens(value);
-            if (!tokens.empty() && httplib::util::iequals(tokens.back(), drop))
-            {
-                tokens.pop_back();
-            }
             std::string out;
-            for (auto part : tokens)
+            std::string_view last;
+            std::size_t last_begin = std::string::npos;
+            for_each_token(value,
+                           [&](std::string_view part)
+                           {
+                               if (!out.empty())
+                               {
+                                   out.append(", ");
+                               }
+                               last_begin = out.size();
+                               out.append(part);
+                               last = part;
+                           });
+            if (!last.empty() && ::httplib::detail::simd::iequals_ascii(last, drop))
             {
-                if (!out.empty())
-                {
-                    out.append(", ");
-                }
-                out.append(part);
+                out.resize(last_begin);
             }
             return out;
         }
@@ -121,18 +123,10 @@ namespace httplib::http
             for (;;)
             {
                 auto const comma = value.rfind(',');
-                auto part = comma == std::string_view::npos ? value : value.substr(comma + 1);
-                while (!part.empty() && (part.front() == ' ' || part.front() == '\t'))
-                {
-                    part.remove_prefix(1);
-                }
-                while (!part.empty() && (part.back() == ' ' || part.back() == '\t'))
-                {
-                    part.remove_suffix(1);
-                }
+                auto part = trim_ows(comma == std::string_view::npos ? value : value.substr(comma + 1));
                 if (!part.empty())
                 {
-                    return httplib::util::iequals(part, token);
+                    return ::httplib::detail::simd::iequals_ascii(part, token);
                 }
                 if (comma == std::string_view::npos)
                 {
@@ -221,7 +215,7 @@ namespace httplib::http
         set_keep_alive(fields& f, unsigned version, bool value)
         {
             // 热路径：HTTP/1.1 keep-alive 且响应里没有 Connection 头时结果为空操作，
-            // 直接返回避免构造临时字符串与 filter 容器。
+            // 直接返回避免构造临时字符串与 token 容器。
             if (version >= 11 && value && f.find(field::connection) == f.end())
             {
                 return;
@@ -232,7 +226,9 @@ namespace httplib::http
             {
                 if (value)
                 {
-                    out = filter_tokens(old, [](std::string_view t) { return httplib::util::iequals(t, "close"); });
+                    out = filter_tokens(old,
+                                        [](std::string_view t)
+                                        { return ::httplib::detail::simd::iequals_ascii(t, "close"); });
                     if (out.empty())
                     {
                         out = "keep-alive";
@@ -244,25 +240,30 @@ namespace httplib::http
                 }
                 else
                 {
-                    out = filter_tokens(
-                        old,
-                        [](std::string_view t)
-                        { return httplib::util::iequals(t, "close") || httplib::util::iequals(t, "keep-alive"); });
+                    out = filter_tokens(old,
+                                        [](std::string_view t)
+                                        {
+                                            return ::httplib::detail::simd::iequals_ascii(t, "close")
+                                                   || ::httplib::detail::simd::iequals_ascii(t, "keep-alive");
+                                        });
                 }
             }
             else
             {
                 if (value)
                 {
-                    out = filter_tokens(
-                        old,
-                        [](std::string_view t)
-                        { return httplib::util::iequals(t, "close") || httplib::util::iequals(t, "keep-alive"); });
+                    out = filter_tokens(old,
+                                        [](std::string_view t)
+                                        {
+                                            return ::httplib::detail::simd::iequals_ascii(t, "close")
+                                                   || ::httplib::detail::simd::iequals_ascii(t, "keep-alive");
+                                        });
                 }
                 else
                 {
                     out = filter_tokens(old,
-                                        [](std::string_view t) { return httplib::util::iequals(t, "keep-alive"); });
+                                        [](std::string_view t)
+                                        { return ::httplib::detail::simd::iequals_ascii(t, "keep-alive"); });
                     if (out.empty())
                     {
                         out = "close";

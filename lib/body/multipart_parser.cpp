@@ -61,11 +61,10 @@ namespace httplib::detail
             return 0;
         }
 
-        auto
-        parse_content_disposition(std::string_view header)
+        template <typename Fn>
+        void
+        for_each_content_disposition(std::string_view header, Fn&& fn)
         {
-            std::vector<std::pair<std::string_view, std::string_view>> results;
-
             size_t pos = 0;
             while (pos < header.size())
             {
@@ -116,7 +115,7 @@ namespace httplib::detail
                     pos = end;
                 }
 
-                results.emplace_back(key, value);
+                fn(key, value);
 
                 if (pos < header.size() && header[pos] == ';')
                 {
@@ -127,39 +126,32 @@ namespace httplib::detail
                     pos++;
                 }
             }
-            return results;
         }
 
-        auto
-        split_header_field_value(std::string_view header, boost::system::error_code& ec)
+        template <typename Fn>
+        bool
+        for_each_header_field(std::string_view header, boost::system::error_code& ec, Fn&& fn)
         {
-            std::vector<std::pair<std::string_view, std::string_view>> results;
-            bool const ok = util::split_visit(header,
-                                              "\r\n"sv,
-                                              [&](std::string_view line)
-                                              {
-                                                  if (line.empty())
-                                                  {
-                                                      return true;
-                                                  }
+            return util::split_visit(header,
+                                     "\r\n"sv,
+                                     [&](std::string_view line)
+                                     {
+                                         if (line.empty())
+                                         {
+                                             return true;
+                                         }
 
-                                                  auto pos = line.find(":");
-                                                  if (pos == std::string_view::npos)
-                                                  {
-                                                      ec = httplib::http::error::unexpected_body;
-                                                      return false;
-                                                  }
+                                         auto pos = line.find(":");
+                                         if (pos == std::string_view::npos)
+                                         {
+                                             ec = httplib::http::error::unexpected_body;
+                                             return false;
+                                         }
 
-                                                  auto key = boost::trim_copy(line.substr(0, pos));
-                                                  auto value = boost::trim_copy(line.substr(pos + 1));
-                                                  results.emplace_back(key, value);
-                                                  return true;
-                                              });
-            if (!ok)
-            {
-                return decltype(results) {};
-            }
-            return results;
+                                         auto key = boost::trim_copy(line.substr(0, pos));
+                                         auto value = boost::trim_copy(line.substr(pos + 1));
+                                         return fn(key, value);
+                                     });
         }
     } // namespace
 
@@ -304,51 +296,49 @@ namespace httplib::detail
                         break;
                     }
                     auto header = sv.substr(0, pos + 4);
-                    auto results = split_header_field_value(header, ec);
-                    if (ec)
-                    {
-                        break;
-                    }
-
                     httplib::form_data::field field_data;
-                    for (auto const& item : results)
-                    {
-                        if (item.first == "Content-Disposition"sv)
+                    bool const fields_ok = for_each_header_field(
+                        header,
+                        ec,
+                        [&](std::string_view name, std::string_view item)
                         {
-                            auto value = item.second;
+                            if (name == "Content-Disposition"sv)
+                            {
+                                auto value = item;
 
-                            auto semi = value.find(";");
-                            if (semi == std::string_view::npos)
-                            {
-                                ec = httplib::http::error::unexpected_body;
-                                break;
-                            }
-                            else if (boost::trim_copy(value.substr(0, semi)) != "form-data")
-                            {
-                                ec = httplib::http::error::unexpected_body;
-                                break;
-                            }
-                            value.remove_prefix(semi + 1);
+                                auto semi = value.find(";");
+                                if (semi == std::string_view::npos)
+                                {
+                                    ec = httplib::http::error::unexpected_body;
+                                    return false;
+                                }
+                                if (boost::trim_copy(value.substr(0, semi)) != "form-data")
+                                {
+                                    ec = httplib::http::error::unexpected_body;
+                                    return false;
+                                }
+                                value.remove_prefix(semi + 1);
 
-                            auto result = parse_content_disposition(value);
-                            for (auto const& pair : result)
-                            {
-                                if (pair.first == "name")
-                                {
-                                    field_data.name = pair.second;
-                                }
-                                else if (pair.first == "filename")
-                                {
-                                    field_data.filename = pair.second;
-                                }
+                                for_each_content_disposition(value,
+                                                             [&](std::string_view key, std::string_view val)
+                                                             {
+                                                                 if (key == "name")
+                                                                 {
+                                                                     field_data.name = val;
+                                                                 }
+                                                                 else if (key == "filename")
+                                                                 {
+                                                                     field_data.filename = val;
+                                                                 }
+                                                             });
                             }
-                        }
-                        else if (item.first == "Content-Type"sv)
-                        {
-                            field_data.content_type = item.second;
-                        }
-                    }
-                    if (ec)
+                            else if (name == "Content-Type"sv)
+                            {
+                                field_data.content_type = item;
+                            }
+                            return true;
+                        });
+                    if (!fields_ok || ec)
                     {
                         break;
                     }

@@ -5,7 +5,6 @@
 #include "httplib/util/string_util.hpp"
 #include "proxy_util.hpp"
 #include "stream_writer_impl.hpp"
-#include <boost/algorithm/string/join.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <spdlog/spdlog.h>
 #include <string_view>
@@ -38,23 +37,9 @@ namespace httplib::server::detail
         void
         strip_hop_by_hop(httplib::headers& headers)
         {
-            // Collect the tokens named in the Connection header first, since it
-            // may additionally nominate hop-by-hop headers that must be removed.
-            std::vector<std::string> connection_tokens;
-            if (auto conn = headers[http::field::connection]; !conn.empty())
-            {
-                util::split_visit(conn,
-                                  ",",
-                                  [&](std::string_view item)
-                                  {
-                                      auto token = std::string(boost::algorithm::trim_copy(item));
-                                      if (!token.empty())
-                                      {
-                                          connection_tokens.push_back(std::move(token));
-                                      }
-                                      return true;
-                                  });
-            }
+            // Connection may nominate additional hop-by-hop headers. Copy its value
+            // because erasing fields invalidates views into the header collection.
+            std::string const connection(headers[http::field::connection]);
 
             headers.erase(http::field::connection);
             headers.erase(http::field::keep_alive);
@@ -63,9 +48,18 @@ namespace httplib::server::detail
             headers.erase(http::field::trailer);
             headers.erase(http::field::upgrade);
 
-            for (auto const& token : connection_tokens)
+            if (!connection.empty())
             {
-                headers.erase(token);
+                util::split_visit(connection,
+                                  ",",
+                                  [&](std::string_view token)
+                                  {
+                                      if (!token.empty())
+                                      {
+                                          headers.erase(token);
+                                      }
+                                      return true;
+                                  });
             }
         }
 
@@ -103,7 +97,8 @@ namespace httplib::server::detail
                 {
                     continue;
                 }
-                std::vector<std::string> attrs;
+                std::string rewritten_value;
+                bool has_attr = false;
                 util::split_visit(f.value(),
                                   ";",
                                   [&](std::string_view item)
@@ -117,14 +112,24 @@ namespace httplib::server::detail
                                           // Replace with the public domain, or drop to make host-only.
                                           if (usable)
                                           {
-                                              attrs.emplace_back(std::format("Domain={}", public_domain));
+                                              if (has_attr)
+                                              {
+                                                  rewritten_value += ';';
+                                              }
+                                              rewritten_value += std::format("Domain={}", public_domain);
+                                              has_attr = true;
                                           }
                                           return true;
                                       }
-                                      attrs.emplace_back(item);
+                                      if (has_attr)
+                                      {
+                                          rewritten_value += ';';
+                                      }
+                                      rewritten_value += item;
+                                      has_attr = true;
                                       return true;
                                   });
-                rewritten.push_back(boost::algorithm::join(attrs, ";"));
+                rewritten.push_back(std::move(rewritten_value));
             }
 
             if (!rewritten.empty())

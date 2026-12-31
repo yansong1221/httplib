@@ -1,6 +1,7 @@
 #include "html.h"
 #include "httplib/fs.hpp"
 #include "httplib/util/misc.hpp"
+#include "util/simd.hpp"
 #include "util/time_compat.hpp"
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/system/error_code.hpp>
@@ -23,11 +24,21 @@ namespace httplib::detail
         inline static std::string
         html_escape(std::string_view s)
         {
+            static constexpr std::string_view special = "&<>\"'";
             std::string out;
             out.reserve(s.size());
-            for (char c : s)
+            std::size_t pos = 0;
+            while (pos < s.size())
             {
-                switch (c)
+                auto const rest = s.substr(pos);
+                auto const hit = ::httplib::detail::simd::find_any(rest, special);
+                if (hit == std::string_view::npos)
+                {
+                    out.append(rest);
+                    break;
+                }
+                out.append(rest.substr(0, hit));
+                switch (rest[hit])
                 {
                     case '&':
                         out += "&amp;";
@@ -45,8 +56,9 @@ namespace httplib::detail
                         out += "&#39;";
                         break;
                     default:
-                        out += c;
+                        break;
                 }
+                pos += hit + 1;
             }
             return out;
         }

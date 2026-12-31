@@ -1,8 +1,8 @@
 #include "httplib/query/params.hpp"
 #include "httplib/url/url.hpp"
 #include "httplib/util/string_util.hpp"
+#include "util/simd.hpp"
 #include <algorithm>
-#include <boost/algorithm/string/join.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -59,16 +59,7 @@ namespace httplib::query
         inline void
         assign_decoded(std::string& out, std::string_view in)
         {
-            bool escaped = false;
-            for (char c : in)
-            {
-                if (c == '%' || c == '+')
-                {
-                    escaped = true;
-                    break;
-                }
-            }
-            if (!escaped)
+            if (::httplib::detail::simd::find_any(in, "%+") == std::string_view::npos)
             {
                 out.assign(in.data(), in.size());
             }
@@ -185,7 +176,7 @@ namespace httplib::query
         }
         if (params_.capacity() == 0)
         {
-            params_.reserve(1 + static_cast<std::size_t>(std::count(content.begin(), content.end(), '&')));
+            params_.reserve(1 + ::httplib::detail::simd::count_byte(content, '&'));
         }
 
         // 外层按 '&' 切分，复刻原 util::split_visit(content, "&", ...) 的边界处理：
@@ -218,17 +209,18 @@ namespace httplib::query
     std::string
     params::encoded() const
     {
-        std::vector<std::string> tokens;
-        tokens.reserve(params_.size());
+        std::string out;
         for (auto const& item : params_)
         {
-            auto token = url::form_urlencode(item.first);
-            token += "=";
-            token += url::form_urlencode(item.second);
-
-            tokens.push_back(std::move(token));
+            if (!out.empty())
+            {
+                out += '&';
+            }
+            out += url::form_urlencode(item.first);
+            out += '=';
+            out += url::form_urlencode(item.second);
         }
-        return boost::join(tokens, "&");
+        return out;
     }
 
     bool

@@ -8,6 +8,7 @@
 // https://github.com/boostorg/beast），
 // 仅去掉对 Beast / Asio buffer 的依赖，改为直接操作连续字节缓冲。
 
+#include "util/simd.hpp"
 #include "websocket/error.h"
 
 #include <algorithm>
@@ -78,14 +79,7 @@ namespace httplib::websocket::detail
         bool rsv2 : 1;
         bool rsv3 : 1;
 
-        frame_header() noexcept
-            : fin(false)
-            , mask(false)
-            , rsv1(false)
-            , rsv2(false)
-            , rsv3(false)
-        {
-        }
+        frame_header() noexcept : fin(false), mask(false), rsv1(false), rsv2(false), rsv3(false) {}
     };
 
     inline constexpr bool
@@ -157,9 +151,9 @@ namespace httplib::websocket::detail
 
     class utf8_checker
     {
-        std::size_t need_ = 0; // chars we need to finish the code point
+        std::size_t need_ = 0;  // chars we need to finish the code point
         std::uint8_t* p_ = cp_; // current position in temp buffer
-        std::uint8_t cp_[4]; // a temp buffer for the code point
+        std::uint8_t cp_[4];    // a temp buffer for the code point
 
       public:
         /// Prepare to process text as valid utf8
@@ -202,7 +196,7 @@ namespace httplib::websocket::detail
                 if ((p[0] & 0xf0) == 0xe0)
                 {
                     if ((p[1] & 0xc0) != 0x80 || (p[2] & 0xc0) != 0x80
-                        || (p[0] == 0xe0 && (p[1] & 0x20) == 0) // overlong
+                        || (p[0] == 0xe0 && (p[1] & 0x20) == 0)    // overlong
                         || (p[0] == 0xed && (p[1] & 0x20) == 0x20) // surrogate
                         //|| (p[0] == 0xef && p[1] == 0xbf && (p[2] & 0xfe) == 0xbe) // U+FFFE or U+FFFF
                     )
@@ -216,7 +210,7 @@ namespace httplib::websocket::detail
                 {
                     if ((p[0] & 0x07) >= 0x05 // invalid F5...FF characters
                         || (p[1] & 0xc0) != 0x80 || (p[2] & 0xc0) != 0x80 || (p[3] & 0xc0) != 0x80
-                        || (p[0] == 0xf0 && (p[1] & 0x30) == 0) // overlong
+                        || (p[0] == 0xf0 && (p[1] & 0x30) == 0)         // overlong
                         || (p[0] == 0xf4 && p[1] > 0x8f) || p[0] > 0xf4 // > U+10FFFF
                     )
                     {
@@ -259,16 +253,14 @@ namespace httplib::websocket::detail
                     }
                     if ((p[0] & 0xf0) == 0xe0)
                     {
-                        return ((p[1] & 0xc0) != 0x80
-                                || (p[0] == 0xe0 && (p[1] & 0x20) == 0) // overlong
-                                || (p[0] == 0xed && (p[1] & 0x20) == 0x20)); // surrogate
+                        return ((p[1] & 0xc0) != 0x80 || (p[0] == 0xe0 && (p[1] & 0x20) == 0) // overlong
+                                || (p[0] == 0xed && (p[1] & 0x20) == 0x20));                  // surrogate
                     }
                     if ((p[0] & 0xf8) == 0xf0)
                     {
                         return ((p[0] & 0x07) >= 0x05 // invalid F5...FF characters
-                                || (p[1] & 0xc0) != 0x80
-                                || (p[0] == 0xf0 && (p[1] & 0x30) == 0) // overlong
-                                || (p[0] == 0xf4 && p[1] > 0x8f) || p[0] > 0xf4); // > U+10FFFF
+                                || (p[1] & 0xc0) != 0x80 || (p[0] == 0xf0 && (p[1] & 0x30) == 0) // overlong
+                                || (p[0] == 0xf4 && p[1] > 0x8f) || p[0] > 0xf4);                // > U+10FFFF
                     }
                 }
                 else if (known_only == 3)
@@ -280,14 +272,14 @@ namespace httplib::websocket::detail
                     if ((p[0] & 0xf0) == 0xe0)
                     {
                         return ((p[1] & 0xc0) != 0x80 || (p[2] & 0xc0) != 0x80
-                                || (p[0] == 0xe0 && (p[1] & 0x20) == 0) // overlong
+                                || (p[0] == 0xe0 && (p[1] & 0x20) == 0)      // overlong
                                 || (p[0] == 0xed && (p[1] & 0x20) == 0x20)); // surrogate
                     }
                     if ((p[0] & 0xf8) == 0xf0)
                     {
                         return ((p[0] & 0x07) >= 0x05 // invalid F5...FF characters
                                 || (p[1] & 0xc0) != 0x80 || (p[2] & 0xc0) != 0x80
-                                || (p[0] == 0xf0 && (p[1] & 0x30) == 0) // overlong
+                                || (p[0] == 0xf0 && (p[1] & 0x30) == 0)           // overlong
                                 || (p[0] == 0xf4 && p[1] > 0x8f) || p[0] > 0xf4); // > U+10FFFF
                     }
                 }
@@ -356,61 +348,23 @@ namespace httplib::websocket::detail
                 p_ = cp_;
             }
 
-            if (size <= sizeof(std::size_t))
+            // 跳过连续 ASCII 字节；遇到非 ASCII 时从该位置进入逐码点校验。
+            if (size != 0)
             {
+                auto const view = std::string_view(reinterpret_cast<char const*>(in), size);
+                auto const non_ascii = ::httplib::detail::simd::find_non_ascii(view);
+                if (non_ascii == std::string_view::npos)
+                {
+                    in = end;
+                    goto tail;
+                }
+                in += non_ascii;
+                size -= non_ascii;
                 goto slow;
             }
+            goto tail;
 
-            // Align `in` to sizeof(std::size_t) boundary
-            {
-                auto const in0 = in;
-                auto last = reinterpret_cast<std::uint8_t const*>(
-                    ((reinterpret_cast<std::uintptr_t>(in) + sizeof(std::size_t) - 1) / sizeof(std::size_t))
-                    * sizeof(std::size_t));
-
-                // Check one character at a time for low-ASCII
-                while (in < last)
-                {
-                    if (*in & 0x80)
-                    {
-                        // Not low-ASCII so switch to slow loop
-                        size = size - static_cast<std::size_t>(in - in0);
-                        goto slow;
-                    }
-                    ++in;
-                }
-                size = size - static_cast<std::size_t>(in - in0);
-            }
-
-            // Fast loop: Process 4 or 8 low-ASCII characters at a time
-            {
-                auto const in0 = in;
-                auto last = in + size - 7;
-                auto constexpr mask = static_cast<std::size_t>(0x8080808080808080ULL & ~std::size_t { 0 });
-                while (in < last)
-                {
-                    std::size_t temp;
-                    std::memcpy(&temp, in, sizeof(temp));
-                    if ((temp & mask) != 0)
-                    {
-                        size = size - static_cast<std::size_t>(in - in0);
-                        goto slow;
-                    }
-                    in += sizeof(std::size_t);
-                }
-                // There's at least one more full code point left
-                last += 4;
-                while (in < last)
-                {
-                    if (!valid(in))
-                    {
-                        return false;
-                    }
-                }
-                goto tail;
-            }
-
-        slow:
+slow:
             // Slow loop: Full validation on one code point at a time
             {
                 auto last = in + size - 3;
@@ -423,7 +377,7 @@ namespace httplib::websocket::detail
                 }
             }
 
-        tail:
+tail:
             // Handle the remaining bytes. The last
             // characters could split a code point so
             // we save the partial code point for later.
@@ -488,10 +442,7 @@ namespace httplib::websocket::detail
     // ---- 解析 close 帧负载（复刻 Beast detail::read_close） ----
 
     inline void
-    read_close(close_reason& cr,
-               char const* data,
-               std::size_t n,
-               boost::system::error_code& ec)
+    read_close(close_reason& cr, char const* data, std::size_t n, boost::system::error_code& ec)
     {
         assert(n <= 125);
         if (n == 0)
@@ -507,8 +458,8 @@ namespace httplib::websocket::detail
             return;
         }
 
-        cr.code = static_cast<std::uint16_t>(
-            (static_cast<unsigned char>(data[0]) << 8) | static_cast<unsigned char>(data[1]));
+        cr.code = static_cast<std::uint16_t>((static_cast<unsigned char>(data[0]) << 8)
+                                             | static_cast<unsigned char>(data[1]));
         cr.reason.assign(data + 2, n - 2);
         if (!is_valid_close_code(cr.code))
         {
@@ -606,25 +557,14 @@ namespace httplib::websocket::detail
     inline void
     mask_inplace(char* data, std::size_t size, prepared_key& key) noexcept
     {
-        auto n = size;
-        auto const mask = key; // avoid aliasing
-        auto* p = reinterpret_cast<unsigned char*>(data);
-        while (n >= 4)
+        if (size == 0)
         {
-            for (int i = 0; i < 4; ++i)
-            {
-                p[i] ^= mask[i];
-            }
-            p += 4;
-            n -= 4;
+            return;
         }
-        if (n > 0)
+        ::httplib::detail::simd::xor_repeating4(data, size, key);
+        if (auto const tail = size % 4; tail != 0)
         {
-            for (std::size_t i = 0; i < n; ++i)
-            {
-                p[i] ^= mask[i];
-            }
-            rol(key, n);
+            rol(key, tail);
         }
     }
 } // namespace httplib::websocket::detail

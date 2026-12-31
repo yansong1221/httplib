@@ -98,6 +98,7 @@ set(HTTPLIB_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/lib)
 # 前端时间里约一半花在这些头的解析上。需要逐 TU 验证头文件自包含时用
 # -DHTTPLIB_ENABLED_PCH=OFF 关掉。
 option(HTTPLIB_ENABLED_PCH "Enable precompiled headers (faster full builds)" ON)
+option(HTTPLIB_ENABLED_SIMD "Enable internal SSE2/NEON vectorized primitives" ON)
 set(HTTPLIB_PCH_DIR ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
 set(HTTPLIB_PCH_HEADERS "")
 if(HTTPLIB_ENABLED_PCH)
@@ -122,7 +123,7 @@ option(HTTPLIB_SHARED_LIBRARY "HTTLIB Build Shared Library" OFF)
 # 不进导出接口。公共头恒定声明全部 API、零宏，能力缺失在运行期以
 # protocol_not_supported（或 not_supported 错误码）收口。
 set(HTTPLIB_FEATURE_DEFINITIONS "")
-foreach(feature IN ITEMS SSL COMPRESS JWT)
+foreach(feature IN ITEMS SSL COMPRESS JWT SIMD)
     if(HTTPLIB_ENABLED_${feature})
         list(APPEND HTTPLIB_FEATURE_DEFINITIONS HTTPLIB_ENABLED_${feature})
     endif()

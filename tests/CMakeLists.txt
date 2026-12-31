@@ -127,6 +127,7 @@ add_httplib_test(httplib_test_core core
     router_test.cpp
     server_lifecycle_test.cpp
     session_cookie_test.cpp
+    simd_test.cpp
     stream_response_test.cpp
     ticker_test.cpp
     timeout_scheduler_test.cpp
