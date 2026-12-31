@@ -10,21 +10,21 @@
 
 namespace httplib::http
 {
-    /** 客户端响应解析器（llhttp 驱动）。
+    /** HTTP/1 响应解析器（llhttp 驱动）。
 
-        头部由 llhttp 解析并填充到私有 response；body 支持
+        头部由 llhttp 解析并填充到私有 response_message；body 支持
         Content-Length / chunked / 连接关闭定界（HTTP/1.0 或未声明长度）三种模式：
-          - Content-Length：调用方直接读入 message.body() 指定的目标缓冲；
+          - Content-Length：调用方直接读入 response_message.body() 指定的目标缓冲；
           - chunked：llhttp 只负责分帧，on_body 把负载直接写入目标缓冲；
           - EOF 定界：逐块写入目标缓冲，finish_eof() 时标记完成。
 
         解析在 headers_complete 回调处暂停（HPE_PAUSED），头部之后的字节留给
         连接级读缓冲；后续 body 读取按模式推进。
     */
-    class parser
+    class response_parser
     {
       public:
-        using message_type = response;
+        using message_type = response_message;
 
         enum class body_mode
         {
@@ -34,13 +34,13 @@ namespace httplib::http
             eof,
         };
 
-        parser();
-        ~parser();
+        response_parser();
+        ~response_parser();
 
-        parser(parser const&) = delete;
-        parser& operator=(parser const&) = delete;
-        parser(parser&& other) noexcept;
-        parser& operator=(parser&& other) noexcept;
+        response_parser(response_parser const&) = delete;
+        response_parser& operator=(response_parser const&) = delete;
+        response_parser(response_parser&& other) noexcept;
+        response_parser& operator=(response_parser&& other) noexcept;
 
         message_type&
         get() noexcept
@@ -124,10 +124,10 @@ namespace httplib::http
         void finish_eof(boost::system::error_code& ec) noexcept;
 
       private:
-        static parser&
+        static response_parser&
         from(llhttp_t* p) noexcept
         {
-            return *static_cast<parser*>(p->data);
+            return *static_cast<response_parser*>(p->data);
         }
 
         static llhttp_settings_t const& settings();

@@ -1,81 +1,48 @@
 #include "session.hpp"
-#include "server_impl.h"
-#include "body/source.hpp"
-#include "http/accept_content.hpp"
 #include "http/error.h"
+#include "http/request_parser.h"
+#include "http1_exchange.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/server/router.hpp"
 #include "httplib/server/server.hpp"
 #include "request_impl.hpp"
-#include "request_parser.hpp"
 #include "response_impl.hpp"
+#include "server/core/debug_timer.hpp"
+#include "server/core/dispatcher.hpp"
+#include "server/core/exchange.hpp"
+#include "server_impl.h"
 #include "stream/detect_ssl.hpp"
 #include "util/logging.hpp"
 #include "websocket_conn_impl.hpp"
-#include <boost/algorithm/string/join.hpp>
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/write.hpp>
-#include "httplib/util/string_util.hpp"
-#include <algorithm>
 #include <cassert>
-#include <cstring>
-#include <tuple>
 
 namespace httplib::server
 {
 
     namespace detail
     {
-
-        /// Range 响应不得压缩：206 的 body 就是原始文件的字节区间，Content-Range 描述的
-        /// 正是这些原始字节；压缩会改写传输字节，使二者不再对应（Express/nginx/Apache
-        /// 同此处理）。判据取状态码 206，再补一条 Content-Range 头存在性，以覆盖状态被写成
-        /// 200 却仍带区间的脏响应。
-        inline bool
-        is_range_response(response const& resp)
+        /// dispatcher 日志回调上下文：端点格式化只在日志级别实际启用时执行。
+        struct endpoint_log_context
         {
-            return resp.result() == http::status::partial_content || !resp[http::field::content_range].empty();
-        }
-
-        /// 仅 debug 日志启用时才计时的 RAII 计时器；stop() 可提前定格，析构兜底。
-        /// 日志级别关闭时构造、stop 与析构都不读时钟。
-        class debug_timer
-        {
-          public:
-            explicit debug_timer(spdlog::logger const* logger) noexcept
-                : active_(logger && logger->should_log(spdlog::level::debug))
-            {
-                if (active_)
-                {
-                    start_ = std::chrono::steady_clock::now();
-                }
-            }
-
-            debug_timer(debug_timer const&) = delete;
-            debug_timer& operator=(debug_timer const&) = delete;
-
-            ~debug_timer() noexcept
-            {
-                (void) stop();
-            }
-
-            std::chrono::milliseconds
-            stop() noexcept
-            {
-                if (!active_)
-                {
-                    return {};
-                }
-                active_ = false;
-                return std::chrono::duration_cast<std::chrono::milliseconds>(
-                    std::chrono::steady_clock::now() - start_);
-            }
-
-          private:
-            std::chrono::steady_clock::time_point start_ {};
-            bool active_ = false;
+            tcp::endpoint const* local = nullptr;
+            tcp::endpoint const* remote = nullptr;
         };
+
+        std::string
+        format_endpoints(void* owner)
+        {
+            auto const& endpoints = *static_cast<endpoint_log_context*>(owner);
+            auto const& local_endp = *endpoints.local;
+            auto const& remote_endp = *endpoints.remote;
+            return fmt::format("({}:{} -> {}:{})",
+                               remote_endp.address().to_string(),
+                               remote_endp.port(),
+                               local_endp.address().to_string(),
+                               local_endp.port());
+        }
 
         template <typename S1, typename S2>
         net::awaitable<void>
@@ -108,32 +75,6 @@ namespace httplib::server
             }
         }
 
-#ifdef HTTPLIB_ENABLED_COMPRESS
-        /// 内容协商：命中可压缩类型时设置 Content-Encoding，body_writer 写 body 时自动压缩。
-        /// Range 响应必须跳过，否则传输字节与 Content-Range 不再对应。
-        inline void
-        apply_content_negotiation(request const& req,
-                                  response& resp,
-                                  http_server::compress_predicate const& compress)
-        {
-            if (is_range_response(resp))
-            {
-                return;
-            }
-            if (auto accept_encoding = req[http::field::accept_encoding]; !accept_encoding.empty())
-            {
-                if (auto encoding = httplib::http::encoding_content::select_encoding(accept_encoding);
-                    !encoding.empty())
-                {
-                    if (auto content_type = resp[http::field::content_type]; compress(content_type))
-                    {
-                        resp.set(http::field::content_encoding, encoding);
-                    }
-                }
-            }
-        }
-#endif
-
     } // namespace detail
 
     session::state_t
@@ -163,9 +104,7 @@ namespace httplib::server
         return state_t { std::in_place_type<detect_state>, std::move(stream) };
     }
 
-    session::session(tcp::socket&& stream,
-                     std::shared_ptr<http_server::impl> server_impl,
-                     std::size_t core_index)
+    session::session(tcp::socket&& stream, std::shared_ptr<http_server::impl> server_impl, std::size_t core_index)
         : server_impl_(std::move(server_impl))
         , core_index_(core_index)
         , read_timeout_entry_(server_impl_->scheduler_for(core_index))
@@ -173,6 +112,7 @@ namespace httplib::server
         , last_activity_(std::chrono::steady_clock::now())
         , state_(make_initial_state(std::move(stream), *server_impl_))
     {
+        exchange_ = std::make_unique<http1_exchange>(*this);
     }
 
     session::~session()
@@ -247,12 +187,9 @@ namespace httplib::server
                 break;
             }
 
-            auto next = co_await std::visit(
-                [this](auto& st) -> net::awaitable<state_t>
-                {
-                    return session::step(*this, st);
-                },
-                state_);
+            auto next
+                = co_await std::visit([this](auto& st) -> net::awaitable<state_t> { return session::step(*this, st); },
+                                      state_);
 
             std::visit(
                 [this](auto&& st)
@@ -268,11 +205,12 @@ namespace httplib::server
             }
         }
 
-        // 释放连接级复用的槽位（打破 request::impl::conn_ -> session 的引用环），
+        // 释放连接级复用的槽位（打破 request/response 的 conn_ -> exchange -> session 引用环），
         // 再无条件收敛到 closed_state：释放 state 中持有的 stream / conn / request。
         req_slot_.reset();
         resp_slot_.reset();
         state_.emplace<closed_state>();
+        exchange_->shutdown();
         co_return;
     }
 
@@ -285,22 +223,22 @@ namespace httplib::server
                              httplib::form_data::param const* form_data_params)
     {
         auto* arena = connection_arena_.resource();
+        exchange_->begin_request(arena, header_limit, body_limit);
         if (!req_slot_)
         {
             auto self_ptr = shared_from_this();
-            req_slot_ = std::make_unique<request>(request::impl::make_request(self_ptr,
-                                                                             local_endp,
-                                                                             remote_endp,
-                                                                             is_ssl,
-                                                                             arena,
-                                                                             header_limit,
-                                                                             body_limit,
-                                                                             form_data_params));
+            std::shared_ptr<http_exchange> exchange_ref(self_ptr, exchange_.get());
+            req_slot_ = std::make_unique<request>(request::impl::make_request(std::move(exchange_ref),
+                                                                              local_endp,
+                                                                              remote_endp,
+                                                                              is_ssl,
+                                                                              arena,
+                                                                              body_limit,
+                                                                              form_data_params));
         }
         else
         {
-            get_impl(*req_slot_)
-                .restart(local_endp, remote_endp, is_ssl, arena, header_limit, body_limit, form_data_params);
+            get_impl(*req_slot_).restart(local_endp, remote_endp, is_ssl, arena, body_limit, form_data_params);
         }
         return *req_slot_;
     }
@@ -312,9 +250,10 @@ namespace httplib::server
         if (!resp_slot_)
         {
             auto self_ptr = shared_from_this();
+            std::shared_ptr<http_exchange> exchange_ref(self_ptr, exchange_.get());
             // response 未声明移动构造，直接 new 出对象交给 unique_ptr（无额外分配）。
             resp_slot_ = std::unique_ptr<response>(
-                new response(response::impl::create(version, keep_alive, std::move(self_ptr), arena)));
+                new response(response::impl::create(version, keep_alive, std::move(exchange_ref), arena)));
         }
         else
         {
@@ -330,10 +269,9 @@ namespace httplib::server
 #ifdef HTTPLIB_ENABLED_SSL
         if (auto const& ssl_ctx = self.server_impl_->ssl_context(); ssl_ctx)
         {
-            timeout_scope guard(
-                self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
-            bool is_ssl = co_await httplib::detail::async_detect_ssl(
-                st.stream, self.read_buffer_, util::net_awaitable[ec]);
+            timeout_scope guard(self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
+            bool is_ssl
+                = co_await httplib::detail::async_detect_ssl(st.stream, self.read_buffer_, util::net_awaitable[ec]);
             if (ec)
             {
                 LOG_TRACE(self.server_impl_->get_logger(), "async_detect_ssl failed: {}", ec.message());
@@ -346,8 +284,7 @@ namespace httplib::server
             }
         }
 #endif
-        co_return state_t { std::in_place_type<http_state>,
-                            httplib::detail::http_stream(std::move(st.stream)) };
+        co_return state_t { std::in_place_type<http_state>, httplib::detail::http_stream(std::move(st.stream)) };
     }
 
 #ifdef HTTPLIB_ENABLED_SSL
@@ -366,8 +303,7 @@ namespace httplib::server
         }
         self.read_buffer_.consume(bytes_used);
 
-        co_return state_t { std::in_place_type<http_state>,
-                            httplib::detail::http_stream(std::move(st.stream)) };
+        co_return state_t { std::in_place_type<http_state>, httplib::detail::http_stream(std::move(st.stream)) };
     }
 #endif
 
@@ -381,16 +317,6 @@ namespace httplib::server
 
         auto local_endp = stream.socket().local_endpoint(ec);
         auto remote_endp = stream.socket().remote_endpoint(ec);
-
-        // 端点格式化只用于诊断日志；不要为未启用的日志级别在每条连接上构造字符串。
-        auto format_endpoints = [&local_endp, &remote_endp]()
-        {
-            return fmt::format("({}:{} -> {}:{})",
-                               remote_endp.address().to_string(),
-                               remote_endp.port(),
-                               local_endp.address().to_string(),
-                               local_endp.port());
-        };
 
         for (;;)
         {
@@ -412,7 +338,7 @@ namespace httplib::server
             ++self.http_requests_;
             self.last_activity_ = std::chrono::steady_clock::now();
 
-            // 解析器随 request::impl 连接级复用；头部字段由 llhttp 填充到其消息字段集合。
+            // 解析器随 http1_exchange 连接级复用；头部字段由 llhttp 填充到其消息字段集合。
             auto& req = self.acquire_request(local_endp,
                                              remote_endp,
                                              stream.is_ssl(),
@@ -432,7 +358,7 @@ namespace httplib::server
                 // 读空闲超时由本核周期性扫描器统一判定，避免每请求两次时间轮操作。
                 self.awaiting_read_ = true;
                 ec.clear();
-                auto& parser = get_impl(req).parser();
+                auto& parser = self.exchange_->parser();
                 auto& read_buffer = self.read_buffer_;
                 for (;;)
                 {
@@ -550,112 +476,23 @@ namespace httplib::server
                 }
                 LOG_DEBUG(logger, "ws upgrade miss ws routes, downgrade to http {}", req.target());
             }
-            auto& resp = self.acquire_response(get_impl(req).get().version(),
-                                                get_impl(req).get().keep_alive());
+            auto& resp = self.acquire_response(get_impl(req).get().version(), get_impl(req).get().keep_alive());
             detail::debug_timer total_timer(logger);
-            auto handler_ms = std::chrono::milliseconds::zero();
 
-            try
+            detail::endpoint_log_context endpoint_log { &local_endp, &remote_endp };
+            dispatch_log_context dispatcher_log {};
+            dispatcher_log.owner = &endpoint_log;
+            dispatcher_log.format_endpoints = &detail::format_endpoints;
+            auto self_ptr = self.shared_from_this();
+            std::shared_ptr<http_exchange> exchange_ref(self_ptr, self.exchange_.get());
+            dispatcher request_dispatcher(*server_impl);
+            auto dispatch_result
+                = co_await request_dispatcher.dispatch(std::move(exchange_ref), req, resp, dispatcher_log);
+            if (dispatch_result.state == dispatcher::status::transport_failed)
             {
-                auto match = _router.pre_routing(req);
-                if (!match.node)
-                {
-                    switch (req.method())
-                    {
-                        case http::method::get:
-                        case http::method::head:
-                        case http::method::options:
-                        case http::method::trace:
-                            break;
-                        default:
-                            resp.keep_alive(false);
-                            break;
-                    }
-                }
-                else if (req.method() != http::method::connect)
-                {
-                    if (util::iequals(req[http::field::expect], "100-continue"))
-                    {
-                        auto self_ptr = self.shared_from_this();
-                        auto cont_resp = response::impl::create(get_impl(req).get().version(),
-                                                                true,
-                                                                self_ptr,
-                                                                self.connection_arena_.resource());
-                        cont_resp.set_empty_content(http::status::continue_);
-                        if (!co_await self.async_write(req, cont_resp))
-                        {
-                            co_return state_t { std::in_place_type<closed_state> };
-                        }
-                    }
-
-                    // make_request 已把 header_parser 归入 lazy 读取栈：
-                    // 非 lazy 路由立即全量读入并物化（等同 read_body），
-                    // lazy 路由则留给处理函数按需流式读取。
-                    if (!match.lazy && !get_impl(req).try_store_empty_body())
-                    {
-                        boost::system::error_code body_ec;
-                        co_await req.read_body(body_ec);
-                        if (body_ec)
-                        {
-                            LOG_TRACE(logger, "read http body failed: {}", body_ec.message());
-                            co_return state_t { std::in_place_type<closed_state> };
-                        }
-                    }
-                }
-
-                // 全局切面、路由处理器（或 404/405）、not-found / post-routing handler
-                // 统一由 dispatch 收口，未命中路由也走同一条管线。
-                detail::debug_timer handler_timer(logger);
-                bool executed = co_await _router.dispatch(std::move(match), req, resp);
-                handler_ms = handler_timer.stop();
-
-                if (!executed && resp.result() == httplib::http::status::not_found && !get_impl(resp).header_sent())
-                {
-                    // before 返回 false 却没写响应：会落回默认 404 页，通常是中间件的 bug。
-                    LOG_DEBUG(logger,
-                              "{} {} global before short-circuited without writing a response; serving default 404",
-                              req.method_string(),
-                              req.target());
-                }
-
-                if (!match.node)
-                {
-                    LOG_DEBUG(logger,
-                              "{} {} {} {} not matched",
-                              req.method_string(),
-                              req.target(),
-                              resp.result_int(),
-                              format_endpoints());
-                }
-
-                // 非 lazy 请求在进入 handler 前已物化 body（含空 body 快路径），无需再探测；
-                // lazy 请求可能只消费了部分流，未读完则不能复用连接。
-                if (match.lazy && !req.is_body_done())
-                {
-                    resp.keep_alive(false);
-                }
+                co_return state_t { std::in_place_type<closed_state> };
             }
-            catch (std::exception const& e)
-            {
-                LOG_ERROR(logger,
-                          "exception in handler for {} {} {}: {}",
-                          req.method_string(),
-                          req.target(),
-                          format_endpoints(),
-                          e.what());
-                resp.keep_alive(false);
-                resp.set_error_content(http::status::internal_server_error);
-            }
-            catch (...)
-            {
-                LOG_ERROR(logger,
-                          "unknown exception in handler for {} {} {}",
-                          req.method_string(),
-                          req.target(),
-                          format_endpoints());
-                resp.keep_alive(false);
-                resp.set_error_content(http::status::internal_server_error);
-            }
+            auto const handler_ms = dispatch_result.handler_time;
 
             if (req.method() == http::method::connect)
             {
@@ -677,19 +514,19 @@ namespace httplib::server
             }
 
             boost::system::error_code write_ec;
-            auto const wres = self.try_write_response(req, resp, write_ec);
-            if (wres == sync_write_status::fallback)
+            auto const wres = self.exchange_->try_write_response(req, resp, write_ec);
+            if (wres == http1_exchange::sync_write_status::fallback)
             {
-                if (!co_await self.async_write(req, resp))
+                if (!co_await self.exchange_->async_write(req, resp))
                 {
                     co_return state_t { std::in_place_type<closed_state> };
                 }
             }
             else
             {
-                if (wres == sync_write_status::resume)
+                if (wres == http1_exchange::sync_write_status::resume)
                 {
-                    write_ec = co_await self.resume_write_response(resp);
+                    write_ec = co_await self.exchange_->resume_write_after_partial(resp);
                 }
                 if (write_ec)
                 {
@@ -698,13 +535,12 @@ namespace httplib::server
             }
 
             auto const total_ms = total_timer.stop();
-            using namespace std::chrono_literals;
             LOG_DEBUG(logger,
                       "{} {} {} {} handler={}ms total={}ms",
                       req.method_string(),
                       req.target(),
                       resp.result_int(),
-                      format_endpoints(),
+                      detail::format_endpoints(&endpoint_log),
                       handler_ms.count(),
                       total_ms.count());
 
@@ -764,7 +600,7 @@ namespace httplib::server
         get_impl(resp).base().result(httplib::http::status::ok);
         get_impl(resp).content_length(0);
         httplib::detail::body_writer<false, proxy_state> writer(self.connection_arena_.resource(),
-                                                               self.shared_from_this());
+                                                                self.shared_from_this());
         writer.attach(&st, st.stream.get_executor());
         writer.base() = get_impl(resp).base();
         writer.set_empty();
@@ -797,157 +633,10 @@ namespace httplib::server
     {
         return server_impl_->read_timeout();
     }
-    std::uint64_t
-    session::body_limit() const
-    {
-        return server_impl_->body_limit();
-    }
-    trusted_proxies const*
-    session::get_trusted_proxies() const
-    {
-        return server_impl_->get_trusted_proxies();
-    }
-
     std::chrono::steady_clock::duration
     session::write_timeout() const
     {
         return server_impl_->write_timeout();
-    }
-
-    net::awaitable<void>
-    session::read_some(server_request_parser& parser, boost::system::error_code& ec)
-    {
-#ifndef NDEBUG
-        auto const current_executor = co_await net::this_coro::executor;
-        assert(current_executor == net::any_io_executor(executor()) && "session::read_some must run on the connection's core executor");
-#endif
-        auto* st = std::get_if<http_state>(&state_);
-        if (!st)
-        {
-            ec = net::error::operation_aborted;
-            co_return;
-        }
-        // 读空闲超时交由本核扫描器；本作用域仅标记「正在等待读」。
-        struct read_wait_scope
-        {
-            session* self;
-            explicit read_wait_scope(session* s) noexcept : self(s) { self->awaiting_read_ = true; }
-            ~read_wait_scope() noexcept { self->awaiting_read_ = false; }
-        } guard(this);
-        auto& stream = st->stream;
-        ec.clear();
-
-        auto& body = parser.get().body();
-        auto* out = static_cast<char*>(body.data);
-        auto const cap = body.size;
-        std::size_t written = 0;
-
-        if (parser.is_done())
-        {
-            body.size = cap;
-            co_return;
-        }
-
-        if (parser.kind() == server_request_parser::body_mode::content_length)
-        {
-            // 先消费头部读取时预取到连接读缓冲里的 body 前缀；只消费 body 剩余
-            // 长度范围内的字节，多出的留给管道化的下一请求。
-            if (read_buffer_.size() != 0 && parser.body_remaining() != 0)
-            {
-                auto const n = static_cast<std::size_t>(std::min<std::uint64_t>(
-                    parser.body_remaining(),
-                    static_cast<std::uint64_t>(std::min<std::size_t>(read_buffer_.size(), cap))));
-                if (n != 0)
-                {
-                    auto const data = read_buffer_.data();
-                    std::memcpy(out, data.data(), n);
-                    read_buffer_.consume(n);
-                    parser.consume_content_body(n);
-                    written += n;
-                }
-            }
-
-            if (parser.is_done() || written != 0)
-            {
-                body.size = cap - written;
-                co_return;
-            }
-
-            // 后续字节直接从 socket 读入调用方目标缓冲（单次拷贝），读取长度
-            // 严格不超过 body 剩余长度与目标剩余空间。一次只做一次 socket 读：
-            // timeout_scope 覆盖本函数整段执行，循环填满整个目标缓冲会让读超时
-            // 从“相邻两次读无进展”退化为“整个 body 总时长”。
-            auto const want = static_cast<std::size_t>(std::min<std::uint64_t>(parser.body_remaining(), cap - written));
-            auto const n = co_await stream.async_read_some(net::buffer(out + written, want), util::net_awaitable[ec]);
-            if (!ec)
-            {
-                if (n == 0)
-                {
-                    ec = make_error_code(httplib::http::error::end_of_stream);
-                }
-                else
-                {
-                    last_activity_ = std::chrono::steady_clock::now();
-                    written += n;
-                    parser.consume_content_body(n);
-                }
-            }
-            body.size = cap - written;
-            co_return;
-        }
-
-        if (parser.kind() == server_request_parser::body_mode::chunked)
-        {
-            parser.resume_chunked();
-            while (written < cap && !parser.is_done())
-            {
-                if (read_buffer_.size() != 0)
-                {
-                    auto const feed_cap = cap - written;
-                    auto const feed_len = std::min(read_buffer_.size(), feed_cap);
-                    auto const data = read_buffer_.data();
-                    auto const r = parser.feed_chunked(static_cast<char const*>(data.data()),
-                                                       feed_len,
-                                                       out + written,
-                                                       feed_cap,
-                                                       ec);
-                    read_buffer_.consume(r.consumed);
-                    written += r.produced;
-                    if (ec || parser.is_done())
-                    {
-                        break;
-                    }
-                    if (written != 0)
-                    {
-                        break;
-                    }
-                    if (r.consumed == 0)
-                    {
-                        ec = make_error_code(httplib::http::error::bad_line_ending);
-                        break;
-                    }
-                    continue;
-                }
-
-                auto mb = read_buffer_.prepare(read_buffer_.max_size() - read_buffer_.size());
-                auto const n = co_await stream.async_read_some(mb, util::net_awaitable[ec]);
-                if (ec)
-                {
-                    break;
-                }
-                if (n == 0)
-                {
-                    ec = make_error_code(httplib::http::error::end_of_stream);
-                    break;
-                }
-                last_activity_ = std::chrono::steady_clock::now();
-                read_buffer_.commit(n);
-            }
-            body.size = cap - written;
-            co_return;
-        }
-
-        body.size = cap;
     }
 
     net::awaitable<void>
@@ -962,207 +651,6 @@ namespace httplib::server
         co_await httplib::http::async_write_response(stream, sr, ec);
     }
 
-    session::sync_write_status
-    session::try_write_response(request const& req, response& resp, boost::system::error_code& ec)
-    {
-        ec.clear();
-        auto& impl = get_impl(resp);
-        if (impl.stream_incomplete())
-        {
-            resp.keep_alive(false);
-        }
-        if (impl.header_sent())
-        {
-            return sync_write_status::done;
-        }
-#ifdef HTTPLIB_ENABLED_COMPRESS
-        detail::apply_content_negotiation(req, resp, server_impl_->get_compress_predicate());
-#endif
-        using sync_write_result = httplib::detail::body_writer<false, session>::sync_write_result;
-        switch (impl.writer().try_write_message_coalesced_sync(req.method() == http::method::head, ec))
-        {
-            case sync_write_result::done:
-                if (ec)
-                {
-                    LOG_TRACE(server_impl_->get_logger(), "write http body failed: {}", ec.message());
-                }
-                return sync_write_status::done;
-            case sync_write_result::resume_async:
-                return sync_write_status::resume;
-            default:
-                return sync_write_status::fallback;
-        }
-    }
-
-    net::awaitable<boost::system::error_code>
-    session::resume_write_response(response& resp)
-    {
-        auto ec = co_await get_impl(resp).writer().resume_write_after_partial();
-        if (ec)
-        {
-            LOG_TRACE(server_impl_->get_logger(), "write http body failed: {}", ec.message());
-        }
-        co_return ec;
-    }
-
-    bool
-    session::try_write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec)
-    {
-        auto* st = std::get_if<http_state>(&state_);
-        if (!st)
-        {
-            ec = net::error::operation_aborted;
-            return true;
-        }
-        auto& stream = st->stream;
-        if (stream.is_ssl())
-        {
-            return false;
-        }
-        ec.clear();
-        auto& sock = stream.socket();
-        while (!sr.is_header_done())
-        {
-            sr.prepare_header();
-            auto const bufs = sr.buffers();
-            if (bufs.empty())
-            {
-                return true;
-            }
-            auto const n = sock.write_some(bufs, ec);
-            if (ec)
-            {
-                if (ec == net::error::would_block || ec == net::error::try_again)
-                {
-                    ec.clear();
-                    return false;
-                }
-                return true;
-            }
-            sr.consume(n);
-        }
-        return true;
-    }
-
-    bool
-    session::try_write(httplib::http::response_serializer& sr, boost::system::error_code& ec)
-    {
-        auto* st = std::get_if<http_state>(&state_);
-        if (!st)
-        {
-            ec = net::error::operation_aborted;
-            return true;
-        }
-        auto& stream = st->stream;
-        if (stream.is_ssl())
-        {
-            return false;
-        }
-        ec.clear();
-        auto& sock = stream.socket();
-        for (;;)
-        {
-            if (sr.is_done())
-            {
-                return true;
-            }
-            sr.prepare(ec);
-            if (ec)
-            {
-                return true;
-            }
-            if (sr.is_done())
-            {
-                return true;
-            }
-            auto const bufs = sr.buffers();
-            if (bufs.empty())
-            {
-                return true;
-            }
-            auto const n = sock.write_some(bufs, ec);
-            if (ec)
-            {
-                if (ec == net::error::would_block || ec == net::error::try_again)
-                {
-                    ec.clear();
-                    return false;
-                }
-                return true;
-            }
-            sr.consume(n);
-        }
-    }
-
-    net::awaitable<void>
-    session::write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec)
-    {
-#ifndef NDEBUG
-        auto const current_executor = co_await net::this_coro::executor;
-        assert(current_executor == net::any_io_executor(executor()) && "session::write_header must run on the connection's core executor");
-#endif
-        auto* st = std::get_if<http_state>(&state_);
-        if (!st)
-        {
-            ec = net::error::operation_aborted;
-            co_return;
-        }
-        auto& stream = st->stream;
-        timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
-        co_await httplib::http::async_write_response_header(stream, sr, ec);
-    }
-
-    net::awaitable<void>
-    session::write(httplib::http::response_serializer& sr, boost::system::error_code& ec)
-    {
-#ifndef NDEBUG
-        auto const current_executor = co_await net::this_coro::executor;
-        assert(current_executor == net::any_io_executor(executor()) && "session::write must run on the connection's core executor");
-#endif
-        auto* st = std::get_if<http_state>(&state_);
-        if (!st)
-        {
-            ec = net::error::operation_aborted;
-            co_return;
-        }
-        auto& stream = st->stream;
-        timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
-        co_await httplib::http::async_write_response(stream, sr, ec);
-    }
-
-    net::awaitable<bool>
-    session::async_write(request const& req, response& resp)
-    {
-        auto& impl = get_impl(resp);
-        if (get_impl(resp).stream_incomplete())
-        {
-            resp.keep_alive(false);
-        }
-
-        if (impl.header_sent())
-        {
-            co_return true;
-        }
-
-#ifdef HTTPLIB_ENABLED_COMPRESS
-        detail::apply_content_negotiation(req, resp, server_impl_->get_compress_predicate());
-#endif
-        auto& writer = get_impl(resp).writer();
-
-        // HEAD 只写头，一个 body 字节都不写。body 仍留在 source_ 里不消费——这样
-        // prepare_payload 照样按真实 source 算出分帧，HEAD 的头与同一 URL 的 GET 逐字相同
-        // （RFC 9112 §6.3）。不要改成"先 discard_body() 再整消息写"：丢了 source 之后分帧
-        // 无从重算，配了 Content-Encoding 时会落成 Content-Length: 0（谎报资源为空）；而走完
-        // 收尾写又会给 chunked 响应补上 "0\r\n\r\n" 终止块，那几字节就是 body。
-        auto ec = co_await writer.write_message_coalesced(req.method() == http::method::head);
-        if (ec)
-        {
-            LOG_TRACE(server_impl_->get_logger(), "write http body failed: {}", ec.message());
-            co_return false;
-        }
-        co_return true;
-    }
-
     void
     session::check_read_idle(std::chrono::steady_clock::time_point now) noexcept
     {
@@ -1170,7 +658,8 @@ namespace httplib::server
         {
             return;
         }
-        auto const timeout_ns = server_impl_->workers_.core(core_index_).idle_timeout_ns.load(std::memory_order_relaxed);
+        auto const timeout_ns
+            = server_impl_->workers_.core(core_index_).idle_timeout_ns.load(std::memory_order_relaxed);
         if (timeout_ns <= 0 || now - last_activity_ < std::chrono::nanoseconds(timeout_ns))
         {
             return;

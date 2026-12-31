@@ -14,21 +14,27 @@ namespace httplib::client
 {
 
     /**
-     * \brief HTTP/1.1 客户端：一个对象对应一条底层 TCP/TLS 连接。
+     * \brief HTTP 客户端逻辑端点。
      * \details
-     * 所有异步操作返回 awaitable，并在客户端自己的 strand（由构造传入的 executor
-     * 派生的 \c net::strand）上串行执行；连接在首次发送请求时惰性建立（DNS 解析、
-     * 握手、TLS 等），\ref close 之后再次发送会自动重连。非池化场景建议配合
-     * \ref http_client_pool 复用连接。
+     * 一个对象代表一个逻辑端点（host / port / scheme）及其策略配置；底层连接、
+     * 协议协商与并发能力由协议前端决定。当前实现使用 HTTP/1 前端：一个对象对应
+     * 一条底层 TCP/TLS 连接，所有异步操作返回 awaitable，并在客户端自己的 strand
+     * （由构造传入的 executor 派生的 \c net::strand）上串行执行；连接在首次发送
+     * 请求时惰性建立（DNS 解析、握手、TLS 等），\ref close 之后再次发送会自动重连。
+     * 非池化场景建议配合 \ref http_client_pool 复用连接。未来接入 HTTP/2、HTTP/3
+     * 前端后，同一逻辑端点可在多条流上并发交换，具体并发度由前端决定。
      *
-     * \par 单飞行约束
-     * 同一时刻同一 client 上最多只允许「一个请求在途」（single-flight）。eager
-     * 请求返回即该请求结束；lazy 请求必须等响应体读完（见 \ref response::is_body_done）
-     * 才算结束。该约束未做防护：违反会导致同一 socket 的交错读写（未定义行为）。
+     * \par 单飞与并发能力
+     * 并发约束按前端能力决定而非对所有协议固定。HTTP/1 前端同一时刻只允许一个
+     * 交换：在前一请求仍在写或等待响应头、或已有交换的响应体尚未读完时，新请求
+     * （包括 eager 请求与 lazy 的 \c write_header）返回
+     * \c client::error::already_in_use。lazy 请求的 writer 存活期间始终占用连接
+     * （即使尚未发送或上一次交换已完成），释放 writer 后才解除占用。支持多路复用
+     * 的前端可为每个请求分配独立流，并允许同一 client 并发多个请求。
      *
      * \par 线程安全
      * 不可拷贝。除标注「可任意线程调用」的配置接口外，其余接口建议在连接空闲时
-     * （无在途请求、无未读完的 lazy 响应）调用。
+     * （无在途请求、无未读完的 lazy 响应）调用；底层串行化由协议前端的执行器承担。
      *
      * \note 完整 strand 拓扑、超时计时与「必须空闲时调用」的接口清单见仓库根目录的
      *       \c docs/zh/thread-model.md。

@@ -9,23 +9,22 @@
 #include <optional>
 #include <string>
 
-namespace httplib::server
+namespace httplib::http
 {
-    /** 服务端请求解析器（llhttp 驱动）。
+    /** HTTP/1 请求解析器（llhttp 驱动）。
 
         头部由 llhttp 解析并填充到私有 HTTP 消息模型（字段集合按请求 arena 分配），
         与既有 request 接口保持同一数据形态；body 不再经过 flat_buffer 中转：
-          - Content-Length：由 session 直接从流读入调用方目标缓冲；
+          - Content-Length：由调用方直接从流读入目标缓冲；
           - chunked：llhttp 只负责分帧，on_body 把负载直接写入调用方目标缓冲。
 
         解析在 headers_complete 回调处暂停（HPE_PAUSED），以便把头部之后的字节
-        原样留给 session 的连接级读缓冲：它们可能是 body 前缀，也可能是管道化的
-        下一个请求。
+        原样留给连接级读缓冲：它们可能是 body 前缀，也可能是管道化的下一个请求。
     */
-    class server_request_parser
+    class request_parser
     {
       public:
-        using message_type = httplib::http::message;
+        using message_type = httplib::http::request_message;
 
         enum class body_mode
         {
@@ -34,16 +33,15 @@ namespace httplib::server
             chunked,
         };
 
-        server_request_parser(std::pmr::memory_resource* arena, std::uint64_t header_limit, std::uint64_t body_limit);
-        ~server_request_parser();
+        request_parser(std::pmr::memory_resource* arena, std::uint64_t header_limit, std::uint64_t body_limit);
+        ~request_parser();
 
-        server_request_parser(server_request_parser const&) = delete;
-        server_request_parser& operator=(server_request_parser const&) = delete;
-        server_request_parser(server_request_parser&& other) noexcept;
+        request_parser(request_parser const&) = delete;
+        request_parser& operator=(request_parser const&) = delete;
+        request_parser(request_parser&& other) noexcept;
 
         /// 原地重置到下一条请求；保留 message_ 字段集合与暂存字符串的容量。
-        void
-        restart(std::pmr::memory_resource* arena, std::uint64_t header_limit, std::uint64_t body_limit);
+        void restart(std::pmr::memory_resource* arena, std::uint64_t header_limit, std::uint64_t body_limit);
 
         message_type&
         get() noexcept
@@ -111,10 +109,10 @@ namespace httplib::server
                                   boost::system::error_code& ec);
 
       private:
-        static server_request_parser&
+        static request_parser&
         from(llhttp_t* p) noexcept
         {
-            return *static_cast<server_request_parser*>(p->data);
+            return *static_cast<request_parser*>(p->data);
         }
 
         static llhttp_settings_t const& settings();
@@ -164,4 +162,4 @@ namespace httplib::server
         // 之后到下一次修改 message_ 之前有效，避免把 value 先收进暂存串再复制一遍。
         std::pmr::string* value_sink_ = nullptr;
     };
-} // namespace httplib::server
+} // namespace httplib::http

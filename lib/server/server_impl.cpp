@@ -71,15 +71,6 @@ namespace httplib::server
             return params;
         }
 
-        static bool
-        default_compress_content_type(std::string_view content_type)
-        {
-            return content_type.starts_with("text/") || content_type.starts_with("application/json")
-                   || content_type.starts_with("application/javascript") || content_type.starts_with("application/xml")
-                   || content_type.starts_with("application/xhtml+xml") || content_type.starts_with("image/svg+xml")
-                   || content_type.starts_with("application/ld+json");
-        }
-
         static std::string
         read_file_fast(fs::path const& path)
         {
@@ -129,13 +120,9 @@ namespace httplib::server
     } // namespace detail
 
     http_server::impl::impl(std::size_t io_threads)
-        : default_logger_(httplib::detail::make_console_logger("httplib.server"))
-        , logger_(default_logger_)
-        , compress_(http_server::compress_predicate(&detail::default_compress_content_type))
-        , form_data_(httplib::form_data::param { .max_file_size = 10 * 1024 * 1024, .remove_uploaded_files = true })
+        : server_context(std::make_shared<router_impl>())
         , workers_(io_threads)
-        , router_backend_(std::make_shared<router_impl>())
-        , router_(sub_router::impl::make_root(router_backend_))
+        , router_(sub_router::impl::make_root(router_backend_ptr()))
         , stop_event_(workers_.control_executor())
         , session_event_(workers_.control_executor())
     {
@@ -143,23 +130,16 @@ namespace httplib::server
     }
 
     http_server::impl::impl(net::any_io_executor const& ex, std::size_t concurrency)
-        : default_logger_(httplib::detail::make_console_logger("httplib.server"))
-        , logger_(default_logger_)
-        , compress_(http_server::compress_predicate(&detail::default_compress_content_type))
-        , form_data_(httplib::form_data::param { .max_file_size = 10 * 1024 * 1024, .remove_uploaded_files = true })
+        : server_context(std::make_shared<router_impl>())
         , workers_(ex, concurrency)
-        , router_backend_(std::make_shared<router_impl>())
-        , router_(sub_router::impl::make_root(router_backend_))
+        , router_(sub_router::impl::make_root(router_backend_ptr()))
         , stop_event_(workers_.control_executor())
         , session_event_(workers_.control_executor())
     {
         set_read_timeout(read_timeout());
     }
 
-    http_server::impl::~impl()
-    {
-        workers_.shutdown();
-    }
+    http_server::impl::~impl() { workers_.shutdown(); }
 
     std::vector<net::any_io_executor>
     http_server::impl::executors() const noexcept
@@ -355,7 +335,7 @@ namespace httplib::server
     router_impl&
     http_server::impl::router_backend()
     {
-        return *router_backend_;
+        return server_context::router_backend();
     }
 
     net::awaitable<void>
@@ -466,7 +446,7 @@ namespace httplib::server
                     net::post(core->executor, [c = core.get()]() { c->stop_idle_scan(); });
                     co_await core->scheduler->async_stop();
                 }
-                router_backend_->reset();
+                router_backend().reset();
                 running_ = false;
                 session_event_.close();
                 stop_event_.close();
@@ -644,7 +624,7 @@ namespace httplib::server
     void
     http_server::impl::set_read_timeout(std::chrono::steady_clock::duration const& dur)
     {
-        read_timeout_.store(dur);
+        server_context::set_read_timeout(dur);
         auto const ns = static_cast<std::int64_t>(dur.count());
         for (auto& core : workers_.cores())
         {
@@ -655,51 +635,19 @@ namespace httplib::server
     void
     http_server::impl::set_write_timeout(std::chrono::steady_clock::duration const& dur)
     {
-        write_timeout_.store(dur);
+        server_context::set_write_timeout(dur);
     }
 
     void
     http_server::impl::set_websocket_idle_timeout(std::chrono::steady_clock::duration const& dur)
     {
-        websocket_idle_timeout_.store(dur);
-    }
-
-    std::chrono::steady_clock::duration
-    http_server::impl::websocket_idle_timeout() const
-    {
-        return websocket_idle_timeout_.load();
+        server_context::set_websocket_idle_timeout(dur);
     }
 
     tcp::endpoint const&
     http_server::impl::local_endpoint() const
     {
         return local_endpoint_;
-    }
-
-    void
-    http_server::impl::set_compress_content_types(http_server::compress_predicate predicate)
-    {
-        if (!predicate)
-        {
-            predicate = &detail::default_compress_content_type;
-        }
-        compress_.update([&](http_server::compress_predicate& cur) { cur = std::move(predicate); });
-    }
-
-    void
-    http_server::impl::set_form_data_params(httplib::form_data::param const& params)
-    {
-        form_data_.update([&](httplib::form_data::param& cur) { cur = params; });
-    }
-
-    void
-    http_server::impl::set_logger(std::shared_ptr<spdlog::logger> logger)
-    {
-        if (!logger)
-        {
-            logger = default_logger_;
-        }
-        logger_.update([&](std::shared_ptr<spdlog::logger>& cur) { cur = std::move(logger); });
     }
 
     void
@@ -770,8 +718,8 @@ namespace httplib::server
                                          std::shared_ptr<upstream_provider> provider,
                                          http_server::proxy_interceptor_factory factory)
     {
-        auto proxy_pool = std::make_shared<client::http_client_pool>(workers_.executor(),
-                                                                     detail::make_proxy_pool_params());
+        auto proxy_pool
+            = std::make_shared<client::http_client_pool>(workers_.executor(), detail::make_proxy_pool_params());
 
         std::string prefix = detail::strip_proxy_prefix(location);
 
@@ -1008,21 +956,6 @@ namespace httplib::server
     http_server::set_trusted_proxies(std::vector<std::string> const& cidrs)
     {
         impl_->set_trusted_proxies(cidrs);
-    }
-
-    void
-    http_server::impl::set_trusted_proxies(std::vector<std::string> const& cidrs)
-    {
-        // 空列表归一化成空指针：get_client_ip() 用它表示「不采信任何 XFF」，
-        // 避免每个请求都带着一个空的可信集合到处传。
-        if (cidrs.empty())
-        {
-            trusted_proxies_.reset();
-        }
-        else
-        {
-            trusted_proxies_ = std::make_shared<trusted_proxies>(cidrs);
-        }
     }
 
     void

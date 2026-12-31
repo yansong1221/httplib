@@ -7,7 +7,7 @@
 #include "httplib/server/response.hpp"
 #include "httplib/server/stream_writer.hpp"
 #include "httplib/version.hpp"
-#include "session.hpp"
+#include "server/core/exchange.hpp"
 #include "util/mime_types.hpp"
 #include <ctime>
 #include <fmt/format.h>
@@ -63,14 +63,14 @@ namespace httplib::server
         }
     } // namespace detail
 
-    class response::impl : public httplib::detail::body_writer<false, session>
+    class response::impl : public httplib::detail::body_writer<false, http_exchange>
     {
       public:
-        using body_writer_t = httplib::detail::body_writer<false, session>;
+        using body_writer_t = httplib::detail::body_writer<false, http_exchange>;
 
         impl(unsigned int version,
              bool keep_alive,
-             std::shared_ptr<session> conn,
+             std::shared_ptr<http_exchange> conn,
              std::pmr::memory_resource* arena = nullptr)
             : body_writer_t(arena, conn)
             , conn_(std::move(conn))
@@ -292,24 +292,24 @@ namespace httplib::server
         static response
         create(unsigned int version,
                bool keep_alive,
-               std::shared_ptr<session> conn,
+               std::shared_ptr<http_exchange> conn,
                std::pmr::memory_resource* arena = nullptr)
         {
             if (arena)
             {
-                return response(std::allocate_shared<response::impl>(
-                    std::pmr::polymorphic_allocator<response::impl> { arena },
-                    version,
-                    keep_alive,
-                    std::move(conn),
-                    arena));
+                return response(
+                    std::allocate_shared<response::impl>(std::pmr::polymorphic_allocator<response::impl> { arena },
+                                                         version,
+                                                         keep_alive,
+                                                         std::move(conn),
+                                                         arena));
             }
             return response(std::make_shared<response::impl>(version, keep_alive, std::move(conn), arena));
         }
 
         std::shared_ptr<stream_writer> stream_writer_;
-        // 连接所有者（session）：提供写流与写超时，作用同 request 的 reader_。
-        std::shared_ptr<session> conn_;
+        // 交换所有者：提供写流与写超时，作用同 request 的读取端。
+        std::shared_ptr<http_exchange> conn_;
         /// 复用代次：每次 restart 递增，旧 stream_writer 持有旧代次并返回 operation_aborted。
         std::uint64_t epoch_ = 1;
     };

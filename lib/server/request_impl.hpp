@@ -7,8 +7,7 @@
 #include "httplib/util/misc.hpp"
 #include "httplib/util/string_hash.hpp"
 #include "path_segments.hpp"
-#include "request_parser.hpp"
-#include "session.hpp"
+#include "server/core/exchange.hpp"
 #include "trusted_proxies.hpp"
 #include "util/pmr_string_map.hpp"
 #include <algorithm>
@@ -24,23 +23,22 @@
 namespace httplib::server
 {
 
-    class request::impl : public httplib::detail::body_reader<true, session, server_request_parser>
+    class request::impl : public httplib::detail::body_reader<true, http_exchange, exchange_request_view>
     {
       public:
-        using body_reader_t = httplib::detail::body_reader<true, session, server_request_parser>;
+        using body_reader_t = httplib::detail::body_reader<true, http_exchange, exchange_request_view>;
         using param_map = httplib::detail::pmr_string_map<std::pmr::string>;
 
-        impl(std::shared_ptr<session> conn,
+        impl(std::shared_ptr<http_exchange> conn,
              tcp::endpoint const& local_endpoint,
              tcp::endpoint const& remote_endpoint,
              bool is_ssl,
              std::pmr::memory_resource* arena,
-             std::uint64_t header_limit,
              std::uint64_t body_limit,
              httplib::form_data::param const* form_data_params)
             : body_reader_t(conn->executor(),
                             conn.get(),
-                            server_request_parser(arena, header_limit, body_limit),
+                            exchange_request_view(conn.get()),
                             body_limit,
                             {},
                             arena,
@@ -55,8 +53,7 @@ namespace httplib::server
             set_form_data_params(form_data_params);
         }
 
-        // server_request_parser 的移动构造会重绑定 llhttp 回调的 this 指针；
-        // impl 自身只在 make_unique 后整体移入 request，不移动。
+        // http_exchange 持有解析器；impl 自身只在 make_unique 后整体移入 request，不移动。
         // 注意：WS 升级时 request 移交给 websocket_conn_impl，可能比 session 活得更久，
         // 因此 request::impl 自身不能从连接级 arena 分配。
         impl(impl&& other) noexcept = delete;
@@ -70,7 +67,6 @@ namespace httplib::server
                 tcp::endpoint const& remote_endpoint,
                 bool is_ssl,
                 std::pmr::memory_resource* arena,
-                std::uint64_t header_limit,
                 std::uint64_t body_limit,
                 httplib::form_data::param const* form_data_params)
         {
@@ -82,14 +78,7 @@ namespace httplib::server
             path_params_.clear();
             query_params_loaded_ = false;
             data_.clear();
-            this->restart_parser(arena, header_limit, body_limit);
             this->reset_for_reuse(body_limit, arena, form_data_params);
-        }
-
-        server_request_parser&
-        parser() noexcept
-        {
-            return this->raw_parser();
         }
 
         std::string_view
@@ -131,8 +120,7 @@ namespace httplib::server
             {
                 auto const target = get().target();
                 auto const pos = target.find('?');
-                query_params_.decode(pos == std::string_view::npos ? std::string_view {}
-                                                                  : target.substr(pos + 1));
+                query_params_.decode(pos == std::string_view::npos ? std::string_view {} : target.substr(pos + 1));
                 query_params_loaded_ = true;
             }
             return query_params_;
@@ -244,14 +232,13 @@ namespace httplib::server
         }
 
         // 常规请求：header_parser 归入 lazy 读取栈，随时可流式读取或全量物化
-        // （session 提供连接读取接口，作用同 client 的 parent_）。
+        // （http_exchange 提供交换级读取接口，作用同 client 的 parent_）。
         static request
-        make_request(std::shared_ptr<session> conn,
+        make_request(std::shared_ptr<http_exchange> conn,
                      tcp::endpoint const& local_endpoint,
                      tcp::endpoint const& remote_endpoint,
                      bool is_ssl,
                      std::pmr::memory_resource* arena,
-                     std::uint64_t header_limit,
                      std::uint64_t body_limit,
                      httplib::form_data::param const* form_data_params)
         {
@@ -260,20 +247,19 @@ namespace httplib::server
                                                          remote_endpoint,
                                                          is_ssl,
                                                          arena,
-                                                         header_limit,
                                                          body_limit,
                                                          form_data_params);
             return request(std::move(_impl));
         }
 
       private:
-        // 连接所有者（session），作用同 client 的 parent_（http_client::impl）。
-        // 共享所有权：请求对其所依赖的连接读取栈保持强引用，避免裸指针悬空。
-        // 必须声明在最前面：成员按声明逆序析构，这样在 request 可能是 session
-        // 最后一个持有者时，decoded_segments_ / path_params_ 等依赖 session arena
-        // 的成员会先析构，再释放 conn_ 触发 session 析构（arena 随之销毁）。
+        // 交换所有者，作用同 client 的交换所有者（client_exchange）。
+        // 共享所有权：请求对其所依赖的交换读取栈保持强引用，避免裸指针悬空。
+        // 必须声明在最前面：成员按声明逆序析构，这样在 request 可能是交换
+        // 最后一个持有者时，decoded_segments_ / path_params_ 等依赖交换 arena
+        // 的成员会先析构，再释放 conn_ 触发连接析构（arena 随之销毁）。
         // body_reader 基类在其后析构，但不访问 source_。
-        std::shared_ptr<session> conn_;
+        std::shared_ptr<http_exchange> conn_;
 
         /// 按字面 '/' 分段后逐段解码的结果；段边界不会因 %2F 丢失。
         /// path() 直接从 parser 的 target 切分；decoded_path() 不缓存，按需解码即可。

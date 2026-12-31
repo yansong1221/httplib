@@ -1,20 +1,23 @@
 #pragma once
 
 #include "body/body_writer.hpp"
-#include "client_impl.h"
+#include "client/core/exchange.hpp"
+#include "client/core/frontend.hpp"
+#include "client/core/retry.hpp"
 #include "httplib/client/error.hpp"
 #include "httplib/client/lazy_request.hpp"
-#include "response_impl.h"
 #include "httplib/version.hpp"
-#include <limits>
+#include "response_impl.h"
+#include <boost/system/error_code.hpp>
 #include <memory>
+#include <string_view>
 
 namespace httplib::client
 {
-    class http_client::impl::lazy_request_impl final
+    class lazy_request_impl final
         : public lazy_request
         , public std::enable_shared_from_this<lazy_request_impl>
-        , public httplib::detail::body_writer<true, http_client::impl>
+        , public httplib::detail::body_writer<true, client_exchange>
     {
         /// 仅实现层可见：relay 是反向代理的透传语义，不属于公共 lazy_request 契约。
         enum class mode
@@ -24,18 +27,22 @@ namespace httplib::client
         };
 
       public:
-        using body_writer_t = httplib::detail::body_writer<true, http_client::impl>;
+        using body_writer_t = httplib::detail::body_writer<true, client_exchange>;
 
-        explicit lazy_request_impl(net::any_io_executor ex, std::shared_ptr<http_client::impl> parent)
-            : parent_(std::move(parent))
+        explicit lazy_request_impl(std::shared_ptr<client_frontend> frontend) : frontend_(std::move(frontend))
         {
-            attach(parent_.get(), std::move(ex));
-            ++parent_->live_writers_;
+            if (frontend_)
+            {
+                frontend_->add_writer();
+            }
         }
         ~lazy_request_impl() override
         {
             // writer 存活期间连接被排除在池外；最后一个 writer 释放后才能复用。
-            --parent_->live_writers_;
+            if (frontend_)
+            {
+                frontend_->remove_writer();
+            }
         }
         net::awaitable<void>
         write_header(httplib::http::method method,
@@ -59,7 +66,7 @@ namespace httplib::client
         net::awaitable<void>
         write_body(net::const_buffer const& data, bool more, boost::system::error_code& ec) override
         {
-            if (!parent_)
+            if (!frontend_ready())
             {
                 ec = make_error_code(error::not_initialized);
                 co_return;
@@ -76,17 +83,19 @@ namespace httplib::client
         net::awaitable<boost::system::result<client::response>>
         read_response_lazy() override
         {
-            if (!parent_)
+            if (!frontend_ready() || !exchange_)
             {
                 co_return make_error_code(error::not_initialized);
             }
-            co_return co_await parent_->read_response_lazy(this->base().method());
+            co_return co_await response::impl::read(exchange_,
+                                                    this->base().method(),
+                                                    frontend_->config()->body_limit.load());
         }
 
         net::awaitable<boost::system::result<client::response>>
         read_response() override
         {
-            if (!parent_)
+            if (!frontend_ready())
             {
                 co_return make_error_code(error::not_initialized);
             }
@@ -105,6 +114,12 @@ namespace httplib::client
         }
 
       private:
+        bool
+        frontend_ready() const noexcept
+        {
+            return frontend_ != nullptr;
+        }
+
         net::awaitable<void>
         write_header_impl(httplib::http::method method,
                           std::string_view target,
@@ -112,7 +127,7 @@ namespace httplib::client
                           mode m,
                           boost::system::error_code& ec)
         {
-            if (!parent_)
+            if (!frontend_)
             {
                 ec = make_error_code(error::not_initialized);
                 co_return;
@@ -120,13 +135,23 @@ namespace httplib::client
 
             // 真正开始发送才登记：同一 client 单飞，且上一条响应体必须已读完。
             // 失败时保持 writer 原状，不修改消息，便于调用方修正后重试。
-            ec = parent_->begin_write(shared_from_this());
+            boost::system::error_code exchange_ec;
+            auto exchange = co_await frontend_->begin_exchange(shared_from_this(), exchange_ec);
+            ec = exchange_ec;
             if (ec)
             {
                 co_return;
             }
+            if (!exchange)
+            {
+                ec = make_error_code(error::not_initialized);
+                co_return;
+            }
+            exchange_ = std::move(exchange);
+            this->attach(exchange_.get(), exchange_->executor());
 
             this->reset();
+            this->reset_header_sent();
             this->base().clear();
             this->base().method(method);
             this->base().target(target);
@@ -136,7 +161,7 @@ namespace httplib::client
             {
                 this->base().set(f.name_string(), f.value());
             }
-            this->base().set(httplib::http::field::host, parent_->host_value_);
+            this->base().set(httplib::http::field::host, frontend_->host_value());
             this->keep_alive(true);
             mode_ = m;
             // chunked 自带分帧；relay 保留调用方配置的分帧。
@@ -144,10 +169,11 @@ namespace httplib::client
             {
                 this->chunked(true);
             }
-            ec = co_await this->begin_stream();
+            ec = co_await detail::begin_stream_with_retry(*exchange_, *this);
         }
 
-        std::shared_ptr<http_client::impl> parent_;
+        std::shared_ptr<client_frontend> frontend_;
+        std::shared_ptr<client_exchange> exchange_;
         mode mode_ = mode::chunked;
     };
 } // namespace httplib::client

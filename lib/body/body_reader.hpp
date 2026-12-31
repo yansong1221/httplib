@@ -11,6 +11,7 @@
 #include <boost/json/value.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/result.hpp>
+#include <concepts>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -38,7 +39,7 @@ namespace httplib::detail
             template <typename Parser>
             net::awaitable<void> read_some(Parser& parser, boost::system::error_code& ec);
 
-        body 读取完成后写入本对象的 body_state；派生方如需副作用（如 client 清理 read_impl_），
+        body 读取完成后写入本对象的 body_state；派生方如需副作用（如 client 释放响应读槽位），
         在构造时传入 on_stored 回调。
     */
     template <bool IsRequest, typename Source, typename RawParser>
@@ -50,7 +51,7 @@ namespace httplib::detail
 
         static constexpr std::size_t staging_size = 64 * 1024;
 
-        /// HeaderParser 是客户端或服务端自己的解析器（httplib::http::parser / server_request_parser），
+        /// HeaderParser 是客户端或服务端自己的解析器（httplib::http::response_parser / request_parser），
         /// 直接移动构造 raw_parser_。
         template <typename HeaderParser>
         body_reader(net::any_io_executor executor,
@@ -256,8 +257,10 @@ namespace httplib::detail
         read_form_data(httplib::form_data::param params = {})
         {
             std::string content_type(raw_parser_.get()["Content-Type"]);
-            auto ec = co_await read_body_impl(httplib::detail::make_sink<httplib::detail::form_data_sink>(
-                arena_, std::move(content_type), std::move(params)));
+            auto ec = co_await read_body_impl(
+                httplib::detail::make_sink<httplib::detail::form_data_sink>(arena_,
+                                                                            std::move(content_type),
+                                                                            std::move(params)));
             if (ec)
             {
                 co_return ec;
@@ -368,8 +371,7 @@ namespace httplib::detail
             }
 
             auto const encoding = raw_parser_.get()["Content-Encoding"];
-            auto direct = is_identity_encoding(encoding) ? sink.direct_buffer(content_length)
-                                                         : net::mutable_buffer {};
+            auto direct = is_identity_encoding(encoding) ? sink.direct_buffer(content_length) : net::mutable_buffer {};
             if (direct.size() > 0)
             {
                 // 明文且已知长度：直接写入 sink 提供的缓冲，省掉 staging 拷贝与 64KB 协程帧。
@@ -414,7 +416,8 @@ namespace httplib::detail
             while (!raw_parser_.is_done() && offset < buf.size())
             {
                 auto const n = co_await read_some_raw_locked(
-                    net::buffer(static_cast<char*>(buf.data()) + offset, buf.size() - offset), ec);
+                    net::buffer(static_cast<char*>(buf.data()) + offset, buf.size() - offset),
+                    ec);
                 if (ec || n == 0)
                 {
                     break;
@@ -464,6 +467,23 @@ namespace httplib::detail
                 ec = {};
                 co_return 0;
             }
+            constexpr bool semantic_source_v = []() constexpr
+            {
+                if constexpr (IsRequest)
+                {
+                    return requires(Source& source, net::mutable_buffer buffer, boost::system::error_code& error) {
+                        { source.read_request_body(buffer, error) } -> std::convertible_to<net::awaitable<std::size_t>>;
+                    };
+                }
+                else
+                {
+                    return requires(Source& source, net::mutable_buffer buffer, boost::system::error_code& error) {
+                        {
+                            source.read_response_body(buffer, error)
+                        } -> std::convertible_to<net::awaitable<std::size_t>>;
+                    };
+                }
+            }();
             for (;;)
             {
                 if (raw_parser_.is_done())
@@ -473,24 +493,54 @@ namespace httplib::detail
                 }
                 stream_started_ = true;
 
-                auto& body = raw_parser_.get().body();
-                body.data = buf.data();
-                body.size = buf.size();
-
-                co_await source_->read_some(raw_parser_, ec);
-                if (ec == httplib::http::error::need_buffer)
+                if constexpr (semantic_source_v)
                 {
+                    std::size_t n = 0;
+                    if constexpr (IsRequest)
+                    {
+                        n = co_await source_->read_request_body(buf, ec);
+                    }
+                    else
+                    {
+                        n = co_await source_->read_response_body(buf, ec);
+                    }
+                    if (ec == httplib::http::error::need_buffer)
+                    {
+                        ec = {};
+                    }
+                    if (n > 0)
+                    {
+                        co_return n;
+                    }
+                    if (ec)
+                    {
+                        co_return 0;
+                    }
+                    // 语义契约：返回 0 表示 body 结束（无需再探测）。
                     ec = {};
-                }
-
-                auto consumed = buf.size() - body.size;
-                if (consumed > 0)
-                {
-                    co_return consumed;
-                }
-                if (ec)
-                {
                     co_return 0;
+                }
+                else
+                {
+                    auto& body = raw_parser_.get().body();
+                    body.data = buf.data();
+                    body.size = buf.size();
+
+                    co_await source_->read_some(raw_parser_, ec);
+                    if (ec == httplib::http::error::need_buffer)
+                    {
+                        ec = {};
+                    }
+
+                    auto consumed = buf.size() - body.size;
+                    if (consumed > 0)
+                    {
+                        co_return consumed;
+                    }
+                    if (ec)
+                    {
+                        co_return 0;
+                    }
                 }
             }
         }

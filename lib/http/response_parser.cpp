@@ -1,4 +1,4 @@
-#include "http/parser.h"
+#include "http/response_parser.h"
 #include "http/error.h"
 #include <algorithm>
 #include <cstring>
@@ -6,13 +6,13 @@
 
 namespace httplib::http
 {
-    parser::parser() : message_()
+    response_parser::response_parser() : message_()
     {
         llhttp_init(&llhttp_, HTTP_RESPONSE, &settings());
         llhttp_.data = this;
     }
 
-    parser::parser(parser&& other) noexcept
+    response_parser::response_parser(response_parser&& other) noexcept
         : llhttp_(other.llhttp_)
         , message_(std::move(other.message_))
         , reason_(std::move(other.reason_))
@@ -34,8 +34,8 @@ namespace httplib::http
         llhttp_.data = this;
     }
 
-    parser&
-    parser::operator=(parser&& other) noexcept
+    response_parser&
+    response_parser::operator=(response_parser&& other) noexcept
     {
         if (this != &other)
         {
@@ -61,29 +61,29 @@ namespace httplib::http
         return *this;
     }
 
-    parser::~parser() = default;
+    response_parser::~response_parser() = default;
 
     llhttp_settings_t const&
-    parser::settings()
+    response_parser::settings()
     {
         static llhttp_settings_t const s = []
         {
             llhttp_settings_t settings;
             llhttp_settings_init(&settings);
-            settings.on_status = &parser::on_status;
-            settings.on_header_field = &parser::on_header_field;
-            settings.on_header_value = &parser::on_header_value;
-            settings.on_header_value_complete = &parser::on_header_value_complete;
-            settings.on_headers_complete = &parser::on_headers_complete;
-            settings.on_body = &parser::on_body;
-            settings.on_message_complete = &parser::on_message_complete;
+            settings.on_status = &response_parser::on_status;
+            settings.on_header_field = &response_parser::on_header_field;
+            settings.on_header_value = &response_parser::on_header_value;
+            settings.on_header_value_complete = &response_parser::on_header_value_complete;
+            settings.on_headers_complete = &response_parser::on_headers_complete;
+            settings.on_body = &response_parser::on_body;
+            settings.on_message_complete = &response_parser::on_message_complete;
             return settings;
         }();
         return s;
     }
 
     int
-    parser::on_status(llhttp_t* p, char const* at, std::size_t len)
+    response_parser::on_status(llhttp_t* p, char const* at, std::size_t len)
     {
         auto& self = from(p);
         self.reason_.append(at, len);
@@ -91,7 +91,7 @@ namespace httplib::http
     }
 
     int
-    parser::on_header_field(llhttp_t* p, char const* at, std::size_t len)
+    response_parser::on_header_field(llhttp_t* p, char const* at, std::size_t len)
     {
         auto& self = from(p);
         self.field_.append(at, len);
@@ -99,7 +99,7 @@ namespace httplib::http
     }
 
     int
-    parser::on_header_value(llhttp_t* p, char const* at, std::size_t len)
+    response_parser::on_header_value(llhttp_t* p, char const* at, std::size_t len)
     {
         auto& self = from(p);
         self.value_.append(at, len);
@@ -107,7 +107,7 @@ namespace httplib::http
     }
 
     int
-    parser::on_header_value_complete(llhttp_t* p)
+    response_parser::on_header_value_complete(llhttp_t* p)
     {
         auto& self = from(p);
         self.message_.insert(std::string_view(self.field_.data(), self.field_.size()),
@@ -118,7 +118,7 @@ namespace httplib::http
     }
 
     int
-    parser::on_headers_complete(llhttp_t* p)
+    response_parser::on_headers_complete(llhttp_t* p)
     {
         auto& self = from(p);
 
@@ -179,7 +179,7 @@ namespace httplib::http
     }
 
     int
-    parser::on_body(llhttp_t* p, char const* at, std::size_t len)
+    response_parser::on_body(llhttp_t* p, char const* at, std::size_t len)
     {
         auto& self = from(p);
         if (self.body_bytes_ + len > self.body_limit_)
@@ -203,7 +203,7 @@ namespace httplib::http
     }
 
     int
-    parser::on_message_complete(llhttp_t* p)
+    response_parser::on_message_complete(llhttp_t* p)
     {
         auto& self = from(p);
         self.body_done_ = true;
@@ -211,7 +211,7 @@ namespace httplib::http
     }
 
     bool
-    parser::keep_alive() const noexcept
+    response_parser::keep_alive() const noexcept
     {
         if (!headers_done_)
         {
@@ -225,7 +225,7 @@ namespace httplib::http
     }
 
     std::size_t
-    parser::feed_head(char const* data, std::size_t len, boost::system::error_code& ec)
+    response_parser::feed_head(char const* data, std::size_t len, boost::system::error_code& ec)
     {
         ec.clear();
         if (headers_done_ || len == 0)
@@ -269,7 +269,7 @@ namespace httplib::http
     }
 
     std::size_t
-    parser::feed_body(char const* data, std::size_t len, boost::system::error_code& ec)
+    response_parser::feed_body(char const* data, std::size_t len, boost::system::error_code& ec)
     {
         ec.clear();
         if (body_done_ || len == 0)
@@ -339,7 +339,7 @@ namespace httplib::http
     }
 
     std::size_t
-    parser::feed_chunked(char const* data, std::size_t len, boost::system::error_code& ec)
+    response_parser::feed_chunked(char const* data, std::size_t len, boost::system::error_code& ec)
     {
         ec.clear();
         auto& body = message_.body();
@@ -394,7 +394,7 @@ namespace httplib::http
     }
 
     void
-    parser::resume_chunked() noexcept
+    response_parser::resume_chunked() noexcept
     {
         if (body_mode_ != body_mode::chunked || chunk_resumed_)
         {
@@ -408,7 +408,7 @@ namespace httplib::http
     }
 
     void
-    parser::finish_eof(boost::system::error_code& ec) noexcept
+    response_parser::finish_eof(boost::system::error_code& ec) noexcept
     {
         ec.clear();
         if (body_done_)
@@ -417,8 +417,7 @@ namespace httplib::http
         }
         if (!headers_done_)
         {
-            ec = got_some() ? make_error_code(error::partial_message)
-                            : make_error_code(error::end_of_stream);
+            ec = got_some() ? make_error_code(error::partial_message) : make_error_code(error::end_of_stream);
             return;
         }
         if (body_mode_ == body_mode::eof)
@@ -430,7 +429,7 @@ namespace httplib::http
     }
 
     boost::system::error_code
-    parser::map_error(llhttp_errno_t err)
+    response_parser::map_error(llhttp_errno_t err)
     {
         switch (err)
         {

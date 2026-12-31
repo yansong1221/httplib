@@ -19,10 +19,10 @@ namespace httplib::http
 {
     using httplib::detail::http_stream;
 
-    /// HTTP/1.x 消息序列化器（Message 为 message 请求或 response 响应）。
+    /// HTTP/1.x 消息序列化器（Message 为 request_message 请求或 response_message 响应）。
     ///
     /// 一次 prepare() 准备「头剩余 + 分帧前缀 + body 数据 + 分帧后缀 + 终止块」
-    /// 的 scatter-gather 缓冲序列，body 字节直接引用 message 的 buffer_body 数据
+    /// 的 scatter-gather 缓冲序列，body 字节直接引用消息的 buffer_body 数据
     /// 零拷贝落地；consume(n) 推进状态。write 驱动循环在头部与首块 body 同时就绪
     /// 时（合并写路径）一次写出全部字节。
     template <class Message>
@@ -117,8 +117,8 @@ namespace httplib::http
         std::size_t piece_count_ = 0;
     };
 
-    using request_serializer = serializer<message>;
-    using response_serializer = serializer<response>;
+    using request_serializer = serializer<request_message>;
+    using response_serializer = serializer<response_message>;
 
     /// 驱动 response_serializer 把头部写完（等价 http::async_write_header）。
     net::awaitable<void> async_write_response_header(http_stream& stream,

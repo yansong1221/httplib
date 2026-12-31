@@ -1,6 +1,6 @@
 #include "proxy_client_impl.h"
 #include "http/error.h"
-#include "http/parser.h"
+#include "http/response_parser.h"
 #include "http/serializer.h"
 #include "httplib/client/error.hpp"
 #include "httplib/util/misc.hpp"
@@ -83,7 +83,7 @@ namespace httplib::client
                     co_return;
                 }
 
-                httplib::http::message req;
+                httplib::http::request_message req;
                 req.method(httplib::http::method::connect);
                 req.target(target);
                 req.version(11);
@@ -102,7 +102,7 @@ namespace httplib::client
                 }
 
                 httplib::detail::fixed_read_buffer resp_buf;
-                httplib::http::parser parser;
+                httplib::http::response_parser parser;
                 for (;;)
                 {
                     if (resp_buf.size() > 0)

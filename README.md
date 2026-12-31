@@ -192,7 +192,8 @@ net::co_spawn(ex, [&]() -> net::awaitable<void> {
   `co_await` 的不变量必须用 mutex / atomic 保护，strand 只保证「不同时执行」。
 - **socket 读写由所属执行器串行化，路径上不加锁**：客户端借用连接 strand，服务端借用所属核
   的单线程执行器；每次操作前重新取 `stream_` 快照，并发 `close()` 只会让在途操作以错误码返回。
-- **同一 client 同时最多一个请求在途**（single-flight）。此约束无运行时防护，违反是未定义行为。
+- **并发能力由协议前端决定**：HTTP/1 前端单飞（同一 client 同时最多一个交换，冲突返回
+  `client::error::already_in_use`）；HTTP/2、HTTP/3 等多路复用前端可按流并发。业务层与共享层不感知具体协议。
 - **路由仅配置期可写**：`httplib::server::router` 内部没有锁，运行期注册路由是 UB。
 - **标量配置运行期可改**：一律 `std::atomic`；互不相关的指针/结构化配置各自用不可变快照槽，读侧无锁取裸指针，写侧替换并保留旧版本。
 

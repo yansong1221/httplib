@@ -109,9 +109,8 @@ namespace httplib::server::detail
                                   [&](std::string_view item)
                                   {
                                       auto pos = item.find('=');
-                                      auto key = pos == std::string_view::npos
-                                                     ? std::string(item)
-                                                     : std::string(item.substr(0, pos));
+                                      auto key = pos == std::string_view::npos ? std::string(item)
+                                                                               : std::string(item.substr(0, pos));
                                       boost::algorithm::trim(key);
                                       if (httplib::util::iequals(key, "Domain"))
                                       {
@@ -309,7 +308,7 @@ namespace httplib::server::detail
 
         boost::system::error_code ec;
         // 反代走内部 relay：保留上游分帧、按原始字节转发，不套 chunked / 压缩。
-        auto relay = std::static_pointer_cast<client::http_client::impl::lazy_request_impl>(writer_);
+        auto relay = std::static_pointer_cast<client::lazy_request_impl>(writer_);
         co_await relay->write_header_relay(req.method(), upstream_.target_path, upstream_headers_, ec);
         if (ec)
         {

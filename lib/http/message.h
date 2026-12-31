@@ -94,18 +94,18 @@ namespace httplib::http
     };
 
     /// 私有 HTTP 请求消息模型：在 message_base 上补 start-line 状态。
-    class message : public message_base<message>
+    class request_message : public message_base<request_message>
     {
       public:
-        using header_type = message;
-        using allocator_type = message_base<message>::allocator_type;
+        using header_type = request_message;
+        using allocator_type = message_base<request_message>::allocator_type;
 
-        explicit message(allocator_type alloc = {});
-        message(message const&) = delete;
-        message& operator=(message const&) = delete;
-        message(message&&) noexcept;
-        message& operator=(message&&);
-        ~message();
+        explicit request_message(allocator_type alloc = {});
+        request_message(request_message const&) = delete;
+        request_message& operator=(request_message const&) = delete;
+        request_message(request_message&&) noexcept;
+        request_message& operator=(request_message&&);
+        ~request_message();
 
         httplib::http::method method() const noexcept;
         void method(httplib::http::method m) noexcept;
@@ -123,18 +123,18 @@ namespace httplib::http
     };
 
     /// 私有 HTTP 响应消息模型：在 message_base 上补状态码与原因短语。
-    class response : public message_base<response>
+    class response_message : public message_base<response_message>
     {
       public:
-        using header_type = response;
-        using allocator_type = message_base<response>::allocator_type;
+        using header_type = response_message;
+        using allocator_type = message_base<response_message>::allocator_type;
 
-        explicit response(allocator_type alloc = {});
-        response(response const& other);
-        response(response&& other) noexcept;
-        response& operator=(response const& other);
-        response& operator=(response&& other) noexcept;
-        ~response();
+        explicit response_message(allocator_type alloc = {});
+        response_message(response_message const& other);
+        response_message(response_message&& other) noexcept;
+        response_message& operator=(response_message const& other);
+        response_message& operator=(response_message&& other) noexcept;
+        ~response_message();
 
         status result() const noexcept;
         void result(status s) noexcept;
@@ -153,5 +153,5 @@ namespace httplib::http
 
     /// 与 Beast websocket::is_upgrade 相同的判定：HTTP/1.1 + GET +
     /// Connection 含 upgrade + Upgrade 含 websocket。
-    bool is_websocket_upgrade(message const& req) noexcept;
+    bool is_websocket_upgrade(request_message const& req) noexcept;
 } // namespace httplib::http

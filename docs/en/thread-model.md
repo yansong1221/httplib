@@ -29,12 +29,13 @@ executor.
 
 Every `async_read` / `async_write` / `async_read_some` / `async_write_some` operation runs on
 the target executor and holds **no mutex** during the underlying socket operation. The client's
-read/write templates `co_spawn` onto the connection strand internally; the server's `session`
-read/write helpers require the caller to already be on the executor of the core owning the
-connection (that core's `io_context` is driven by a single thread, so connections on the same
-core are naturally serialized) and directly `co_await` the underlying I/O without an extra `co_spawn`
-layer. The benefit is no lock contention on the I/O path, and a `close()` posted from any thread
-is queued behind the in-flight I/O by the owning executor rather than tearing it apart.
+HTTP/1 exchange `co_spawn`s each semantic read/write entry point onto the connection strand; the
+server's `session` / `http1_exchange` asynchronous read/write helpers require the caller to
+already be on the executor of the core owning the connection (that core's `io_context` is driven
+by a single thread, so connections on the same core are naturally serialized) and directly
+`co_await` the underlying I/O without an extra `co_spawn` layer. The benefit is no lock contention
+on the I/O path, and a `close()` posted from any thread is queued behind the in-flight I/O by the
+owning executor rather than tearing it apart.
 
 The matching hard rule: **re-snapshot `stream_->load()` before every socket operation**. A
 concurrent `async_close()` that nulls `stream_` only makes in-flight operations return an error
@@ -185,48 +186,70 @@ Contract:
 
 ## 3. Client `http_client`
 
-### 3.1 One strand wraps the whole connection
+### 3.1 Layering and executors
 
-`http_client::impl` holds a `net::strand<net::any_io_executor> strand_`
-(`lib/client/client_impl.h:287`), which is also what `get_executor()` returns. The read/write
-templates (`async_write` / `async_write_some` / `async_read` / `async_read_some`) uniformly
-`co_spawn(strand_, ...)` and take a snapshot of `stream_.load()` before each operation.
+The client is split into three layers:
 
-### 3.2 Single-flight constraint
+- **Policy / business layer**: `http_client::impl` only holds the logical endpoint configuration
+  (sharing `std::shared_ptr<client_config>` with the frontend) plus redirect and retry policy;
+  `request` / `response` / `lazy_request` perform semantic reads and writes only through the
+  protocol-agnostic `client_exchange` interface and never see the HTTP/1 serializer, llhttp parser,
+  or socket.
+- **Protocol frontend**: `client_frontend` (currently `http1_frontend`) owns the connection,
+  protocol negotiation, exchange allocation, and connection-level lifecycle (DNS, connect/reconnect,
+  timeouts, rate limits, single-flight slots). The HTTP/1 frontend holds the connection strand
+  `net::strand<net::any_io_executor>` and resolver, and is what `executor()` returns.
+- **Protocol exchange**: `client_exchange` (currently `http1_exchange`) owns the wire details of a
+  single request/response exchange; HTTP/1 serialization, parsing, and framing live inside the
+  exchange, and each operation first `co_spawn`s/`dispatch`es onto the frontend strand. Every
+  socket operation re-snapshots `stream_.load()`.
 
-**At most one request may be in flight on the same client at a time.** An eager request is done
-when it returns; a lazy request's writer occupies the connection once created until the writer is
-destroyed (even if the request has not been sent yet or the previous exchange has completed).
+A future HTTP/2 or HTTP/3 frontend only needs to implement `client_frontend` and `client_exchange`
+to reuse the same business layer, redirect/retry policy, and response body reading stack.
 
-The lazy path has a runtime guard: the writer returned by `create_lazy_request()` registers in
-`begin_write()` when `write_header` runs. If a request is already in flight (including when the
-previous response of the same writer has not been read yet) or the previous response body has not
-been consumed, it returns `error::already_in_use` instead of silently interleaving reads/writes or
-pipelining a second request. The eager path (`async_send_request` and friends) is still a caller
-contract with no runtime guard.
+### 3.2 Single-flight and concurrency capability
 
-The connection pool uses `has_active_session()` to decide whether a connection can be reused
-(`lib/client/client_impl.h:83`): a live-writer count (`live_writers_`) > 0 means occupied, because
-an idle writer may call `write_header` again at any time; if the connection were lent to the next
-borrower, the old writer would write onto someone else's connection. Therefore when a handle
-holding a writer is returned, the connection is not put back into the pool but is closed when the
-writer is destroyed.
+**Concurrency is decided by the frontend.** The HTTP/1 frontend is single-flight: only one exchange
+at a time. `begin_exchange()` returns `error::already_in_use` while either the write slot or the
+read slot is occupied. Both eager requests (`async_send_request` and friends) and lazy
+`write_header` create their exchange through `begin_exchange()`, so both have a runtime guard
+rather than relying on caller discipline. A multiplexed frontend can allocate an independent stream
+per request and allow concurrent exchanges.
 
-### 3.3 `stream_mutex_` protects lazy session pairing
+Slot semantics:
 
-`std::recursive_mutex stream_mutex_` (`lib/client/client_impl.h:303`) protects only two things:
-the pair of `weak_ptr`s `write_impl_` and `read_impl_` (the **in-flight markers** of the write
-and read sides: `write_impl_` is registered when `write_header` starts and cleared when the
-response header arrives; `read_impl_` is registered when the response is created and cleared when
-the body has been read), used by `has_active_session()`, `begin_write()`, and
-`read_response_lazy()`. The **live-writer count** `live_writers_` is an atomic maintained by
-writer construction/destruction. **It does not protect socket I/O** — I/O relies on the strand.
+- **Write slot**: from `begin_exchange()` until the response header arrives (`attach_response`) or
+  explicit `release_request` / write failure / `cancel`; `write_impl_` weak_ptr tracks its carrier
+  (the exchange itself for eager, the writer for lazy).
+- **Read slot**: registered when the response header arrives (`response::impl`) until the response
+  body is fully read (`finish_response`) or the response is destroyed (`cancel`, closing the
+  connection); tracked by `read_impl_` weak_ptr.
+
+Slot identity is also recorded as a raw token pointer so slot release can match identity without
+locking the weak_ptr, avoiding false matches after address reuse.
+
+**Lazy writer liveness** `live_writers_` is independent of exchange slots: a writer occupies the
+connection from creation until destruction (even if it has not started sending or its last exchange
+already completed). The connection pool uses `has_active_session()` to decide whether a connection
+can be reused: `live_writers_` > 0 or either slot still occupied means occupied, because an idle
+writer may call `write_header` again at any time; if the connection were lent to the next borrower,
+the old writer would write onto someone else's connection.
+
+### 3.3 `stream_mutex_` protects single-flight slots
+
+`std::recursive_mutex stream_mutex_` (`lib/client/http1_frontend.hpp`) protects only the pair of
+`weak_ptr`s `write_impl_` / `read_impl_`, their raw token pointers, and the accesses made by
+`has_active_session()` / `begin_exchange()` / `attach_response_slot()` / `release_*_slot()` /
+`cancel_exchange()`. The **live-writer count** `live_writers_` is an atomic maintained by writer
+construction/destruction. **It does not protect socket I/O** — I/O relies on the frontend strand;
+`cancel()` and `async_close()` can be called from any thread, slot matching happens under the
+mutex, and closing is dispatched onto the strand.
 
 ### 3.4 Timeout accounting
 
-`begin_io()` / `end_io()` start and stop a steady_timer on the strand according to
-`timeout_policy_` (`overall` / `step` / `never`). `overall_timer_active_` is an atomic because the
-read side needs to observe the decision as well.
+`http1_frontend`'s `begin_io()` / `end_io()` start and stop a steady_timer on the strand according
+to `client_config::timeout_policy` (`overall` / `step` / `never`). `overall_timer_active_` is an
+atomic because the read side needs to observe the decision as well.
 
 ### 3.5 Contract: APIs that require an idle connection
 
@@ -240,9 +263,9 @@ the connection to be idle (no request in flight, no unread lazy response) and mu
 | `is_open()` | Reads the socket open flag. `stream_` is an atomic snapshot, but the probe itself is not thread-safe (Asio shared socket rule); at worst it returns a stale value and does not crash |
 | `set_download_rate_limit()` / `set_upload_rate_limit()` | Internally dispatched to the strand to serialize with the `plain_stream` rate-policy accounting, but changing semantics while a request is in flight is not safe |
 
-`close()` / `async_close()` can be called from any thread (internally dispatched to the strand),
-but **do not call `.get()` on the future returned by `close()` from an io-thread handler** — it
-deadlocks; use `async_close()` instead.
+`close()` / `async_close()` can be called from any thread (internally dispatched onto the frontend
+strand), but **do not call `.get()` on the future returned by `close()` from an io-thread handler**
+— it deadlocks; use `async_close()` instead.
 
 ---
 
@@ -306,7 +329,7 @@ network coroutine only does `co_await disk_.write(...)` and never touches the fi
 | `server::impl` | — (control coroutines on core 0's thread) | — | timeouts / compression / form / trusted proxies | one `io_context` and timing wheel per core; session lists are lock-free and core-thread-owned; each core's accept loop shares its thread with the core 0 control coroutines |
 | `session` | — | — | — | runs on its core's thread; `abort()` is called by the core's stop handler |
 | `websocket_conn` | — | `write_mutex_` | — | backpressure-serialized writes; idle expiry callback hops back to its core's executor |
-| `client::impl` | `strand_` | `stream_mutex_` (lazy pairing only) | timeouts / limits / SSL / `stream_` | single-flight is a hard contract |
+| `http1_frontend` | `strand_` | `stream_mutex_` (single-flight slots only) | config / timeouts / `stream_` / `live_writers_` | single-flight is decided by the frontend; eager and lazy both use `begin_exchange` |
 | `client_pool` | pool strand | — | counters | never touches sockets |
 | `ws_client::impl` | `strand_` | — | `stream_` | send and receive share the strand |
 | `disk_writer` | `strand_` (one per downloader) | — | — | payload writes serialized on the strand; single output file |

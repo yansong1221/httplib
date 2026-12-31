@@ -1,11 +1,15 @@
 #pragma once
 #include "body/body_reader.hpp"
 #include "body/sink.hpp"
-#include "client_impl.h"
-#include "http/parser.h"
+#include "client/core/exchange.hpp"
+#include "httplib/client/error.hpp"
 #include "httplib/client/response.hpp"
 #include <algorithm>
-#include <boost/asio/post.hpp>
+#include <boost/asio/awaitable.hpp>
+#include <boost/system/error_code.hpp>
+#include <boost/system/result.hpp>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <optional>
@@ -15,52 +19,68 @@ namespace httplib::client
 {
     class response::impl
         : public std::enable_shared_from_this<response::impl>
-        , public httplib::detail::body_reader<false, response::impl, httplib::http::parser>
+        , public httplib::detail::body_reader<false, response::impl, exchange_response_view>
     {
       public:
-        // 数据源用 response::impl 自身：它是 http_client 的 friend，可访问私有的
-        // http_client::impl；body_reader 只要求 Source 提供 read_some(parser, ec)。
-        using body_reader_t = httplib::detail::body_reader<false, response::impl, httplib::http::parser>;
-        impl(std::shared_ptr<http_client::impl> parent, std::unique_ptr<httplib::http::parser> header_parser)
-            : body_reader_t(parent->get_executor(),
+        using body_reader_t = httplib::detail::body_reader<false, response::impl, exchange_response_view>;
+
+        impl(std::shared_ptr<client_exchange> exchange, std::uint64_t body_limit)
+            : body_reader_t(exchange->executor(),
                             this,
-                            std::move(*header_parser),
-                            parent->body_limit_.load(),
+                            exchange_response_view { exchange.get() },
+                            body_limit,
                             [this]
                             {
-                                std::unique_lock<std::recursive_mutex> lck(parent_->stream_mutex_);
-                                parent_->read_impl_.reset();
+                                if (exchange_)
+                                {
+                                    exchange_->finish_response();
+                                }
                             })
-            , parent_(std::move(parent))
+            , exchange_(std::move(exchange))
         {
         }
         ~impl()
         {
-            if (parent_ && !is_body_done())
+            if (exchange_ && !is_body_done())
             {
-                parent_->close();
+                exchange_->cancel();
             }
         }
+
         static response
-        create(std::unique_ptr<httplib::http::parser> header_parser,
-               std::shared_ptr<http_client::impl> parent)
+        create(std::shared_ptr<client_exchange> exchange, std::uint64_t body_limit)
         {
-            auto impl = std::make_shared<response::impl>(std::move(parent), std::move(header_parser));
-            {
-                std::unique_lock<std::recursive_mutex> lck(impl->parent_->stream_mutex_);
-                impl->parent_->read_impl_ = impl;
-            }
+            auto impl = std::make_shared<response::impl>(std::move(exchange), body_limit);
+            impl->exchange_->attach_response(impl);
             return response(std::move(impl));
         }
 
-        // body_reader 的数据源接口：转发到连接读取。
-        net::awaitable<void>
-        read_some(httplib::http::parser& parser, boost::system::error_code& ec)
+        static net::awaitable<boost::system::result<response>>
+        read(std::shared_ptr<client_exchange> exchange, httplib::http::method method, std::uint64_t body_limit)
         {
-            co_await parent_->async_read_some(parser, ec);
+            boost::system::error_code ec;
+            co_await exchange->read_response_head(method, ec);
+            if (ec)
+            {
+                exchange->cancel();
+                co_return ec;
+            }
+            co_return create(std::move(exchange), body_limit);
+        }
+
+        // body_reader 的响应体数据源：直接转发到协议交换的语义读。
+        net::awaitable<std::size_t>
+        read_response_body(net::mutable_buffer buffer, boost::system::error_code& ec)
+        {
+            if (!exchange_)
+            {
+                ec = make_error_code(error::not_initialized);
+                co_return 0;
+            }
+            co_return co_await exchange_->read_response_body(buffer, ec);
         }
 
       private:
-        std::shared_ptr<http_client::impl> parent_;
+        std::shared_ptr<client_exchange> exchange_;
     };
 } // namespace httplib::client

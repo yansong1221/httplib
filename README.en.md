@@ -198,8 +198,10 @@ This library is built on Boost.Asio coroutines. The constraints most easily trip
   executor. Neither holds a mutex during the socket operation. Re-snapshot `stream_` before each
   operation: a concurrent `async_close()` only makes in-flight operations return an error code,
   never a null dereference.
-- **At most one request in flight per client** (single-flight). This is not enforced at
-  runtime; violating it interleaves reads and writes on the same socket, which is undefined.
+- **Concurrency is decided by the protocol frontend**: the HTTP/1 frontend is single-flight
+  (at most one exchange per client; conflicts return `client::error::already_in_use`), while a
+  multiplexed HTTP/2 or HTTP/3 frontend can run streams concurrently. The business and shared
+  layers do not depend on a specific protocol.
 - **Routes are configuration-time only.** `httplib::server::router` has no internal locking;
   registering routes while serving is undefined behavior.
 - **Runtime-mutable configuration**: scalars always use `std::atomic`; unrelated pointer/structured

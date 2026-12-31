@@ -17,7 +17,7 @@ namespace httplib::http
 
     template <class Message>
     serializer<Message>::serializer(Message& msg) : msg_(msg)
-                                                              , header_buf_(msg.resource())
+                                                  , header_buf_(msg.resource())
     {
         // 典型响应头约 150~250 字节：预留一次，避免首个请求在 arena 上多次扩容。
         header_buf_.reserve(256);
@@ -49,7 +49,7 @@ namespace httplib::http
         };
 
         unsigned const version = msg_.version();
-        if constexpr (std::is_same_v<Message, response>)
+        if constexpr (std::is_same_v<Message, response_message>)
         {
             if (version == 11)
             {
@@ -281,8 +281,8 @@ namespace httplib::http
         }
     }
 
-    template class serializer<message>;
-    template class serializer<response>;
+    template class serializer<request_message>;
+    template class serializer<response_message>;
 
     namespace
     {

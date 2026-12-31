@@ -28,15 +28,15 @@
 
 namespace httplib::detail
 {
-    /// body_writer 的消息/序列化器按方向选择：请求走私有 message + request_serializer，
-    /// 响应走 httplib::http::response + response_serializer。
+    /// body_writer 的消息/序列化器按方向选择：请求走 request_message + request_serializer，
+    /// 响应走 response_message + response_serializer。
     template <bool IsRequest>
     struct body_writer_traits;
 
     template <>
     struct body_writer_traits<true>
     {
-        using message_type = httplib::http::message;
+        using message_type = httplib::http::request_message;
         using serializer_type = httplib::http::request_serializer;
         using header_type = typename message_type::header_type;
     };
@@ -44,10 +44,34 @@ namespace httplib::detail
     template <>
     struct body_writer_traits<false>
     {
-        using message_type = httplib::http::response;
+        using message_type = httplib::http::response_message;
         using serializer_type = httplib::http::response_serializer;
         using header_type = typename message_type::header_type;
     };
+
+    /// 请求方向服务端/客户端交换是否提供语义写接口（http_exchange / client_exchange）。
+    /// 旧测试 Task 仍走 serializer 形态，不暴露 HTTP/1 序列化器。
+    template <bool IsRequest, typename Task>
+    inline constexpr bool semantic_request_writer_v
+        = IsRequest && requires(Task& task, httplib::http::request_message& msg, boost::system::error_code& ec) {
+              { task.write_request_head(msg, false, ec) };
+              { task.write_request_body(net::const_buffer {}, false, ec) };
+              task.reset_request_writer();
+          };
+
+    /// 响应方向服务端交换是否提供语义写接口（http_exchange）。
+    template <bool IsRequest, typename Task>
+    inline constexpr bool semantic_response_writer_v
+        = !IsRequest && requires(Task& task, httplib::http::response_message& msg, boost::system::error_code& ec) {
+              { task.write_response_head(msg, false, ec) };
+              { task.write_response_body(net::const_buffer {}, false, ec) };
+              task.reset_response_writer();
+          };
+
+    /// 任意方向是否走协议无关语义写路径。
+    template <bool IsRequest, typename Task>
+    inline constexpr bool semantic_writer_v
+        = semantic_request_writer_v<IsRequest, Task> || semantic_response_writer_v<IsRequest, Task>;
 
     /** 通用 lazy body 写入器（非 CRTP），与 @ref body_reader 对称。
 
@@ -107,7 +131,7 @@ namespace httplib::detail
             }
         }
 
-        /// 发送前绑定连接写入端（client 的 request 在 send 时才拿到 http_client::impl）。
+        /// 发送前绑定协议交换写端（client 的 request 在 send 时才拿到 client_exchange）。
         /// 同时用连接 executor 立即构造写锁：锁必须在任何并发写之前就绪，避免惰性初始化的竞态。
         void
         attach(Task* task, net::any_io_executor ex)
@@ -326,29 +350,73 @@ namespace httplib::detail
         serializer_t&
         serializer()
         {
-            if (!sr_)
+            if constexpr (semantic_writer_v<IsRequest, Task>)
             {
-                sr_.emplace(msg_);
+                // 语义写路径由协议前端持有自己的序列化/分帧状态，不构造 HTTP/1 序列化器。
+                static_assert(!semantic_writer_v<IsRequest, Task>,
+                              "serializer() is unavailable for semantic exchange writers");
+                return *sr_;
             }
-            return *sr_;
+            else
+            {
+                if (!sr_)
+                {
+                    sr_.emplace(msg_);
+                }
+                return *sr_;
+            }
         }
 
         void
         reset_serializer()
         {
-            if (sr_)
+            if constexpr (semantic_writer_v<IsRequest, Task>)
             {
-                sr_->reset();
+                if (task_)
+                {
+                    if constexpr (IsRequest)
+                    {
+                        task_->reset_request_writer();
+                    }
+                    else
+                    {
+                        task_->reset_response_writer();
+                    }
+                }
+                semantic_done_ = false;
+            }
+            else
+            {
+                if (sr_)
+                {
+                    sr_->reset();
+                }
             }
         }
 
         void
         prepare_for_send()
         {
-            if (sr_ && sr_->is_done())
+            if constexpr (semantic_writer_v<IsRequest, Task>)
             {
-                reset_serializer();
-                encoder_.reset();
+                if (semantic_done_)
+                {
+                    reset_serializer();
+                    encoder_.reset();
+                }
+                // 请求对象复用时清除上一次写出的头状态（保留消息头字段）。
+                // 重定向的 req.reset() 也会走 reset_serializer() 而不留下 semantic_done_，
+                // 因此这里不能只在 semantic_done_ 为真时才清 header_sent_。
+                header_sent_ = false;
+                transforms_encoding_ = false;
+            }
+            else
+            {
+                if (sr_ && sr_->is_done())
+                {
+                    reset_serializer();
+                    encoder_.reset();
+                }
             }
         }
 
@@ -356,7 +424,14 @@ namespace httplib::detail
         bool
         header_done() const
         {
-            return sr_ && sr_->is_header_done();
+            if constexpr (semantic_writer_v<IsRequest, Task>)
+            {
+                return header_sent_;
+            }
+            else
+            {
+                return sr_ && sr_->is_header_done();
+            }
         }
 
         /// header 字节是否已实际上线。与 @ref header_done 的区别在于本状态是事实闩锁：
@@ -375,6 +450,7 @@ namespace httplib::detail
         {
             header_sent_ = false;
             transforms_encoding_ = false;
+            semantic_done_ = false;
             msg_.clear();
         }
 
@@ -384,7 +460,14 @@ namespace httplib::detail
         bool
         body_done() const
         {
-            return sr_ && sr_->is_done();
+            if constexpr (semantic_writer_v<IsRequest, Task>)
+            {
+                return semantic_done_;
+            }
+            else
+            {
+                return sr_ && sr_->is_done();
+            }
         }
 
         // ---- 整消息写 ----
@@ -416,85 +499,157 @@ namespace httplib::detail
             return write_message_impl(headers_only, true);
         }
 
-        /// 同步合并写尝试的结果：done = 已完成（ec 为结果）；resume_async = source 已消费且
-        /// 序列化器已部分写出，须经 resume_write_after_partial() 异步补完；fallback = 未改动
-        /// 任何状态，调用方应回退到异步 write_message_coalesced()。
-        enum class sync_write_result
+        /// 把一条消息预检并准备成「头 + 单块 body」形态，供协议前端用自己的写原语
+        /// 一次性发出（例如 HTTP/1 前端的非阻塞同步 socket 写）。返回的 lease 在存活
+        /// 期间持有写锁；调用方需用 complete_ok() / complete_error() / mark_partial()
+        /// 收口，或直接析构释放锁。该接口不感知任何线协议或连接类型。
+        class prepared_write
         {
-            fallback,
-            done,
-            resume_async,
+            friend class body_writer;
+
+          public:
+            enum class state
+            {
+                fallback, ///< 不满足单块写出条件，尚未写出任何字节
+                ready,    ///< msg.body() 已挂好单块 body，可一次性写出
+                failed,   ///< source 准备失败，ec 给出原因，连接不可复用
+            };
+
+            prepared_write() noexcept = default;
+            prepared_write(prepared_write&& other) noexcept = default;
+            prepared_write& operator=(prepared_write&& other) noexcept = default;
+            prepared_write(prepared_write const&) = delete;
+            prepared_write& operator=(prepared_write const&) = delete;
+
+            state
+            result() const noexcept
+            {
+                return state_;
+            }
+
+            boost::system::error_code const&
+            error() const noexcept
+            {
+                return ec_;
+            }
+
+            message_t&
+            message() noexcept
+            {
+                return writer_->msg_;
+            }
+
+            message_t const&
+            message() const noexcept
+            {
+                return writer_->msg_;
+            }
+
+            /// 写出成功：记录 header 已上线且整条消息完成。
+            void
+            complete_ok() noexcept
+            {
+                if (writer_)
+                {
+                    writer_->header_sent_ = true;
+                    writer_->semantic_done_ = true;
+                }
+            }
+
+            /// 写出失败：记录 header 已上线事实并关闭 keep-alive。
+            void
+            complete_error() noexcept
+            {
+                if (writer_)
+                {
+                    writer_->header_sent_ = true;
+                    writer_->msg_.keep_alive(false);
+                }
+            }
+
+            /// 已写出部分字节，剩余部分由调用方经 resume_coalesced_write() 异步补完；
+            /// 释放写锁且不更新完成状态。
+            void
+            mark_partial() noexcept
+            {
+                writer_ = nullptr;
+                lock_.reset();
+            }
+
+          private:
+            prepared_write(body_writer* writer,
+                           state result,
+                           boost::system::error_code ec,
+                           util::async_mutex::guard lock) noexcept
+                : writer_(writer)
+                , state_(result)
+                , ec_(ec)
+                , lock_(std::move(lock))
+            {
+            }
+
+            body_writer* writer_ = nullptr;
+            state state_ = state::fallback;
+            boost::system::error_code ec_;
+            util::async_mutex::guard lock_;
         };
 
-        /// 无协程帧的合并写快路径（服务端热路径）：单块小响应在非阻塞 socket 上一次
-        /// write_some 写完时完全同步完成；任何条件不满足都无副作用地回退。
-        sync_write_result
-        try_write_message_coalesced_sync(bool headers_only, boost::system::error_code& ec)
+        /// 尝试准备单块合并写；不满足条件（HEAD、已写头、需要分块/压缩、body 为空
+        /// 或超阈值、写锁被占用等）返回 fallback，调用方应回退到通用异步写路径。
+        /// 仅语义响应写路径支持；其他 Task 形态恒返回 fallback。
+        prepared_write
+        try_prepare_coalesced_write(bool headers_only, boost::system::error_code& ec)
         {
-            if constexpr (!has_sync_write_v)
+            ec.clear();
+            if constexpr (!semantic_response_writer_v<IsRequest, Task>)
             {
-                return sync_write_result::fallback;
+                return prepared_write();
             }
             else
             {
-                if (!write_mutex_)
+                if (headers_only || !task_ || !write_mutex_ || header_done())
                 {
-                    return sync_write_result::fallback;
+                    return prepared_write();
                 }
                 auto lock = write_mutex_->try_lock();
                 if (!lock)
                 {
-                    return sync_write_result::fallback;
-                }
-                if (headers_only || (sr_ && sr_->is_header_done()))
-                {
-                    return sync_write_result::fallback;
+                    return prepared_write();
                 }
                 prepare_payload();
                 if (transforms_encoding() || !source_ || msg_.chunked())
                 {
-                    return sync_write_result::fallback;
+                    return prepared_write();
                 }
                 auto const body_length = source_.content_length();
                 if (!body_length || *body_length == 0 || *body_length > coalesce_limit_)
                 {
-                    return sync_write_result::fallback;
+                    return prepared_write();
                 }
-
                 auto chunk = source_.next(ec);
                 if (ec || !chunk || chunk->second)
                 {
                     msg_.keep_alive(false);
                     ec = ec ? ec : invalid_argument();
-                    return sync_write_result::done;
+                    return prepared_write(this, prepared_write::state::failed, ec, std::move(lock));
                 }
                 msg_.body().data = const_cast<void*>(chunk->first.data());
                 msg_.body().size = chunk->first.size();
                 msg_.body().more = false;
                 reset_serializer();
-                if (!task_->try_write(serializer(), ec))
-                {
-                    return sync_write_result::resume_async;
-                }
-                header_sent_ = true;
-                if (ec == httplib::http::error::need_buffer)
-                {
-                    ec = {};
-                }
-                else if (ec)
-                {
-                    msg_.keep_alive(false);
-                }
-                return sync_write_result::done;
+                return prepared_write(this, prepared_write::state::ready, {}, std::move(lock));
             }
         }
 
-        /// 接续 try_write_message_coalesced_sync 返回 resume_async 的写出：重新拿写锁后
-        /// 让 Task 驱动序列化器写完剩余字节（含超时作用域）。
+        /// 接续 prepared_write::mark_partial() 之后的部分写出：在写锁内执行
+        /// resume_fn（返回 awaitable<error_code>，由协议前端驱动自己的写原语），
+        /// 并按结果收口 header_sent / body_done / keep_alive 状态。
+        template <typename ResumeFn>
         net::awaitable<boost::system::error_code>
-        resume_write_after_partial()
+        resume_coalesced_write(ResumeFn&& resume_fn)
         {
-            boost::system::error_code ec;
+            static_assert(semantic_response_writer_v<IsRequest, Task>,
+                          "resume_coalesced_write requires a semantic response exchange task");
             util::async_mutex::guard lock;
             if (write_mutex_)
             {
@@ -504,7 +659,7 @@ namespace httplib::detail
                     co_return aborted();
                 }
             }
-            co_await task_->write(serializer(), ec);
+            auto ec = co_await resume_fn();
             header_sent_ = true;
             if (ec == httplib::http::error::need_buffer)
             {
@@ -513,6 +668,10 @@ namespace httplib::detail
             else if (ec)
             {
                 msg_.keep_alive(false);
+            }
+            else
+            {
+                semantic_done_ = true;
             }
             co_return ec;
         }
@@ -542,9 +701,19 @@ namespace httplib::detail
             {
                 co_return aborted();
             }
-            if (!sr_ || !sr_->is_header_done() || sr_->is_done())
+            if constexpr (semantic_writer_v<IsRequest, Task>)
             {
-                co_return invalid_argument();
+                if (!header_sent_ || semantic_done_)
+                {
+                    co_return invalid_argument();
+                }
+            }
+            else
+            {
+                if (!sr_ || !sr_->is_header_done() || sr_->is_done())
+                {
+                    co_return invalid_argument();
+                }
             }
             co_return co_await write_encoded_locked(data, more);
         }
@@ -558,9 +727,19 @@ namespace httplib::detail
             {
                 co_return aborted();
             }
-            if (!sr_ || !sr_->is_header_done() || sr_->is_done())
+            if constexpr (semantic_writer_v<IsRequest, Task>)
             {
-                co_return invalid_argument();
+                if (!header_sent_ || semantic_done_)
+                {
+                    co_return invalid_argument();
+                }
+            }
+            else
+            {
+                if (!sr_ || !sr_->is_header_done() || sr_->is_done())
+                {
+                    co_return invalid_argument();
+                }
             }
             co_return co_await write_raw_locked(data, more);
         }
@@ -570,14 +749,34 @@ namespace httplib::detail
         /// 取 file_source 单块大小作为上界，保证有长度的 source 一次 next() 产出全部 body。
         static constexpr std::size_t coalesce_limit_ = file_source_chunk_size;
 
-        /// Task 是否提供同步写快路径（服务端 session 有；客户端等任务没有）。
-        static constexpr bool has_sync_write_v = requires(Task& task, serializer_t& sr, boost::system::error_code& ec) {
-            { task.try_write(sr, ec) } -> std::convertible_to<bool>;
-        };
-        static constexpr bool has_sync_write_header_v
-            = requires(Task& task, serializer_t& sr, boost::system::error_code& ec) {
-                  { task.try_write_header(sr, ec) } -> std::convertible_to<bool>;
-              };
+        /// 旧 serializer Task 的内联同步写能力（客户端/旧测试）；语义响应写路径的
+        /// 同步快路径由协议前端自行实现，不在此探测。
+        static constexpr bool has_sync_write_v = []() constexpr
+        {
+            if constexpr (semantic_writer_v<IsRequest, Task>)
+            {
+                return false;
+            }
+            else
+            {
+                return requires(Task& task, serializer_t& sr, boost::system::error_code& ec) {
+                    { task.try_write(sr, ec) } -> std::convertible_to<bool>;
+                };
+            }
+        }();
+        static constexpr bool has_sync_write_header_v = []() constexpr
+        {
+            if constexpr (semantic_writer_v<IsRequest, Task>)
+            {
+                return false;
+            }
+            else
+            {
+                return requires(Task& task, serializer_t& sr, boost::system::error_code& ec) {
+                    { task.try_write_header(sr, ec) } -> std::convertible_to<bool>;
+                };
+            }
+        }();
 
         static message_t
         make_message(std::pmr::memory_resource* arena)
@@ -613,7 +812,7 @@ namespace httplib::detail
             {
                 co_return aborted();
             }
-            if (sr_ && sr_->is_header_done())
+            if (header_done())
             {
                 co_return invalid_argument();
             }
@@ -648,7 +847,18 @@ namespace httplib::detail
             msg_.body().size = chunk->first.size();
             msg_.body().more = false;
             reset_serializer();
-            if constexpr (has_sync_write_v)
+            if constexpr (semantic_writer_v<IsRequest, Task>)
+            {
+                if constexpr (IsRequest)
+                {
+                    co_await task_->write_request_message(msg_, false, ec);
+                }
+                else
+                {
+                    co_await task_->write_response_message(msg_, false, ec);
+                }
+            }
+            else if constexpr (has_sync_write_v)
             {
                 if (!task_->try_write(serializer(), ec))
                 {
@@ -666,7 +876,14 @@ namespace httplib::detail
             }
             else if (ec)
             {
-                msg_.keep_alive(false);
+                if constexpr (!(semantic_writer_v<IsRequest, Task> && IsRequest))
+                {
+                    msg_.keep_alive(false);
+                }
+            }
+            else
+            {
+                semantic_done_ = true;
             }
             co_return ec;
         }
@@ -675,97 +892,155 @@ namespace httplib::detail
         write_message_locked(bool headers_only)
         {
             boost::system::error_code ec;
-            if (sr_ && sr_->is_header_done())
+            if (header_done())
             {
                 co_return invalid_argument();
             }
 
-            // 序列化器惰性就绪：统一经 serializer() 这一处构造；
-            // 分帧已由 write_message / write_message_coalesced 在锁内调用一次 prepare_payload。
-            auto& sr = serializer();
-
-            // 先只写头：失败时 source_ 尚未被消费，调用方（如 client 死连接重试）
-            // 可 reset_serializer() 后安全重发，不会丢 body。
-            if constexpr (has_sync_write_header_v)
+            if constexpr (semantic_writer_v<IsRequest, Task>)
             {
-                if (!task_->try_write_header(sr, ec))
+                if constexpr (IsRequest)
                 {
-                    co_await task_->write_header(sr, ec);
+                    co_await task_->write_request_head(msg_, headers_only, ec);
+                }
+                else
+                {
+                    co_await task_->write_response_head(msg_, headers_only, ec);
+                }
+                if (ec)
+                {
+                    if constexpr (!IsRequest)
+                    {
+                        msg_.keep_alive(false);
+                    }
+                    co_return ec;
+                }
+                header_sent_ = true;
+                if (headers_only)
+                {
+                    co_return ec;
+                }
+                if (!source_ || source_.content_length() == 0)
+                {
+                    co_return co_await write_raw_locked(net::const_buffer {}, false);
+                }
+                for (;;)
+                {
+                    httplib::detail::source_chunk_t chunk;
+                    if (source_)
+                    {
+                        chunk = source_.next(ec);
+                        if (ec)
+                        {
+                            co_return ec;
+                        }
+                    }
+                    if (chunk)
+                    {
+                        ec = co_await write_encoded_locked(chunk->first, chunk->second);
+                        if (ec)
+                        {
+                            co_return ec;
+                        }
+                        if (!chunk->second)
+                        {
+                            co_return boost::system::error_code {};
+                        }
+                        continue;
+                    }
+                    co_return co_await write_encoded_locked(net::const_buffer {}, false);
                 }
             }
             else
             {
-                co_await task_->write_header(sr, ec);
-            }
-            if (ec)
-            {
-                msg_.keep_alive(false);
-                co_return ec;
-            }
-            header_sent_ = true;
 
-            // HEAD：头已写完就收工。body 留在 source_ 里不消费，序列化器停在 header_done——
-            // 服务端不依赖 is_done()（只有客户端复用请求对象时才依赖，见 prepare_for_send()），
-            // 所以这样即可，不必也不能走下面的收尾写：chunked 会写出 "0\r\n\r\n" 终止块，
-            // 那几字节就是 body。
-            if (headers_only)
-            {
-                co_return ec;
-            }
+                // 序列化器惰性就绪：统一经 serializer() 这一处构造；
+                // 分帧已由 write_message / write_message_coalesced 在锁内调用一次 prepare_payload。
+                auto& sr = serializer();
 
-            // body 为空时，prepare_payload() 记的是 CL:0 + chunked(false)，线上不该有任何 body
-            // 字节。但仍要把序列化器驱动到 done（客户端复用请求对象靠这个判定，见
-            // prepare_for_send()），所以照常写一个空 body——只是必须走 write_raw_locked，绝不能走
-            // write_encoded_locked：后者会冲刷编码器，产出一个 20 字节的空载荷 gzip 流
-            // （RFC 1952）并写下去，与 CL:0 矛盾。对端按 CL:0 读 0 字节，剩下的流字节被当成下一个
-            // 响应的开头（实测 beast.http:14 "bad version"），这条 keep-alive 连接就废了。
-            //
-            // "空"有两种形态，两个分支都得判：
-            //   - source_ 为空指针：discard_body() 之后的状态，是有意保留的（HEAD 靠它保住显式
-            //     Content-Length，见 prepare_payload 与 discard_body 的注释），此时压根没有
-            //     content_length() 可问。实测「只设 Content-Type、不设 body」就会走到这里。
-            //   - 挂了 source 但长度为 0：empty_source（set_empty() 用它代表无内容）与
-            //     string_source("") 之类。empty_source::content_length() 就返回 0。
-            // Content-Encoding 不影响这个判断：空 body 照样可能带它（session.cpp 协商时不看 body
-            // 是否为空），而正因为没有字节可编码，才更不能凭空造出一个压缩流。
-            // 注意不能靠 sr.is_done() 判断——实测头写完后它仍是 false，还需再 consume 一次
-            // 才认到 body 结束。
-            if (!source_ || source_.content_length() == 0)
-            {
-                co_return co_await write_raw_locked(net::const_buffer {}, false);
-            }
-
-            // 逐块拉取 source，经统一原语落地；source 读尽后以空 body + more=false 收尾
-            // （压缩时正是这一步冲刷编码器并写出 chunked 终止块）。这一步同时把序列化器驱动到
-            // is_done()——请求对象要靠这个判定重置序列化器后复用（见 prepare_for_send()），
-            // 所以不能因为"没有 body"就整个跳过。
-            for (;;)
-            {
-                httplib::detail::source_chunk_t chunk;
-                if (source_)
+                // 先只写头：失败时 source_ 尚未被消费，调用方（如 client 死连接重试）
+                // 可 reset_serializer() 后安全重发，不会丢 body。
+                if constexpr (has_sync_write_header_v)
                 {
-                    chunk = source_.next(ec);
-                    if (ec)
+                    if (!task_->try_write_header(sr, ec))
                     {
-                        co_return ec;
+                        co_await task_->write_header(sr, ec);
                     }
                 }
-
-                if (chunk)
+                else
                 {
-                    ec = co_await write_encoded_locked(chunk->first, chunk->second);
-                    if (ec)
-                    {
-                        co_return ec;
-                    }
-                    if (!chunk->second)
-                    {
-                        co_return boost::system::error_code {};
-                    }
-                    continue;
+                    co_await task_->write_header(sr, ec);
+                }
+                if (ec)
+                {
+                    msg_.keep_alive(false);
+                    co_return ec;
+                }
+                header_sent_ = true;
+
+                // HEAD：头已写完就收工。body 留在 source_ 里不消费，序列化器停在 header_done——
+                // 服务端不依赖 is_done()（只有客户端复用请求对象时才依赖，见 prepare_for_send()），
+                // 所以这样即可，不必也不能走下面的收尾写：chunked 会写出 "0\r\n\r\n" 终止块，
+                // 那几字节就是 body。
+                if (headers_only)
+                {
+                    co_return ec;
                 }
 
-                co_return co_await write_encoded_locked(net::const_buffer {}, false);
+                // body 为空时，prepare_payload() 记的是 CL:0 + chunked(false)，线上不该有任何 body
+                // 字节。但仍要把序列化器驱动到 done（客户端复用请求对象靠这个判定，见
+                // prepare_for_send()），所以照常写一个空 body——只是必须走 write_raw_locked，绝不能走
+                // write_encoded_locked：后者会冲刷编码器，产出一个 20 字节的空载荷 gzip 流
+                // （RFC 1952）并写下去，与 CL:0 矛盾。对端按 CL:0 读 0 字节，剩下的流字节被当成下一个
+                // 响应的开头（实测 beast.http:14 "bad version"），这条 keep-alive 连接就废了。
+                //
+                // "空"有两种形态，两个分支都得判：
+                //   - source_ 为空指针：discard_body() 之后的状态，是有意保留的（HEAD 靠它保住显式
+                //     Content-Length，见 prepare_payload 与 discard_body 的注释），此时压根没有
+                //     content_length() 可问。实测「只设 Content-Type、不设 body」就会走到这里。
+                //   - 挂了 source 但长度为 0：empty_source（set_empty() 用它代表无内容）与
+                //     string_source("") 之类。empty_source::content_length() 就返回 0。
+                // Content-Encoding 不影响这个判断：空 body 照样可能带它（http1_exchange.cpp 协商时不看 body
+                // 是否为空），而正因为没有字节可编码，才更不能凭空造出一个压缩流。
+                // 注意不能靠 sr.is_done() 判断——实测头写完后它仍是 false，还需再 consume 一次
+                // 才认到 body 结束。
+                if (!source_ || source_.content_length() == 0)
+                {
+                    co_return co_await write_raw_locked(net::const_buffer {}, false);
+                }
+
+                // 逐块拉取 source，经统一原语落地；source 读尽后以空 body + more=false 收尾
+                // （压缩时正是这一步冲刷编码器并写出 chunked 终止块）。这一步同时把序列化器驱动到
+                // is_done()——请求对象要靠这个判定重置序列化器后复用（见 prepare_for_send()），
+                // 所以不能因为"没有 body"就整个跳过。
+                for (;;)
+                {
+                    httplib::detail::source_chunk_t chunk;
+                    if (source_)
+                    {
+                        chunk = source_.next(ec);
+                        if (ec)
+                        {
+                            co_return ec;
+                        }
+                    }
+
+                    if (chunk)
+                    {
+                        ec = co_await write_encoded_locked(chunk->first, chunk->second);
+                        if (ec)
+                        {
+                            co_return ec;
+                        }
+                        if (!chunk->second)
+                        {
+                            co_return boost::system::error_code {};
+                        }
+                        continue;
+                    }
+
+                    co_return co_await write_encoded_locked(net::const_buffer {}, false);
+                }
             }
         }
 
@@ -773,7 +1048,7 @@ namespace httplib::detail
         begin_stream_locked()
         {
             boost::system::error_code ec;
-            if (sr_ && sr_->is_header_done())
+            if (header_done())
             {
                 co_return invalid_argument();
             }
@@ -782,21 +1057,38 @@ namespace httplib::detail
             // （relay 透传上游头、chunked 由调用方置位），故这里不能动 header。
             discard_body();
             (void)refresh_encoding();
-            auto& sr = serializer();
-            if constexpr (has_sync_write_header_v)
+            if constexpr (semantic_writer_v<IsRequest, Task>)
             {
-                if (!task_->try_write_header(sr, ec))
+                if constexpr (IsRequest)
                 {
-                    co_await task_->write_header(sr, ec);
+                    co_await task_->write_request_head(msg_, false, ec);
+                }
+                else
+                {
+                    co_await task_->write_response_head(msg_, false, ec);
                 }
             }
             else
             {
-                co_await task_->write_header(sr, ec);
+                auto& sr = serializer();
+                if constexpr (has_sync_write_header_v)
+                {
+                    if (!task_->try_write_header(sr, ec))
+                    {
+                        co_await task_->write_header(sr, ec);
+                    }
+                }
+                else
+                {
+                    co_await task_->write_header(sr, ec);
+                }
             }
             if (ec)
             {
-                msg_.keep_alive(false);
+                if constexpr (!(semantic_writer_v<IsRequest, Task> && IsRequest))
+                {
+                    msg_.keep_alive(false);
+                }
                 co_return ec;
             }
             header_sent_ = true;
@@ -816,8 +1108,8 @@ namespace httplib::detail
         refresh_encoding()
         {
             auto const encoding = msg_[httplib::http::field::content_encoding];
-            transforms_encoding_ = !encoding.empty()
-                                   && compress::compressor_factory::instance().is_supported_encoding(encoding);
+            transforms_encoding_
+                = !encoding.empty() && compress::compressor_factory::instance().is_supported_encoding(encoding);
             return encoding;
         }
 
@@ -827,33 +1119,59 @@ namespace httplib::detail
         net::awaitable<boost::system::error_code>
         write_raw_locked(net::const_buffer data, bool more)
         {
-            msg_.body().data = data.size() > 0 ? const_cast<void*>(data.data()) : nullptr;
-            msg_.body().size = data.size();
-            msg_.body().more = more;
-
             boost::system::error_code ec;
-            // 统一经 serializer() 取序列化器：所有调用方（write_raw / write_encoded /
-            // write_message_locked）都已写过 header，sr_ 必非空，这里只是不依赖调用顺序。
-            if constexpr (has_sync_write_v)
+            if constexpr (semantic_writer_v<IsRequest, Task>)
             {
-                if (!task_->try_write(serializer(), ec))
+                if constexpr (IsRequest)
                 {
-                    co_await task_->write(serializer(), ec);
+                    co_await task_->write_request_body(data, more, ec);
                 }
+                else
+                {
+                    co_await task_->write_response_body(data, more, ec);
+                }
+                if (ec)
+                {
+                    if constexpr (!IsRequest)
+                    {
+                        msg_.keep_alive(false);
+                    }
+                }
+                else if (!more)
+                {
+                    semantic_done_ = true;
+                }
+                co_return ec;
             }
             else
             {
-                co_await task_->write(serializer(), ec);
+                msg_.body().data = data.size() > 0 ? const_cast<void*>(data.data()) : nullptr;
+                msg_.body().size = data.size();
+                msg_.body().more = more;
+
+                // 统一经 serializer() 取序列化器：所有调用方（write_raw / write_encoded /
+                // write_message_locked）都已写过 header，sr_ 必非空，这里只是不依赖调用顺序。
+                if constexpr (has_sync_write_v)
+                {
+                    if (!task_->try_write(serializer(), ec))
+                    {
+                        co_await task_->write(serializer(), ec);
+                    }
+                }
+                else
+                {
+                    co_await task_->write(serializer(), ec);
+                }
+                if (ec == httplib::http::error::need_buffer)
+                {
+                    ec = {};
+                }
+                else if (ec)
+                {
+                    msg_.keep_alive(false);
+                }
+                co_return ec;
             }
-            if (ec == httplib::http::error::need_buffer)
-            {
-                ec = {};
-            }
-            else if (ec)
-            {
-                msg_.keep_alive(false);
-            }
-            co_return ec;
         }
 
         /// 压缩写：按 message 配置的 Content-Encoding 自动压缩；非转换编码时退化为
@@ -933,6 +1251,8 @@ namespace httplib::detail
 
         /// header 写出成功事实闩锁，见 @ref header_sent。
         bool header_sent_ = false;
+        /// 语义写路径下响应是否已写完（等价 legacy 路径的 serializer::is_done()）。
+        bool semantic_done_ = false;
         /// Content-Encoding 是否为受支持的转换编码，见 @ref refresh_encoding。
         bool transforms_encoding_ = false;
 

@@ -23,11 +23,11 @@ strand。反过来，凡是「可以交错、但不能同时」的（如 socket 
 ### 1.2 socket 操作的串行化靠执行器串行，不靠 mutex
 
 所有 `async_read` / `async_write` / `async_read_some` / `async_write_some` 都在目标执行器
-上执行，底层 socket 操作期间**不持有任何 mutex**。客户端的读写模板内部 `co_spawn` 到连接
-strand；服务端 `session` 的读写入口要求调用方已经在连接所属核的执行器上（该核的
-`io_context` 由单线程驱动，同一核上的连接天然串行），直接 `co_await` 底层 I/O，不再额外
-`co_spawn` 一层。这样做的收益是：读写路径上没有锁竞争，且 `close()` 从任意线程投递进来时
-会被所属执行器排队到当前 I/O 之后，不会撕裂。
+上执行，底层 socket 操作期间**不持有任何 mutex**。客户端 HTTP/1 交换把每个语义读写入口
+`co_spawn` 到连接 strand 执行；服务端 `session` / `http1_exchange` 的异步读写入口要求调用方
+已经在连接所属核的执行器上（该核的 `io_context` 由单线程驱动，同一核上的连接天然串行），
+直接 `co_await` 底层 I/O，不再额外 `co_spawn` 一层。这样做的收益是：读写路径上没有锁竞争，
+且 `close()` 从任意线程投递进来时会被所属执行器排队到当前 I/O 之后，不会撕裂。
 
 配套的硬性约定：**每个 socket 操作前都要重新 `stream_->load()` 取快照**。并发
 `async_close()` 把 `stream_` 置空只会让在途操作以错误码返回，不会空指针解引用。
@@ -152,41 +152,60 @@ accept 循环结束
 
 ## 3. 客户端 `http_client`
 
-### 3.1 一个 strand 包住整个连接
+### 3.1 分层与执行器
 
-`http_client::impl` 持有一个 `net::strand<net::any_io_executor> strand_`
-（`lib/client/client_impl.h:287`），它同时是 `get_executor()` 的返回值。读写模板
-（`async_write` / `async_write_some` / `async_read` / `async_read_some`）统一
-`co_spawn(strand_, ...)`，内部每次操作前 `stream_.load()` 取快照。
+客户端分为三层：
 
-### 3.2 单飞行（single-flight）约束
+- **策略/业务层**：`http_client::impl` 只持有逻辑端点配置（与前端共享
+  `std::shared_ptr<client_config>`）、重定向与重试策略；`request` / `response` /
+  `lazy_request` 只通过协议无关接口 `client_exchange` 做语义读写，不感知 HTTP/1 序列化器、
+  llhttp 解析器或 socket。
+- **协议前端**：`client_frontend`（当前实现 `http1_frontend`）负责连接、协议协商、交换分配
+  与连接级生命周期（DNS、连接/重连、超时、限速、单飞槽位）。HTTP/1 前端持有一个连接 strand
+  `net::strand<net::any_io_executor>` 与 resolver，是 `executor()` 的返回值。
+- **协议交换**：`client_exchange`（当前实现 `http1_exchange`）承担单个请求/响应交换的线协议
+  细节；HTTP/1 的 serializer / parser / 分帧都在交换内部，每个操作先 `co_spawn`/`dispatch`
+  到前端 strand。每次 socket 操作前重新 `stream_.load()` 取快照。
 
-**同一时刻同一 client 上最多只允许一个请求在途。** eager 请求返回即结束；lazy 请求的
-writer 一旦创建就占用连接，直到 writer 析构（即使请求尚未发送或上一次交换已完成）。
+未来 HTTP/2、HTTP/3 前端只需实现 `client_frontend` 与 `client_exchange`，即可复用同一套
+业务层、重定向/重试策略与响应读取栈。
 
-lazy 路径有运行期防护：`create_lazy_request()` 返回的 writer 在 `write_header` 时经
-`begin_write()` 登记，若已有请求在途（包括同一 writer 上一次响应尚未读取）、或上一条
-响应体未读完，返回 `error::already_in_use`，而不是静默交错读写或 pipeline 出第二个请求。eager 路径（`async_send_request` 及其族）仍是
-调用方契约，没有运行时防护。
+### 3.2 单飞与并发能力
 
-连接池通过 `has_active_session()` 判断复用时机（`lib/client/client_impl.h:83`）：存活 writer
-数（`live_writers_`）> 0 即视为占用，因为空闲 writer 随时可能再次 `write_header`；连接一旦
-借给下一个 borrower，旧 writer 就会写到别人的连接上。因此持有 writer 归还 handle 时连接
-不回池，而是随 writer 析构关闭。
+**并发能力由前端决定。** HTTP/1 前端单飞：同一时刻只允许一个交换。`begin_exchange()` 在写
+槽位或读槽位仍被占用时返回 `error::already_in_use`。eager 请求（`async_send_request` 及其族）
+与 lazy 的 `write_header` 都经 `begin_exchange()` 建立交换，因此都有运行期防护，不再依赖调用方
+自觉。支持多路复用的前端可为每个请求分配独立流并允许并发。
 
-### 3.3 `stream_mutex_` 保护 lazy 会话配对
+槽位语义：
 
-`std::recursive_mutex stream_mutex_`（`lib/client/client_impl.h:303`）只保护两件事：
-`write_impl_` 与 `read_impl_` 这对 weak_ptr（写端 / 读端的**在途标记**：`write_impl_`
-在 `write_header` 开始时登记、响应头到达后注销；`read_impl_` 在响应创建时登记、body 读完后
-注销），使用点在 `has_active_session()`、`begin_write()` 与 `read_response_lazy()`。
-writer 的**存活计数** `live_writers_` 是 atomic，由 writer 构造/析构更新。
-**它不保护 socket I/O**——I/O 靠 strand。
+- **写槽位**：从 `begin_exchange()` 开始，到响应头到达（`attach_response`）或显式
+  `release_request` / 写失败 / `cancel` 结束；由 `write_impl_` weak_ptr 标记载体（eager 为交换
+  对象自身，lazy 为 writer）。
+- **读槽位**：响应头到达时登记（`response::impl`），到响应体读完（`finish_response`）或响应
+  销毁（`cancel` 并关闭连接）结束；由 `read_impl_` weak_ptr 跟踪。
+
+槽位身份另外记录裸 token 指针用于在不锁弱引用的前提下按身份释放，避免地址复用误匹配。
+
+**lazy writer 的存活计数** `live_writers_` 独立于交换槽位：writer 一旦创建就占用连接，直到
+writer 析构（即使尚未发送或上一次交换已完成）。连接池通过 `has_active_session()` 判断复用
+时机：`live_writers_` > 0 或任一槽位仍被占用即视为占用，因为空闲 writer 随时可能再次
+`write_header`；连接一旦借给下一个 borrower，旧 writer 就会写到别人的连接上。
+
+### 3.3 `stream_mutex_` 保护单飞槽位
+
+`std::recursive_mutex stream_mutex_`（`lib/client/http1_frontend.hpp`）只保护：
+`write_impl_` 与 `read_impl_` 这对 weak_ptr、对应的裸 token 指针，以及 `has_active_session()`
+/ `begin_exchange()` / `attach_response_slot()` / `release_*_slot()` / `cancel_exchange()` 对它们的
+读写。writer 的存活计数 `live_writers_` 是 atomic，由 writer 构造/析构更新。
+**它不保护 socket I/O**——I/O 靠前端 strand；`cancel()` 与 `async_close()` 可从任意线程调用，
+槽位匹配在锁内完成，关闭动作投递到 strand 执行。
 
 ### 3.4 超时计时
 
-`begin_io()` / `end_io()` 按 `timeout_policy_`（`overall` / `step` / `never`）在 strand 上
-起停 steady_timer。`overall_timer_active_` 是 atomic，因为判定需要在读侧也能看到。
+`http1_frontend` 的 `begin_io()` / `end_io()` 按 `client_config::timeout_policy`（`overall` /
+`step` / `never`）在 strand 上起停 steady_timer。`overall_timer_active_` 是 atomic，因为判定
+需要在读侧也能看到。
 
 ### 3.5 契约：必须在连接空闲时调用的接口
 
@@ -199,8 +218,8 @@ lazy 响应），且不得与 `close()` 并发：
 | `is_open()` | 读 socket open 标志。`stream_` 是原子快照，但探测本身不是线程安全的（Asio shared socket 约定）；最坏返回过期值、不会崩溃 |
 | `set_download_rate_limit()` / `set_upload_rate_limit()` | 内部投递到 strand 与 `plain_stream` 的限速记账串行化，但请求在途时改语义上不安全 |
 
-`close()` / `async_close()` 可从任意线程调用（内部投递到 strand），但**不要在 io 线程的处理
-函数里对 `close()` 返回的 future `.get()`**——会死锁，用 `async_close()`。
+`close()` / `async_close()` 可从任意线程调用（内部投递到前端 strand），但**不要在 io 线程的
+处理函数里对 `close()` 返回的 future `.get()`**——会死锁，用 `async_close()`。
 
 ---
 
@@ -257,7 +276,7 @@ lazy 响应），且不得与 `close()` 并发：
 | `server::impl` | —（控制协程在 core 0 线程上） | — | 超时/压缩/表单/可信代理 | 每核独立 `io_context` 与时间轮；会话链表按核线程独占、无锁；每核接受循环与 core 0 控制协程共线程串行 |
 | `session` | — | — | — | 运行在所属核线程上；`abort()` 由核线程停机回调调用 |
 | `websocket_conn` | — | `write_mutex_` | — | 背压式串行写；idle 到期回调切回所属核执行器 |
-| `client::impl` | `strand_` | `stream_mutex_`（仅 lazy 配对） | 超时/limits/SSL/`stream_` | 单飞行为硬约束 |
+| `http1_frontend` | `strand_` | `stream_mutex_`（仅单飞槽位） | 配置/超时/`stream_`/`live_writers_` | 单飞由前端裁决；eager 与 lazy 均经 `begin_exchange` |
 | `client_pool` | 池 strand | — | 计数 | 不碰 socket |
 | `ws_client::impl` | `strand_` | — | `stream_` | 收发同 strand |
 | `disk_writer` | `strand_`（每 downloader 一个） | — | — | 载荷写入在 strand 上串行；单一输出文件 |

@@ -292,8 +292,7 @@ namespace httplib::http
     }
 
     template <class Derived>
-    message_base<Derived>::message_base(allocator_type alloc)
-        : fields(alloc)
+    message_base<Derived>::message_base(allocator_type alloc) : fields(alloc)
     {
     }
 
@@ -424,29 +423,29 @@ namespace httplib::http
         return body_;
     }
 
-    // ---- message ----
+    // ---- request_message ----
 
-    message::message(allocator_type alloc)
+    request_message::request_message(allocator_type alloc)
         : message_base(alloc)
         , method_string_(resolve(alloc.resource()))
         , target_(resolve(alloc.resource()))
     {
     }
 
-    message::message(message&&) noexcept = default;
+    request_message::request_message(request_message&&) noexcept = default;
 
-    message& message::operator=(message&&) = default;
+    request_message& request_message::operator=(request_message&&) = default;
 
-    message::~message() = default;
+    request_message::~request_message() = default;
 
     httplib::http::method
-    message::method() const noexcept
+    request_message::method() const noexcept
     {
         return method_;
     }
 
     void
-    message::method(httplib::http::method m) noexcept
+    request_message::method(httplib::http::method m) noexcept
     {
         method_ = m;
         auto const name = method_name(m);
@@ -454,38 +453,38 @@ namespace httplib::http
     }
 
     std::string_view
-    message::method_string() const noexcept
+    request_message::method_string() const noexcept
     {
         return { method_string_.data(), method_string_.size() };
     }
 
     void
-    message::method_string(std::string_view s)
+    request_message::method_string(std::string_view s)
     {
         method_ = method_from_name(s);
         method_string_.assign(s.data(), s.size());
     }
 
     std::string_view
-    message::target() const noexcept
+    request_message::target() const noexcept
     {
         return { target_.data(), target_.size() };
     }
 
     void
-    message::target(std::string_view s)
+    request_message::target(std::string_view s)
     {
         target_.assign(s.data(), s.size());
     }
 
     void
-    message::target(std::pmr::string&& s) noexcept
+    request_message::target(std::pmr::string&& s) noexcept
     {
         target_ = std::move(s);
     }
 
     bool
-    is_websocket_upgrade(message const& req) noexcept
+    is_websocket_upgrade(request_message const& req) noexcept
     {
         if (req.version() < 11 || req.method() != method::get)
         {
@@ -502,30 +501,28 @@ namespace httplib::http
         return true;
     }
 
-    // ---- response ----
+    // ---- response_message ----
 
-    response::response(allocator_type alloc)
-        : message_base(alloc)
-        , reason_(resolve(alloc.resource()))
+    response_message::response_message(allocator_type alloc) : message_base(alloc), reason_(resolve(alloc.resource()))
     {
     }
 
-    response::response(response const& other)
+    response_message::response_message(response_message const& other)
         : message_base(other)
         , status_(other.status_)
         , reason_(other.reason_, other.reason_.get_allocator())
     {
     }
 
-    response::response(response&& other) noexcept
+    response_message::response_message(response_message&& other) noexcept
         : message_base(std::move(other))
         , status_(other.status_)
         , reason_(std::move(other.reason_))
     {
     }
 
-    response&
-    response::operator=(response const& other)
+    response_message&
+    response_message::operator=(response_message const& other)
     {
         if (this != &other)
         {
@@ -536,8 +533,8 @@ namespace httplib::http
         return *this;
     }
 
-    response&
-    response::operator=(response&& other) noexcept
+    response_message&
+    response_message::operator=(response_message&& other) noexcept
     {
         if (this != &other)
         {
@@ -548,28 +545,28 @@ namespace httplib::http
         return *this;
     }
 
-    response::~response() = default;
+    response_message::~response_message() = default;
 
     status
-    response::result() const noexcept
+    response_message::result() const noexcept
     {
         return status_;
     }
 
     void
-    response::result(status s) noexcept
+    response_message::result(status s) noexcept
     {
         status_ = s;
     }
 
     unsigned
-    response::result_int() const noexcept
+    response_message::result_int() const noexcept
     {
         return static_cast<unsigned>(status_);
     }
 
     std::string_view
-    response::reason() const noexcept
+    response_message::reason() const noexcept
     {
         if (!reason_.empty())
         {
@@ -579,22 +576,22 @@ namespace httplib::http
     }
 
     void
-    response::reason(std::string_view s)
+    response_message::reason(std::string_view s)
     {
         reason_.assign(s.data(), s.size());
     }
 
     void
-    response::prepare_payload()
+    response_message::prepare_payload()
     {
         auto const code = static_cast<unsigned>(status_);
         if ((code >= 100 && code < 200) || code == 204 || code == 304)
         {
             throw std::invalid_argument("httplib: response status does not allow a body");
         }
-        message_base<response>::prepare_payload();
+        message_base<response_message>::prepare_payload();
     }
 
-    template class message_base<message>;
-    template class message_base<response>;
+    template class message_base<request_message>;
+    template class message_base<response_message>;
 } // namespace httplib::http

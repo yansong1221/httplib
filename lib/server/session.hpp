@@ -8,9 +8,9 @@
 #include "read_buffer.hpp"
 #include "router_impl.h"
 #include "stream/http_stream.hpp"
-#include "websocket/stream.hpp"
 #include "timeout_scheduler.hpp"
 #include "util/request_arena.hpp"
+#include "websocket/stream.hpp"
 #include <atomic>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
@@ -30,9 +30,10 @@ namespace httplib::server
 {
 
     class websocket_conn_impl;
-    class trusted_proxies;
-    class server_request_parser;
+    class http1_exchange;
 
+    /// HTTP/1 连接前端：只负责传输阶段（探测 / TLS / WebSocket / CONNECT 隧道）、
+    /// 连接级超时与请求/响应复用槽位；单个请求/响应的协议交换由 http1_exchange 承担。
     class session : public std::enable_shared_from_this<session>
     {
       public:
@@ -84,12 +85,7 @@ namespace httplib::server
                 tcp::socket proxy_socket;
                 request req;
 
-                details(request&& r, net::any_io_executor ex)
-                    : resolver(ex)
-                    , proxy_socket(ex)
-                    , req(std::move(r))
-                {
-                }
+                details(request&& r, net::any_io_executor ex) : resolver(ex), proxy_socket(ex), req(std::move(r)) {}
             };
 
             httplib::detail::http_stream stream;
@@ -110,15 +106,14 @@ namespace httplib::server
         {
         };
 
-        using state_t = std::variant<
-            detect_state,
+        using state_t = std::variant<detect_state,
 #ifdef HTTPLIB_ENABLED_SSL
-            tls_handshake_state,
+                                     tls_handshake_state,
 #endif
-            http_state,
-            websocket_state,
-            proxy_state,
-            closed_state>;
+                                     http_state,
+                                     websocket_state,
+                                     proxy_state,
+                                     closed_state>;
 
         explicit session(tcp::socket&& stream,
                          std::shared_ptr<http_server::impl> server_impl,
@@ -132,48 +127,6 @@ namespace httplib::server
 
         /// 本连接所属核的执行器；连接的启动与中止都投递到它上面执行。
         net::any_io_executor executor() const noexcept;
-
-        // 连接级读取接口（对照 client 的 http_client::impl::async_read_some）
-        // session 拥有当前协议阶段与本连接的读取超时；request::impl 的 lazy body
-        // 读取与 header/body 解析都经由这里完成。调用方必须已经在所属核执行器上
-        // （handler / session::step 的协程），这里直接执行底层 I/O，不再额外
-        // co_spawn，避免每次读写都分配一层协程帧；debug 构建下入口会断言当前
-        // 协程 executor 与所属核执行器一致，跨执行器调用会直接触发断言。
-        //
-        // 请求解析由 llhttp 驱动的 server_request_parser 完成：头部读完后停在头部
-        // 结束处，body 由这里按分帧模式直接写入调用方目标缓冲（Content-Length 直读，
-        // chunked 只经 llhttp 解帧），未消费字节留在连接级固定读缓冲中供下一请求复用。
-        // 头部读取在 step(http_state&) 内原地展开，不再每请求多套一层协程帧。
-        net::awaitable<void> read_some(server_request_parser& parser, boost::system::error_code& ec);
-
-        // ---- 连接级写入接口（与读取接口对称，内部统一带写超时）----
-        // response 的 stream_writer 与 connection 的全量回写都经由这里调用。
-        // 实现同样在 session.cpp（serializer 恒为服务端 response_serializer）；
-        // 与读取接口一样要求调用方位于所属核执行器上，debug 构建下入口有断言。
-        net::awaitable<void> write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec);
-        net::awaitable<void> write(httplib::http::response_serializer& sr, boost::system::error_code& ec);
-
-        /// 同步写快路径：非阻塞 socket 一次 write_some 能写完（绝大多数小响应）时直接完成，
-        /// 跳过协程帧、async_compose 包装与写超时排程。返回 false 表示需要回退异步写
-        /// （EAGAIN/部分写出，或 TLS 流）；此时已写出的字节已计入序列化器状态。
-        bool try_write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec);
-        bool try_write(httplib::http::response_serializer& sr, boost::system::error_code& ec);
-
-        /// 整响应同步写尝试：非 TLS 且走合并写快路径时直接同步完成，返回 done；需要异步
-        /// 续写返回 resume（由 resume_write_response 补完）；无法走快路径返回 fallback，
-        /// 调用方回退 async_write。
-        enum class sync_write_status
-        {
-            fallback,
-            done,
-            resume,
-        };
-        sync_write_status try_write_response(request const& req, response& resp, boost::system::error_code& ec);
-        net::awaitable<boost::system::error_code> resume_write_response(response& resp);
-
-        // 读取/写入配置由本连接统一提供（request 的 reader_ / response 的 session_ 均经此取值）。
-        std::uint64_t body_limit() const;
-        trusted_proxies const* get_trusted_proxies() const;
 
         /// 由所属核的空闲扫描器调用：等待读期间超过读超时则关闭底层 socket。
         void check_read_idle(std::chrono::steady_clock::time_point now) noexcept;
@@ -190,8 +143,6 @@ namespace httplib::server
         static net::awaitable<state_t> step(session& self, websocket_state& st);
         static net::awaitable<state_t> step(session& self, proxy_state& st);
         static net::awaitable<state_t> step(session& self, closed_state& st);
-
-        net::awaitable<bool> async_write(request const& req, response& resp);
 
         /// 取出/原地复用本连接的 request 与 response；每 512 次请求重建一次以限制 arena 高水位。
         request& acquire_request(tcp::endpoint const& local_endp,
@@ -268,6 +219,10 @@ namespace httplib::server
         std::unique_ptr<request> req_slot_;
         std::unique_ptr<response> resp_slot_;
 
+        /// 本连接的 HTTP/1 交换实现（成员对象，请求/响应通过别名 shared_ptr
+        /// 与其共享连接生命周期）；request_parser / response_serializer 全在其内。
+        std::unique_ptr<http1_exchange> exchange_;
+
         /// 连接级读缓冲：TLS 探测/握手与 HTTP 头部、chunked 分帧共用，固定容量，
         /// 跨 keep-alive 请求保留未消费的预读字节（管道化下一请求、body 前缀）。
         /// 存储按需从线程本地池借用：空闲等下一请求时不持有，常见小请求走栈上
@@ -283,6 +238,7 @@ namespace httplib::server
 
         friend class http_server::impl;
         friend class worker_group;
+        friend class http1_exchange;
     };
 
 } // namespace httplib::server
