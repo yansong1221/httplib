@@ -55,11 +55,18 @@ svr.listen_tls(8443);
 ## Implementation layout
 
 - `lib/server/core/connection.hpp`: protocol-agnostic `server_connection` seam (`run()` / `abort()` /
-  `check_read_idle()`); both the HTTP/1 `session` and the HTTP/2 frontend inherit it, leaving room for
+  `check_read_idle()`); the sibling HTTP/1 and HTTP/2 frontends both inherit it, leaving room for
   HTTP/3.
-- `lib/server/session.cpp`: plaintext h2c preface detection and TLS ALPN `h2` check; on a match the
-  already-registered connection is handed off to `http2_session` (the `active_sessions` count is
-  unchanged).
+- `lib/server/core/protocol_detector.*`: neutral ingress negotiation connection (mixed-listener
+  plaintext/TLS probe, TLS handshake + ALPN, h2c preface sniff); it then hands the already-registered
+  connection to `http1_session` or `http2_session` via `handoff_connection()` (the
+  `active_sessions` count is unchanged).
+- `lib/server/core/content_negotiation.hpp`: compression/Range helper shared by both frontends.
+- `lib/server/http1/http1_session.*`: HTTP/1 connection frontend, peer to `http2_session`; owns
+  connection-level write timeout, request/response reuse slots, WebSocket upgrade and CONNECT
+  tunnels.
+- `lib/server/http1/http1_exchange.*`: per-request/response `http_exchange` implementation that only
+  talks to `http1_session` through its public transport interface.
 - `lib/server/http2/http2_bridge.*`: synchronous nghttp2 wrapper (frame I/O, flow-control credit
   return, response/informational/RST/GOAWAY submission).
 - `lib/server/http2/http2_exchange.*`: per-stream `http_exchange` implementation.

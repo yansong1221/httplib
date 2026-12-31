@@ -1,22 +1,19 @@
-#include "session.hpp"
+#include "http1_session.hpp"
 #include "http/error.h"
 #include "http/request_parser.h"
 #include "http1_exchange.hpp"
-#ifdef HTTPLIB_ENABLED_HTTP2
-#include "http2/http2_session.hpp"
-#endif
 #include "httplib/server/response.hpp"
 #include "httplib/server/router.hpp"
 #include "httplib/server/server.hpp"
-#include "request_impl.hpp"
-#include "response_impl.hpp"
+#include "server/core/content_negotiation.hpp"
 #include "server/core/debug_timer.hpp"
 #include "server/core/dispatcher.hpp"
 #include "server/core/exchange.hpp"
-#include "server_impl.h"
-#include "stream/detect_ssl.hpp"
+#include "server/request_impl.hpp"
+#include "server/response_impl.hpp"
+#include "server/server_impl.h"
+#include "server/websocket_conn_impl.hpp"
 #include "util/logging.hpp"
-#include "websocket_conn_impl.hpp"
 #include <algorithm>
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/this_coro.hpp>
@@ -82,75 +79,33 @@ namespace httplib::server
             }
         }
 
-#ifdef HTTPLIB_ENABLED_HTTP2
-        inline constexpr std::string_view h2c_client_preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
-
-        /// 判定缓冲内容是 h2c prior-knowledge 客户端前导：1=完整匹配，0=不匹配，-1=仍需更多字节。
-        int
-        match_h2c_preface(net::const_buffer buf) noexcept
+        /// 读空闲超时扫描器的「正在等待读」标记作用域。
+        struct read_wait_scope
         {
-            auto const n = std::min(buf.size(), h2c_client_preface.size());
-            if (n == 0)
-            {
-                return -1;
-            }
-            if (std::memcmp(buf.data(), h2c_client_preface.data(), n) != 0)
-            {
-                return 0;
-            }
-            return n >= h2c_client_preface.size() ? 1 : -1;
-        }
-#endif
-
+            bool& flag;
+            explicit read_wait_scope(bool& f) noexcept : flag(f) { flag = true; }
+            ~read_wait_scope() noexcept { flag = false; }
+        };
     } // namespace detail
 
-    session::state_t
-    session::make_initial_state(tcp::socket&& stream, http_server::impl const& server_impl)
-    {
-        using protocol = http_server::impl::listen_protocol;
-
-#ifdef HTTPLIB_ENABLED_SSL
-        if (server_impl.protocol() == protocol::tls)
-        {
-            // 专用 TLS 监听：直接进入握手阶段，不存在 detect_state 与协议探测。
-            auto const& ssl_ctx = server_impl.ssl_context();
-            return state_t { std::in_place_type<tls_handshake_state>,
-                             httplib::detail::http_stream::tls_stream(
-                                 httplib::detail::http_stream::plain_stream(std::move(stream)),
-                                 ssl_ctx) };
-        }
-#endif
-#ifdef HTTPLIB_ENABLED_HTTP2
-        if (server_impl.protocol() == protocol::plain)
-        {
-            // 编译了 HTTP/2 时明文连接要先探测 h2c 前导字节，再落到 HTTP/1 或 HTTP/2 前端。
-            return state_t { std::in_place_type<detect_state>, std::move(stream) };
-        }
-#else
-        if (server_impl.protocol() == protocol::plain)
-        {
-            // 明文监听直接进入 HTTP 阶段，省去每个连接一次 detect_state。
-            return state_t { std::in_place_type<http_state>,
-                             httplib::detail::http_stream(
-                                 httplib::detail::http_stream::plain_stream(std::move(stream))) };
-        }
-#endif
-        // 混合监听（配置证书后调用 listen）：每个连接探测一次明文/TLS。
-        return state_t { std::in_place_type<detect_state>, std::move(stream) };
-    }
-
-    session::session(tcp::socket&& stream, std::shared_ptr<http_server::impl> server_impl, std::size_t core_index)
+    http1_session::http1_session(httplib::detail::http_stream stream,
+                                 std::shared_ptr<http_server::impl> server_impl,
+                                 std::size_t core_index,
+                                 std::string prebuffer)
         : server_connection(core_index)
         , server_impl_(std::move(server_impl))
-        , read_timeout_entry_(server_impl_->scheduler_for(core_index))
         , write_timeout_entry_(server_impl_->scheduler_for(core_index))
         , last_activity_(std::chrono::steady_clock::now())
-        , state_(make_initial_state(std::move(stream), *server_impl_))
+        , state_(std::in_place_type<http_state>, std::move(stream))
     {
+        if (!prebuffer.empty())
+        {
+            read_buffer_.append(prebuffer.data(), prebuffer.size());
+        }
         exchange_ = std::make_unique<http1_exchange>(*this);
     }
 
-    session::~session()
+    http1_session::~http1_session()
     {
         // 正常情况下连接完成回调会先摘链；若执行器提前销毁导致回调未执行，
         // 这里兜底摘除，避免留下悬空链表节点。
@@ -158,13 +113,182 @@ namespace httplib::server
     }
 
     net::any_io_executor
-    session::executor() const noexcept
+    http1_session::executor() const noexcept
     {
         return server_impl_->workers_.core(core_index_).executor;
     }
 
+    trusted_proxies const*
+    http1_session::get_trusted_proxies() const noexcept
+    {
+        return server_impl_->get_trusted_proxies();
+    }
+
+    bool
+    http1_session::is_http_transport_active() const noexcept
+    {
+        return std::holds_alternative<http_state>(state_);
+    }
+
+    bool
+    http1_session::can_sync_write() const noexcept
+    {
+        auto const* st = std::get_if<http_state>(&state_);
+        return st && !st->stream.is_ssl();
+    }
+
+    std::size_t
+    http1_session::buffered_size() const noexcept
+    {
+        return read_buffer_.size();
+    }
+
+    net::const_buffer
+    http1_session::buffered_data() const noexcept
+    {
+        return read_buffer_.data();
+    }
+
     void
-    session::abort()
+    http1_session::consume_buffered(std::size_t n) noexcept
+    {
+        read_buffer_.consume(n);
+    }
+
+    net::awaitable<std::size_t>
+    http1_session::fill_buffered(boost::system::error_code& ec)
+    {
+        ec.clear();
+        auto* st = std::get_if<http_state>(&state_);
+        if (!st)
+        {
+            ec = net::error::operation_aborted;
+            co_return 0;
+        }
+        auto mb = read_buffer_.prepare(read_buffer_.max_size() - read_buffer_.size());
+        if (mb.size() == 0)
+        {
+            ec = make_error_code(httplib::http::error::end_of_stream);
+            co_return 0;
+        }
+        detail::read_wait_scope guard(awaiting_read_);
+        auto const n = co_await st->stream.async_read_some(mb, util::net_awaitable[ec]);
+        if (ec)
+        {
+            co_return 0;
+        }
+        if (n == 0)
+        {
+            ec = make_error_code(httplib::http::error::end_of_stream);
+            co_return 0;
+        }
+        last_activity_ = std::chrono::steady_clock::now();
+        read_buffer_.commit(n);
+        co_return n;
+    }
+
+    net::awaitable<std::size_t>
+    http1_session::read_transport(net::mutable_buffer buf, boost::system::error_code& ec)
+    {
+        ec.clear();
+        auto* st = std::get_if<http_state>(&state_);
+        if (!st)
+        {
+            ec = net::error::operation_aborted;
+            co_return 0;
+        }
+        if (buf.size() == 0)
+        {
+            co_return 0;
+        }
+        detail::read_wait_scope guard(awaiting_read_);
+        auto const n = co_await st->stream.async_read_some(buf, util::net_awaitable[ec]);
+        if (ec)
+        {
+            co_return 0;
+        }
+        if (n == 0)
+        {
+            ec = make_error_code(httplib::http::error::end_of_stream);
+            co_return 0;
+        }
+        last_activity_ = std::chrono::steady_clock::now();
+        co_return n;
+    }
+
+    net::awaitable<void>
+    http1_session::write_transport_header(httplib::http::response_serializer& sr, boost::system::error_code& ec)
+    {
+        auto* st = std::get_if<http_state>(&state_);
+        if (!st)
+        {
+            ec = net::error::operation_aborted;
+            co_return;
+        }
+        timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
+        co_await httplib::http::async_write_response_header(st->stream, sr, ec);
+    }
+
+    net::awaitable<void>
+    http1_session::write_transport_response(httplib::http::response_serializer& sr, boost::system::error_code& ec)
+    {
+        auto* st = std::get_if<http_state>(&state_);
+        if (!st)
+        {
+            ec = net::error::operation_aborted;
+            co_return;
+        }
+        timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
+        co_await httplib::http::async_write_response(st->stream, sr, ec);
+    }
+
+    bool
+    http1_session::try_write_transport_sync(httplib::http::response_serializer& sr, boost::system::error_code& ec)
+    {
+        auto* st = std::get_if<http_state>(&state_);
+        if (!st)
+        {
+            ec = net::error::operation_aborted;
+            return true;
+        }
+        auto& sock = st->stream.socket();
+        ec.clear();
+        for (;;)
+        {
+            if (sr.is_done())
+            {
+                return true;
+            }
+            sr.prepare(ec);
+            if (ec)
+            {
+                return true;
+            }
+            if (sr.is_done())
+            {
+                return true;
+            }
+            auto const bufs = sr.buffers();
+            if (bufs.empty())
+            {
+                return true;
+            }
+            auto const n = sock.write_some(bufs, ec);
+            if (ec)
+            {
+                if (ec == net::error::would_block || ec == net::error::try_again)
+                {
+                    ec.clear();
+                    return false;
+                }
+                return true;
+            }
+            sr.consume(n);
+        }
+    }
+
+    void
+    http1_session::abort()
     {
         if (abort_.exchange(true))
         {
@@ -176,17 +300,7 @@ namespace httplib::server
             {
                 using T = std::decay_t<decltype(st)>;
                 boost::system::error_code ec;
-                if constexpr (std::is_same_v<T, detect_state>)
-                {
-                    st.stream.socket().close(ec);
-                }
-#ifdef HTTPLIB_ENABLED_SSL
-                else if constexpr (std::is_same_v<T, tls_handshake_state>)
-                {
-                    st.stream->shutdown(ec);
-                }
-#endif
-                else if constexpr (std::is_same_v<T, http_state>)
+                if constexpr (std::is_same_v<T, http_state>)
                 {
                     st.stream.close(ec);
                 }
@@ -209,10 +323,9 @@ namespace httplib::server
     }
 
     httplib::net::awaitable<void>
-    session::run()
+    http1_session::run()
     {
-        read_timeout_entry_.bind(weak_from_this(), &session::on_read_timeout);
-        write_timeout_entry_.bind(weak_from_this(), &session::on_write_timeout);
+        write_timeout_entry_.bind(weak_from_this(), &http1_session::on_write_timeout);
 
         // run() 在所属核线程上执行，state_ 只在此处、时间轮回调与 abort() 中访问。
         for (;;)
@@ -222,9 +335,9 @@ namespace httplib::server
                 break;
             }
 
-            auto next
-                = co_await std::visit([this](auto& st) -> net::awaitable<state_t> { return session::step(*this, st); },
-                                      state_);
+            auto next = co_await std::visit([this](auto& st) -> net::awaitable<state_t>
+                                            { return http1_session::step(*this, st); },
+                                            state_);
 
             std::visit(
                 [this](auto&& st)
@@ -250,12 +363,12 @@ namespace httplib::server
     }
 
     request&
-    session::acquire_request(tcp::endpoint const& local_endp,
-                             tcp::endpoint const& remote_endp,
-                             bool is_ssl,
-                             std::uint64_t header_limit,
-                             std::uint64_t body_limit,
-                             httplib::form_data::param const* form_data_params)
+    http1_session::acquire_request(tcp::endpoint const& local_endp,
+                                   tcp::endpoint const& remote_endp,
+                                   bool is_ssl,
+                                   std::uint64_t header_limit,
+                                   std::uint64_t body_limit,
+                                   httplib::form_data::param const* form_data_params)
     {
         auto* arena = connection_arena_.resource();
         exchange_->begin_request(arena, header_limit, body_limit);
@@ -279,7 +392,7 @@ namespace httplib::server
     }
 
     response&
-    session::acquire_response(unsigned int version, bool keep_alive)
+    http1_session::acquire_response(unsigned int version, bool keep_alive)
     {
         auto* arena = connection_arena_.resource();
         if (!resp_slot_)
@@ -297,129 +410,8 @@ namespace httplib::server
         return *resp_slot_;
     }
 
-    net::awaitable<session::state_t>
-    session::step(session& self, detect_state& st)
-    {
-        boost::system::error_code ec;
-#ifdef HTTPLIB_ENABLED_SSL
-        if (auto const& ssl_ctx = self.server_impl_->ssl_context(); ssl_ctx)
-        {
-            timeout_scope guard(self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
-            bool is_ssl
-                = co_await httplib::detail::async_detect_ssl(st.stream, self.read_buffer_, util::net_awaitable[ec]);
-            if (ec)
-            {
-                LOG_TRACE(self.server_impl_->get_logger(), "async_detect_ssl failed: {}", ec.message());
-                co_return state_t { std::in_place_type<closed_state> };
-            }
-            if (is_ssl)
-            {
-                co_return state_t { std::in_place_type<tls_handshake_state>,
-                                    httplib::detail::http_stream::tls_stream(std::move(st.stream), ssl_ctx) };
-            }
-        }
-#endif
-#ifdef HTTPLIB_ENABLED_HTTP2
-        {
-            // 逐个字节确认是否匹配 h2c 客户端前导；一旦不匹配即按 HTTP/1 处理，
-            // 已读字节留在连接读缓冲里交给后续请求头解析。
-            timeout_scope guard(self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
-            for (;;)
-            {
-                auto const matched = detail::match_h2c_preface(self.read_buffer_.data());
-                if (matched == 0)
-                {
-                    break;
-                }
-                if (matched == 1)
-                {
-                    LOG_TRACE(self.server_impl_->get_logger(),
-                              "h2c client preface detected, hand off to HTTP/2 frontend");
-                    auto const buf = self.read_buffer_.data();
-                    std::string prebuffer(static_cast<char const*>(buf.data()), buf.size());
-                    self.read_buffer_.clear();
-                    self.read_buffer_.release();
-                    auto remote_endp = st.stream.socket().remote_endpoint(ec);
-                    auto self_impl = self.server_impl_;
-                    auto stream = httplib::detail::http_stream(std::move(st.stream));
-                    auto h2 = std::make_shared<http2_session>(std::move(stream),
-                                                              std::move(self_impl),
-                                                              self.core_index_,
-                                                              std::move(prebuffer));
-                    self.server_impl_->handoff_connection(self, h2, remote_endp);
-                    co_return state_t { std::in_place_type<closed_state> };
-                }
-                auto const want = detail::h2c_client_preface.size() - self.read_buffer_.size();
-                auto mb = self.read_buffer_.prepare(want);
-                auto const n = co_await st.stream.async_read_some(mb, util::net_awaitable[ec]);
-                if (ec)
-                {
-                    LOG_TRACE(self.server_impl_->get_logger(), "detect h2c preface failed: {}", ec.message());
-                    co_return state_t { std::in_place_type<closed_state> };
-                }
-                if (n == 0)
-                {
-                    co_return state_t { std::in_place_type<closed_state> };
-                }
-                self.last_activity_ = std::chrono::steady_clock::now();
-                self.read_buffer_.commit(n);
-            }
-        }
-#endif
-        co_return state_t { std::in_place_type<http_state>, httplib::detail::http_stream(std::move(st.stream)) };
-    }
-
-#ifdef HTTPLIB_ENABLED_SSL
-    net::awaitable<session::state_t>
-    session::step(session& self, tls_handshake_state& st)
-    {
-        boost::system::error_code ec;
-        timeout_scope guard(self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
-        auto bytes_used = co_await st.stream->async_handshake(ssl::stream_base::server,
-                                                              self.read_buffer_.data(),
-                                                              util::net_awaitable[ec]);
-        if (ec)
-        {
-            LOG_TRACE(self.server_impl_->get_logger(), "ssl handshake failed: {}", ec.message());
-            co_return state_t { std::in_place_type<closed_state> };
-        }
-        self.read_buffer_.consume(bytes_used);
-
-#if defined(HTTPLIB_ENABLED_HTTP2) && defined(HTTPLIB_ENABLED_SSL)
-        unsigned char const* alpn = nullptr;
-        unsigned int alpn_len = 0;
-        SSL_get0_alpn_selected(st.stream->native_handle(), &alpn, &alpn_len);
-        if (alpn != nullptr && alpn_len == 2 && std::memcmp(alpn, "h2", 2) == 0)
-        {
-            LOG_TRACE(self.server_impl_->get_logger(), "TLS ALPN selected h2, hand off to HTTP/2 frontend");
-            // TLS 握手后的残留字节属于应用数据（可能与握手包合并在同一段到达），
-            // 必须作为 prebuffer 交给 HTTP/2 会话，不能丢弃。
-            std::string prebuffer;
-            if (self.read_buffer_.size() != 0)
-            {
-                auto const buf = self.read_buffer_.data();
-                prebuffer.assign(static_cast<char const*>(buf.data()), buf.size());
-                self.read_buffer_.clear();
-                self.read_buffer_.release();
-            }
-            auto remote_endp = st.stream->next_layer().socket().remote_endpoint(ec);
-            auto self_impl = self.server_impl_;
-            auto stream = httplib::detail::http_stream(std::move(st.stream));
-            auto h2 = std::make_shared<http2_session>(std::move(stream),
-                                                      std::move(self_impl),
-                                                      self.core_index_,
-                                                      std::move(prebuffer));
-            self.server_impl_->handoff_connection(self, h2, remote_endp);
-            co_return state_t { std::in_place_type<closed_state> };
-        }
-#endif
-
-        co_return state_t { std::in_place_type<http_state>, httplib::detail::http_stream(std::move(st.stream)) };
-    }
-#endif
-
-    net::awaitable<session::state_t>
-    session::step(session& self, http_state& st)
+    net::awaitable<http1_session::state_t>
+    http1_session::step(http1_session& self, http_state& st)
     {
         auto& stream = st.stream;
         auto& server_impl = self.server_impl_;
@@ -466,7 +458,7 @@ namespace httplib::server
                 // socket I/O 直接在调用方协程上执行，必须在连接所属核执行器上。
                 auto const current_executor = co_await net::this_coro::executor;
                 assert(current_executor == net::any_io_executor(self.executor())
-                       && "session::step(http_state) must run on the connection's core executor");
+                       && "http1_session::step(http_state) must run on the connection's core executor");
 #endif
                 // 读空闲超时由本核周期性扫描器统一判定，避免每请求两次时间轮操作。
                 self.awaiting_read_ = true;
@@ -614,24 +606,25 @@ namespace httplib::server
             }
 
             boost::system::error_code write_ec;
+#ifdef HTTPLIB_ENABLED_COMPRESS
+            if (!get_impl(resp).header_sent())
+            {
+                detail::apply_content_negotiation(req, resp, server_impl->get_compress_predicate());
+            }
+#endif
             auto const wres = self.exchange_->try_write_response(req, resp, write_ec);
             if (wres == http1_exchange::sync_write_status::fallback)
             {
-                if (!co_await self.exchange_->async_write(req, resp))
-                {
-                    co_return state_t { std::in_place_type<closed_state> };
-                }
+                write_ec = co_await self.exchange_->async_write(req, resp);
             }
-            else
+            else if (wres == http1_exchange::sync_write_status::resume)
             {
-                if (wres == http1_exchange::sync_write_status::resume)
-                {
-                    write_ec = co_await self.exchange_->resume_write_after_partial(resp);
-                }
-                if (write_ec)
-                {
-                    co_return state_t { std::in_place_type<closed_state> };
-                }
+                write_ec = co_await self.exchange_->resume_write_after_partial(resp);
+            }
+            if (write_ec)
+            {
+                LOG_TRACE(logger, "write http body failed: {}", write_ec.message());
+                co_return state_t { std::in_place_type<closed_state> };
             }
 
             auto const total_ms = total_timer.stop();
@@ -652,16 +645,16 @@ namespace httplib::server
         }
     }
 
-    net::awaitable<session::state_t>
-    session::step(session& self, websocket_state& st)
+    net::awaitable<http1_session::state_t>
+    http1_session::step(http1_session& self, websocket_state& st)
     {
         auto conn = st.conn; // 保持强引用跨越 co_await
         co_await conn->run();
         co_return state_t { std::in_place_type<closed_state> };
     }
 
-    net::awaitable<session::state_t>
-    session::step(session& self, proxy_state& st)
+    net::awaitable<http1_session::state_t>
+    http1_session::step(http1_session& self, proxy_state& st)
     {
         auto& server_impl = self.server_impl_;
         auto& details = *st.details_;
@@ -720,8 +713,8 @@ namespace httplib::server
         co_return state_t { std::in_place_type<closed_state> };
     }
 
-    net::awaitable<session::state_t>
-    session::step(session& self, closed_state& st)
+    net::awaitable<http1_session::state_t>
+    http1_session::step(http1_session& self, closed_state& st)
     {
         (void)self;
         (void)st;
@@ -729,30 +722,30 @@ namespace httplib::server
     }
 
     std::chrono::steady_clock::duration
-    session::read_timeout() const
+    http1_session::read_timeout() const noexcept
     {
         return server_impl_->read_timeout();
     }
     std::chrono::steady_clock::duration
-    session::write_timeout() const
+    http1_session::write_timeout() const noexcept
     {
         return server_impl_->write_timeout();
     }
 
     net::awaitable<void>
-    session::proxy_state::write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec)
+    http1_session::proxy_state::write_header(httplib::http::response_serializer& sr, boost::system::error_code& ec)
     {
         co_await httplib::http::async_write_response_header(stream, sr, ec);
     }
 
     net::awaitable<void>
-    session::proxy_state::write(httplib::http::response_serializer& sr, boost::system::error_code& ec)
+    http1_session::proxy_state::write(httplib::http::response_serializer& sr, boost::system::error_code& ec)
     {
         co_await httplib::http::async_write_response(stream, sr, ec);
     }
 
     void
-    session::check_read_idle(std::chrono::steady_clock::time_point now) noexcept
+    http1_session::check_read_idle(std::chrono::steady_clock::time_point now) noexcept
     {
         if (!awaiting_read_)
         {
@@ -780,44 +773,27 @@ namespace httplib::server
     // 时间轮挂在连接所属核的单线程 io_context 上，到期回调与 run()/step() 天然在
     // 同一线程串行执行；调度器在回调期间还持有 owner 的 shared_ptr，可直接处理。
     void
-    session::on_read_timeout(void* owner, std::uint64_t token)
+    http1_session::on_write_timeout(void* owner, std::uint64_t token)
     {
-        static_cast<session*>(owner)->handle_timeout(token, timeout_kind::read);
+        static_cast<http1_session*>(owner)->handle_timeout(token);
     }
 
     void
-    session::on_write_timeout(void* owner, std::uint64_t token)
-    {
-        static_cast<session*>(owner)->handle_timeout(token, timeout_kind::write);
-    }
-
-    void
-    session::handle_timeout(std::uint64_t token, timeout_kind kind)
+    http1_session::handle_timeout(std::uint64_t token)
     {
         // token 已被后续 timeout_scope 或本次处理递增时，说明回调已过期，直接忽略。
-        auto& current = kind == timeout_kind::read ? read_timeout_token_ : write_timeout_token_;
-        if (current != token)
+        if (write_timeout_token_ != token)
         {
             return;
         }
-        ++current;
+        ++write_timeout_token_;
 
         boost::system::error_code ec;
         std::visit(
             [&](auto& st)
             {
                 using T = std::decay_t<decltype(st)>;
-                if constexpr (std::is_same_v<T, detect_state>)
-                {
-                    st.stream.socket().close(ec);
-                }
-#ifdef HTTPLIB_ENABLED_SSL
-                else if constexpr (std::is_same_v<T, tls_handshake_state>)
-                {
-                    st.stream->next_layer().socket().close(ec);
-                }
-#endif
-                else if constexpr (std::is_same_v<T, http_state>)
+                if constexpr (std::is_same_v<T, http_state>)
                 {
                     st.stream.socket().close(ec);
                 }

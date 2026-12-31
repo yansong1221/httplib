@@ -1,7 +1,6 @@
 #pragma once
 #include "core/connection.hpp"
 #include "httplib/forward.hpp"
-#include "session.hpp"
 #include "timeout_scheduler.hpp"
 #include <atomic>
 #include <boost/asio/any_io_executor.hpp>

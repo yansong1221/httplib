@@ -17,7 +17,7 @@ namespace httplib::server
 {
     class request;
     class response;
-    class session;
+    class http1_session;
 
     /**
      * @brief HTTP/1 连接上的单个请求/响应交换。
@@ -30,7 +30,7 @@ namespace httplib::server
     class http1_exchange : public http_exchange
     {
       public:
-        explicit http1_exchange(session& connection) noexcept;
+        explicit http1_exchange(http1_session& connection) noexcept;
         ~http1_exchange() override;
 
         http1_exchange(http1_exchange const&) = delete;
@@ -81,17 +81,15 @@ namespace httplib::server
         sync_write_status try_write_response(request const& req, response& resp, boost::system::error_code& ec);
         net::awaitable<boost::system::error_code> resume_write_after_partial(response& resp);
 
-        /// 异步整响应写；返回 false 表示写失败（连接应关闭）。
-        net::awaitable<bool> async_write(request const& req, response& resp);
+        /// 异步整响应写；返回写错误（非空表示写失败，连接应关闭）。
+        net::awaitable<boost::system::error_code> async_write(request const& req, response& resp);
 
       private:
         httplib::http::response_serializer& ensure_response_serializer(httplib::http::response_message& msg);
-        /// 以非阻塞 socket 同步写出已准备好的消息；true=写完或出错，false=需要异步续写。
-        bool try_write_prepared_sync(httplib::http::response_message& msg, boost::system::error_code& ec);
         /// 接续部分同步写：把已消费一半的 response_serializer 异步写完。
         net::awaitable<boost::system::error_code> resume_response_serializer();
 
-        session& connection_;
+        http1_session& connection_;
 
         /// HTTP/1 前端自己的请求解析器（picohttpparser + 当前请求消息）。
         std::unique_ptr<http::request_parser> parser_;
@@ -99,7 +97,5 @@ namespace httplib::server
         /// HTTP/1 前端自己的响应序列化器，惰性绑定到当前 response 消息。
         std::optional<httplib::http::response_serializer> response_serializer_;
         httplib::http::response_message* response_serializer_msg_ = nullptr;
-
-        friend class session;
     };
 } // namespace httplib::server

@@ -30,7 +30,7 @@ executor.
 Every `async_read` / `async_write` / `async_read_some` / `async_write_some` operation runs on
 the target executor and holds **no mutex** during the underlying socket operation. The client's
 HTTP/1 exchange `co_spawn`s each semantic read/write entry point onto the connection strand; the
-server's `session` / `http1_exchange` asynchronous read/write helpers require the caller to
+the server's `http1_session` / `http2_session` and their exchange asynchronous read/write helpers require the caller to
 already be on the executor of the core owning the connection (that core's `io_context` is driven
 by a single thread, so connections on the same core are naturally serialized) and directly
 `co_await` the underlying I/O without an extra `co_spawn` layer. The benefit is no lock contention
@@ -89,7 +89,7 @@ strands over the external executor in borrowed mode).
 On non-Windows platforms `listen()` creates one acceptor per core bound to the same address/port
 (`port == 0`: the first core binds to obtain the port, the rest bind to that port). `async_run()`
 starts an accept loop per core: a core executor only `async_accept`s on its own acceptor, then
-calls `install_session()` to `assign()` the socket, construct the `session` and
+calls `install_session()` to `assign()` the socket, construct the connection frontend (`protocol_detector`, or `http1_session` for direct plaintext HTTP/1) and
 `co_spawn(conn->run())` locally, with no cross-core handoff. Control coroutines (`run()` /
 `stop()`) and `stop_event_` / `session_event_` are attached to core 0's executor, sharing it
 with core 0's accept loop.
@@ -97,7 +97,7 @@ with core 0's accept loop.
 On Windows only core 0 creates a listening acceptor (no more binding the same port on every
 socket): the accept loop runs `async_accept` on core 0, releases the native fd and round-robin
 posts it to the target core's strand, where `install_session()` does the `assign()` (which
-reassociates the socket handle with the target core's IOCP), constructs the `session` and
+reassociates the socket handle with the target core's IOCP), constructs the connection frontend and
 spawns `conn->run()`. A connection stays bound to its target core once registered. Borrowed
 mode uses the same dispatch, with accept and core strands sharing the external executor.
 
@@ -152,21 +152,25 @@ accept loop finished
 arrive; `active_sessions_` is zero ⇒ all connection coroutines have finished. That is the premise
 that lets the router run without internal locking.
 
-### 2.4 `session::abort()` never touches the socket from another thread
+### 2.4 `http1_session::abort()` / `protocol_detector::abort()` never touches the socket from another thread
 
-`session::abort()` (`lib/server/session.cpp`) first uses `abort_.exchange(true)` as an idempotent
+`http1_session::abort()` (`lib/server/http1/http1_session.cpp`) and `protocol_detector::abort()`
+(`lib/server/core/protocol_detector.cpp`) first use `abort_.exchange(true)` as an idempotent
 latch, then closes the resource for the current state (socket / cancel the pending operation). It
 is only called on its core's thread (from the stop handler posted to that core by `async_stop`),
 so it can touch the connection's resources directly.
 
-### 2.4.1 HTTP/2 frontend threading contract
+### 2.4.1 Protocol frontend threading contract
 
-`http2_session` (`lib/server/http2/`) shares the same connection slot as the HTTP/1 `session`:
-when protocol detection matches, `handoff_connection()` unlinks the old frontend and links the new
-one synchronously on the owning core's thread, keeping the `active_sessions` count unchanged.
-Connection frontends are linked into the per-core `session_list` through the `server_connection`
-base; the read loop, write loop and every stream's handler coroutine cooperate only via
-`co_await` on that core's single-threaded executor, with no locks. Each stream's `http2_exchange`
+`http1_session` (`lib/server/http1/`) and `http2_session` (`lib/server/http2/`) are sibling
+frontends that share the same connection slot. The neutral `protocol_detector`
+(`lib/server/core/`) handles transport negotiation (mixed TLS probe, TLS handshake + ALPN, h2c
+preface) and then hands the already-registered connection to either frontend:
+`handoff_connection()` unlinks the old connection and links the new one synchronously on the
+owning core's thread, keeping the `active_sessions` count unchanged. Connection frontends are
+linked into the per-core `session_list` through the `server_connection` base; in HTTP/2 the read
+loop, write loop and every stream's handler coroutine cooperate only via `co_await` on that
+core's single-threaded executor, with no locks. Each stream's `http2_exchange`
 is likewise touched only on that core's thread, and its read/write timeouts return to the same
 thread via the timing-wheel callback. `abort()` only submits `GOAWAY` and wakes the write loop;
 the write loop flushes pending frames and then closes the socket, so the calling thread never
@@ -174,7 +178,7 @@ touches the socket directly.
 
 ### 2.5 Request / response / writer threads and usage window
 
-`session`'s `read_*` / `write_*` helpers run directly on the caller's current coroutine and
+`http1_session` / `http2_session` and their exchange `read_*` / `write_*` helpers run directly on the caller's current coroutine and
 require the caller to already be on its core's executor. This **only serializes I/O** and does
 not protect in-memory object state: the headers, the private HTTP message, and serializers of `request` /
 `response`, as well as the `mode_` of `stream_writer` / `sse_writer` / `ndjson_writer`, have no
@@ -189,7 +193,7 @@ Contract:
 - Usage window: `request` / `response` and their lazy readers / writers must be finished before
   the handler coroutine returns, and must not be moved into detached / deferred coroutines that
   outlive the handler. After the handler returns, the connection moves on to the next request and
-  `session`'s `buffer_` / parser are reused; reading or writing across that window races with the
+  `http1_session`'s read buffer / parser are reused; reading or writing across that window races with the
   next request on the same buffer. A writer returning `operation_aborted` after `response` is
   destroyed is only a fallback, not permission to cross the window.
 - The lazy initialization cache of `response::create_stream_writer()` (`stream_writer_`) is
@@ -340,7 +344,7 @@ network coroutine only does `co_await disk_.write(...)` and never touches the fi
 | Component | strand | mutex | atomic | Notes |
 | --- | --- | --- | --- | --- |
 | `server::impl` | — (control coroutines on core 0's thread) | — | timeouts / compression / form / trusted proxies | one `io_context` and timing wheel per core; session lists are lock-free and core-thread-owned; each core's accept loop shares its thread with the core 0 control coroutines |
-| `session` | — | — | — | runs on its core's thread; `abort()` is called by the core's stop handler |
+| `http1_session` / `protocol_detector` / `http2_session` | — | — | — | runs on its core's thread; `abort()` is called by the core's stop handler |
 | `websocket_conn` | — | `write_mutex_` | — | backpressure-serialized writes; idle expiry callback hops back to its core's executor |
 | `http1_frontend` | `strand_` | `stream_mutex_` (single-flight slots only) | config / timeouts / `stream_` / `live_writers_` | single-flight is decided by the frontend; eager and lazy both use `begin_exchange` |
 | `client_pool` | pool strand | — | counters | never touches sockets |

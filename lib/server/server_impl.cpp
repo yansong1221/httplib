@@ -11,6 +11,8 @@
 #include "response_impl.hpp"
 #include "reverse_proxy_impl.h"
 #include "router_handle.h"
+#include "server/core/protocol_detector.hpp"
+#include "server/http1/http1_session.hpp"
 #include "upstream_group.hpp"
 #include "util/logging.hpp"
 #include "ws_forward_impl.h"
@@ -562,7 +564,23 @@ namespace httplib::server
         // socket 的构造、注册与 co_spawn 都在核线程完成，会话链表无锁。
         // 注册在 co_spawn 之前，停机排空一定能看到所有已接受会话。
         auto self = shared_from_this();
-        auto conn = std::make_shared<session>(std::move(sock), self, core_index);
+        std::shared_ptr<server_connection> conn;
+#if defined(HTTPLIB_ENABLED_HTTP2)
+        // 开启 HTTP/2 时需要先探测 h2c 前导、TLS ALPN，再交给平级前端。
+        conn = std::make_shared<protocol_detector>(std::move(sock), self, core_index);
+#else
+        if (protocol_ == listen_protocol::plain)
+        {
+            // 纯明文 HTTP/1 无需协议探测，直接进入 HTTP/1 前端。
+            auto stream = httplib::detail::http_stream(httplib::detail::http_stream::plain_stream(std::move(sock)));
+            conn = std::make_shared<http1_session>(std::move(stream), self, core_index);
+        }
+        else
+        {
+            // TLS / 混合监听由中立的 protocol_detector 完成传输协商后交给 HTTP/1 前端。
+            conn = std::make_shared<protocol_detector>(std::move(sock), self, core_index);
+        }
+#endif
         core.sessions.push_front(*conn);
         if (core.active_sessions++ == 0)
         {
@@ -611,7 +629,7 @@ namespace httplib::server
     }
 
     void
-    http_server::impl::handoff_connection(session& old_conn,
+    http_server::impl::handoff_connection(server_connection& old_conn,
                                           std::shared_ptr<server_connection> new_conn,
                                           tcp::endpoint const& remote_endp)
     {

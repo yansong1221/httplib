@@ -96,7 +96,7 @@ namespace httplib::detail
         // 一个字节都没喂过就别 finish：解压器连 gzip 头都没见过，finish() 必然报
         // "compression stream truncated or insufficient input"（compress/6）。空 body 声明
         // Content-Encoding 是可达路径——本库 server 协商压缩时不检查 body 是否为空
-        // （server/http1_exchange.cpp），HEAD 响应还会带上 GET 的 Content-Encoding——此时正确结果就是
+        // （server/http1/http1_session.cpp），HEAD 响应还会带上 GET 的 Content-Encoding——此时正确结果就是
         // 空产出，不是错误。喂过字节的照常 finish，截断流仍会被验出来。
         if (!fed_)
         {

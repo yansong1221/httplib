@@ -5,7 +5,6 @@
 #include "httplib/util/async_event.hpp"
 #include "router_impl.h"
 #include "server/core/server_context.hpp"
-#include "session.hpp"
 #include "trusted_proxies.hpp"
 #include "worker_group.h"
 #include <atomic>
@@ -25,6 +24,7 @@ namespace httplib::server
 {
     class http2_session;
     class http2_exchange;
+    class protocol_detector;
 
     class http_server::impl
         : public server_context
@@ -144,8 +144,8 @@ namespace httplib::server
         /// 把已注册的连接交给其 run() 协程执行（调用方已完成链表挂入与计数）。
         void spawn_connection(std::shared_ptr<server_connection> conn, tcp::endpoint const& remote_endp);
 
-        /// 协议升级时的连接对象交接：同核线程内摘旧挂新，active_sessions 计数保持不变。
-        void handoff_connection(session& old_conn,
+        /// 协议协商/升级时的连接对象交接：同核线程内摘旧挂新，active_sessions 计数保持不变。
+        void handoff_connection(server_connection& old_conn,
                                 std::shared_ptr<server_connection> new_conn,
                                 tcp::endpoint const& remote_endp);
 
@@ -181,7 +181,8 @@ namespace httplib::server
         listen_protocol protocol_ = listen_protocol::plain;
 
         friend class websocket_conn_impl;
-        friend class session;
+        friend class protocol_detector;
+        friend class http1_session;
         friend class http2_session;
         friend class http2_exchange;
     };

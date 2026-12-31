@@ -24,7 +24,7 @@ strand。反过来，凡是「可以交错、但不能同时」的（如 socket 
 
 所有 `async_read` / `async_write` / `async_read_some` / `async_write_some` 都在目标执行器
 上执行，底层 socket 操作期间**不持有任何 mutex**。客户端 HTTP/1 交换把每个语义读写入口
-`co_spawn` 到连接 strand 执行；服务端 `session` / `http1_exchange` 的异步读写入口要求调用方
+`co_spawn` 到连接 strand 执行；服务端 `http1_session` / `http2_session` 与各自 exchange 的异步读写入口要求调用方
 已经在连接所属核的执行器上（该核的 `io_context` 由单线程驱动，同一核上的连接天然串行），
 直接 `co_await` 底层 I/O，不再额外 `co_spawn` 一层。这样做的收益是：读写路径上没有锁竞争，
 且 `close()` 从任意线程投递进来时会被所属执行器排队到当前 I/O 之后，不会撕裂。
@@ -74,13 +74,13 @@ strand 1 ── acceptor / accept 循环 / sessions / timeout_scheduler
 非 Windows 下 `listen()` 为每核创建绑定同一地址端口的监听 acceptor（`port == 0` 时首核先
 绑定拿到端口，其余核绑同一端口）。`async_run()` 在每核启动接受循环：核执行器只在本核
 acceptor 上 `async_accept`，接受后调用 `install_session()` 就地 `assign()` socket、
-构造 `session` 并 `co_spawn(conn->run())`，不跨核投递。控制协程（`run()` / `stop()`）与
+构造连接前端（`protocol_detector` 或纯明文直达时的 `http1_session`）并 `co_spawn(conn->run())`，不跨核投递。控制协程（`run()` / `stop()`）与
 `stop_event_` / `session_event_` 挂在 core 0 的执行器上，与 core 0 接受循环共线程串行。
 
 Windows 下只在 core 0 建立一个监听 acceptor（不再多绑定同端口）：接受循环在 core 0 上
 `async_accept`，接受后释放 native fd 并轮询投递到目标核 strand，由目标核调用
 `install_session()` 完成 `assign()`（跨 `io_context` 的句柄此时重新关联到目标核 IOCP）、
-构造 `session` 并 `co_spawn(conn->run())`。连接自登记起仍固定归属目标核。借用模式下
+构造连接前端（`protocol_detector` 或纯明文直达时的 `http1_session`）并 `co_spawn(conn->run())`。连接自登记起仍固定归属目标核。借用模式下
 接受与各核 strand 共享外部执行器，分发路径相同。
 
 借用模式下服务器不拥有外部执行器：停机只关闭自己的 acceptor、停时间轮并 abort 会话，
@@ -125,16 +125,18 @@ accept 循环结束
 `router_backend_->reset()` 之所以不需要锁：accept 已停 ⇒ 不会再有新会话；
 `active_sessions_` 归零 ⇒ 所有连接协程都已结束。这是 router 能安全裸奔的前提。
 
-### 2.4 `session::abort()` 不跨线程碰 socket
+### 2.4 `http1_session::abort()` / `protocol_detector::abort()` 不跨线程碰 socket
 
-`session::abort()`（`lib/server/session.cpp`）先 `abort_.exchange(true)` 做幂等门闩，
-再按当前 state 分支关闭对应 socket / 取消任务。它只在所属核线程上被调用
+`http1_session::abort()`（`lib/server/http1/http1_session.cpp`）与 `protocol_detector::abort()`
+（`lib/server/core/protocol_detector.cpp`）先 `abort_.exchange(true)` 做幂等门闩，
+再按当前 state 分支关闭对应 socket / 取消任务。它们只在所属核线程上被调用
 （`async_stop` 投递到核线程的停机回调），因此可直接操作连接资源。
 
 ### 2.4.1 HTTP/2 前端的线程约束
 
-`http2_session`（`lib/server/http2/`）与 HTTP/1 `session` 共用同一条连接槽位：协议探测命中后
-`handoff_connection()` 在所属核线程上同步摘旧挂新，`active_sessions` 计数不变。连接前端经
+`http2_session`（`lib/server/http2/`）与 `http1_session`（`lib/server/http1/`）是平级前端，
+共用同一条连接槽位；中立的 `protocol_detector`（`lib/server/core/`）完成 TLS/ALPN/h2c 判定后
+通过 `handoff_connection()` 在所属核线程上同步摘旧挂新，`active_sessions` 计数不变。连接前端经
 `server_connection` 基类挂入每核 `session_list`；读循环、写循环与每条 stream 的 handler 协程
 都只在该核的单线程执行器上 `co_await` 协作，不加锁。每条 stream 的 `http2_exchange` 也只在该
 核线程访问，其读/写超时经时间轮回调同样回到该核线程。`abort()` 只提交 `GOAWAY` 并唤醒写
@@ -142,7 +144,7 @@ accept 循环结束
 
 ### 2.5 request / response / writer 的线程与使用窗口
 
-`session` 的 `read_*` / `write_*` 直接在调用方当前协程上执行，要求调用方本身就在所属核
+`http1_session` / `http2_session` 的 `read_*` / `write_*` 直接在调用方当前协程上执行，要求调用方本身就在所属核
 执行器上；这**只串行化 I/O**，不保护对象内存状态：`request` / `response` 的 headers、
 私有 HTTP message、serializer，以及 `stream_writer` / `sse_writer` / `ndjson_writer` 的
 `mode_` 都没有同步。
@@ -152,7 +154,7 @@ accept 循环结束
 - handler 在所属核执行器上执行；`request`、`response` 及其所有 writer 都只在该执行器上访问。
 - 需要跨线程写入时，调用方必须自行 `post` / `net::dispatch` 回该执行器，且不能与 handler 并发。
 - 使用窗口：`request` / `response` 及其 lazy reader / writer 必须在 handler 协程返回前用完，
-  不得移入 detached / 延迟协程带出 handler。handler 返回后连接进入下一请求，`session`
+  不得移入 detached / 延迟协程带出 handler。handler 返回后连接进入下一请求，`http1_session`
   的 `buffer_` / parser 会被复用；跨窗口读写会与下一请求竞争同一缓冲。
   `response` 销毁后 writer 返回 `operation_aborted` 只是兜底，不是跨窗口使用的许可。
 - `response::create_stream_writer()` 的懒初始化缓存（`stream_writer_`）同样受此约束，不为它单独加锁。
@@ -283,7 +285,7 @@ lazy 响应），且不得与 `close()` 并发：
 | 组件 | strand | mutex | atomic | 备注 |
 | --- | --- | --- | --- | --- |
 | `server::impl` | —（控制协程在 core 0 线程上） | — | 超时/压缩/表单/可信代理 | 每核独立 `io_context` 与时间轮；会话链表按核线程独占、无锁；每核接受循环与 core 0 控制协程共线程串行 |
-| `session` | — | — | — | 运行在所属核线程上；`abort()` 由核线程停机回调调用 |
+| `http1_session` / `protocol_detector` / `http2_session` | — | — | — | 运行在所属核线程上；`abort()` 由核线程停机回调调用 |
 | `websocket_conn` | — | `write_mutex_` | — | 背压式串行写；idle 到期回调切回所属核执行器 |
 | `http1_frontend` | `strand_` | `stream_mutex_`（仅单飞槽位） | 配置/超时/`stream_`/`live_writers_` | 单飞由前端裁决；eager 与 lazy 均经 `begin_exchange` |
 | `client_pool` | 池 strand | — | 计数 | 不碰 socket |

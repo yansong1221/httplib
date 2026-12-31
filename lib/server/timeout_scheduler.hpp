@@ -294,4 +294,53 @@ namespace httplib::server
         std::vector<std::unique_ptr<shard>> shards_;
         std::atomic<lifecycle> state_ { lifecycle::stopped };
     };
+
+    /**
+     * @brief 为一次 I/O 阶段挂上时间轮超时的 RAII 守卫。
+     *
+     * 构造时把超时排到 @p entry 上并把 @p token_slot 递增后作为本次排程的 token；
+     * 析构时取消排程并再次递增 token，使已经投递但尚未处理的旧回调因 token 不匹配
+     * 被忽略。协议前端（@ref protocol_detector 的探测/握手读超时、@ref http1_session
+     * 的写超时）共用同一语义，因此单独提取而非各自内嵌。
+     *
+     * @par 并发
+     * 仅在连接所属核线程上构造与析构；entry 的排程、取消必须与连接同一执行器模型
+     * （见 @ref timeout_scheduler_options::single_threaded）。
+     *
+     * @warning 守卫必须比被保护的异步操作短命（作用域内），且 entry 必须比本对象
+     * 活得久。
+     */
+    class timeout_scope
+    {
+      public:
+        /**
+         * @brief 排程一次超时。
+         *
+         * @param entry 连接阶段内嵌的时间轮节点。
+         * @param token_slot 连接维护的 token 计数，构造与析构都会递增。
+         * @param timeout 本次 I/O 阶段的超时；非正超时等价于下一 tick 到期。
+         */
+        timeout_scope(timeout_scheduler::entry& entry,
+                      std::uint64_t& token_slot,
+                      std::chrono::steady_clock::duration timeout)
+            : entry_(entry)
+            , token_slot_(token_slot)
+        {
+            entry_.schedule_after(timeout, ++token_slot_);
+        }
+
+        timeout_scope(timeout_scope const&) = delete;
+        timeout_scope& operator=(timeout_scope const&) = delete;
+
+        /// 取消超时并作废本次 token，迟到回调不再生效。
+        ~timeout_scope() noexcept
+        {
+            entry_.cancel();
+            ++token_slot_;
+        }
+
+      private:
+        timeout_scheduler::entry& entry_;
+        std::uint64_t& token_slot_;
+    };
 } // namespace httplib::server

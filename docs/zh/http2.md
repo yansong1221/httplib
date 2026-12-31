@@ -48,9 +48,15 @@ svr.listen_tls(8443);
 ## 实现位置
 
 - `lib/server/core/connection.hpp`：`server_connection` 协议无关连接接缝（`run()` / `abort()` /
-  `check_read_idle()`），HTTP/1 `session` 与 HTTP/2 前端共同继承，为后续 HTTP/3 预留。
-- `lib/server/session.cpp`：明文 h2c 前导探测与 TLS ALPN `h2` 判定；命中时把同一条已注册连接
-  交接给 `http2_session`（`active_sessions` 计数不变）。
+  `check_read_idle()`），HTTP/1 与 HTTP/2 两条平级前端共同继承，为后续 HTTP/3 预留。
+- `lib/server/core/protocol_detector.*`：中立的接入探测连接，只负责传输协商（混合监听的
+  明文/TLS 探测、TLS 握手与 ALPN、h2c 前导字节判定），随后通过 `handoff_connection()` 把同一条
+  已注册连接交给 `http1_session` 或 `http2_session`（`active_sessions` 计数不变）。
+- `lib/server/core/content_negotiation.hpp`：两个前端共用的压缩内容协商 / Range 判定。
+- `lib/server/http1/http1_session.*`：HTTP/1 连接前端，与 `http2_session` 平级；同时承担
+  连接级写超时、请求/响应复用槽位以及 WebSocket 升级 / CONNECT 隧道。
+- `lib/server/http1/http1_exchange.*`：单请求/响应的 `http_exchange` 实现，只经 `http1_session`
+  的公开传输接口交互。
 - `lib/server/http2/http2_bridge.*`：nghttp2 同步封装（帧收发、流控归还、提交响应/信息响应/
   RST/GOAWAY）。
 - `lib/server/http2/http2_exchange.*`：单 stream 的 `http_exchange` 实现。

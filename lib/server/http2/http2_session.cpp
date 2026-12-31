@@ -1,8 +1,8 @@
 #include "http2_session.hpp"
-#include "http/accept_content.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/server/router.hpp"
 #include "httplib/util/use_awaitable.hpp"
+#include "server/core/content_negotiation.hpp"
 #include "server/core/debug_timer.hpp"
 #include "server/core/dispatcher.hpp"
 #include "server/core/exchange.hpp"
@@ -18,43 +18,6 @@
 
 namespace httplib::server
 {
-    namespace
-    {
-        /// 与 http1_exchange 一致：Range 响应不得压缩。名字加 http2_ 前缀，避免
-        /// unity 构建把本文件与 http1_exchange.cpp 合并进同一 TU 时冲突。
-        inline bool
-        http2_is_range_response(response const& resp)
-        {
-            return resp.result() == httplib::http::status::partial_content
-                   || !resp[httplib::http::field::content_range].empty();
-        }
-
-#ifdef HTTPLIB_ENABLED_COMPRESS
-        /// 内容协商：命中可压缩类型时设置 Content-Encoding，由 body_writer 负责压缩 body。
-        inline void
-        http2_apply_content_negotiation(request const& req,
-                                        response& resp,
-                                        http_server::compress_predicate const& compress)
-        {
-            if (http2_is_range_response(resp))
-            {
-                return;
-            }
-            if (auto accept_encoding = req[httplib::http::field::accept_encoding]; !accept_encoding.empty())
-            {
-                if (auto encoding = httplib::http::encoding_content::select_encoding(accept_encoding);
-                    !encoding.empty())
-                {
-                    if (auto content_type = resp[httplib::http::field::content_type]; compress(content_type))
-                    {
-                        resp.set(httplib::http::field::content_encoding, encoding);
-                    }
-                }
-            }
-        }
-#endif
-    } // namespace
-
     http2_session::http2_session(httplib::detail::http_stream stream,
                                  std::shared_ptr<http_server::impl> server_impl,
                                  std::size_t core_index,
@@ -431,7 +394,7 @@ namespace httplib::server
         else
         {
 #ifdef HTTPLIB_ENABLED_COMPRESS
-            http2_apply_content_negotiation(req, resp, server_impl_->get_compress_predicate());
+            detail::apply_content_negotiation(req, resp, server_impl_->get_compress_predicate());
 #endif
             auto const write_ec
                 = co_await resp_impl.writer().write_message_coalesced(req.method() == httplib::http::method::head);

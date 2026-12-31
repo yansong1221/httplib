@@ -1000,7 +1000,7 @@ namespace httplib::detail
                 //     content_length() 可问。实测「只设 Content-Type、不设 body」就会走到这里。
                 //   - 挂了 source 但长度为 0：empty_source（set_empty() 用它代表无内容）与
                 //     string_source("") 之类。empty_source::content_length() 就返回 0。
-                // Content-Encoding 不影响这个判断：空 body 照样可能带它（http1_exchange.cpp 协商时不看 body
+                // Content-Encoding 不影响这个判断：空 body 照样可能带它（server/http1/http1_session.cpp 协商时不看 body
                 // 是否为空），而正因为没有字节可编码，才更不能凭空造出一个压缩流。
                 // 注意不能靠 sr.is_done() 判断——实测头写完后它仍是 false，还需再 consume 一次
                 // 才认到 body 结束。
