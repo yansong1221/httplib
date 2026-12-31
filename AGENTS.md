@@ -124,6 +124,7 @@ Violating any of these introduces a data race or undefined behavior. `docs/zh/th
 - **Run `clang-format` with the repository `.clang-format` on every file you create or edit (`clang-format -i <files>`) after finishing the code change; do not hand-format.**
 - **Write comments in Boost.Asio Doxygen style**: use `/** ... */` blocks with `@brief`, `@param`, `@return`, `@par`, `@note`, `@warning` for public declarations and documented types; use brief `//` comments for non-public implementation rationale (explain intent, invariants and concurrency contracts rather than restating the code).
 - MSVC requires `/bigobj` (set in CMake for the library, tests and every example).
+- **Commit messages** follow `type(scope): 描述`（如 `fix(server): 修复长连接 arena 重置时的悬垂引用`、`perf(http): ...`、`refactor(server): ...`、`docs(style): ...`、`feat(server): ...`）——类型与 scope 必填，描述用中文，不省略 scope。
 
 ## Optional features
 
