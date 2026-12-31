@@ -1,4 +1,5 @@
 #include "http1_exchange.hpp"
+#include "http/accept_content.hpp"
 #include "http/error.h"
 #include "http/request_parser.h"
 #include "httplib/server/response.hpp"
