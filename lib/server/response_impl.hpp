@@ -79,8 +79,8 @@ namespace httplib::server
 
             this->base().result(httplib::http::status::not_found);
             this->base().version(version);
-            this->base().set_borrowed(httplib::http::field::server, detail::get_server_string());
-            this->base().set_borrowed(httplib::http::field::date, detail::get_current_gmt_date());
+            this->base().set(httplib::http::field::server, detail::get_server_string());
+            this->base().set(httplib::http::field::date, detail::get_current_gmt_date());
             this->keep_alive(keep_alive);
         }
 
@@ -284,8 +284,8 @@ namespace httplib::server
             this->reset_header_sent();
             this->base().result(httplib::http::status::not_found);
             this->base().version(version);
-            this->base().set_borrowed(httplib::http::field::server, detail::get_server_string());
-            this->base().set_borrowed(httplib::http::field::date, detail::get_current_gmt_date());
+            this->base().set(httplib::http::field::server, detail::get_server_string());
+            this->base().set(httplib::http::field::date, detail::get_current_gmt_date());
             this->keep_alive(keep_alive);
         }
 

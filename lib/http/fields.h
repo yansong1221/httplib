@@ -10,7 +10,6 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
-#include <variant>
 #include <vector>
 
 namespace httplib::http
@@ -111,28 +110,22 @@ namespace httplib::http
       public:
         using allocator_type = allocator<char>;
 
-        /// 构造标签：值直接借用外部稳定内存（静态字面量 / 线程本地缓存 / 连接读缓冲），
-        /// 不归本集合所有，调用方借用期间不得释放或覆写该内存。
-        struct borrow_value_t
-        {
-            explicit borrow_value_t() = default;
-        };
-
+        /// 字段集合拥有全部字段名与值的内存；对外返回的 string_view 只在对应条目
+        /// 被修改/删除或集合销毁前有效，不依赖任何外部输入缓冲或线程局部缓存。
         struct entry
         {
             // 标准头字段的枚举标签；未知头为 unknown，靠 name_ 做大小写不敏感比较。
-            // 标准头之间的查找/覆盖/删除只比较这个整数，免去逐条 iequals 与 variant visit。
+            // 标准头之间的查找/覆盖/删除只比较这个整数，免去逐条 iequals。
             httplib::http::field field_ = httplib::http::field::unknown;
-            // 标准头名指向静态字面量，未知头名落在 arena 上，避免每个头都为名字分配。
-            std::variant<std::string_view, std::pmr::string> name_;
-            // 值同样支持借用：请求头值指向连接读缓冲，Server/Date 指向静态或线程本地
-            // 缓存，避免每请求为每个头值做一次 arena 分配与复制。
-            std::variant<std::string_view, std::pmr::string> value_text;
+            // 标准头名直接由 field_name(field_) 的静态字面量提供，这里只保存未知头名。
+            std::pmr::string name_;
+            // 字段值由本集合独占持有（落在请求级 arena 或普通堆上）。
+            std::pmr::string value_;
 
-            entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v);
+            /// 已知字段枚举与原始名字/值：标准头忽略 n，未知头把名字复制进 name_。
+            entry(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view n, std::string_view v);
+            /// 已知标准字段枚举构造（名字来自 field_name）。
             entry(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view v);
-            entry(std::pmr::memory_resource* mr, std::string_view n, std::string_view v, borrow_value_t);
-            entry(httplib::http::field f, std::string_view v, borrow_value_t);
 
             entry(entry const&) = delete;
             entry& operator=(entry const&) = delete;
@@ -142,43 +135,24 @@ namespace httplib::http
             std::string_view
             name_string() const noexcept
             {
-                if (name_.index() == 0)
+                if (field_ != httplib::http::field::unknown)
                 {
-                    return std::get<0>(name_);
+                    return field_name(field_);
                 }
-                return std::get<1>(name_);
+                return name_;
             }
 
             std::string_view
             value() const noexcept
             {
-                if (value_text.index() == 0)
-                {
-                    return std::get<0>(value_text);
-                }
-                return { std::get<1>(value_text).data(), std::get<1>(value_text).size() };
+                return value_;
             }
 
-            /// 转为自有字符串缓冲，供 begin_header / 流式追加写入。
+            /// 值缓冲供 begin_header 流式追加写入。
             std::pmr::string&
-            mutable_value(std::pmr::memory_resource* mr)
+            mutable_value() noexcept
             {
-                if (value_text.index() != 1)
-                {
-                    value_text.emplace<1>(mr);
-                }
-                return std::get<1>(value_text);
-            }
-
-            /// 借用结束前把值复制到自有缓冲（连接读缓冲将要 compact 时调用）。
-            void
-            materialize_value(std::pmr::memory_resource* mr)
-            {
-                if (value_text.index() == 0)
-                {
-                    auto const v = std::get<0>(value_text);
-                    value_text.emplace<1>(v.data(), v.size(), mr);
-                }
+                return value_;
             }
         };
 
@@ -214,22 +188,15 @@ namespace httplib::http
         std::string_view at(httplib::http::field f) const;
 
         /// 追加一个字段；遵循「同名字段相邻」语义：插入到同名组的末尾，
-        /// 没有同名字段时追加到集合末尾。
+        /// 没有同名字段时追加到集合末尾。字段名与值都会复制到本集合自有内存。
         void insert(std::string_view name, std::string_view value);
         void insert(httplib::http::field f, std::string_view value);
-
-        /// 追加一个值直接借用外部稳定内存的字段（名字若为未知头仍落在 arena 上）。
-        void insert_borrowed(std::string_view name, std::string_view value);
-        void insert_borrowed(httplib::http::field f, std::string_view value);
-        /// 覆盖写入借用值；value 必须指向调用方保证在本集合清空前稳定的内存。
-        void set_borrowed(httplib::http::field f, std::string_view value);
-        /// 将所有借用值转为自有缓冲（借用内存即将失效前调用）。
-        void materialize_borrowed_values();
+        /// 追加一个已知为未知头的字段，跳过字段表查找（名字和值仍复制到自有内存）。
+        void insert_unknown(std::string_view name, std::string_view value);
 
         /// 流式写入一个字段：在同名组末尾插入空值 entry，返回其值缓冲供逐块追加。
         /// 指针仅在下一次修改本集合（begin_header / insert / set / erase / clear）前有效。
-        std::pmr::string*
-        begin_header(std::string_view name);
+        std::pmr::string* begin_header(std::string_view name);
 
         /// 覆盖写入：丢弃同名字段的全部旧值，只保留首个同名字段并在原位替换其值
         /// （保留它在集合中的位置）。value 可以指向集合内部的旧值。

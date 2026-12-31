@@ -350,7 +350,6 @@ namespace httplib::server
                                              server_impl->get_form_data_params());
 
             // 原地读取并解析请求头：不再每请求套一层 read_header 协程帧。
-            bool borrowed_read_buffer = false;
             {
 #ifndef NDEBUG
                 // socket I/O 直接在调用方协程上执行，必须在连接所属核执行器上。
@@ -367,7 +366,6 @@ namespace httplib::server
                 {
                     if (read_buffer.size() != 0)
                     {
-                        borrowed_read_buffer = true;
                         auto const data = read_buffer.data();
                         auto const consumed = parser.feed_head(static_cast<char const*>(data.data()), data.size(), ec);
                         read_buffer.consume(consumed);
@@ -379,7 +377,7 @@ namespace httplib::server
                     }
 
                     // 连接空闲时不持有堆上读缓冲：用连接内稳定的投机缓冲读取，
-                    // 请求头值可直接借用其中字节；仅当头部后有残留时才转入连接读缓冲。
+                    // 常见小请求无需分配连接级读缓冲；仅当头部后有残留时才转入连接读缓冲。
                     if (!read_buffer.allocated())
                     {
                         auto const n
@@ -437,13 +435,6 @@ namespace httplib::server
                 co_return state_t { std::in_place_type<closed_state> };
             }
 
-            // 投机缓冲跨请求稳定，头值可直接借用；若头来自连接读缓冲（半包续读/管道化
-            // 残留），后续读取可能 compact 该缓冲，先把借用值转为自有缓冲。
-            if (borrowed_read_buffer)
-            {
-                get_impl(req).get().materialize_borrowed_values();
-            }
-
             if (httplib::http::is_websocket_upgrade(get_impl(req).get()))
             {
                 LOG_TRACE(logger, "ws upgrade {}", req.target());
@@ -463,9 +454,6 @@ namespace httplib::server
                         self.read_buffer_.clear();
                         self.read_buffer_.release();
                     }
-                    // 移交 request 的所有权：先把借用投机缓冲的头值转为自有，
-                    // 否则 http_state 销毁后这些 string_view 将悬垂。
-                    get_impl(req).get().materialize_borrowed_values();
                     auto req_owned = std::move(req);
                     self.req_slot_.reset();
                     self.resp_slot_.reset();
@@ -502,9 +490,7 @@ namespace httplib::server
                 // 放行(<300)进入隧道；否则回写拒绝响应后结束本会话（不再继续读下一个请求）。
                 if (resp.result_int() < 300)
                 {
-                    // CONNECT 升级：移交 request 所有权并作废复用槽位；
-                    // 头值借用投机缓冲，须先转为自有。
-                    get_impl(req).get().materialize_borrowed_values();
+                    // CONNECT 升级：移交 request 所有权并作废复用槽位。
                     auto req_owned = std::move(req);
                     self.req_slot_.reset();
                     self.resp_slot_.reset();

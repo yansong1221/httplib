@@ -72,13 +72,10 @@ namespace httplib::http::detail
         }
 
         /// 遍历 pico 解析出的头部：校验 Content-Length / Transfer-Encoding 冲突与非法值，
-        /// 并按 allow_borrow 选择借用或复制写入消息字段集合。
+        /// 并把字段复制写入消息的自有存储。
         template <class Message>
         static header_scan_result
-        scan_parsed_headers(pico::phr_header const* headers,
-                            std::size_t num_headers,
-                            Message& message,
-                            bool allow_borrow)
+        scan_parsed_headers(pico::phr_header const* headers, std::size_t num_headers, Message& message)
         {
             header_scan_result result;
             for (std::size_t i = 0; i < num_headers; ++i)
@@ -108,27 +105,13 @@ namespace httplib::http::detail
                 {
                     result.has_transfer_encoding = true;
                 }
-                if (allow_borrow)
+                if (f != httplib::http::field::unknown)
                 {
-                    if (f != httplib::http::field::unknown)
-                    {
-                        message.insert_borrowed(f, value);
-                    }
-                    else
-                    {
-                        message.insert_borrowed(name, value);
-                    }
+                    message.insert(f, value);
                 }
                 else
                 {
-                    if (f != httplib::http::field::unknown)
-                    {
-                        message.insert(f, value);
-                    }
-                    else
-                    {
-                        message.insert(name, value);
-                    }
+                    message.insert_unknown(name, value);
                 }
             }
             if (result.has_content_length && result.has_transfer_encoding)
@@ -221,7 +204,7 @@ namespace httplib::http::detail
             {
                 std::size_t consumed = 0;
                 bool incomplete = false;
-                if (self.try_parse_head(data, len, true, 0, consumed, incomplete, ec))
+                if (self.try_parse_head(data, len, 0, consumed, incomplete, ec))
                 {
                     header_bytes_ += consumed;
                     self.check_head_body_limit_impl(ec);
@@ -259,7 +242,7 @@ namespace httplib::http::detail
 
             std::size_t consumed = 0;
             bool incomplete = false;
-            if (self.try_parse_head(head_buf_.data(), head_buf_.size(), false, old_size, consumed, incomplete, ec))
+            if (self.try_parse_head(head_buf_.data(), head_buf_.size(), old_size, consumed, incomplete, ec))
             {
                 auto const from_current = consumed > old_size ? consumed - old_size : 0;
                 head_buf_.clear();
