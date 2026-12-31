@@ -29,7 +29,6 @@ namespace httplib::server
         , flush_event_(server_impl_->workers_.core(core_index).executor)
         , shutdown_event_(server_impl_->workers_.core(core_index).executor)
         , prebuffer_(std::move(prebuffer))
-        , last_activity_(std::chrono::steady_clock::now())
         , write_timeout_entry_(server_impl_->scheduler_for(core_index))
     {
         is_ssl_ = stream_.is_ssl();
@@ -463,15 +462,17 @@ namespace httplib::server
             assert(current_executor == net::any_io_executor(executor())
                    && "http2_session::read_loop must run on the connection's core executor");
 #endif
-            awaiting_read_ = true;
-            ec.clear();
-            auto const n = co_await stream_.async_read_some(net::buffer(buffer), util::net_awaitable[ec]);
-            awaiting_read_ = false;
+            std::size_t n = 0;
+            {
+                detail::read_wait_scope wait_scope(read_idle_);
+                ec.clear();
+                n = co_await stream_.async_read_some(net::buffer(buffer), util::net_awaitable[ec]);
+            }
             if (ec || n == 0)
             {
                 break;
             }
-            last_activity_ = std::chrono::steady_clock::now();
+            read_idle_.touch();
             if (!bridge_->receive(net::buffer(buffer.data(), n)) || bridge_->dead())
             {
                 break;
@@ -501,23 +502,22 @@ namespace httplib::server
             {
                 auto const timeout = aborting_ ? std::chrono::milliseconds(200) : server_impl_->write_timeout();
                 write_timeout_expired_ = false;
-                ++write_timeout_token_;
-                write_timeout_entry_.schedule_after(timeout, write_timeout_token_);
                 boost::system::error_code ec;
-                std::size_t offset = 0;
-                while (offset < outgoing_.size())
                 {
-                    auto const n = co_await stream_.async_write_some(
-                        net::buffer(outgoing_.data() + offset, outgoing_.size() - offset),
-                        util::net_awaitable[ec]);
-                    if (ec)
+                    timeout_scope guard(write_timeout_entry_, write_timeout_token_, timeout);
+                    std::size_t offset = 0;
+                    while (offset < outgoing_.size())
                     {
-                        break;
+                        auto const n = co_await stream_.async_write_some(
+                            net::buffer(outgoing_.data() + offset, outgoing_.size() - offset),
+                            util::net_awaitable[ec]);
+                        if (ec)
+                        {
+                            break;
+                        }
+                        offset += n;
                     }
-                    offset += n;
                 }
-                ++write_timeout_token_;
-                write_timeout_entry_.cancel();
                 if (ec || write_timeout_expired_)
                 {
                     break;
@@ -555,7 +555,7 @@ namespace httplib::server
             return;
         }
         transport_closed_ = true;
-        awaiting_read_ = false;
+        read_idle_.awaiting_read = false;
         for (auto& entry : streams_)
         {
             if (entry.second)
@@ -606,7 +606,7 @@ namespace httplib::server
     void
     http2_session::check_read_idle(std::chrono::steady_clock::time_point now) noexcept
     {
-        if (transport_closed_ || aborting_ || !awaiting_read_)
+        if (transport_closed_ || aborting_ || !read_idle_.awaiting_read)
         {
             return;
         }
@@ -616,7 +616,7 @@ namespace httplib::server
         }
         auto const timeout_ns
             = server_impl_->workers_.core(core_index_).idle_timeout_ns.load(std::memory_order_relaxed);
-        if (timeout_ns <= 0 || now - last_activity_ < std::chrono::nanoseconds(timeout_ns))
+        if (!read_idle_.expired(now, timeout_ns))
         {
             return;
         }

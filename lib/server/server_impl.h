@@ -5,7 +5,7 @@
 #include "httplib/util/async_event.hpp"
 #include "router_impl.h"
 #include "server/core/server_context.hpp"
-#include "trusted_proxies.hpp"
+#include "server/core/trusted_proxies.hpp"
 #include "worker_group.h"
 #include <atomic>
 #include <boost/asio/co_spawn.hpp>

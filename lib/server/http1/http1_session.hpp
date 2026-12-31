@@ -6,10 +6,11 @@
 #include "httplib/server/server.hpp"
 #include "httplib/util/use_awaitable.hpp"
 #include "server/core/connection.hpp"
-#include "server/read_buffer.hpp"
+#include "server/core/read_idle.hpp"
+#include "server/core/timeout_scheduler.hpp"
 #include "server/router_impl.h"
-#include "server/timeout_scheduler.hpp"
 #include "stream/http_stream.hpp"
+#include "stream/read_buffer.hpp"
 #include "util/request_arena.hpp"
 #include "websocket/stream.hpp"
 #include <atomic>
@@ -173,9 +174,8 @@ namespace httplib::server
         timeout_scheduler::entry write_timeout_entry_;
         std::atomic_bool abort_ = false;
         std::uint64_t write_timeout_token_ = 0;
-        /// 最后一次读到数据的时刻与是否正在等待读；仅所属核线程访问。
-        std::chrono::steady_clock::time_point last_activity_;
-        bool awaiting_read_ = false;
+        /// 读空闲判定状态（仅所属核线程访问）。
+        detail::read_idle_watcher read_idle_;
 
         /// 连接级 arena：供复用的 request/response 字段集合、序列化器缓存使用，
         /// 跨 keep-alive 请求保留容量；每 512 次请求在请求边界重建槽位后 reset 一次，

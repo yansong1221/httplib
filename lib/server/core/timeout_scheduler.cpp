@@ -1,4 +1,4 @@
-#include "timeout_scheduler.hpp"
+#include "server/core/timeout_scheduler.hpp"
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/post.hpp>
 #include <boost/asio/strand.hpp>
@@ -14,10 +14,7 @@ namespace httplib::server
         callback(owner.get(), token);
     }
 
-    timeout_scheduler::shard_mutex::shard_mutex(bool enabled) noexcept
-        : enabled_(enabled)
-    {
-    }
+    timeout_scheduler::shard_mutex::shard_mutex(bool enabled) noexcept : enabled_(enabled) {}
 
     void
     timeout_scheduler::shard_mutex::lock()
@@ -45,15 +42,9 @@ namespace httplib::server
     {
     }
 
-    timeout_scheduler::entry::entry(timeout_scheduler& scheduler) noexcept
-        : scheduler_(&scheduler)
-    {
-    }
+    timeout_scheduler::entry::entry(timeout_scheduler& scheduler) noexcept : scheduler_(&scheduler) {}
 
-    timeout_scheduler::entry::~entry()
-    {
-        scheduler_->cancel(*this);
-    }
+    timeout_scheduler::entry::~entry() { scheduler_->cancel(*this); }
 
     void
     timeout_scheduler::entry::bind(std::weak_ptr<void> owner, callback cb) noexcept
@@ -159,10 +150,7 @@ namespace httplib::server
         }
     }
 
-    timeout_scheduler::~timeout_scheduler()
-    {
-        stop();
-    }
+    timeout_scheduler::~timeout_scheduler() { stop(); }
 
     void
     timeout_scheduler::start()

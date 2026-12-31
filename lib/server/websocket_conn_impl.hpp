@@ -8,7 +8,7 @@
 #include "router_impl.h"
 #include "server_impl.h"
 #include "websocket/stream.hpp"
-#include "timeout_scheduler.hpp"
+#include "server/core/timeout_scheduler.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <chrono>
 #include <memory>

@@ -2,7 +2,7 @@
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/server/server.hpp"
-#include "server/trusted_proxies.hpp"
+#include "server/core/trusted_proxies.hpp"
 #include <catch2/catch_test_macros.hpp>
 #include <chrono>
 #include <stdexcept>

@@ -79,13 +79,6 @@ namespace httplib::server
             }
         }
 
-        /// 读空闲超时扫描器的「正在等待读」标记作用域。
-        struct read_wait_scope
-        {
-            bool& flag;
-            explicit read_wait_scope(bool& f) noexcept : flag(f) { flag = true; }
-            ~read_wait_scope() noexcept { flag = false; }
-        };
     } // namespace detail
 
     http1_session::http1_session(httplib::detail::http_stream stream,
@@ -95,7 +88,6 @@ namespace httplib::server
         : server_connection(core_index)
         , server_impl_(std::move(server_impl))
         , write_timeout_entry_(server_impl_->scheduler_for(core_index))
-        , last_activity_(std::chrono::steady_clock::now())
         , state_(std::in_place_type<http_state>, std::move(stream))
     {
         if (!prebuffer.empty())
@@ -171,7 +163,7 @@ namespace httplib::server
             ec = make_error_code(httplib::http::error::end_of_stream);
             co_return 0;
         }
-        detail::read_wait_scope guard(awaiting_read_);
+        detail::read_wait_scope guard(read_idle_);
         auto const n = co_await st->stream.async_read_some(mb, util::net_awaitable[ec]);
         if (ec)
         {
@@ -182,7 +174,7 @@ namespace httplib::server
             ec = make_error_code(httplib::http::error::end_of_stream);
             co_return 0;
         }
-        last_activity_ = std::chrono::steady_clock::now();
+        read_idle_.touch();
         read_buffer_.commit(n);
         co_return n;
     }
@@ -201,7 +193,7 @@ namespace httplib::server
         {
             co_return 0;
         }
-        detail::read_wait_scope guard(awaiting_read_);
+        detail::read_wait_scope guard(read_idle_);
         auto const n = co_await st->stream.async_read_some(buf, util::net_awaitable[ec]);
         if (ec)
         {
@@ -212,7 +204,7 @@ namespace httplib::server
             ec = make_error_code(httplib::http::error::end_of_stream);
             co_return 0;
         }
-        last_activity_ = std::chrono::steady_clock::now();
+        read_idle_.touch();
         co_return n;
     }
 
@@ -442,7 +434,7 @@ namespace httplib::server
                 self.connection_arena_.reset();
             }
             ++self.http_requests_;
-            self.last_activity_ = std::chrono::steady_clock::now();
+            self.read_idle_.touch();
 
             // 解析器随 http1_exchange 连接级复用；头部字段由 picohttpparser 解析后填入消息字段集合。
             auto& req = self.acquire_request(local_endp,
@@ -461,7 +453,7 @@ namespace httplib::server
                        && "http1_session::step(http_state) must run on the connection's core executor");
 #endif
                 // 读空闲超时由本核周期性扫描器统一判定，避免每请求两次时间轮操作。
-                self.awaiting_read_ = true;
+                detail::read_wait_scope wait_scope(self.read_idle_);
                 ec.clear();
                 auto& parser = self.exchange_->parser();
                 auto& read_buffer = self.read_buffer_;
@@ -494,7 +486,7 @@ namespace httplib::server
                             ec = make_error_code(httplib::http::error::end_of_stream);
                             break;
                         }
-                        self.last_activity_ = std::chrono::steady_clock::now();
+                        self.read_idle_.touch();
                         auto const consumed = parser.feed_head(st.speculative, n, ec);
                         if (ec)
                         {
@@ -527,10 +519,9 @@ namespace httplib::server
                         ec = make_error_code(httplib::http::error::end_of_stream);
                         break;
                     }
-                    self.last_activity_ = std::chrono::steady_clock::now();
+                    self.read_idle_.touch();
                     read_buffer.commit(n);
                 }
-                self.awaiting_read_ = false;
             }
             if (ec)
             {
@@ -747,13 +738,13 @@ namespace httplib::server
     void
     http1_session::check_read_idle(std::chrono::steady_clock::time_point now) noexcept
     {
-        if (!awaiting_read_)
+        if (!read_idle_.awaiting_read)
         {
             return;
         }
         auto const timeout_ns
             = server_impl_->workers_.core(core_index_).idle_timeout_ns.load(std::memory_order_relaxed);
-        if (timeout_ns <= 0 || now - last_activity_ < std::chrono::nanoseconds(timeout_ns))
+        if (!read_idle_.expired(now, timeout_ns))
         {
             return;
         }

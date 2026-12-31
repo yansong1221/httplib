@@ -1,5 +1,6 @@
 #include "http2_bridge.hpp"
 #include "http/message.h"
+#include "httplib/util/string_util.hpp"
 #include <algorithm>
 #include <cstring>
 #define NGHTTP2_NO_SSIZE_T
@@ -13,34 +14,6 @@ namespace httplib::server
         static_assert(http2_bridge::data_deferred == NGHTTP2_ERR_DEFERRED);
         static_assert(http2_bridge::data_flag_eof == NGHTTP2_DATA_FLAG_EOF);
 
-        /// ASCII 大小写不敏感比较（头名过滤热路径，只依赖字段名长度很短）。
-        bool
-        iequals(std::string_view a, std::string_view b) noexcept
-        {
-            if (a.size() != b.size())
-            {
-                return false;
-            }
-            for (std::size_t i = 0; i < a.size(); ++i)
-            {
-                auto c1 = static_cast<unsigned char>(a[i]);
-                auto c2 = static_cast<unsigned char>(b[i]);
-                if (c1 >= 'A' && c1 <= 'Z')
-                {
-                    c1 = static_cast<unsigned char>(c1 - 'A' + 'a');
-                }
-                if (c2 >= 'A' && c2 <= 'Z')
-                {
-                    c2 = static_cast<unsigned char>(c2 - 'A' + 'a');
-                }
-                if (c1 != c2)
-                {
-                    return false;
-                }
-            }
-            return true;
-        }
-
         /// RFC 9113 §8.2.2 / §8.1.2.2：HTTP/2 禁止逐跳头，也不得发送 Connection 中
         /// 列出的字段。返回真表示该字段应从线上响应头里过滤掉。
         bool
@@ -51,7 +24,7 @@ namespace httplib::server
                     "http2-settings", "te" };
             for (auto const fixed : hop)
             {
-                if (iequals(name, fixed))
+                if (util::iequals(name, fixed))
                 {
                     return true;
                 }
@@ -73,7 +46,7 @@ namespace httplib::server
                 {
                     token.remove_suffix(1);
                 }
-                if (!token.empty() && iequals(name, token))
+                if (!token.empty() && util::iequals(name, token))
                 {
                     return true;
                 }

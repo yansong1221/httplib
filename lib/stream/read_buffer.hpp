@@ -78,10 +78,7 @@ namespace httplib::detail
         static constexpr std::size_t capacity_value = fixed_read_buffer_capacity;
 
         fixed_read_buffer() = default;
-        ~fixed_read_buffer()
-        {
-            release_storage();
-        }
+        ~fixed_read_buffer() { release_storage(); }
         fixed_read_buffer(fixed_read_buffer const&) = delete;
         fixed_read_buffer& operator=(fixed_read_buffer const&) = delete;
 

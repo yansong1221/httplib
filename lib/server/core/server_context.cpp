@@ -1,7 +1,7 @@
 #include "server_context.hpp"
 #include "httplib/util/string_util.hpp"
 #include "server/router_impl.h"
-#include "server/trusted_proxies.hpp"
+#include "server/core/trusted_proxies.hpp"
 #include "util/logging.hpp"
 #include <utility>
 

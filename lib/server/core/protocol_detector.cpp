@@ -42,7 +42,6 @@ namespace httplib::server
                                          std::size_t core_index)
         : server_connection(core_index)
         , server_impl_(std::move(server_impl))
-        , read_timeout_entry_(server_impl_->scheduler_for(core_index))
         , state_(make_initial_state(std::move(socket), *server_impl_))
     {
     }
@@ -91,8 +90,6 @@ namespace httplib::server
     net::awaitable<void>
     protocol_detector::run()
     {
-        read_timeout_entry_.bind(weak_from_this(), &protocol_detector::on_read_timeout);
-
         for (;;)
         {
             if (abort_)
@@ -135,7 +132,8 @@ namespace httplib::server
 #ifdef HTTPLIB_ENABLED_SSL
         if (auto const& ssl_ctx = self.server_impl_->ssl_context(); ssl_ctx)
         {
-            timeout_scope guard(self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
+            self.read_idle_.touch();
+            detail::read_wait_scope wait_scope(self.read_idle_);
             bool is_ssl
                 = co_await httplib::detail::async_detect_ssl(st.stream, self.read_buffer_, util::net_awaitable[ec]);
             if (ec)
@@ -154,7 +152,8 @@ namespace httplib::server
         {
             // 逐个字节确认是否匹配 h2c 客户端前导；一旦不匹配即按 HTTP/1 处理，
             // 已读字节留在连接读缓冲里交给后续请求头解析。
-            timeout_scope guard(self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
+            self.read_idle_.touch();
+            detail::read_wait_scope wait_scope(self.read_idle_);
             for (;;)
             {
                 auto const matched = match_h2c_preface(self.read_buffer_.data());
@@ -209,7 +208,8 @@ namespace httplib::server
     protocol_detector::step(protocol_detector& self, tls_handshake_state& st)
     {
         boost::system::error_code ec;
-        timeout_scope guard(self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
+        self.read_idle_.touch();
+        detail::read_wait_scope wait_scope(self.read_idle_);
         auto bytes_used = co_await st.stream->async_handshake(ssl::stream_base::server,
                                                               self.read_buffer_.data(),
                                                               util::net_awaitable[ec]);
@@ -255,13 +255,9 @@ namespace httplib::server
 #endif
 
     void
-    protocol_detector::abort()
+    protocol_detector::close_transport() noexcept
     {
-        if (abort_.exchange(true))
-        {
-            return;
-        }
-        // 唯一调用方是核线程上的停机流程，已在本连接所属核线程上，可直接关闭连接资源。
+        // 唯一调用方是核线程上的停机/空闲扫描流程，已在本连接所属核线程上，可直接关闭连接资源。
         std::visit(
             [](auto& st)
             {
@@ -274,7 +270,7 @@ namespace httplib::server
 #ifdef HTTPLIB_ENABLED_SSL
                 else if constexpr (std::is_same_v<T, tls_handshake_state>)
                 {
-                    st.stream->shutdown(ec);
+                    st.stream->next_layer().socket().close(ec);
                 }
 #endif
                 // closed_state: 无操作
@@ -283,44 +279,29 @@ namespace httplib::server
     }
 
     void
-    protocol_detector::check_read_idle(std::chrono::steady_clock::time_point /*now*/) noexcept
+    protocol_detector::abort()
     {
-        // 探测与握手阶段的超时由 read_timeout_entry_ 的时间轮 scope 负责。
-    }
-
-    void
-    protocol_detector::on_read_timeout(void* owner, std::uint64_t token)
-    {
-        static_cast<protocol_detector*>(owner)->handle_read_timeout(token);
-    }
-
-    void
-    protocol_detector::handle_read_timeout(std::uint64_t token)
-    {
-        // token 已被后续 timeout_scope 或本次处理递增时，说明回调已过期，直接忽略。
-        if (read_timeout_token_ != token)
+        if (abort_.exchange(true))
         {
             return;
         }
-        ++read_timeout_token_;
+        close_transport();
+    }
 
-        boost::system::error_code ec;
-        std::visit(
-            [&](auto& st)
-            {
-                using T = std::decay_t<decltype(st)>;
-                if constexpr (std::is_same_v<T, plain_probe_state>)
-                {
-                    st.stream.socket().close(ec);
-                }
-#ifdef HTTPLIB_ENABLED_SSL
-                else if constexpr (std::is_same_v<T, tls_handshake_state>)
-                {
-                    st.stream->next_layer().socket().close(ec);
-                }
-#endif
-            },
-            state_);
+    void
+    protocol_detector::check_read_idle(std::chrono::steady_clock::time_point now) noexcept
+    {
+        if (!read_idle_.awaiting_read)
+        {
+            return;
+        }
+        auto const timeout_ns
+            = server_impl_->workers_.core(core_index_).idle_timeout_ns.load(std::memory_order_relaxed);
+        if (!read_idle_.expired(now, timeout_ns))
+        {
+            return;
+        }
+        close_transport();
     }
 
 } // namespace httplib::server

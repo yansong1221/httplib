@@ -3,9 +3,9 @@
 #include "httplib/server/fwd.hpp"
 #include "httplib/server/server.hpp"
 #include "server/core/connection.hpp"
-#include "server/read_buffer.hpp"
-#include "server/timeout_scheduler.hpp"
+#include "server/core/read_idle.hpp"
 #include "stream/http_stream.hpp"
+#include "stream/read_buffer.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -84,13 +84,13 @@ namespace httplib::server
         /// 取出探测期间读入缓冲的字节并归还读缓冲，作为前端的 prebuffer。
         static std::string take_buffered(httplib::detail::fixed_read_buffer& buffer);
 
-        static void on_read_timeout(void* owner, std::uint64_t token);
-        void handle_read_timeout(std::uint64_t token);
+        /// 关闭当前探测/握手阶段持有的传输资源。
+        void close_transport() noexcept;
 
       private:
         std::shared_ptr<http_server::impl> server_impl_;
-        timeout_scheduler::entry read_timeout_entry_;
-        std::uint64_t read_timeout_token_ = 0;
+        /// 读空闲判定状态（仅所属核线程访问）。
+        detail::read_idle_watcher read_idle_;
         std::atomic_bool abort_ = false;
         httplib::detail::fixed_read_buffer read_buffer_;
         state_t state_;

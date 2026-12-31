@@ -8,7 +8,7 @@
 #include "httplib/util/string_hash.hpp"
 #include "path_segments.hpp"
 #include "server/core/exchange.hpp"
-#include "trusted_proxies.hpp"
+#include "server/core/trusted_proxies.hpp"
 #include "util/pmr_string_map.hpp"
 #include <algorithm>
 #include <boost/asio/ip/tcp.hpp>

@@ -1,7 +1,7 @@
 #pragma once
 #include "client/core/frontend.hpp"
 #include "httplib/forward.hpp"
-#include "server/read_buffer.hpp"
+#include "stream/read_buffer.hpp"
 #include "stream/http_stream.hpp"
 #include <atomic>
 #include <boost/asio/ip/tcp.hpp>

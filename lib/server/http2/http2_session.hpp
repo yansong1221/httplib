@@ -6,7 +6,8 @@
 #include "httplib/server/server.hpp"
 #include "httplib/util/async_event.hpp"
 #include "server/core/connection.hpp"
-#include "server/timeout_scheduler.hpp"
+#include "server/core/read_idle.hpp"
+#include "server/core/timeout_scheduler.hpp"
 #include "stream/http_stream.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <chrono>
@@ -113,8 +114,7 @@ namespace httplib::server
         bool transport_closed_ = false;
 
         /// 连接读空闲判定状态（仅所属核线程访问）。
-        std::chrono::steady_clock::time_point last_activity_;
-        bool awaiting_read_ = false;
+        detail::read_idle_watcher read_idle_;
 
         timeout_scheduler::entry write_timeout_entry_;
         std::uint64_t write_timeout_token_ = 0;

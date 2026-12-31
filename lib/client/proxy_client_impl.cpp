@@ -5,7 +5,7 @@
 #include "httplib/client/error.hpp"
 #include "httplib/util/misc.hpp"
 #include "httplib/util/use_awaitable.hpp"
-#include "server/read_buffer.hpp"
+#include "stream/read_buffer.hpp"
 #include "stream/http_stream.hpp"
 #include "util/logging.hpp"
 #include <boost/asio/co_spawn.hpp>
