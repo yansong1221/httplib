@@ -18,7 +18,7 @@ namespace httplib::client
     /**
      * @brief HTTP/1 连接上的单个客户端请求/响应交换。
      *
-     * 持有 llhttp 响应解析器与 request_serializer，并实现语义 client_exchange：
+     * 持有 picohttpparser 响应解析器与 request_serializer，并实现语义 client_exchange：
      * 业务侧只看到消息、语义请求体字节与语义响应体读取，不接触 HTTP/1 分帧、
      * 序列化器或 socket。线协议细节与超时/限速由 http1_frontend / 本类自行处理。
      * HTTP/2、HTTP/3 前端各自实现 client_exchange，不继承本类。
@@ -78,7 +78,7 @@ namespace httplib::client
 
         std::shared_ptr<http1_frontend> frontend_;
 
-        /// llhttp 响应解析器（每次交换一个响应）。
+        /// picohttpparser 响应解析器（每次交换一个响应）。
         std::unique_ptr<httplib::http::response_parser> parser_;
 
         /// HTTP/1 请求序列化器，惰性绑定到当前请求消息。

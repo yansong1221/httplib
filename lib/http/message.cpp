@@ -449,13 +449,18 @@ namespace httplib::http
     request_message::method(httplib::http::method m) noexcept
     {
         method_ = m;
-        auto const name = method_name(m);
-        method_string_.assign(name.data(), name.size());
+        method_string_.clear();
     }
 
     std::string_view
     request_message::method_string() const noexcept
     {
+        // 标准方法直接返回静态名字，避免每次请求都把 "GET" 等复制进 pmr 字符串；
+        // 只有未知/扩展方法才需要保留原始字节。
+        if (method_ != httplib::http::method::unknown)
+        {
+            return method_name(method_);
+        }
         return { method_string_.data(), method_string_.size() };
     }
 
@@ -463,7 +468,14 @@ namespace httplib::http
     request_message::method_string(std::string_view s)
     {
         method_ = method_from_name(s);
-        method_string_.assign(s.data(), s.size());
+        if (method_ == httplib::http::method::unknown)
+        {
+            method_string_.assign(s.data(), s.size());
+        }
+        else
+        {
+            method_string_.clear();
+        }
     }
 
     std::string_view

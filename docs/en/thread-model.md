@@ -193,7 +193,7 @@ The client is split into three layers:
 - **Policy / business layer**: `http_client::impl` only holds the logical endpoint configuration
   (sharing `std::shared_ptr<client_config>` with the frontend) plus redirect and retry policy;
   `request` / `response` / `lazy_request` perform semantic reads and writes only through the
-  protocol-agnostic `client_exchange` interface and never see the HTTP/1 serializer, llhttp parser,
+  protocol-agnostic `client_exchange` interface and never see the HTTP/1 serializer, HTTP parser,
   or socket.
 - **Protocol frontend**: `client_frontend` (currently `http1_frontend`) owns the connection,
   protocol negotiation, exchange allocation, and connection-level lifecycle (DNS, connect/reconnect,

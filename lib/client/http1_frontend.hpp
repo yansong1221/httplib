@@ -21,7 +21,7 @@ namespace httplib::client
      * @brief HTTP/1 协议前端：单条 TCP/TLS 连接与单飞交换槽位。
      *
      * 持有连接、DNS resolver、串行 strand、连接级读缓冲与超时/限速状态；
-     * 线协议细节（request_serializer、llhttp 响应解析、chunked / Content-Length）
+     * 线协议细节（request_serializer、picohttpparser 响应解析、chunked / Content-Length）
      * 全部封装在 http1_exchange 内。同一时刻只允许一个请求在途：begin_exchange()
      * 在写槽位或读槽位仍被占用时返回 error::already_in_use。
      */

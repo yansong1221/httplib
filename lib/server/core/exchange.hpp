@@ -20,7 +20,7 @@ namespace httplib::server
      * 业务侧（router / middleware / handler / request / response）只依赖本接口，
      * 不感知底层是 HTTP/1 连接、HTTP/2 流还是 HTTP/3 流。协议前端负责自己的
      * 线协议解析与分帧：
-     *   - HTTP/1 前端：llhttp 请求解析、response_serializer、chunked / Content-Length；
+     *   - HTTP/1 前端：picohttpparser 请求解析、response_serializer、chunked / Content-Length；
      *   - HTTP/2 / HTTP/3 前端：各自的帧解析、HPACK/QPACK、流控与重置。
      *
      * 请求体的读取与响应体的写出都以「语义字节块」为单位，不暴露任何 HTTP/1

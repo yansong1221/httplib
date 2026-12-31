@@ -93,7 +93,7 @@ namespace httplib::server
 
         session& connection_;
 
-        /// HTTP/1 前端自己的请求解析器（llhttp + 当前请求消息）。
+        /// HTTP/1 前端自己的请求解析器（picohttpparser + 当前请求消息）。
         std::unique_ptr<http::request_parser> parser_;
 
         /// HTTP/1 前端自己的响应序列化器，惰性绑定到当前 response 消息。

@@ -1,37 +1,21 @@
 #include "http/response_parser.h"
 #include "http/error.h"
+#include "http/picohttpparser.h"
 #include <algorithm>
 #include <cstring>
+#include <string_view>
 #include <utility>
 
 namespace httplib::http
 {
-    response_parser::response_parser() : message_()
-    {
-        llhttp_init(&llhttp_, HTTP_RESPONSE, &settings());
-        llhttp_.data = this;
-    }
+    response_parser::response_parser() : message_() {}
 
     response_parser::response_parser(response_parser&& other) noexcept
-        : llhttp_(other.llhttp_)
+        : head_parser(std::move(other))
         , message_(std::move(other.message_))
-        , reason_(std::move(other.reason_))
-        , field_(std::move(other.field_))
-        , value_(std::move(other.value_))
-        , header_limit_(other.header_limit_)
-        , body_limit_(other.body_limit_)
-        , header_bytes_(other.header_bytes_)
-        , body_bytes_(other.body_bytes_)
-        , remaining_(other.remaining_)
-        , content_length_(other.content_length_)
-        , headers_done_(other.headers_done_)
-        , body_done_(other.body_done_)
         , skip_(other.skip_)
-        , chunk_resumed_(other.chunk_resumed_)
-        , body_limit_exceeded_(other.body_limit_exceeded_)
         , body_mode_(other.body_mode_)
     {
-        llhttp_.data = this;
     }
 
     response_parser&
@@ -39,23 +23,9 @@ namespace httplib::http
     {
         if (this != &other)
         {
-            llhttp_ = other.llhttp_;
-            llhttp_.data = this;
+            head_parser::operator=(std::move(other));
             message_ = std::move(other.message_);
-            reason_ = std::move(other.reason_);
-            field_ = std::move(other.field_);
-            value_ = std::move(other.value_);
-            header_limit_ = other.header_limit_;
-            body_limit_ = other.body_limit_;
-            header_bytes_ = other.header_bytes_;
-            body_bytes_ = other.body_bytes_;
-            remaining_ = other.remaining_;
-            content_length_ = other.content_length_;
-            headers_done_ = other.headers_done_;
-            body_done_ = other.body_done_;
             skip_ = other.skip_;
-            chunk_resumed_ = other.chunk_resumed_;
-            body_limit_exceeded_ = other.body_limit_exceeded_;
             body_mode_ = other.body_mode_;
         }
         return *this;
@@ -63,151 +33,124 @@ namespace httplib::http
 
     response_parser::~response_parser() = default;
 
-    llhttp_settings_t const&
-    response_parser::settings()
+    bool
+    response_parser::try_parse_head(char const* data,
+                                    std::size_t len,
+                                    bool /*allow_borrow*/,
+                                    std::size_t last_len,
+                                    std::size_t& consumed,
+                                    bool& incomplete,
+                                    boost::system::error_code& ec)
     {
-        static llhttp_settings_t const s = []
+        incomplete = false;
+        consumed = 0;
+        ec.clear();
+
+        std::size_t num_headers = pico_headers_.size();
+        int minor_version = 0;
+        int status_code = 0;
+        char const* reason = nullptr;
+        std::size_t reason_len = 0;
+
+        int const r = pico::phr_parse_response(data,
+                                               len,
+                                               &minor_version,
+                                               &status_code,
+                                               &reason,
+                                               &reason_len,
+                                               pico_headers_.data(),
+                                               &num_headers,
+                                               last_len);
+        if (r == -2)
         {
-            llhttp_settings_t settings;
-            llhttp_settings_init(&settings);
-            settings.on_status = &response_parser::on_status;
-            settings.on_header_field = &response_parser::on_header_field;
-            settings.on_header_value = &response_parser::on_header_value;
-            settings.on_header_value_complete = &response_parser::on_header_value_complete;
-            settings.on_headers_complete = &response_parser::on_headers_complete;
-            settings.on_body = &response_parser::on_body;
-            settings.on_message_complete = &response_parser::on_message_complete;
-            return settings;
-        }();
-        return s;
-    }
-
-    int
-    response_parser::on_status(llhttp_t* p, char const* at, std::size_t len)
-    {
-        auto& self = from(p);
-        self.reason_.append(at, len);
-        return HPE_OK;
-    }
-
-    int
-    response_parser::on_header_field(llhttp_t* p, char const* at, std::size_t len)
-    {
-        auto& self = from(p);
-        self.field_.append(at, len);
-        return HPE_OK;
-    }
-
-    int
-    response_parser::on_header_value(llhttp_t* p, char const* at, std::size_t len)
-    {
-        auto& self = from(p);
-        self.value_.append(at, len);
-        return HPE_OK;
-    }
-
-    int
-    response_parser::on_header_value_complete(llhttp_t* p)
-    {
-        auto& self = from(p);
-        self.message_.insert(std::string_view(self.field_.data(), self.field_.size()),
-                             std::string_view(self.value_.data(), self.value_.size()));
-        self.field_.clear();
-        self.value_.clear();
-        return HPE_OK;
-    }
-
-    int
-    response_parser::on_headers_complete(llhttp_t* p)
-    {
-        auto& self = from(p);
-
-        self.field_.clear();
-        self.value_.clear();
-
-        auto const version
-            = static_cast<unsigned>(llhttp_get_http_major(p)) * 10u + static_cast<unsigned>(llhttp_get_http_minor(p));
-        self.message_.version(version);
-        self.message_.result(static_cast<status>(p->status_code));
-        if (!self.reason_.empty())
+            incomplete = true;
+            return false;
+        }
+        if (r < 0)
         {
-            self.message_.reason(self.reason_);
+            ec = make_error_code(error::bad_line_ending);
+            return false;
         }
 
-        self.headers_done_ = true;
-        if ((p->flags & F_CONTENT_LENGTH) != 0)
+        auto const head_len = static_cast<std::size_t>(r);
+        if (head_len > header_limit_)
         {
-            self.content_length_ = static_cast<std::uint64_t>(p->content_length);
+            ec = make_error_code(error::header_limit);
+            return false;
+        }
+        if (minor_version != 0 && minor_version != 1)
+        {
+            ec = make_error_code(error::bad_version);
+            return false;
         }
 
-        auto const code = p->status_code;
-        bool const no_body = self.skip_ || (code >= 100 && code < 200) || code == 204 || code == 304;
+        auto const scan = this->scan_parsed_headers(pico_headers_.data(), num_headers, message_, false);
+        if (!scan.valid)
+        {
+            message_.clear();
+            ec = make_error_code(scan.err);
+            return false;
+        }
+        if (scan.has_transfer_encoding && !message_.chunked())
+        {
+            message_.clear();
+            ec = make_error_code(error::bad_transfer_encoding);
+            return false;
+        }
+
+        message_.version(static_cast<unsigned>(10 + minor_version));
+        message_.result(static_cast<status>(status_code));
+        if (reason_len != 0)
+        {
+            message_.reason(std::string_view(reason, reason_len));
+        }
+
+        headers_done_ = true;
+        if (scan.has_content_length)
+        {
+            content_length_ = scan.content_length;
+        }
+        else
+        {
+            content_length_.reset();
+        }
+
+        auto const code = status_code;
+        bool const no_body = skip_ || (code >= 100 && code < 200) || code == 204 || code == 304;
         if (no_body)
         {
-            self.body_mode_ = body_mode::none;
-            self.body_done_ = true;
+            body_mode_ = body_mode::none;
+            body_done_ = true;
         }
-        else if ((p->flags & F_CHUNKED) != 0)
+        else if (scan.has_transfer_encoding)
         {
-            self.body_mode_ = body_mode::chunked;
-            self.body_done_ = false;
+            body_mode_ = body_mode::chunked;
+            body_done_ = false;
+            remaining_ = 0;
+            decoder_.reset();
         }
-        else if ((p->flags & F_CONTENT_LENGTH) != 0)
+        else if (scan.has_content_length)
         {
-            auto const len = static_cast<std::uint64_t>(p->content_length);
-            self.remaining_ = len;
-            if (len == 0)
+            remaining_ = scan.content_length;
+            if (scan.content_length == 0)
             {
-                self.body_mode_ = body_mode::none;
-                self.body_done_ = true;
+                body_mode_ = body_mode::none;
+                body_done_ = true;
             }
             else
             {
-                self.body_mode_ = body_mode::content_length;
-                self.body_done_ = false;
+                body_mode_ = body_mode::content_length;
+                body_done_ = false;
             }
         }
         else
         {
             // 响应未声明长度也未分块：由连接关闭定界。
-            self.body_mode_ = body_mode::eof;
-            self.body_done_ = false;
+            body_mode_ = body_mode::eof;
+            body_done_ = false;
         }
-
-        // 停在头部结束处，剩余字节（body 前缀）留给连接级读缓冲。
-        return HPE_PAUSED;
-    }
-
-    int
-    response_parser::on_body(llhttp_t* p, char const* at, std::size_t len)
-    {
-        auto& self = from(p);
-        if (self.body_bytes_ + len > self.body_limit_)
-        {
-            self.body_limit_exceeded_ = true;
-            llhttp_set_error_reason(p, "body limit exceeded");
-            return HPE_USER;
-        }
-        if (len > self.out_capacity_ - self.out_produced_)
-        {
-            llhttp_set_error_reason(p, "body output overflow");
-            return HPE_USER;
-        }
-        if (len != 0)
-        {
-            std::memcpy(self.out_ptr_ + self.out_produced_, at, len);
-            self.out_produced_ += len;
-            self.body_bytes_ += len;
-        }
-        return HPE_OK;
-    }
-
-    int
-    response_parser::on_message_complete(llhttp_t* p)
-    {
-        auto& self = from(p);
-        self.body_done_ = true;
-        return HPE_PAUSED;
+        consumed = head_len;
+        return true;
     }
 
     bool
@@ -224,48 +167,13 @@ namespace httplib::http
         return message_.keep_alive();
     }
 
-    std::size_t
-    response_parser::feed_head(char const* data, std::size_t len, boost::system::error_code& ec)
+    void
+    response_parser::check_head_body_limit_impl(boost::system::error_code& ec)
     {
-        ec.clear();
-        if (headers_done_ || len == 0)
-        {
-            return 0;
-        }
-
-        auto const err = llhttp_execute(&llhttp_, data, len);
-        char const* pos = llhttp_get_error_pos(&llhttp_);
-        std::size_t consumed = len;
-        if (err != HPE_OK)
-        {
-            if (pos >= data && pos <= data + len)
-            {
-                consumed = static_cast<std::size_t>(pos - data);
-            }
-        }
-
-        header_bytes_ += consumed;
-        if (err != HPE_OK && err != HPE_PAUSED)
-        {
-            ec = map_error(err);
-            return consumed;
-        }
-        if (err == HPE_PAUSED && !headers_done_)
-        {
-            ec = make_error_code(error::bad_line_ending);
-            return consumed;
-        }
-        if (header_bytes_ > header_limit_)
-        {
-            ec = make_error_code(error::header_limit);
-            return consumed;
-        }
         if (headers_done_ && body_mode_ == body_mode::content_length && remaining_ > body_limit_)
         {
             ec = make_error_code(error::body_limit);
-            return consumed;
         }
-        return consumed;
     }
 
     std::size_t
@@ -349,62 +257,16 @@ namespace httplib::http
             return 0;
         }
 
-        resume_chunked();
-
         auto const input = (std::min)(len, body.size);
-        out_ptr_ = static_cast<char*>(body.data);
-        out_capacity_ = body.size;
-        out_produced_ = 0;
-
-        auto const err = llhttp_execute(&llhttp_, data, input);
-
-        auto const produced = out_produced_;
-        out_ptr_ = nullptr;
-        out_capacity_ = 0;
-        out_produced_ = 0;
-
-        body.data = static_cast<char*>(body.data) + produced;
-        body.size -= produced;
-
-        char const* pos = llhttp_get_error_pos(&llhttp_);
-        std::size_t consumed = input;
-        if (err != HPE_OK)
+        auto const r
+            = decoder_.feed(data, input, static_cast<char*>(body.data), body.size, body_bytes_, body_limit_, ec);
+        body.data = static_cast<char*>(body.data) + r.produced;
+        body.size -= r.produced;
+        if (decoder_.done())
         {
-            if (pos >= data && pos <= data + input)
-            {
-                consumed = static_cast<std::size_t>(pos - data);
-            }
+            body_done_ = true;
         }
-
-        if (body_limit_exceeded_)
-        {
-            ec = make_error_code(error::body_limit);
-            return consumed;
-        }
-        if (err == HPE_OK)
-        {
-            return consumed;
-        }
-        if (err == HPE_PAUSED && body_done_)
-        {
-            return consumed;
-        }
-        ec = map_error(err);
-        return consumed;
-    }
-
-    void
-    response_parser::resume_chunked() noexcept
-    {
-        if (body_mode_ != body_mode::chunked || chunk_resumed_)
-        {
-            return;
-        }
-        if (llhttp_get_errno(&llhttp_) == HPE_PAUSED)
-        {
-            llhttp_resume(&llhttp_);
-            chunk_resumed_ = true;
-        }
+        return r.consumed;
     }
 
     void
@@ -426,37 +288,5 @@ namespace httplib::http
             return;
         }
         ec = make_error_code(error::partial_message);
-    }
-
-    boost::system::error_code
-    response_parser::map_error(llhttp_errno_t err)
-    {
-        switch (err)
-        {
-            case HPE_INVALID_VERSION:
-            case HPE_INVALID_CONSTANT:
-                return make_error_code(error::bad_version);
-            case HPE_LF_EXPECTED:
-            case HPE_CR_EXPECTED:
-            case HPE_STRICT:
-                return make_error_code(error::bad_line_ending);
-            case HPE_INVALID_CONTENT_LENGTH:
-            case HPE_UNEXPECTED_CONTENT_LENGTH:
-                return make_error_code(error::bad_content_length);
-            case HPE_INVALID_CHUNK_SIZE:
-                return make_error_code(error::bad_chunk);
-            case HPE_INVALID_TRANSFER_ENCODING:
-                return make_error_code(error::bad_transfer_encoding);
-            case HPE_INVALID_HEADER_TOKEN:
-            case HPE_UNEXPECTED_SPACE:
-                return make_error_code(error::bad_field);
-            case HPE_INVALID_STATUS:
-                return make_error_code(error::bad_status);
-            case HPE_INVALID_EOF_STATE:
-            case HPE_CLOSED_CONNECTION:
-                return make_error_code(error::end_of_stream);
-            default:
-                return make_error_code(error::bad_line_ending);
-        }
     }
 } // namespace httplib::http

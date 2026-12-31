@@ -18,7 +18,7 @@ namespace httplib::client
      * 业务侧（request / lazy_request / response / 重定向与重试策略）只依赖本接口，
      * 不感知底层是 HTTP/1 连接、HTTP/2 流还是 HTTP/3 流。协议前端负责自己的
      * 线协议解析与分帧：
-     *   - HTTP/1 前端：request_serializer、llhttp 响应解析、chunked / Content-Length；
+     *   - HTTP/1 前端：request_serializer、picohttpparser 响应解析、chunked / Content-Length；
      *   - HTTP/2 / HTTP/3 前端：各自的帧解析、HPACK/QPACK、流控与重置。
      *
      * 语义契约：

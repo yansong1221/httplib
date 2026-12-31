@@ -30,17 +30,6 @@ if(NOT HTTPLIB_SHARED_LIBRARY)
     target_compile_definitions(httplib_test_support INTERFACE HTTPLIB_TEST_STATIC_BUILD=1)
 endif()
 
-# 白盒测试会直接 include lib 内部头（request_impl.hpp -> request_parser.h -> <llhttp.h>），
-# 而 llhttp 是库的 PRIVATE 依赖，include 目录不会自动传播到测试目标。
-if(NOT HTTPLIB_SHARED_LIBRARY)
-    find_package(llhttp CONFIG REQUIRED)
-    if(TARGET llhttp::llhttp)
-        target_link_libraries(httplib_test_support INTERFACE llhttp::llhttp)
-    elseif(TARGET llhttp::llhttp_static)
-        target_link_libraries(httplib_test_support INTERFACE llhttp::llhttp_static)
-    endif()
-endif()
-
 if(MSVC)
     target_compile_options(httplib_test_support INTERFACE /bigobj)
 endif()
