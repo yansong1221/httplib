@@ -102,7 +102,7 @@ namespace httplib::detail
 
         由 session 持有并在每个 HTTP 请求开始前 reset()，供请求生命周期内的
         纯内部容器/对象分配使用。reset() 会把上一请求申请的内存块归还上游池，
-        因此任何从 arena 分配的对象（含借用的 header 节点、string_view、
+        因此任何从 arena 分配的对象（含 header 字段节点、string_view、
         async_mutex 的 guard / waiter 等）都必须在 reset() 之前析构；不能在请求
         结束后继续被引用。不加锁：只在连接所属核执行器上访问，符合 request/response
         的线程模型契约。

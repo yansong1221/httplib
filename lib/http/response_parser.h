@@ -101,7 +101,6 @@ namespace httplib::http
 
         bool try_parse_head(char const* data,
                             std::size_t len,
-                            bool allow_borrow,
                             std::size_t last_len,
                             std::size_t& consumed,
                             bool& incomplete,

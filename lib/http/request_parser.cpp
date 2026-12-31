@@ -41,7 +41,6 @@ namespace httplib::http
     bool
     request_parser::try_parse_head(char const* data,
                                    std::size_t len,
-                                   bool allow_borrow,
                                    std::size_t last_len,
                                    std::size_t& consumed,
                                    bool& incomplete,
@@ -91,7 +90,7 @@ namespace httplib::http
             return false;
         }
 
-        auto const scan = this->scan_parsed_headers(pico_headers_.data(), num_headers, message_, allow_borrow);
+        auto const scan = this->scan_parsed_headers(pico_headers_.data(), num_headers, message_);
         if (!scan.valid)
         {
             message_.clear();

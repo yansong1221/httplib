@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <iterator>
 #include <memory_resource>
+#include <string>
 
 namespace
 {
@@ -47,7 +48,7 @@ TEST_CASE("httplib::http::allocator: copy preserves the memory resource", "[fiel
     CHECK(copied.resource() == &res);
 
     {
-        httplib::http::fields f(httplib::http::allocator<char> {&res});
+        httplib::http::fields f(httplib::http::allocator<char> { &res });
         f.set("X-Test", "value");
         REQUIRE(res.allocated > 0);
 
@@ -57,7 +58,7 @@ TEST_CASE("httplib::http::allocator: copy preserves the memory resource", "[fiel
         CHECK(res.allocated > 0);
 
         // 拷贝赋值同样不传播 allocator：目标保留自己的 resource。
-        httplib::http::fields assigned(httplib::http::allocator<char> {&res});
+        httplib::http::fields assigned(httplib::http::allocator<char> { &res });
         assigned = clone;
         CHECK(assigned["X-Test"] == "value");
         CHECK(assigned.get_allocator().resource() == &res);
@@ -72,10 +73,10 @@ TEST_CASE("httplib::http::allocator: move assignment across resources does not p
     counting_resource source_res;
     counting_resource target_res;
 
-    httplib::http::fields source(httplib::http::allocator<char> {&source_res});
+    httplib::http::fields source(httplib::http::allocator<char> { &source_res });
     source.set("X-From", "source");
 
-    httplib::http::fields target(httplib::http::allocator<char> {&target_res});
+    httplib::http::fields target(httplib::http::allocator<char> { &target_res });
     target = std::move(source);
 
     CHECK(target["X-From"] == "source");
@@ -84,11 +85,31 @@ TEST_CASE("httplib::http::allocator: move assignment across resources does not p
     CHECK(target_res.allocated > 0);
 }
 
+TEST_CASE("httplib::http::fields: entries own copied names and values", "[fields-allocator]")
+{
+    httplib::http::fields f;
+    std::string name = "X-Owned";
+    std::string value = "payload";
+    f.insert(name, value);
+    name[0] = 'Y';
+    value[0] = 'w';
+
+    REQUIRE(f.size() == 1);
+    CHECK(f.begin()->field_ == httplib::http::field::unknown);
+    CHECK(f.begin()->name_string() == "X-Owned");
+    CHECK(f.begin()->value() == "payload");
+
+    std::string standard_value = "10";
+    f.set(httplib::http::field::content_length, standard_value);
+    standard_value = "99";
+    CHECK(f["Content-Length"] == "10");
+}
+
 TEST_CASE("httplib::http::fields: streaming header keeps grouping and static standard names", "[fields-allocator]")
 {
     counting_resource res;
     {
-        httplib::http::fields f(httplib::http::allocator<char> {&res});
+        httplib::http::fields f(httplib::http::allocator<char> { &res });
 
         // 标准头名归一到 HTTPLIB_FIELD_TABLE 的静态字面量（大小写不敏感），不为名字分配。
         auto* content_type = f.begin_header("cOnTeNt-TyPe");

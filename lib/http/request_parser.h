@@ -91,10 +91,9 @@ namespace httplib::http
 
         /// 尝试从完整（或部分）头部缓冲解析请求；成功时填充 message_ 与 body 状态。
         /// 返回 true 表示解析成功；返回 false 时若 incomplete 为 true 表示字节还不够，
-        /// 否则 ec 带解析错误。allow_borrow 为 true 时头值直接借用缓冲，调用方保证缓冲稳定。
+        /// 否则 ec 带解析错误。
         bool try_parse_head(char const* data,
                             std::size_t len,
-                            bool allow_borrow,
                             std::size_t last_len,
                             std::size_t& consumed,
                             bool& incomplete,
