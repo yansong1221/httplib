@@ -452,7 +452,7 @@ namespace httplib::server
             ++self.http_requests_;
             self.last_activity_ = std::chrono::steady_clock::now();
 
-            // 解析器随 http1_exchange 连接级复用；头部字段由 llhttp 填充到其消息字段集合。
+            // 解析器随 http1_exchange 连接级复用；头部字段由 picohttpparser 解析后填入消息字段集合。
             auto& req = self.acquire_request(local_endp,
                                              remote_endp,
                                              stream.is_ssl(),

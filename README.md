@@ -2,7 +2,7 @@
 
 [English](README.en.md) | 简体中文
 
-一个面向 C++23 的小巧、易嵌入的 HTTP/1.1、可选 HTTP/2（服务端）与 WebSocket 服务端 / 客户端库，构建于 [Boost.Asio](https://boost.org) 之上（HTTP 解析用 llhttp，WebSocket 为自有 RFC 6455 实现）。
+一个面向 C++23 的小巧、易嵌入的 HTTP/1.1、可选 HTTP/2（服务端）与 WebSocket 服务端 / 客户端库，构建于 [Boost.Asio](https://boost.org) 之上（HTTP 解析用内置的 picohttpparser，WebSocket 为自有 RFC 6455 实现）。
 
 版本：见 `httplib::version()`（`<httplib/version.hpp>`）。
 
@@ -48,7 +48,6 @@
 | Boost（asio, json, url） | 必需 | 网络 I/O、JSON、URL 解析 |
 | spdlog | 必需 | 日志 |
 | fmt | 必需 | 字符串格式化 |
-| llhttp | 必需 | 服务端请求头解析 |
 | OpenSSL | 可选 | SSL/TLS（`HTTPLIB_ENABLED_SSL`） |
 | nghttp2 | 可选 | HTTP/2 服务端（`HTTPLIB_ENABLED_HTTP2`） |
 | Boost.Iostreams + Brotli | 可选 | 压缩（`HTTPLIB_ENABLED_COMPRESS`） |

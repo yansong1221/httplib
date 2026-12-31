@@ -168,7 +168,7 @@ accept 循环结束
 - **策略/业务层**：`http_client::impl` 只持有逻辑端点配置（与前端共享
   `std::shared_ptr<client_config>`）、重定向与重试策略；`request` / `response` /
   `lazy_request` 只通过协议无关接口 `client_exchange` 做语义读写，不感知 HTTP/1 序列化器、
-  llhttp 解析器或 socket。
+  HTTP 解析器或 socket。
 - **协议前端**：`client_frontend`（当前实现 `http1_frontend`）负责连接、协议协商、交换分配
   与连接级生命周期（DNS、连接/重连、超时、限速、单飞槽位）。HTTP/1 前端持有一个连接 strand
   `net::strand<net::any_io_executor>` 与 resolver，是 `executor()` 的返回值。
