@@ -1,6 +1,6 @@
 #include "http/ranges.hpp"
 #include "httplib/util/misc.hpp"
-#include <boost/algorithm/string/trim.hpp>
+#include "httplib/util/string_util.hpp"
 #include <charconv>
 
 namespace httplib::http
@@ -10,12 +10,12 @@ namespace httplib::http
     {
         ranges_.clear();
 
-        range_str = boost::trim_copy(range_str);
+        range_str = util::detail::trim_ascii_space(range_str);
         if (range_str.empty())
         {
             return true;
         }
-        if (!range_str.starts_with("bytes="))
+        if (!httplib::util::istarts_with(range_str, "bytes="))
         {
             return false;
         }
@@ -32,137 +32,135 @@ namespace httplib::http
             return true;
         }
         bool valid = true;
-        util::split_visit(range_str,
-                          ",",
-                          [&](std::string_view range)
-                          {
-                              if (ranges_.size() >= max_ranges_)
-                              {
-                                  ranges_.clear();
-                                  valid = false;
-                                  return false;
-                              }
-                              // Handle suffix range: -N
-                              if (range.starts_with("-"))
-                              {
-                                  auto str = range.substr(1);
-                                  int64_t count = 0;
-                                  auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), count);
-                                  if (ec != std::errc {} || count <= 0)
-                                  {
-                                      ranges_.clear();
-                                      valid = false;
-                                      return false;
-                                  }
-                                  auto start = static_cast<int64_t>(file_size) - count;
-                                  if (start < 0)
-                                  {
-                                      start = 0;
-                                  }
-                                  ranges_.push_back(
-                                      range_type { start, static_cast<int64_t>(file_size) - 1 });
-                                  return true;
-                              }
+        util::split_visit(
+            range_str,
+            ",",
+            [&](std::string_view range)
+            {
+                if (ranges_.size() >= max_ranges_)
+                {
+                    ranges_.clear();
+                    valid = false;
+                    return false;
+                }
+                // Handle suffix range: -N
+                if (range.starts_with("-"))
+                {
+                    auto str = range.substr(1);
+                    int64_t count = 0;
+                    auto [ptr, ec] = std::from_chars(str.data(), str.data() + str.size(), count);
+                    if (ec != std::errc {} || count <= 0)
+                    {
+                        ranges_.clear();
+                        valid = false;
+                        return false;
+                    }
+                    auto start = static_cast<int64_t>(file_size) - count;
+                    if (start < 0)
+                    {
+                        start = 0;
+                    }
+                    ranges_.push_back(range_type { start, static_cast<int64_t>(file_size) - 1 });
+                    return true;
+                }
 
-                              std::string_view first_range;
-                              std::string_view second_range;
-                              int part_count = 0;
-                              bool too_many = false;
-                              util::split_visit(range,
-                                                "-",
-                                                [&](std::string_view part)
-                                                {
-                                                    if (part_count == 0)
-                                                    {
-                                                        first_range = part;
-                                                    }
-                                                    else if (part_count == 1)
-                                                    {
-                                                        second_range = part;
-                                                    }
-                                                    ++part_count;
-                                                    if (part_count > 2)
-                                                    {
-                                                        too_many = true;
-                                                        return false;
-                                                    }
-                                                    return true;
-                                                });
-                              // 空段（"bytes=,"、"bytes=1,,"）没有可解析区间，
-                              // 段数 >2（"bytes=5-10-20"）是畸形区间，一并拒掉，
-                              // 别静默取前两段。
-                              if (part_count == 0 || too_many)
-                              {
-                                  ranges_.clear();
-                                  valid = false;
-                                  return false;
-                              }
-                              first_range = boost::trim_copy(first_range);
-
-                              int64_t start = 0;
-                              if (first_range.empty())
-                              {
-                                  start = -1;
-                              }
-                              else
-                              {
-                                  auto [ptr, ec] = std::from_chars(first_range.data(),
-                                                                   first_range.data() + first_range.size(),
-                                                                   start);
-                                  if (ec != std::errc {})
+                std::string_view first_range;
+                std::string_view second_range;
+                int part_count = 0;
+                bool too_many = false;
+                util::split_visit(range,
+                                  "-",
+                                  [&](std::string_view part)
                                   {
-                                      ranges_.clear();
-                                      valid = false;
-                                      return false;
-                                  }
-                              }
-
-                              int64_t end = 0;
-                              if (part_count == 1)
-                              {
-                                  end = static_cast<int64_t>(file_size) - 1;
-                              }
-                              else
-                              {
-                                  second_range = boost::trim_copy(second_range);
-                                  if (second_range.empty())
-                                  {
-                                      end = static_cast<int64_t>(file_size) - 1;
-                                  }
-                                  else
-                                  {
-                                      auto [ptr, ec] = std::from_chars(second_range.data(),
-                                                                       second_range.data() + second_range.size(),
-                                                                       end);
-                                      if (ec != std::errc {})
+                                      if (part_count == 0)
                                       {
-                                          ranges_.clear();
-                                          valid = false;
+                                          first_range = part;
+                                      }
+                                      else if (part_count == 1)
+                                      {
+                                          second_range = part;
+                                      }
+                                      ++part_count;
+                                      if (part_count > 2)
+                                      {
+                                          too_many = true;
                                           return false;
                                       }
-                                  }
-                              }
+                                      return true;
+                                  });
+                // 空段（"bytes=,"、"bytes=1,,"）没有可解析区间，
+                // 段数 >2（"bytes=5-10-20"）是畸形区间，一并拒掉，
+                // 别静默取前两段。
+                if (part_count == 0 || too_many)
+                {
+                    ranges_.clear();
+                    valid = false;
+                    return false;
+                }
+                first_range = util::detail::trim_ascii_space(first_range);
 
-                              if (start >= static_cast<int64_t>(file_size) || (start != -1 && start > end))
-                              {
-                                  ranges_.clear();
-                                  valid = false;
-                                  return false;
-                              }
+                int64_t start = 0;
+                if (first_range.empty())
+                {
+                    start = -1;
+                }
+                else
+                {
+                    auto [ptr, ec]
+                        = std::from_chars(first_range.data(), first_range.data() + first_range.size(), start);
+                    if (ec != std::errc {})
+                    {
+                        ranges_.clear();
+                        valid = false;
+                        return false;
+                    }
+                }
 
-                              if (end > 0 && end >= static_cast<int64_t>(file_size))
-                              {
-                                  end = static_cast<int64_t>(file_size) - 1;
-                              }
+                int64_t end = 0;
+                if (part_count == 1)
+                {
+                    end = static_cast<int64_t>(file_size) - 1;
+                }
+                else
+                {
+                    second_range = util::detail::trim_ascii_space(second_range);
+                    if (second_range.empty())
+                    {
+                        end = static_cast<int64_t>(file_size) - 1;
+                    }
+                    else
+                    {
+                        auto [ptr, ec]
+                            = std::from_chars(second_range.data(), second_range.data() + second_range.size(), end);
+                        if (ec != std::errc {})
+                        {
+                            ranges_.clear();
+                            valid = false;
+                            return false;
+                        }
+                    }
+                }
 
-                              if (start == -1)
-                              {
-                                  start = static_cast<int64_t>(file_size) - end;
-                                  end = static_cast<int64_t>(file_size) - 1;
-                              }
-                              ranges_.push_back(range_type { start, end });
-                              return true;
-                          });
+                if (start >= static_cast<int64_t>(file_size) || (start != -1 && start > end))
+                {
+                    ranges_.clear();
+                    valid = false;
+                    return false;
+                }
+
+                if (end > 0 && end >= static_cast<int64_t>(file_size))
+                {
+                    end = static_cast<int64_t>(file_size) - 1;
+                }
+
+                if (start == -1)
+                {
+                    start = static_cast<int64_t>(file_size) - end;
+                    end = static_cast<int64_t>(file_size) - 1;
+                }
+                ranges_.push_back(range_type { start, end });
+                return true;
+            });
         return valid;
     }
 

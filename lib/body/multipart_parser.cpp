@@ -2,7 +2,6 @@
 #include "http/error.h"
 #include "httplib/util/misc.hpp"
 #include <algorithm>
-#include <boost/algorithm/string/trim.hpp>
 #include <cctype>
 #include <cstddef>
 #include <random>
@@ -75,7 +74,7 @@ namespace httplib::detail
                 }
 
                 std::string_view key = header.substr(pos, eq - pos);
-                key = boost::trim_copy(key);
+                key = util::detail::trim_ascii_space(key);
                 pos = eq + 1;
 
                 std::string_view value;
@@ -111,7 +110,7 @@ namespace httplib::detail
                         end = header.size();
                     }
                     value = header.substr(pos, end - pos);
-                    value = boost::trim_copy(value);
+                    value = util::detail::trim_ascii_space(value);
                     pos = end;
                 }
 
@@ -148,8 +147,8 @@ namespace httplib::detail
                                              return false;
                                          }
 
-                                         auto key = boost::trim_copy(line.substr(0, pos));
-                                         auto value = boost::trim_copy(line.substr(pos + 1));
+                                         auto key = util::detail::trim_ascii_space(line.substr(0, pos));
+                                         auto value = util::detail::trim_ascii_space(line.substr(pos + 1));
                                          return fn(key, value);
                                      });
         }
@@ -170,8 +169,8 @@ namespace httplib::detail
                           ";"sv,
                           [&](std::string_view part)
                           {
-                              auto trimmed_part = boost::trim_copy(part);
-                              if (!trimmed_part.starts_with("boundary"))
+                              auto trimmed_part = util::detail::trim_ascii_space(part);
+                              if (!util::istarts_with(trimmed_part, "boundary"))
                               {
                                   return true;
                               }
@@ -200,7 +199,7 @@ namespace httplib::detail
                                   return true;
                               }
 
-                              boundary_ = boost::trim_copy(boundary_value);
+                              boundary_ = util::detail::trim_ascii_space(boundary_value);
                               return true;
                           });
         if (boundary_.empty())
@@ -302,7 +301,7 @@ namespace httplib::detail
                         ec,
                         [&](std::string_view name, std::string_view item)
                         {
-                            if (name == "Content-Disposition"sv)
+                            if (util::iequals(name, "Content-Disposition"))
                             {
                                 auto value = item;
 
@@ -312,7 +311,7 @@ namespace httplib::detail
                                     ec = httplib::http::error::unexpected_body;
                                     return false;
                                 }
-                                if (boost::trim_copy(value.substr(0, semi)) != "form-data")
+                                if (!util::iequals(util::detail::trim_ascii_space(value.substr(0, semi)), "form-data"))
                                 {
                                     ec = httplib::http::error::unexpected_body;
                                     return false;
@@ -322,17 +321,17 @@ namespace httplib::detail
                                 for_each_content_disposition(value,
                                                              [&](std::string_view key, std::string_view val)
                                                              {
-                                                                 if (key == "name")
+                                                                 if (util::iequals(key, "name"))
                                                                  {
                                                                      field_data.name = val;
                                                                  }
-                                                                 else if (key == "filename")
+                                                                 else if (util::iequals(key, "filename"))
                                                                  {
                                                                      field_data.filename = val;
                                                                  }
                                                              });
                             }
-                            else if (name == "Content-Type"sv)
+                            else if (util::iequals(name, "Content-Type"))
                             {
                                 field_data.content_type = item;
                             }

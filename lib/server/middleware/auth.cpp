@@ -1,6 +1,7 @@
 #include "httplib/server/middleware/auth.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
+#include "httplib/util/string_util.hpp"
 
 namespace httplib::server::middleware
 {
@@ -79,7 +80,7 @@ namespace httplib::server::middleware
     basic_auth_middleware::before(request& req, response& resp)
     {
         auto auth = std::string(req.base()[http::field::authorization]);
-        if (auth.starts_with("Basic "))
+        if (httplib::util::istarts_with(auth, "Basic "))
         {
             auto creds = base64_decode(std::string_view(auth).substr(6));
             auto colon = creds.find(':');
@@ -139,7 +140,7 @@ namespace httplib::server::middleware
     bearer_auth_middleware::before(request& req, response& resp)
     {
         auto auth = std::string(req.base()[http::field::authorization]);
-        if (auth.starts_with("Bearer "))
+        if (httplib::util::istarts_with(auth, "Bearer "))
         {
             auto token = std::string_view(auth).substr(7);
             if (impl_->validator_ && impl_->validator_(token))

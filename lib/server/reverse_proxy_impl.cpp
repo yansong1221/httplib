@@ -5,7 +5,6 @@
 #include "httplib/util/string_util.hpp"
 #include "proxy_util.hpp"
 #include "stream_writer_impl.hpp"
-#include <boost/algorithm/string/trim.hpp>
 #include <spdlog/spdlog.h>
 #include <string_view>
 
@@ -104,9 +103,8 @@ namespace httplib::server::detail
                                   [&](std::string_view item)
                                   {
                                       auto pos = item.find('=');
-                                      auto key = pos == std::string_view::npos ? std::string(item)
-                                                                               : std::string(item.substr(0, pos));
-                                      boost::algorithm::trim(key);
+                                      auto key = httplib::util::detail::trim_ascii_space(
+                                          pos == std::string_view::npos ? item : item.substr(0, pos));
                                       if (httplib::util::iequals(key, "Domain"))
                                       {
                                           // Replace with the public domain, or drop to make host-only.

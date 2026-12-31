@@ -1,16 +1,17 @@
 #include "compress/compressor.hpp"
 #include "httplib/forward.hpp"
+#include "httplib/util/string_util.hpp"
 
 #ifdef HTTPLIB_ENABLED_COMPRESS
 #include "compress/brotli.hpp"
 #include "compress/brotli_error.hpp"
 #include "compress/compressor_error.hpp"
+#include <array>
 #include <boost/asio/streambuf.hpp>
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/iostreams/filter/zlib.hpp>
 #include <boost/iostreams/filter/zstd.hpp>
 #include <boost/iostreams/filtering_stream.hpp>
-#include <array>
 #include <exception>
 #include <stdexcept>
 #include <variant>
@@ -176,8 +177,7 @@ namespace httplib::compress
             }
             catch (...)
             {
-                return make_error_code(m == compressor::mode::decode ? error::decode_error
-                                                                     : error::encode_error);
+                return make_error_code(m == compressor::mode::decode ? error::decode_error : error::encode_error);
             }
         }
     } // namespace
@@ -334,19 +334,21 @@ namespace httplib::compress
         };
 
         // 编码名与标签的唯一映射；工厂查询、supported_encoding() 与 compressor 构造都来源于此。
-        constexpr std::array<codec_entry, 4> codecs { {
-            { "gzip", codec_variant { std::in_place_type<gzip_tag> } },
-            { "deflate", codec_variant { std::in_place_type<deflate_tag> } },
-            { "zstd", codec_variant { std::in_place_type<zstd_tag> } },
-            { "br", codec_variant { std::in_place_type<br_tag> } },
-        } };
+        constexpr std::array<codec_entry, 4> codecs {
+            {
+             { "gzip", codec_variant { std::in_place_type<gzip_tag> } },
+             { "deflate", codec_variant { std::in_place_type<deflate_tag> } },
+             { "zstd", codec_variant { std::in_place_type<zstd_tag> } },
+             { "br", codec_variant { std::in_place_type<br_tag> } },
+             }
+        };
 
         codec_variant const*
         find_codec(std::string_view encoding)
         {
             for (auto const& entry : codecs)
             {
-                if (entry.name == encoding)
+                if (httplib::util::iequals(entry.name, encoding))
                 {
                     return &entry.codec;
                 }
@@ -367,10 +369,7 @@ namespace httplib::compress
 
     struct compressor::impl
     {
-        explicit impl(std::string_view encoding)
-            : codec_(make_codec(encoding))
-        {
-        }
+        explicit impl(std::string_view encoding) : codec_(make_codec(encoding)) {}
 
         void
         init(mode m, boost::system::error_code& ec)
@@ -419,20 +418,39 @@ namespace httplib::compress
     struct compressor::impl
     {
         explicit impl(std::string_view) {}
-        void init(mode, boost::system::error_code& ec) { ec = {}; }
-        net::const_buffer buffer() const { return {}; }
-        void write(net::const_buffer const&, bool, boost::system::error_code& ec) { ec = {}; }
-        void finish(boost::system::error_code& ec) { ec = {}; }
-        void consume_all() {}
-        void consume(std::size_t) {}
+        void
+        init(mode, boost::system::error_code& ec)
+        {
+            ec = {};
+        }
+        net::const_buffer
+        buffer() const
+        {
+            return {};
+        }
+        void
+        write(net::const_buffer const&, bool, boost::system::error_code& ec)
+        {
+            ec = {};
+        }
+        void
+        finish(boost::system::error_code& ec)
+        {
+            ec = {};
+        }
+        void
+        consume_all()
+        {
+        }
+        void
+        consume(std::size_t)
+        {
+        }
     };
 
 #endif
 
-    compressor::compressor(std::string_view encoding)
-        : impl_(std::make_unique<impl>(encoding))
-    {
-    }
+    compressor::compressor(std::string_view encoding) : impl_(std::make_unique<impl>(encoding)) {}
 
     compressor::~compressor() = default;
     compressor::compressor(compressor&&) noexcept = default;
@@ -517,7 +535,7 @@ namespace httplib::compress
 #ifdef HTTPLIB_ENABLED_COMPRESS
         return find_codec(encoding) != nullptr;
 #else
-        (void) encoding;
+        (void)encoding;
         return false;
 #endif
     }

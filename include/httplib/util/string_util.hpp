@@ -127,6 +127,13 @@ namespace httplib::util
         return true;
     }
 
+    /// \brief ASCII 大小写不敏感前缀比较。
+    inline bool
+    istarts_with(std::string_view s, std::string_view prefix) noexcept
+    {
+        return s.size() >= prefix.size() && iequals(s.substr(0, prefix.size()), prefix);
+    }
+
     /** 按 delimiter 切分字符串；compress=true 时对每段做 trim，并跳过空段。
      */
     HTTPLIB_API std::vector<std::string_view> split(std::string_view str,

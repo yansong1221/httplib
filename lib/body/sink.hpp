@@ -3,6 +3,7 @@
 #include "body/multipart_parser.hpp"
 #include "http/error.h"
 #include "httplib/fs.hpp"
+#include "httplib/util/string_util.hpp"
 #include <algorithm>
 #include <boost/asio/buffer.hpp>
 #include <boost/json/error.hpp>
@@ -117,10 +118,7 @@ namespace httplib::detail
     class json_sink
     {
       public:
-        json_sink()
-            : parser_(json::storage_ptr{}, make_parse_options())
-        {
-        }
+        json_sink() : parser_(json::storage_ptr {}, make_parse_options()) {}
 
         void
         init(std::optional<std::uint64_t> const& content_length, boost::system::error_code& ec)
@@ -357,7 +355,8 @@ namespace httplib::detail
         {
             return !std::holds_alternative<std::monostate>(value_);
         }
-        explicit operator bool() const noexcept
+        explicit
+        operator bool() const noexcept
         {
             return has_value();
         }
@@ -490,16 +489,17 @@ namespace httplib::detail
                   httplib::form_data::param const* params = nullptr,
                   std::pmr::memory_resource* arena = nullptr)
     {
-        if (content_type.starts_with("multipart/form-data"))
+        if (httplib::util::istarts_with(content_type, "multipart/form-data"))
         {
-            return make_sink<form_data_sink>(
-                arena, std::string(content_type), params ? *params : httplib::form_data::param {});
+            return make_sink<form_data_sink>(arena,
+                                             std::string(content_type),
+                                             params ? *params : httplib::form_data::param {});
         }
-        if (content_type.starts_with("application/json"))
+        if (httplib::util::istarts_with(content_type, "application/json"))
         {
             return make_sink<json_sink>(arena);
         }
-        if (content_type.starts_with("application/x-www-form-urlencoded"))
+        if (httplib::util::istarts_with(content_type, "application/x-www-form-urlencoded"))
         {
             return make_sink<form_urlencoded_sink>(arena);
         }

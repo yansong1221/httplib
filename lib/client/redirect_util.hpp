@@ -1,6 +1,7 @@
 #pragma once
 #include "httplib/http/headers.hpp"
 #include "httplib/url/scheme.hpp"
+#include "httplib/util/string_util.hpp"
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,7 +30,7 @@ namespace httplib::client::detail
             value.append(location);
             return { true, std::move(value) };
         }
-        if (location.starts_with("http://") || location.starts_with("https://"))
+        if (httplib::util::istarts_with(location, "http://") || httplib::util::istarts_with(location, "https://"))
         {
             return { true, std::string(location) };
         }

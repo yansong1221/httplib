@@ -143,7 +143,7 @@ namespace httplib::server::detail
         auto& v = out.value;
         v.host = u.host;
         v.scheme = u.scheme;
-        v.ssl = websocket ? u.is_ssl() : (v.scheme == "https");
+        v.ssl = websocket ? u.is_ssl() : httplib::util::iequals(v.scheme, "https");
         v.port = u.effective_port();
         v.prefix_path = u.path;
         v.target_path = make_upstream_path(req.target(), prefix, v.prefix_path);

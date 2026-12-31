@@ -5,7 +5,6 @@
 #include "httplib/util/misc.hpp"
 #include "httplib/util/string_util.hpp"
 #include "util/fnv.hpp"
-#include <boost/algorithm/string/trim.hpp>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -14,6 +13,29 @@
 
 namespace httplib::client::detail
 {
+    namespace
+    {
+        inline std::size_t
+        find_ascii_ci(std::string_view haystack, std::string_view needle) noexcept
+        {
+            if (needle.empty())
+            {
+                return 0;
+            }
+            if (needle.size() > haystack.size())
+            {
+                return std::string_view::npos;
+            }
+            for (std::size_t i = 0; i + needle.size() <= haystack.size(); ++i)
+            {
+                if (httplib::util::iequals(haystack.substr(i, needle.size()), needle))
+                {
+                    return i;
+                }
+            }
+            return std::string_view::npos;
+        }
+    } // namespace
 
     inline bool
     header_has_token(std::string_view value, std::string_view token)
@@ -25,7 +47,7 @@ namespace httplib::client::detail
                                    {
                                        if (auto eq = part.find('='); eq != std::string_view::npos)
                                        {
-                                           part = boost::algorithm::trim_copy(part.substr(0, eq));
+                                           part = httplib::util::detail::trim_ascii_space(part.substr(0, eq));
                                        }
                                        if (httplib::util::iequals(part, token))
                                        {
@@ -50,12 +72,12 @@ namespace httplib::client::detail
                                        {
                                            return true;
                                        }
-                                       auto key = boost::algorithm::trim_copy(part.substr(0, eq));
+                                       auto key = httplib::util::detail::trim_ascii_space(part.substr(0, eq));
                                        if (!httplib::util::iequals(key, name))
                                        {
                                            return true;
                                        }
-                                       auto val = boost::algorithm::trim_copy(part.substr(eq + 1));
+                                       auto val = httplib::util::detail::trim_ascii_space(part.substr(eq + 1));
                                        try
                                        {
                                            result = std::stoll(std::string(val));
@@ -148,7 +170,7 @@ namespace httplib::client::detail
         }
         std::string_view s(cr);
         constexpr std::string_view prefix = "bytes ";
-        if (!s.starts_with(prefix))
+        if (!httplib::util::istarts_with(s, prefix))
         {
             return std::nullopt;
         }
@@ -171,14 +193,14 @@ namespace httplib::client::detail
     inline std::string
     parse_content_disposition_filename(httplib::headers const& headers)
     {
-        using boost::algorithm::trim;
         auto cd = headers[http::field::content_disposition];
         if (cd.empty())
         {
             return {};
         }
         std::string s(cd);
-        auto idx = s.find("filename*=");
+        std::string_view sv(s);
+        auto idx = find_ascii_ci(sv, "filename*=");
         if (idx != std::string::npos)
         {
             auto start = s.find('\'', idx + 10);
@@ -189,31 +211,28 @@ namespace httplib::client::detail
                 {
                     ++start;
                     auto end = s.find(';', start);
-                    auto val = s.substr(start, end == std::string::npos ? std::string::npos : end - start);
-                    trim(val);
+                    auto val = httplib::util::detail::trim_ascii_space(sv.substr(start, end - start));
                     if (!val.empty())
                     {
-                        return url::url_decode(std::string_view(val));
+                        return url::url_decode(val);
                     }
                 }
             }
         }
-        idx = s.find("filename=");
-        if (idx != std::string::npos)
+        idx = find_ascii_ci(sv, "filename=");
+        if (idx != std::string_view::npos)
         {
             auto start = idx + 9;
-            if (start < s.size())
+            if (start < sv.size())
             {
-                if (s[start] == '"')
+                if (sv[start] == '"')
                 {
                     ++start;
-                    auto end = s.find('"', start);
-                    return s.substr(start, end - start);
+                    auto end = sv.find('"', start);
+                    return std::string(sv.substr(start, end - start));
                 }
-                auto end = s.find(';', start);
-                auto val = s.substr(start, end == std::string::npos ? std::string::npos : end - start);
-                trim(val);
-                return val;
+                auto end = sv.find(';', start);
+                return std::string(httplib::util::detail::trim_ascii_space(sv.substr(start, end - start)));
             }
         }
         return {};

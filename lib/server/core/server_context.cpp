@@ -1,4 +1,5 @@
 #include "server_context.hpp"
+#include "httplib/util/string_util.hpp"
 #include "server/router_impl.h"
 #include "server/trusted_proxies.hpp"
 #include "util/logging.hpp"
@@ -11,10 +12,13 @@ namespace httplib::server
         bool
         default_compress_content_type(std::string_view content_type)
         {
-            return content_type.starts_with("text/") || content_type.starts_with("application/json")
-                   || content_type.starts_with("application/javascript") || content_type.starts_with("application/xml")
-                   || content_type.starts_with("application/xhtml+xml") || content_type.starts_with("image/svg+xml")
-                   || content_type.starts_with("application/ld+json");
+            return httplib::util::istarts_with(content_type, "text/")
+                   || httplib::util::istarts_with(content_type, "application/json")
+                   || httplib::util::istarts_with(content_type, "application/javascript")
+                   || httplib::util::istarts_with(content_type, "application/xml")
+                   || httplib::util::istarts_with(content_type, "application/xhtml+xml")
+                   || httplib::util::istarts_with(content_type, "image/svg+xml")
+                   || httplib::util::istarts_with(content_type, "application/ld+json");
         }
     } // namespace
 

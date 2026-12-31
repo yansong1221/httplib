@@ -2,7 +2,6 @@
 #include "compress/compressor.hpp"
 #include "httplib/util/misc.hpp"
 #include "httplib/util/string_util.hpp"
-#include <boost/algorithm/string/trim.hpp>
 #include <charconv>
 
 namespace httplib::http
@@ -17,7 +16,7 @@ namespace httplib::http
                           ",",
                           [&](std::string_view token)
                           {
-                              token = boost::trim_copy(token);
+                              token = util::detail::trim_ascii_space(token);
                               if (!token.empty())
                               {
                                   elements_.push_back(parse_element(token));
@@ -38,19 +37,19 @@ namespace httplib::http
                           {
                               if (first)
                               {
-                                  elem.value = boost::trim_copy(param);
+                                  elem.value = util::detail::trim_ascii_space(param);
                                   first = false;
                                   return true;
                               }
 
-                              param = boost::trim_copy(param);
+                              param = util::detail::trim_ascii_space(param);
                               if (!param.empty())
                               {
                                   auto eqPos = param.find('=');
                                   if (eqPos != std::string::npos)
                                   {
-                                      std::string_view key = boost::trim_copy(param.substr(0, eqPos));
-                                      std::string_view value = boost::trim_copy(param.substr(eqPos + 1));
+                                      std::string_view key = util::detail::trim_ascii_space(param.substr(0, eqPos));
+                                      std::string_view value = util::detail::trim_ascii_space(param.substr(eqPos + 1));
                                       if (!value.empty() && value.front() == '"' && value.back() == '"')
                                       {
                                           value = value.substr(1, value.size() - 2);
@@ -76,19 +75,20 @@ namespace httplib::http
         // 无 q 参数时全部权重为 1，按声明顺序取首个支持的编码。
         auto& factory = httplib::compress::compressor_factory::instance();
         std::string selected;
-        util::split_visit(header_value,
-                          ",",
-                          [&](std::string_view token)
-                          {
-                              token = boost::trim_copy(token);
-                              if (factory.is_supported_encoding(token))
-                              {
-                                  selected.assign(token);
-                                  return false;
-                              }
-                              return true;
-                          },
-                          false);
+        util::split_visit(
+            header_value,
+            ",",
+            [&](std::string_view token)
+            {
+                token = util::detail::trim_ascii_space(token);
+                if (factory.is_supported_encoding(token))
+                {
+                    selected.assign(token);
+                    return false;
+                }
+                return true;
+            },
+            false);
         return selected;
     }
 
@@ -107,9 +107,12 @@ namespace httplib::http
             }
 
             double q = 1.0;
-            if (auto it = elem.params.find("q"); it != elem.params.end())
+            for (auto const& [key, text] : elem.params)
             {
-                auto const& text = it->second;
+                if (!util::iequals(key, "q"))
+                {
+                    continue;
+                }
                 auto const* begin = text.data();
                 auto const* end = begin + text.size();
                 auto const result = std::from_chars(begin, end, q);
@@ -117,6 +120,7 @@ namespace httplib::http
                 {
                     q = 0.0;
                 }
+                break;
             }
             if (q <= 0.0)
             {

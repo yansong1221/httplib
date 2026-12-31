@@ -1,8 +1,9 @@
-#include "httplib/jwt.hpp"
 #include "httplib/server/middleware/jwt_auth.hpp"
+#include "httplib/jwt.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
 #ifdef HTTPLIB_ENABLED_JWT
+#include "httplib/util/string_util.hpp"
 #include <spdlog/spdlog.h>
 #include <string>
 
@@ -87,7 +88,7 @@ namespace httplib::server::middleware
         {
             auto auth = req[http::field::authorization];
             auto prefix = p.scheme + " ";
-            if (!auth.starts_with(prefix))
+            if (!httplib::util::istarts_with(auth, prefix))
             {
                 resp.set_error_content(http::status::unauthorized);
                 return false;
@@ -142,10 +143,26 @@ namespace httplib::server::middleware
     jwt_auth_middleware::~jwt_auth_middleware() = default;
 
     // with_* 静默无操作：before() 仍抛 not_enabled 拒绝请求，不会误放行。
-    jwt_auth_middleware& jwt_auth_middleware::with_issuer(std::string_view) { return *this; }
-    jwt_auth_middleware& jwt_auth_middleware::with_audience(std::string_view) { return *this; }
-    jwt_auth_middleware& jwt_auth_middleware::with_scheme(std::string_view) { return *this; }
-    jwt_auth_middleware& jwt_auth_middleware::with_header_name(std::string_view) { return *this; }
+    jwt_auth_middleware&
+    jwt_auth_middleware::with_issuer(std::string_view)
+    {
+        return *this;
+    }
+    jwt_auth_middleware&
+    jwt_auth_middleware::with_audience(std::string_view)
+    {
+        return *this;
+    }
+    jwt_auth_middleware&
+    jwt_auth_middleware::with_scheme(std::string_view)
+    {
+        return *this;
+    }
+    jwt_auth_middleware&
+    jwt_auth_middleware::with_header_name(std::string_view)
+    {
+        return *this;
+    }
 
     bool
     jwt_auth_middleware::before(request&, response&)
