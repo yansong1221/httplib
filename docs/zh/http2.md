@@ -13,19 +13,26 @@ cmake .. -DHTTPLIB_ENABLED_HTTP2=ON -DHTTPLIB_ENABLED_SSL=ON   # 需要 nghttp2�
 ```cpp
 server::http_server svr;
 
-// 明文监听：同一端口自动区分 h2c prior-knowledge 与 HTTP/1.1
+// 兼容默认：明文监听自动区分 h2c prior-knowledge 与 HTTP/1.1，TLS 监听 ALPN 提供 h2 与 http/1.1
 svr.listen("127.0.0.1", 8080);
-
-// TLS 监听：ALPN 同时提供 "h2" 与 "http/1.1"
 svr.set_ssl_file("server.crt", "server.key", "password");
 svr.listen_tls(8443);
+
+// 显式选择监听协议（传输方式仍由 listen / listen_tls 决定；h2 用于 TLS，h2c 用于明文）
+svr.listen("127.0.0.1", 8081, server::http_protocol::http1);                          // 仅明文 HTTP/1
+svr.listen("127.0.0.1", 8082, server::http_protocol::h2c);                            // 仅明文 h2c prior-knowledge
+svr.listen("127.0.0.1", 8083, server::http_protocol::http1 | server::http_protocol::h2c); // 明文自动识别 h2c / h1
+svr.listen_tls("127.0.0.1", 8444, server::http_protocol::http2);                      // TLS 仅 ALPN h2
+svr.listen_tls("127.0.0.1", 8445, server::http_protocol::http1);                      // TLS 仅 HTTP/1.1
 ```
 
 ## 范围
 
 - **仅服务端**：客户端 `client::http_client` 仍使用 HTTP/1.1；第一阶段不做客户端 HTTP/2。
-- **协商方式**：明文只有 prior-knowledge（不实现 `Upgrade: h2c`）；TLS 走 ALPN。未提供 ALPN
-  或未协商出 `h2` 的客户端回落到 HTTP/1.1。
+- **协商方式**：明文只有 prior-knowledge（不实现 `Upgrade: h2c`）；TLS 走 ALPN。显式选择
+  `http1 | http2`（或使用旧 `listen_tls()` 默认集合）时，未提供 ALPN 或未协商出 `h2` 的客户端
+  回落到 HTTP/1.1；显式选择仅 `http2` 时，未协商出 `h2` 的 TLS 连接直接关闭。选择 `h2c`/`http2`
+  但库未启用 `HTTPLIB_ENABLED_HTTP2` 时，监听见配置期抛 `protocol_not_supported`。
 - **不支持的逐跳语义**：HTTP/2 上没有 `Connection` / `Keep-Alive` / `Transfer-Encoding` /
   `Upgrade` 等逐跳头（响应方向会被过滤），因此 WebSocket 升级与 `CONNECT` 隧道仍只适用于
   HTTP/1.1 连接；`HTTPLIB_ENABLED_HTTP2=ON` 时仍建议为 TLS 客户端协商 `http/1.1`。
@@ -49,8 +56,8 @@ svr.listen_tls(8443);
 
 - `lib/server/core/connection.hpp`：`server_connection` 协议无关连接接缝（`run()` / `abort()` /
   `check_read_idle()`），HTTP/1 与 HTTP/2 两条平级前端共同继承，为后续 HTTP/3 预留。
-- `lib/server/core/protocol_detector.*`：中立的接入探测连接，只负责传输协商（混合监听的
-  明文/TLS 探测、TLS 握手与 ALPN、h2c 前导字节判定），随后通过 `handoff_connection()` 把同一条
+- `lib/server/core/protocol_detector.*`：中立的接入探测连接，按监听协议集合负责传输协商（混合
+  监听的明文/TLS 探测、TLS 握手与 ALPN、h2c 前导字节判定），随后通过 `handoff_connection()` 把同一条
   已注册连接交给 `http1_session` 或 `http2_session`（`active_sessions` 计数不变）。
 - `lib/server/core/content_negotiation.hpp`：两个前端共用的压缩内容协商 / Range 判定。
 - `lib/server/http1/http1_session.*`：HTTP/1 连接前端，与 `http2_session` 平级；同时承担

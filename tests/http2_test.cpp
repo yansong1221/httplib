@@ -66,6 +66,57 @@ namespace
 #endif
     }
 
+    struct tls_probe_result
+    {
+        bool handshake_ok = false;
+        std::string alpn;
+    };
+
+#ifdef HTTPLIB_ENABLED_SSL
+    /// 只用指定 ALPN 列表发起 TLS 握手并返回协商结果，不发送 HTTP 请求。
+    tls_probe_result
+    tls_alpn_probe(tcp::endpoint const& ep, unsigned char const* alpn, unsigned int alpn_len)
+    {
+        tls_probe_result out;
+        net::io_context ioc;
+        tcp::socket raw(ioc);
+        boost::system::error_code ec;
+        raw.connect(ep, ec);
+        if (ec)
+        {
+            return out;
+        }
+        set_socket_timeout(raw.native_handle(), 500, 5000);
+        ssl::context ctx(ssl::context::tls_client);
+        ctx.set_verify_mode(ssl::verify_none);
+        ssl::stream<tcp::socket> stream(std::move(raw), ctx);
+        SSL_set_tlsext_host_name(stream.native_handle(), "localhost");
+        SSL_set_alpn_protos(stream.native_handle(), alpn, alpn_len);
+        auto const deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        for (;;)
+        {
+            stream.handshake(ssl::stream_base::client, ec);
+            if (!ec)
+            {
+                break;
+            }
+            if (!is_timeout_ec(ec) || std::chrono::steady_clock::now() >= deadline)
+            {
+                return out;
+            }
+        }
+        out.handshake_ok = true;
+        unsigned char const* selected = nullptr;
+        unsigned int selected_len = 0;
+        SSL_get0_alpn_selected(stream.native_handle(), &selected, &selected_len);
+        if (selected != nullptr && selected_len != 0)
+        {
+            out.alpn.assign(reinterpret_cast<char const*>(selected), selected_len);
+        }
+        return out;
+    }
+#endif
+
     struct h2_response
     {
         int status = 0;
@@ -937,5 +988,128 @@ TEST_CASE("HTTP/2: TLS ALPN h2 coexists with HTTP/1.1 on the same port", "[http2
                                       "Connection: close\r\n\r\n");
     REQUIRE(h1.rfind("HTTP/1.1 200", 0) == 0);
     REQUIRE(h1.find("hello tls") != std::string::npos);
+}
+#endif
+
+TEST_CASE("HTTP/2: explicit plaintext http1 listener ignores h2c preface", "[http2][server]")
+{
+    SKIP_WITHOUT_HTTP2();
+    test_common::test_scaffold sc;
+    sc.router().template set_http_handler<httplib::http::method::get>(
+        "/hello",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content("hello h1"sv, "text/plain"); });
+    sc.start(httplib::server::http_protocol::http1);
+
+    auto const h1 = test_common::raw_request(sc.endpoint,
+                                             "GET /hello HTTP/1.1\r\n"
+                                             "Host: localhost\r\n"
+                                             "Connection: close\r\n\r\n");
+    REQUIRE(h1.rfind("HTTP/1.1 200", 0) == 0);
+    REQUIRE(h1.find("hello h1") != std::string::npos);
+
+    h2_client client;
+    REQUIRE(client.connect_plain(sc.endpoint));
+    auto* result = client.submit("GET", "/hello");
+    REQUIRE_FALSE(client.pump([&] { return result->closed; }, std::chrono::milliseconds(1000)));
+}
+
+TEST_CASE("HTTP/2: explicit h2c-only listener serves h2 and rejects HTTP/1", "[http2][server]")
+{
+    SKIP_WITHOUT_HTTP2();
+    test_common::test_scaffold sc;
+    sc.router().template set_http_handler<httplib::http::method::get>(
+        "/hello",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content("hello h2c"sv, "text/plain"); });
+    sc.start(httplib::server::http_protocol::h2c);
+
+    h2_client client;
+    REQUIRE(client.connect_plain(sc.endpoint));
+    auto* result = client.submit("GET", "/hello");
+    REQUIRE(client.pump([&] { return result->closed; }, std::chrono::milliseconds(5000)));
+    REQUIRE(result->stream_error == 0);
+    REQUIRE(result->status == 200);
+    REQUIRE(result->body == "hello h2c");
+
+    auto const h1 = test_common::raw_request(sc.endpoint,
+                                             "GET /hello HTTP/1.1\r\n"
+                                             "Host: localhost\r\n"
+                                             "Connection: close\r\n\r\n");
+    REQUIRE(h1.find("200 OK") == std::string::npos);
+}
+
+#ifdef HTTPLIB_ENABLED_SSL
+TEST_CASE("HTTP/2: explicit TLS http2-only listener rejects HTTP/1", "[http2][server][ssl]")
+{
+    SKIP_WITHOUT_HTTP2();
+    test_common::test_scaffold sc;
+    sc.router().template set_http_handler<httplib::http::method::get>(
+        "/hello",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content("hello h2 tls"sv, "text/plain"); });
+    sc.start_tls(httplib::server::http_protocol::http2);
+
+    h2_client client;
+    REQUIRE(client.connect_tls(sc.endpoint));
+    auto* result = client.submit("GET", "/hello");
+    REQUIRE(client.pump([&] { return result->closed; }, std::chrono::milliseconds(8000)));
+    REQUIRE(result->stream_error == 0);
+    REQUIRE(result->status == 200);
+    REQUIRE(result->body == "hello h2 tls");
+    client.close();
+
+    unsigned char const h1_alpn[] = { 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+    auto const probe = tls_alpn_probe(sc.endpoint, h1_alpn, static_cast<unsigned int>(sizeof(h1_alpn)));
+    REQUIRE(probe.handshake_ok);
+    REQUIRE(probe.alpn != "h2");
+}
+
+TEST_CASE("HTTP/2: explicit TLS http1-only listener negotiates only HTTP/1", "[http2][server][ssl]")
+{
+    SKIP_WITHOUT_HTTP2();
+    test_common::test_scaffold sc;
+    sc.router().template set_http_handler<httplib::http::method::get>(
+        "/hello",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content("hello h1 tls"sv, "text/plain"); });
+    sc.start_tls(httplib::server::http_protocol::http1);
+
+    h2_client client;
+    REQUIRE_FALSE(client.connect_tls(sc.endpoint));
+
+    auto const h1 = tls_http1_request(sc.endpoint,
+                                      "GET /hello HTTP/1.1\r\n"
+                                      "Host: localhost\r\n"
+                                      "Connection: close\r\n\r\n");
+    REQUIRE(h1.rfind("HTTP/1.1 200", 0) == 0);
+    REQUIRE(h1.find("hello h1 tls") != std::string::npos);
+}
+
+TEST_CASE("HTTP/2: explicit TLS listener negotiates h2 and http1", "[http2][server][ssl]")
+{
+    SKIP_WITHOUT_HTTP2();
+    test_common::test_scaffold sc;
+    sc.router().template set_http_handler<httplib::http::method::get>(
+        "/hello",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content("hello both"sv, "text/plain"); });
+    sc.start_tls(httplib::server::http_protocol::http1 | httplib::server::http_protocol::http2);
+
+    h2_client client;
+    REQUIRE(client.connect_tls(sc.endpoint));
+    auto* result = client.submit("GET", "/hello");
+    REQUIRE(client.pump([&] { return result->closed; }, std::chrono::milliseconds(8000)));
+    REQUIRE(result->stream_error == 0);
+    REQUIRE(result->status == 200);
+    REQUIRE(result->body == "hello both");
+    client.close();
+
+    auto const h1 = tls_http1_request(sc.endpoint,
+                                      "GET /hello HTTP/1.1\r\n"
+                                      "Host: localhost\r\n"
+                                      "Connection: close\r\n\r\n");
+    REQUIRE(h1.rfind("HTTP/1.1 200", 0) == 0);
+    REQUIRE(h1.find("hello both") != std::string::npos);
 }
 #endif

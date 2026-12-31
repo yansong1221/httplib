@@ -13,6 +13,9 @@
 #include "router_handle.h"
 #include "server/core/protocol_detector.hpp"
 #include "server/http1/http1_session.hpp"
+#ifdef HTTPLIB_ENABLED_HTTP2
+#include "server/http2/http2_session.hpp"
+#endif
 #include "upstream_group.hpp"
 #include "util/logging.hpp"
 #include "ws_forward_impl.h"
@@ -26,6 +29,7 @@
 #include <fstream>
 #include <mutex>
 #include <spdlog/spdlog.h>
+#include <stdexcept>
 #ifndef _WIN32
 #include <sys/socket.h>
 #endif
@@ -54,6 +58,18 @@ namespace httplib::server
             ::closesocket(fd);
 #else
             ::close(fd);
+#endif
+        }
+
+        /// 监听默认协议集合：兼容入口在 HTTP/2 编译开启时允许 h1/h2/h2c 全集，
+        /// 由各传输侧自行筛选（明文忽略 h2，TLS 忽略 h2c）。
+        constexpr http_protocol
+        default_listen_protocols() noexcept
+        {
+#ifdef HTTPLIB_ENABLED_HTTP2
+            return http_protocol::http1 | http_protocol::http2 | http_protocol::h2c;
+#else
+            return http_protocol::http1;
 #endif
         }
 
@@ -150,35 +166,86 @@ namespace httplib::server
     }
 
     void
-    http_server::impl::listen(std::string_view host, uint16_t port)
+    http_server::impl::listen(std::string_view host, uint16_t port, http_protocol protocols)
     {
+        if (protocols == http_protocol::none)
+        {
 #ifdef HTTPLIB_ENABLED_SSL
-        listen_impl(host, port, ssl_context_ ? listen_protocol::detect : listen_protocol::plain);
+            listen_impl(host,
+                        port,
+                        ssl_context_ ? listen_transport::detect : listen_transport::plain,
+                        detail::default_listen_protocols());
 #else
-        listen_impl(host, port, listen_protocol::plain);
+            listen_impl(host, port, listen_transport::plain, detail::default_listen_protocols());
 #endif
+            return;
+        }
+        if (has_protocol(protocols, http_protocol::http2))
+        {
+            throw std::invalid_argument("http_protocol::http2 is only valid for TLS listeners");
+        }
+#ifndef HTTPLIB_ENABLED_HTTP2
+        if (has_protocol(protocols, http_protocol::h2c))
+        {
+            throw boost::system::system_error(
+                boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
+        }
+#endif
+        listen_impl(host, port, listen_transport::plain, protocols);
     }
 
     void
-    http_server::impl::listen_tls(std::string_view host, uint16_t port)
+    http_server::impl::listen_tls(std::string_view host, uint16_t port, http_protocol protocols)
     {
+        if (protocols == http_protocol::none)
+        {
 #ifdef HTTPLIB_ENABLED_SSL
+            if (!ssl_context_)
+            {
+                throw boost::system::system_error(
+                    boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
+            }
+            listen_impl(host, port, listen_transport::tls, detail::default_listen_protocols());
+#else
+            (void)host;
+            (void)port;
+            throw boost::system::system_error(
+                boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
+#endif
+            return;
+        }
+        if (has_protocol(protocols, http_protocol::h2c))
+        {
+            throw std::invalid_argument("http_protocol::h2c is only valid for plaintext listeners");
+        }
+#ifdef HTTPLIB_ENABLED_SSL
+#ifndef HTTPLIB_ENABLED_HTTP2
+        if (has_protocol(protocols, http_protocol::http2))
+        {
+            throw boost::system::system_error(
+                boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
+        }
+#endif
         if (!ssl_context_)
         {
             throw boost::system::system_error(
                 boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
         }
-        listen_impl(host, port, listen_protocol::tls);
+        listen_impl(host, port, listen_transport::tls, protocols);
 #else
         (void)host;
         (void)port;
+        (void)protocols;
         throw boost::system::system_error(
             boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
 #endif
     }
 
     void
-    http_server::impl::listen_impl(std::string_view host, uint16_t port, listen_protocol protocol)
+    http_server::impl::listen_impl(std::string_view host,
+                                   uint16_t port,
+                                   listen_transport transport,
+                                   http_protocol protocols)
     {
         tcp::resolver resolver(workers_.control_executor());
         auto results = resolver.resolve(host, std::to_string(port));
@@ -226,7 +293,8 @@ namespace httplib::server
             core->acceptor = std::move(ac);
         }
         local_endpoint_ = workers_.core(0).acceptor->local_endpoint(ec);
-        protocol_ = protocol;
+        transport_ = transport;
+        protocols_ = protocols;
         workers_.set_listening(true);
 #ifdef _WIN32
         constexpr char const* acceptor_desc = "single acceptor";
@@ -565,22 +633,25 @@ namespace httplib::server
         // 注册在 co_spawn 之前，停机排空一定能看到所有已接受会话。
         auto self = shared_from_this();
         std::shared_ptr<server_connection> conn;
-#if defined(HTTPLIB_ENABLED_HTTP2)
-        // 开启 HTTP/2 时需要先探测 h2c 前导、TLS ALPN，再交给平级前端。
-        conn = std::make_shared<protocol_detector>(std::move(sock), self, core_index);
-#else
-        if (protocol_ == listen_protocol::plain)
+        if (transport_ == listen_transport::plain && protocols_ == http_protocol::http1)
         {
-            // 纯明文 HTTP/1 无需协议探测，直接进入 HTTP/1 前端。
+            // 仅明文 HTTP/1：无需协议探测，直接进入 HTTP/1 前端。
             auto stream = httplib::detail::http_stream(httplib::detail::http_stream::plain_stream(std::move(sock)));
             conn = std::make_shared<http1_session>(std::move(stream), self, core_index);
         }
-        else
+#ifdef HTTPLIB_ENABLED_HTTP2
+        else if (transport_ == listen_transport::plain && protocols_ == http_protocol::h2c)
         {
-            // TLS / 混合监听由中立的 protocol_detector 完成传输协商后交给 HTTP/1 前端。
-            conn = std::make_shared<protocol_detector>(std::move(sock), self, core_index);
+            // 仅 h2c prior knowledge：无需探测，直接进入 HTTP/2 前端。
+            auto stream = httplib::detail::http_stream(httplib::detail::http_stream::plain_stream(std::move(sock)));
+            conn = std::make_shared<http2_session>(std::move(stream), self, core_index, std::string {});
         }
 #endif
+        else
+        {
+            // 混合明文探测、TLS 握手/ALPN 或 h1+h2c 自动识别由中立的 protocol_detector 完成。
+            conn = std::make_shared<protocol_detector>(std::move(sock), self, core_index);
+        }
         core.sessions.push_front(*conn);
         if (core.active_sessions++ == 0)
         {
@@ -708,8 +779,9 @@ namespace httplib::server
         // 开启服务端会话复用：会话缓存与 TLS 1.3 tickets 减少重复握手开销。
         SSL_CTX_set_session_cache_mode(ssl_ctx->native_handle(), SSL_SESS_CACHE_SERVER);
         SSL_CTX_sess_set_cache_size(ssl_ctx->native_handle(), 1024);
-#ifdef HTTPLIB_ENABLED_HTTP2
-        // ALPN 协商：启用 HTTP/2 时优先 h2，其次 http/1.1；客户端未提供匹配协议时不选。
+        // ALPN 选择：按监听协议集合决定服务端提供的协议列表与优先级（h2 优先于 http/1.1）。
+        // protocols_ 仅在配置期写入，回调在握手时只读；提到协议集合外（如 TLS 仅 http1）时
+        // 只提供对应协议，客户端无法协商到 h2。
         SSL_CTX_set_alpn_select_cb(
             ssl_ctx->native_handle(),
             [](SSL* /*ssl*/,
@@ -717,13 +789,43 @@ namespace httplib::server
                unsigned char* outlen,
                unsigned char const* in,
                unsigned int inlen,
-               void* /*arg*/) -> int
+               void* arg) -> int
             {
-                static unsigned char const server_protos[] = { 2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+                auto const* impl = static_cast<http_server::impl*>(arg);
+#ifdef HTTPLIB_ENABLED_HTTP2
+                bool const allow_h2 = has_protocol(impl->protocols(), http_protocol::http2);
+#else
+                bool const allow_h2 = false;
+#endif
+                bool const allow_h1 = has_protocol(impl->protocols(), http_protocol::http1);
+                static unsigned char const h1_proto[] = { 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+                static unsigned char const h2_proto[] = { 2, 'h', '2' };
+                static unsigned char const h2_h1_proto[] = { 2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+                unsigned char const* server_protos = nullptr;
+                unsigned int server_protos_len = 0;
+                if (allow_h2 && allow_h1)
+                {
+                    server_protos = h2_h1_proto;
+                    server_protos_len = static_cast<unsigned int>(sizeof(h2_h1_proto));
+                }
+                else if (allow_h2)
+                {
+                    server_protos = h2_proto;
+                    server_protos_len = static_cast<unsigned int>(sizeof(h2_proto));
+                }
+                else if (allow_h1)
+                {
+                    server_protos = h1_proto;
+                    server_protos_len = static_cast<unsigned int>(sizeof(h1_proto));
+                }
+                else
+                {
+                    return SSL_TLSEXT_ERR_NOACK;
+                }
                 if (SSL_select_next_proto(const_cast<unsigned char**>(out),
                                           outlen,
                                           server_protos,
-                                          static_cast<unsigned int>(sizeof(server_protos)),
+                                          server_protos_len,
                                           in,
                                           inlen)
                     == OPENSSL_NPN_NEGOTIATED)
@@ -732,8 +834,7 @@ namespace httplib::server
                 }
                 return SSL_TLSEXT_ERR_NOACK;
             },
-            nullptr);
-#endif
+            this);
 #if OPENSSL_VERSION_NUMBER >= 0x1010100fL
         SSL_CTX_set_num_tickets(ssl_ctx->native_handle(), 2);
 #endif
@@ -907,16 +1008,16 @@ namespace httplib::server
     }
 
     http_server&
-    http_server::listen(std::string_view host, uint16_t port)
+    http_server::listen(std::string_view host, uint16_t port, http_protocol protocols)
     {
-        impl_->listen(host, port);
+        impl_->listen(host, port, protocols);
         return *this;
     }
 
     http_server&
-    http_server::listen(uint16_t port)
+    http_server::listen(uint16_t port, http_protocol protocols)
     {
-        return listen("0.0.0.0", port);
+        return listen("0.0.0.0", port, protocols);
     }
 
     net::awaitable<void>
@@ -1086,16 +1187,16 @@ namespace httplib::server
     }
 
     http_server&
-    http_server::listen_tls(std::string_view host, uint16_t port)
+    http_server::listen_tls(std::string_view host, uint16_t port, http_protocol protocols)
     {
-        impl_->listen_tls(host, port);
+        impl_->listen_tls(host, port, protocols);
         return *this;
     }
 
     http_server&
-    http_server::listen_tls(uint16_t port)
+    http_server::listen_tls(uint16_t port, http_protocol protocols)
     {
-        return listen_tls("0.0.0.0", port);
+        return listen_tls("0.0.0.0", port, protocols);
     }
 
     net::awaitable<void>

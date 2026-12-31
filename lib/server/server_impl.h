@@ -31,8 +31,7 @@ namespace httplib::server
         , public std::enable_shared_from_this<http_server::impl>
     {
       public:
-        /// 监听端口的协议模式：明文、专用 TLS、或混合探测。
-        enum class listen_protocol
+        enum class listen_transport
         {
             plain,
             tls,
@@ -44,11 +43,11 @@ namespace httplib::server
         ~impl();
 
       public:
-        void listen(std::string_view host, uint16_t port);
-        void listen_tls(std::string_view host, uint16_t port);
+        void listen(std::string_view host, uint16_t port, http_protocol protocols);
+        void listen_tls(std::string_view host, uint16_t port, http_protocol protocols);
 
       private:
-        void listen_impl(std::string_view host, uint16_t port, listen_protocol protocol);
+        void listen_impl(std::string_view host, uint16_t port, listen_transport transport, http_protocol protocols);
 
       public:
         std::future<boost::system::error_code> run();
@@ -91,10 +90,16 @@ namespace httplib::server
             return *workers_.core(core_index).scheduler;
         }
 
-        listen_protocol
-        protocol() const noexcept
+        listen_transport
+        transport() const noexcept
         {
-            return protocol_;
+            return transport_;
+        }
+
+        http_protocol
+        protocols() const noexcept
+        {
+            return protocols_;
         }
 
         net::any_io_executor
@@ -178,7 +183,9 @@ namespace httplib::server
         std::shared_ptr<ssl::context> ssl_context_;
 #endif
         /// 仅配置期写（listen / listen_tls），连接期只读。
-        listen_protocol protocol_ = listen_protocol::plain;
+        listen_transport transport_ = listen_transport::plain;
+        /// 监听端口允许的 HTTP 协议集合；连接期只读。
+        http_protocol protocols_ = http_protocol::http1;
 
         friend class websocket_conn_impl;
         friend class protocol_detector;

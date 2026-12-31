@@ -56,10 +56,10 @@ namespace httplib::server
     protocol_detector::state_t
     protocol_detector::make_initial_state(tcp::socket&& socket, http_server::impl const& server_impl)
     {
-        using protocol = http_server::impl::listen_protocol;
+        using transport = http_server::impl::listen_transport;
 
 #ifdef HTTPLIB_ENABLED_SSL
-        if (server_impl.protocol() == protocol::tls)
+        if (server_impl.transport() == transport::tls)
         {
             // 专用 TLS 监听：直接进入握手阶段，不存在明文/TLS 探测。
             auto const& ssl_ctx = server_impl.ssl_context();
@@ -69,7 +69,7 @@ namespace httplib::server
                                  ssl_ctx) };
         }
 #endif
-        // 明文监听（HTTP/2 开启时探测 h2c 前导）或混合监听：从明文探测开始。
+        // 明文监听或混合监听：从明文探测开始。
         return state_t { std::in_place_type<plain_probe_state>, std::move(socket) };
     }
 
@@ -130,25 +130,29 @@ namespace httplib::server
     {
         boost::system::error_code ec;
 #ifdef HTTPLIB_ENABLED_SSL
-        if (auto const& ssl_ctx = self.server_impl_->ssl_context(); ssl_ctx)
+        if (self.server_impl_->transport() == http_server::impl::listen_transport::detect)
         {
-            self.read_idle_.touch();
-            detail::read_wait_scope wait_scope(self.read_idle_);
-            bool is_ssl
-                = co_await httplib::detail::async_detect_ssl(st.stream, self.read_buffer_, util::net_awaitable[ec]);
-            if (ec)
+            if (auto const& ssl_ctx = self.server_impl_->ssl_context(); ssl_ctx)
             {
-                LOG_TRACE(self.server_impl_->get_logger(), "async_detect_ssl failed: {}", ec.message());
-                co_return state_t { std::in_place_type<closed_state> };
-            }
-            if (is_ssl)
-            {
-                co_return state_t { std::in_place_type<tls_handshake_state>,
-                                    httplib::detail::http_stream::tls_stream(std::move(st.stream), ssl_ctx) };
+                self.read_idle_.touch();
+                detail::read_wait_scope wait_scope(self.read_idle_);
+                bool is_ssl
+                    = co_await httplib::detail::async_detect_ssl(st.stream, self.read_buffer_, util::net_awaitable[ec]);
+                if (ec)
+                {
+                    LOG_TRACE(self.server_impl_->get_logger(), "async_detect_ssl failed: {}", ec.message());
+                    co_return state_t { std::in_place_type<closed_state> };
+                }
+                if (is_ssl)
+                {
+                    co_return state_t { std::in_place_type<tls_handshake_state>,
+                                        httplib::detail::http_stream::tls_stream(std::move(st.stream), ssl_ctx) };
+                }
             }
         }
 #endif
 #ifdef HTTPLIB_ENABLED_HTTP2
+        if (has_protocol(self.server_impl_->protocols(), http_protocol::h2c))
         {
             // 逐个字节确认是否匹配 h2c 客户端前导；一旦不匹配即按 HTTP/1 处理，
             // 已读字节留在连接读缓冲里交给后续请求头解析。
@@ -191,6 +195,11 @@ namespace httplib::server
             }
         }
 #endif
+        if (!has_protocol(self.server_impl_->protocols(), http_protocol::http1))
+        {
+            // 仅允许明文 HTTP/2（h2c）：前导不匹配的明文连接直接关闭，不降级到 HTTP/1。
+            co_return state_t { std::in_place_type<closed_state> };
+        }
         LOG_TRACE(self.server_impl_->get_logger(), "hand off to HTTP/1 frontend");
         auto prebuffer = take_buffered(self.read_buffer_);
         auto remote_endp = st.stream.socket().remote_endpoint(ec);
@@ -224,7 +233,8 @@ namespace httplib::server
         unsigned char const* alpn = nullptr;
         unsigned int alpn_len = 0;
         SSL_get0_alpn_selected(st.stream->native_handle(), &alpn, &alpn_len);
-        if (alpn != nullptr && alpn_len == 2 && std::memcmp(alpn, "h2", 2) == 0)
+        if (alpn != nullptr && alpn_len == 2 && std::memcmp(alpn, "h2", 2) == 0
+            && has_protocol(self.server_impl_->protocols(), http_protocol::http2))
         {
             LOG_TRACE(self.server_impl_->get_logger(), "TLS ALPN selected h2, hand off to HTTP/2 frontend");
             // TLS 握手后的残留字节属于应用数据（可能与握手包合并在同一段到达），
@@ -240,6 +250,11 @@ namespace httplib::server
             co_return state_t { std::in_place_type<closed_state> };
         }
 #endif
+        if (!has_protocol(self.server_impl_->protocols(), http_protocol::http1))
+        {
+            // 仅允许 h2 但客户端未协商出 h2：关闭连接，不降级到 HTTP/1。
+            co_return state_t { std::in_place_type<closed_state> };
+        }
 
         LOG_TRACE(self.server_impl_->get_logger(), "hand off to HTTP/1 frontend");
         auto prebuffer = take_buffered(self.read_buffer_);

@@ -10,6 +10,7 @@
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/ip/tcp.hpp>
+#include <cstdint>
 #include <functional>
 #include <future>
 #include <memory>
@@ -20,6 +21,52 @@
 
 namespace httplib::server
 {
+    /**
+     * @brief 服务端监听端口允许的 HTTP 协议集合（位枚举）。
+     *
+     * 用位或组合多个协议并传给 @ref http_server::listen "listen()" /
+     * @ref http_server::listen_tls "listen_tls()" 的 @p protocols 参数（省略或传
+     * @ref none 时使用兼容默认行为）。传输方式由调用的监听接口决定：
+     * `listen()` 为明文，`listen_tls()` 为 TLS，因此 `http2`（TLS + ALPN）只适用于
+     * `listen_tls()`，`h2c`（明文 prior knowledge）只适用于 `listen()`。
+     *
+     * @par 可选特性
+     * 选择 `http2`/`h2c` 需要库启用 `HTTPLIB_ENABLED_HTTP2`；未启用时在监听配置阶段
+     * 抛出 `protocol_not_supported`，不会静默降级。
+     */
+    enum class http_protocol : std::uint8_t
+    {
+        /// 空集合；作为监听参数时表示未指定协议集合，使用兼容默认行为。
+        none = 0,
+        /// HTTP/1.x，可用于明文与 TLS。
+        http1 = 1u << 0,
+        /// HTTP/2 over TLS（ALPN `h2`）。
+        http2 = 1u << 1,
+        /// HTTP/2 over cleartext（prior knowledge）。
+        h2c = 1u << 2,
+    };
+
+    /// 合并两个协议集合。
+    constexpr http_protocol
+    operator|(http_protocol a, http_protocol b) noexcept
+    {
+        return static_cast<http_protocol>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
+    }
+
+    /// 求两个协议集合的交集。
+    constexpr http_protocol
+    operator&(http_protocol a, http_protocol b) noexcept
+    {
+        return static_cast<http_protocol>(static_cast<std::uint8_t>(a) & static_cast<std::uint8_t>(b));
+    }
+
+    /// @p set 是否包含 @p value 的全部协议位。
+    constexpr bool
+    has_protocol(http_protocol set, http_protocol value) noexcept
+    {
+        return (static_cast<std::uint8_t>(set) & static_cast<std::uint8_t>(value)) == static_cast<std::uint8_t>(value);
+    }
+
     /**
      * @brief 基于 Boost.Asio 的异步 HTTP 服务器。
      *
@@ -179,23 +226,36 @@ namespace httplib::server
          * @param host 要绑定的地址，例如 @c "127.0.0.1"。
          * @param port 要绑定的端口。端口为 0 时请求内核分配一个临时端口，
          * 之后可通过 @ref local_endpoint "local_endpoint()" 查询。
+         * @param protocols 允许的协议集合，只能包含 @ref http_protocol::http1 与/或
+         *                  @ref http_protocol::h2c。仅 `http1` 时直接进入 HTTP/1 前端并跳过
+         *                  协议探测；仅 `h2c` 时只接受 HTTP/2 prior knowledge；两者都含时
+         *                  按 h2c 前导自动识别并回退 HTTP/1。省略或传 @ref http_protocol::none
+         *                  时使用兼容默认行为：若已通过 @ref set_ssl 配置证书，则本端口执行
+         *                  明文/TLS 混合探测，否则为明文；默认协议集合为 `http1`，启用 HTTP/2
+         *                  时额外允许 `http2` 与 `h2c`。
+         *
+         * @throws std::invalid_argument @p protocols 包含只适用于 TLS 的 `http2` 位。
+         * @throws boost::system::system_error 选择 `h2c` 但库未启用 HTTP/2 支持。
          *
          * @return 指向本服务器的引用。
          *
          * @par 线程安全
          * 配置阶段。必须在服务器启动前调用。
          */
-        http_server& listen(std::string_view host, uint16_t port);
+        http_server& listen(std::string_view host, uint16_t port, http_protocol protocols = http_protocol::none);
         /**
          * @brief 绑定到全部接口并开始监听连接。
          *
          * 等价于以 @c "0.0.0.0" 作为 host 的 @ref listen(std::string_view
-         * "listen()", uint16_t)。
+         * "listen()", uint16_t, http_protocol) 重载。
+         *
+         * @param port 要绑定的端口；为 0 时由内核分配。
+         * @param protocols 允许的协议集合，语义与 host 重载一致。
          *
          * @par 线程安全
          * 配置阶段。必须在服务器启动前调用。
          */
-        http_server& listen(uint16_t port);
+        http_server& listen(uint16_t port, http_protocol protocols = http_protocol::none);
         /**
          * @brief 绑定到本地端点并监听专用 TLS 连接，跳过协议探测。
          *
@@ -203,22 +263,36 @@ namespace httplib::server
          * 起直接进入 TLS 握手，不执行 async_detect_ssl，明文连接会在握手阶段失败。
          * 需要同一端口同时服务明文与 TLS 时仍使用 @ref listen。
          *
-         * @throws boost::system::system_error 若库未启用 SSL 支持或尚未配置证书。
+         * @param host 要绑定的地址，例如 @c "127.0.0.1"。
+         * @param port 要绑定的端口；为 0 时由内核分配。
+         * @param protocols 允许的协议集合，只能包含 @ref http_protocol::http1 与/或
+         *                  @ref http_protocol::http2。TLS 握手通过 ALPN 协商：允许 `http2`
+         *                  且客户端选择 `h2` 时进入 HTTP/2 前端；否则仅当允许 `http1` 时进入
+         *                  HTTP/1 前端，否则关闭连接。省略或传 @ref http_protocol::none 时使用
+         *                  兼容默认行为：默认协议集合为 `http1`，启用 HTTP/2 时额外允许
+         *                  `http2`（ALPN 协商）。
+         *
+         * @throws std::invalid_argument @p protocols 包含只适用于明文的 `h2c` 位。
+         * @throws boost::system::system_error 库未启用 SSL、尚未配置证书，或选择 `http2`
+         *                                   但库未启用 HTTP/2 支持。
          *
          * @par 线程安全
          * 配置阶段。必须在服务器启动前调用。
          */
-        http_server& listen_tls(std::string_view host, uint16_t port);
+        http_server& listen_tls(std::string_view host, uint16_t port, http_protocol protocols = http_protocol::none);
         /**
          * @brief 绑定到全部接口并监听专用 TLS 连接。
          *
          * 等价于以 @c "0.0.0.0" 作为 host 的 @ref listen_tls(std::string_view
-         * "listen_tls()", uint16_t)。
+         * "listen_tls()", uint16_t, http_protocol) 重载。
+         *
+         * @param port 要绑定的端口；为 0 时由内核分配。
+         * @param protocols 允许的协议集合，语义与 host 重载一致。
          *
          * @par 线程安全
          * 配置阶段。必须在服务器启动前调用。
          */
-        http_server& listen_tls(uint16_t port);
+        http_server& listen_tls(uint16_t port, http_protocol protocols = http_protocol::none);
 
         /**
          * @brief 启动服务器并返回停止时就绪的 future。

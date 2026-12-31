@@ -25,3 +25,5 @@ svr.set_compress_content_types([](std::string_view ct) {
 读写超时由连接所属 worker 核的独立时间轮调度，以约 10ms 的粒度生效；`0` 或负值等价于在下一个调度 tick 内超时（关闭连接）。WebSocket 握手请求头的读取沿用读超时，握手响应的写入受写超时约束；握手完成后改由 `set_websocket_idle_timeout()` 管理连接空闲。
 
 本地端点（例如 `listen(port=0)` 之后）可通过 `svr.local_endpoint()` 获取。
+
+监听端口可用 `server::http_protocol` 位枚举显式选择协议：`listen(host, port, protocols)` 用于明文（`http1` / `h2c`），`listen_tls(host, port, protocols)` 用于 TLS（`http1` / `http2`，经 ALPN 协商）。省略 `protocols` 或传 `http_protocol::none` 时保持兼容默认行为；未启用对应可选能力时选择相关协议会在配置期抛 `protocol_not_supported`。

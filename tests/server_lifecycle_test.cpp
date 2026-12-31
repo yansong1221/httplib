@@ -304,3 +304,53 @@ TEST_CASE("http_server: borrows an external thread_pool across multiple strands"
     }
     pool.join();
 }
+
+TEST_CASE("http_server: listen protocol set validation", "[server]")
+{
+    using httplib::server::http_protocol;
+    REQUIRE(has_protocol(http_protocol::http1 | http_protocol::h2c, http_protocol::http1));
+    REQUIRE_FALSE(has_protocol(http_protocol::http1, http_protocol::h2c));
+
+    {
+        httplib::server::http_server server;
+        REQUIRE_NOTHROW(server.listen("127.0.0.1", 0, http_protocol::none));
+        REQUIRE(server.local_endpoint().port() != 0);
+    }
+    REQUIRE_THROWS_AS(
+        []()
+        {
+            httplib::server::http_server server;
+            server.listen("127.0.0.1", 0, http_protocol::http2);
+        }(),
+        std::invalid_argument);
+    REQUIRE_THROWS_AS(
+        []()
+        {
+            httplib::server::http_server server;
+            server.listen_tls("127.0.0.1", 0, http_protocol::h2c);
+        }(),
+        std::invalid_argument);
+    REQUIRE_THROWS_AS(
+        []()
+        {
+            httplib::server::http_server server;
+            server.listen_tls("127.0.0.1", 0, http_protocol::http1);
+        }(),
+        boost::system::system_error);
+#if !HTTPLIB_TEST_HTTP2
+    REQUIRE_THROWS_AS(
+        []()
+        {
+            httplib::server::http_server server;
+            server.listen("127.0.0.1", 0, http_protocol::h2c);
+        }(),
+        boost::system::system_error);
+    REQUIRE_THROWS_AS(
+        []()
+        {
+            httplib::server::http_server server;
+            server.listen_tls("127.0.0.1", 0, http_protocol::http2);
+        }(),
+        boost::system::system_error);
+#endif
+}

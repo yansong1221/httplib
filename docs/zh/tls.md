@@ -14,6 +14,10 @@ svr.set_ssl_file("server.crt", "server.key", "password");
 
 // 专用 TLS 监听直接握手，不做明文/TLS 探测；混合端口仍用 listen()
 svr.listen_tls(443);
+// 显式指定该 TLS 端口允许的协议（ALPN 协商）；旧 listen_tls() 默认提供 http1 + http2
+svr.listen_tls(443, server::http_protocol::http1 | server::http_protocol::http2);
+svr.listen_tls(8443, server::http_protocol::http2);   // 仅 ALPN h2，不降级到 HTTP/1.1
+svr.listen_tls(8080, server::http_protocol::http1);   // 仅 HTTP/1.1
 
 // 客户端
 client::http_client client(svr.executor(), "example.com", 443, url::scheme::tls);

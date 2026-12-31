@@ -300,6 +300,19 @@ namespace test_common
             client->set_timeout(std::chrono::seconds(5));
         }
 
+        void
+        start(httplib::server::http_protocol protocols)
+        {
+            server.listen("127.0.0.1", 0, protocols);
+            endpoint = server.local_endpoint();
+            server.run();
+
+            client = std::make_unique<httplib::client::http_client>(workers_.get_executor(),
+                                                                    endpoint.address().to_string(),
+                                                                    endpoint.port());
+            client->set_timeout(std::chrono::seconds(5));
+        }
+
 #ifdef HTTPLIB_ENABLED_SSL
 
         void
@@ -307,6 +320,21 @@ namespace test_common
         {
             server.set_ssl(kTestCert, kTestKey, "test");
             server.listen("127.0.0.1", 0);
+            endpoint = server.local_endpoint();
+            server.run();
+
+            client = std::make_unique<httplib::client::http_client>(workers_.get_executor(),
+                                                                    "localhost",
+                                                                    endpoint.port(),
+                                                                    httplib::url::scheme::tls);
+            client->set_timeout(std::chrono::seconds(5));
+        }
+
+        void
+        start_tls(httplib::server::http_protocol protocols)
+        {
+            server.set_ssl(kTestCert, kTestKey, "test");
+            server.listen_tls("127.0.0.1", 0, protocols);
             endpoint = server.local_endpoint();
             server.run();
 

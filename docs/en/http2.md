@@ -14,20 +14,29 @@ cmake .. -DHTTPLIB_ENABLED_HTTP2=ON -DHTTPLIB_ENABLED_SSL=ON   # requires nghttp
 ```cpp
 server::http_server svr;
 
-// Plaintext listener: distinguishes h2c prior-knowledge from HTTP/1.1 on the same port
+// Compatibility defaults: plaintext listener distinguishes h2c prior-knowledge from HTTP/1.1;
+// TLS listener offers both h2 and http/1.1 via ALPN.
 svr.listen("127.0.0.1", 8080);
-
-// TLS listener: ALPN offers both "h2" and "http/1.1"
 svr.set_ssl_file("server.crt", "server.key", "password");
 svr.listen_tls(8443);
+
+// Explicit protocol selection (transport still comes from listen / listen_tls; h2 is TLS, h2c is plaintext)
+svr.listen("127.0.0.1", 8081, server::http_protocol::http1);                          // plaintext HTTP/1 only
+svr.listen("127.0.0.1", 8082, server::http_protocol::h2c);                            // plaintext h2c prior-knowledge only
+svr.listen("127.0.0.1", 8083, server::http_protocol::http1 | server::http_protocol::h2c); // plaintext auto h2c / h1
+svr.listen_tls("127.0.0.1", 8444, server::http_protocol::http2);                      // TLS with ALPN h2 only
+svr.listen_tls("127.0.0.1", 8445, server::http_protocol::http1);                      // TLS with HTTP/1.1 only
 ```
 
 ## Scope
 
 - **Server only**: `client::http_client` still speaks HTTP/1.1; HTTP/2 on the client is out of scope
   for this first stage.
-- **Negotiation**: plaintext uses prior-knowledge only (no `Upgrade: h2c`); TLS uses ALPN.
-  Clients that do not offer ALPN or do not select `h2` fall back to HTTP/1.1.
+- **Negotiation**: plaintext uses prior-knowledge only (no `Upgrade: h2c`); TLS uses ALPN. With
+  the explicit `http1 | http2` set (or the legacy `listen_tls()` default set), clients that do not
+  offer ALPN or do not select `h2` fall back to HTTP/1.1; with `http2` only, a TLS connection that
+  does not negotiate `h2` is closed. Requesting `h2c`/`http2` when `HTTPLIB_ENABLED_HTTP2` is off
+  throws `protocol_not_supported` at listen configuration time.
 - **Hop-by-hop semantics**: HTTP/2 has no `Connection` / `Keep-Alive` / `Transfer-Encoding` /
   `Upgrade` headers (they are stripped from responses), so WebSocket upgrades and `CONNECT` tunnels
   remain HTTP/1.1 only. With `HTTPLIB_ENABLED_HTTP2=ON`, keep offering `http/1.1` to TLS clients.
@@ -57,10 +66,10 @@ svr.listen_tls(8443);
 - `lib/server/core/connection.hpp`: protocol-agnostic `server_connection` seam (`run()` / `abort()` /
   `check_read_idle()`); the sibling HTTP/1 and HTTP/2 frontends both inherit it, leaving room for
   HTTP/3.
-- `lib/server/core/protocol_detector.*`: neutral ingress negotiation connection (mixed-listener
-  plaintext/TLS probe, TLS handshake + ALPN, h2c preface sniff); it then hands the already-registered
-  connection to `http1_session` or `http2_session` via `handoff_connection()` (the
-  `active_sessions` count is unchanged).
+- `lib/server/core/protocol_detector.*`: neutral ingress negotiation connection driven by the
+  listener's protocol set (mixed-listener plaintext/TLS probe, TLS handshake + ALPN, h2c preface
+  sniff); it then hands the already-registered connection to `http1_session` or `http2_session` via
+  `handoff_connection()` (the `active_sessions` count is unchanged).
 - `lib/server/core/content_negotiation.hpp`: compression/Range helper shared by both frontends.
 - `lib/server/http1/http1_session.*`: HTTP/1 connection frontend, peer to `http2_session`; owns
   connection-level write timeout, request/response reuse slots, WebSocket upgrade and CONNECT
