@@ -77,7 +77,8 @@ namespace httplib::server
     http1_exchange::shutdown() noexcept
     {
         parser_.reset();
-        reset_response_writer();
+        response_serializer_.reset();
+        response_serializer_msg_ = nullptr;
     }
 
     net::any_io_executor
@@ -362,8 +363,13 @@ namespace httplib::server
     void
     http1_exchange::reset_response_writer() noexcept
     {
-        response_serializer_.reset();
-        response_serializer_msg_ = nullptr;
+        // 只重置序列化器状态，保留 header_buf_ 容量供连接级复用。若直接销毁
+        // optional，下一次响应会重新从 request arena 分配 256 字节头缓冲，
+        // 在 512 请求的 arena 周期内逐请求累积，显著抬高长连接内存占用。
+        if (response_serializer_)
+        {
+            response_serializer_->reset();
+        }
     }
 
     bool
