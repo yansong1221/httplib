@@ -1,0 +1,67 @@
+# HTTP/2 (server)
+
+> Back to [README](../../README.md)
+
+HTTP/2 can be enabled on the server: plaintext **h2c prior-knowledge**
+(`PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n`) and **TLS ALPN `h2`** are supported. On the same listening
+port, connections that negotiate `h2` enter the HTTP/2 frontend while the rest stay on HTTP/1.1;
+routing, middleware, handlers, DTOs, streaming responses and timeout/size limits need no changes.
+
+```bash
+cmake .. -DHTTPLIB_ENABLED_HTTP2=ON -DHTTPLIB_ENABLED_SSL=ON   # requires nghttp2 (vcpkg: nghttp2)
+```
+
+```cpp
+server::http_server svr;
+
+// Plaintext listener: distinguishes h2c prior-knowledge from HTTP/1.1 on the same port
+svr.listen("127.0.0.1", 8080);
+
+// TLS listener: ALPN offers both "h2" and "http/1.1"
+svr.set_ssl_file("server.crt", "server.key", "password");
+svr.listen_tls(8443);
+```
+
+## Scope
+
+- **Server only**: `client::http_client` still speaks HTTP/1.1; HTTP/2 on the client is out of scope
+  for this first stage.
+- **Negotiation**: plaintext uses prior-knowledge only (no `Upgrade: h2c`); TLS uses ALPN.
+  Clients that do not offer ALPN or do not select `h2` fall back to HTTP/1.1.
+- **Hop-by-hop semantics**: HTTP/2 has no `Connection` / `Keep-Alive` / `Transfer-Encoding` /
+  `Upgrade` headers (they are stripped from responses), so WebSocket upgrades and `CONNECT` tunnels
+  remain HTTP/1.1 only. With `HTTPLIB_ENABLED_HTTP2=ON`, keep offering `http/1.1` to TLS clients.
+
+## Semantics and limits
+
+- Each stream maps to its own `request` / `response` with an independent arena, request-body buffer,
+  read/write timeouts and error state; handlers are dispatched through the same `dispatcher`.
+  Streams run concurrently without blocking each other.
+- Request and response bodies travel through HTTP/2 flow-control windows: receive window credit is
+  returned only after the application actually consumes request-body bytes, and sending suspends with
+  backpressure when the window is exhausted, so unconsumed bodies are not buffered without bound.
+  `set_body_limit` / `set_header_limit` apply the same way: an oversized declared length gets `413`,
+  oversized headers get `431`, malformed requests get `400`.
+- Bodyless responses (`HEAD`, `204`, `304`) put `END_STREAM` on the response HEADERS; `100-continue`
+  is sent as informational HEADERS. Hop-by-hop response headers are filtered per RFC 9113.
+- A per-stream read timeout (`set_read_timeout`) resets only that stream with
+  `RST_STREAM(CANCEL)`; the connection and other streams stay usable. The connection idle timeout
+  and write timeout keep using the server settings.
+- On shutdown the server sends `GOAWAY`, flushes pending frames, and then closes the connection;
+  in-flight handlers converge and exit afterwards.
+- Known limitations (possible follow-ups): no server push, no response trailers, no extended CONNECT
+  WebSockets over HTTP/2, no client HTTP/2.
+
+## Implementation layout
+
+- `lib/server/core/connection.hpp`: protocol-agnostic `server_connection` seam (`run()` / `abort()` /
+  `check_read_idle()`); both the HTTP/1 `session` and the HTTP/2 frontend inherit it, leaving room for
+  HTTP/3.
+- `lib/server/session.cpp`: plaintext h2c preface detection and TLS ALPN `h2` check; on a match the
+  already-registered connection is handed off to `http2_session` (the `active_sessions` count is
+  unchanged).
+- `lib/server/http2/http2_bridge.*`: synchronous nghttp2 wrapper (frame I/O, flow-control credit
+  return, response/informational/RST/GOAWAY submission).
+- `lib/server/http2/http2_exchange.*`: per-stream `http_exchange` implementation.
+- `lib/server/http2/http2_session.*`: connection-level read/write loops, per-stream `co_spawn`,
+  timeouts and graceful close.

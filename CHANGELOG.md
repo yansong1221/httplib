@@ -5,6 +5,16 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循
 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [未发布]
+
+### 新增
+
+- **服务端 HTTP/2（可选）**：新增 `HTTPLIB_ENABLED_HTTP2` 开关（依赖 nghttp2），支持明文
+  h2c prior-knowledge 与 TLS ALPN `h2`，同一端口可与 HTTP/1.1 共存。通过协议无关的
+  `server_connection` 薄接缝接入 `lib/server/http2/` 前端，业务层与 HTTP/1 热路径不变；
+  支持多路复用、请求/响应流控、单流超时与 RST_STREAM、413/431/400 协议级拒绝以及停机
+  GOAWAY。客户端仍为 HTTP/1.1。
+
 ## [1.0.5] — 2026-12-30
 
 ### 新增

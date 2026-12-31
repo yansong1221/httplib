@@ -131,6 +131,15 @@ accept 循环结束
 再按当前 state 分支关闭对应 socket / 取消任务。它只在所属核线程上被调用
 （`async_stop` 投递到核线程的停机回调），因此可直接操作连接资源。
 
+### 2.4.1 HTTP/2 前端的线程约束
+
+`http2_session`（`lib/server/http2/`）与 HTTP/1 `session` 共用同一条连接槽位：协议探测命中后
+`handoff_connection()` 在所属核线程上同步摘旧挂新，`active_sessions` 计数不变。连接前端经
+`server_connection` 基类挂入每核 `session_list`；读循环、写循环与每条 stream 的 handler 协程
+都只在该核的单线程执行器上 `co_await` 协作，不加锁。每条 stream 的 `http2_exchange` 也只在该
+核线程访问，其读/写超时经时间轮回调同样回到该核线程。`abort()` 只提交 `GOAWAY` 并唤醒写
+循环，由写循环冲刷完待发帧后再关闭 socket，不在调用线程直接操作 socket。
+
 ### 2.5 request / response / writer 的线程与使用窗口
 
 `session` 的 `read_*` / `write_*` 直接在调用方当前协程上执行，要求调用方本身就在所属核

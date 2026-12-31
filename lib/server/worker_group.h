@@ -1,7 +1,9 @@
 #pragma once
+#include "core/connection.hpp"
 #include "httplib/forward.hpp"
 #include "session.hpp"
 #include "timeout_scheduler.hpp"
+#include <atomic>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/executor_work_guard.hpp>
 #include <boost/asio/io_context.hpp>
@@ -9,7 +11,6 @@
 #include <boost/asio/steady_timer.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/intrusive/list.hpp>
-#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -27,11 +28,10 @@ namespace httplib::server
     class worker_group
     {
       public:
-        using session_list = boost::intrusive::list<
-            session,
-            boost::intrusive::member_hook<session,
-                                          boost::intrusive::list_member_hook<>,
-                                          &session::sessions_hook_>>;
+        using session_list = boost::intrusive::list<server_connection,
+                                                    boost::intrusive::member_hook<server_connection,
+                                                                                  boost::intrusive::list_member_hook<>,
+                                                                                  &server_connection::sessions_hook_>>;
 
         /// 一个逻辑核的运行态：核执行器、时间轮、监听 acceptor 与活跃会话。
         /// sessions 与 stopping 仅在所属核串行执行，不需要锁；core_state 整体由
@@ -209,14 +209,13 @@ namespace httplib::server
             std::thread thread;
         };
 
-        static std::vector<std::shared_ptr<owned_core>>
-        make_owned_cores(std::size_t io_threads);
+        static std::vector<std::shared_ptr<owned_core>> make_owned_cores(std::size_t io_threads);
 
-        static std::vector<std::shared_ptr<core_state>>
-        make_cores(std::vector<std::shared_ptr<owned_core>> const& owned);
+        static std::vector<std::shared_ptr<core_state>> make_cores(
+            std::vector<std::shared_ptr<owned_core>> const& owned);
 
-        static std::vector<std::shared_ptr<core_state>>
-        make_strand_cores(net::any_io_executor const& ex, std::size_t concurrency);
+        static std::vector<std::shared_ptr<core_state>> make_strand_cores(net::any_io_executor const& ex,
+                                                                          std::size_t concurrency);
 
         /// 自持模式的执行器与线程；借用模式为空。模式分界只此一处：
         /// start() / shutdown() / on_internal_thread() 都只遍历它。

@@ -108,6 +108,7 @@ endif()
 
 option(HTTPLIB_ENABLED_SSL "HTTLIB ENABLED SSL" OFF)
 option(HTTPLIB_ENABLED_COMPRESS "HTTLIB ENABLED COMPRESS" OFF)
+option(HTTPLIB_ENABLED_HTTP2 "HTTLIB ENABLED HTTP/2 server (requires nghttp2)" OFF)
 # 数据库核心模块（session/pool/绑定/结果）始终编译，无外部依赖。
 # 以下开关只按需启用具体后端及其依赖；未启用的后端不注册，
 # connect() 会以 unknown_backend 收口。
@@ -123,7 +124,7 @@ option(HTTPLIB_SHARED_LIBRARY "HTTLIB Build Shared Library" OFF)
 # 不进导出接口。公共头恒定声明全部 API、零宏，能力缺失在运行期以
 # protocol_not_supported（或 not_supported 错误码）收口。
 set(HTTPLIB_FEATURE_DEFINITIONS "")
-foreach(feature IN ITEMS SSL COMPRESS JWT SIMD)
+foreach(feature IN ITEMS SSL COMPRESS JWT SIMD HTTP2)
     if(HTTPLIB_ENABLED_${feature})
         list(APPEND HTTPLIB_FEATURE_DEFINITIONS HTTPLIB_ENABLED_${feature})
     endif()

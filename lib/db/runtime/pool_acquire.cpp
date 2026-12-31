@@ -14,7 +14,7 @@ namespace httplib::db
     {
         /// 池已停止。用模块错误码，便于调用方与 acquire_timeout / connection_failed 统一分流。
         db_exception
-        pool_closed_error()
+        acquire_pool_closed_error()
         {
             return db_exception(make_error_code(error::pool_closed), "connection_pool: pool is shut down");
         }
@@ -22,7 +22,7 @@ namespace httplib::db
         /// 借出等待超时（含 fail-fast 未等到连接）。用模块错误码，与 client 侧
         /// 的 acquire_timeout 对齐。
         db_exception
-        pool_timeout_error()
+        acquire_pool_timeout_error()
         {
             return db_exception(make_error_code(error::acquire_timeout), "connection_pool: acquire timeout");
         }
@@ -42,7 +42,7 @@ namespace httplib::db
             {
                 if (!is_running())
                 {
-                    throw pool_closed_error();
+                    throw acquire_pool_closed_error();
                 }
 
                 auto deadline = std::chrono::steady_clock::now() + wait_timeout;
@@ -60,7 +60,7 @@ namespace httplib::db
                         {
                             remove_waiter(node);
                         }
-                        throw pool_closed_error();
+                        throw acquire_pool_closed_error();
                     }
 
                     if (in_queue && deadline <= std::chrono::steady_clock::now())
@@ -74,7 +74,7 @@ namespace httplib::db
                             validating_metric_.load(std::memory_order_relaxed),
                             total_size(),
                             cfg_.max_connections);
-                        throw pool_timeout_error();
+                        throw acquire_pool_timeout_error();
                     }
 
                     std::unique_ptr<session> sess;
@@ -110,7 +110,7 @@ namespace httplib::db
                         {
                             remove_waiter(node);
                         }
-                        throw pool_timeout_error();
+                        throw acquire_pool_timeout_error();
                     }
 
                     std::erase_if(waiters_, [](auto const& w) { return w.expired(); });

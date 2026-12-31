@@ -159,6 +159,19 @@ latch, then closes the resource for the current state (socket / cancel the pendi
 is only called on its core's thread (from the stop handler posted to that core by `async_stop`),
 so it can touch the connection's resources directly.
 
+### 2.4.1 HTTP/2 frontend threading contract
+
+`http2_session` (`lib/server/http2/`) shares the same connection slot as the HTTP/1 `session`:
+when protocol detection matches, `handoff_connection()` unlinks the old frontend and links the new
+one synchronously on the owning core's thread, keeping the `active_sessions` count unchanged.
+Connection frontends are linked into the per-core `session_list` through the `server_connection`
+base; the read loop, write loop and every stream's handler coroutine cooperate only via
+`co_await` on that core's single-threaded executor, with no locks. Each stream's `http2_exchange`
+is likewise touched only on that core's thread, and its read/write timeouts return to the same
+thread via the timing-wheel callback. `abort()` only submits `GOAWAY` and wakes the write loop;
+the write loop flushes pending frames and then closes the socket, so the calling thread never
+touches the socket directly.
+
 ### 2.5 Request / response / writer threads and usage window
 
 `session`'s `read_*` / `write_*` helpers run directly on the caller's current coroutine and

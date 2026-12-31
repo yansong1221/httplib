@@ -173,6 +173,25 @@ else()
     message(STATUS "HTTPLIB: skipping httplib_test_jwt (HTTPLIB_ENABLED_JWT=OFF)")
 endif()
 
+if(HTTPLIB_ENABLED_HTTP2)
+    # HTTP/2 测试用 nghttp2 作为客户端会话；仅依赖公共 API，shared 构建也保留。
+    find_package(nghttp2 CONFIG QUIET)
+    if(NOT TARGET nghttp2::nghttp2)
+        find_path(NGHTTP2_INCLUDE_DIR NAMES nghttp2/nghttp2.h REQUIRED)
+        find_library(NGHTTP2_LIBRARY NAMES nghttp2 libnghttp2 REQUIRED)
+        add_library(nghttp2::nghttp2 UNKNOWN IMPORTED)
+        set_target_properties(nghttp2::nghttp2 PROPERTIES
+            IMPORTED_LOCATION "${NGHTTP2_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${NGHTTP2_INCLUDE_DIR}")
+    endif()
+    add_httplib_test(httplib_test_http2 http2
+        http2_test.cpp
+    )
+    target_link_libraries(httplib_test_http2 PRIVATE nghttp2::nghttp2)
+else()
+    message(STATUS "HTTPLIB: skipping httplib_test_http2 (HTTPLIB_ENABLED_HTTP2=OFF)")
+endif()
+
 # 数据库核心模块始终编译；各后端套件在自己的 TU 里按后端宏
 # 编译成 skip 用例（see tests/feature_flags.hpp）。
 add_httplib_test(httplib_test_db db

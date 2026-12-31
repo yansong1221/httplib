@@ -2,6 +2,9 @@
 #include "http/error.h"
 #include "http/request_parser.h"
 #include "http1_exchange.hpp"
+#ifdef HTTPLIB_ENABLED_HTTP2
+#include "http2/http2_session.hpp"
+#endif
 #include "httplib/server/response.hpp"
 #include "httplib/server/router.hpp"
 #include "httplib/server/server.hpp"
@@ -14,10 +17,14 @@
 #include "stream/detect_ssl.hpp"
 #include "util/logging.hpp"
 #include "websocket_conn_impl.hpp"
+#include <algorithm>
 #include <boost/asio/experimental/awaitable_operators.hpp>
 #include <boost/asio/this_coro.hpp>
 #include <boost/asio/write.hpp>
 #include <cassert>
+#include <cstring>
+#include <string>
+#include <string_view>
 
 namespace httplib::server
 {
@@ -75,6 +82,26 @@ namespace httplib::server
             }
         }
 
+#ifdef HTTPLIB_ENABLED_HTTP2
+        inline constexpr std::string_view h2c_client_preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
+        /// 判定缓冲内容是 h2c prior-knowledge 客户端前导：1=完整匹配，0=不匹配，-1=仍需更多字节。
+        int
+        match_h2c_preface(net::const_buffer buf) noexcept
+        {
+            auto const n = std::min(buf.size(), h2c_client_preface.size());
+            if (n == 0)
+            {
+                return -1;
+            }
+            if (std::memcmp(buf.data(), h2c_client_preface.data(), n) != 0)
+            {
+                return 0;
+            }
+            return n >= h2c_client_preface.size() ? 1 : -1;
+        }
+#endif
+
     } // namespace detail
 
     session::state_t
@@ -93,6 +120,13 @@ namespace httplib::server
                                  ssl_ctx) };
         }
 #endif
+#ifdef HTTPLIB_ENABLED_HTTP2
+        if (server_impl.protocol() == protocol::plain)
+        {
+            // 编译了 HTTP/2 时明文连接要先探测 h2c 前导字节，再落到 HTTP/1 或 HTTP/2 前端。
+            return state_t { std::in_place_type<detect_state>, std::move(stream) };
+        }
+#else
         if (server_impl.protocol() == protocol::plain)
         {
             // 明文监听直接进入 HTTP 阶段，省去每个连接一次 detect_state。
@@ -100,13 +134,14 @@ namespace httplib::server
                              httplib::detail::http_stream(
                                  httplib::detail::http_stream::plain_stream(std::move(stream))) };
         }
+#endif
         // 混合监听（配置证书后调用 listen）：每个连接探测一次明文/TLS。
         return state_t { std::in_place_type<detect_state>, std::move(stream) };
     }
 
     session::session(tcp::socket&& stream, std::shared_ptr<http_server::impl> server_impl, std::size_t core_index)
-        : server_impl_(std::move(server_impl))
-        , core_index_(core_index)
+        : server_connection(core_index)
+        , server_impl_(std::move(server_impl))
         , read_timeout_entry_(server_impl_->scheduler_for(core_index))
         , write_timeout_entry_(server_impl_->scheduler_for(core_index))
         , last_activity_(std::chrono::steady_clock::now())
@@ -284,6 +319,53 @@ namespace httplib::server
             }
         }
 #endif
+#ifdef HTTPLIB_ENABLED_HTTP2
+        {
+            // 逐个字节确认是否匹配 h2c 客户端前导；一旦不匹配即按 HTTP/1 处理，
+            // 已读字节留在连接读缓冲里交给后续请求头解析。
+            timeout_scope guard(self.read_timeout_entry_, self.read_timeout_token_, self.server_impl_->read_timeout());
+            for (;;)
+            {
+                auto const matched = detail::match_h2c_preface(self.read_buffer_.data());
+                if (matched == 0)
+                {
+                    break;
+                }
+                if (matched == 1)
+                {
+                    LOG_TRACE(self.server_impl_->get_logger(),
+                              "h2c client preface detected, hand off to HTTP/2 frontend");
+                    auto const buf = self.read_buffer_.data();
+                    std::string prebuffer(static_cast<char const*>(buf.data()), buf.size());
+                    self.read_buffer_.clear();
+                    self.read_buffer_.release();
+                    auto remote_endp = st.stream.socket().remote_endpoint(ec);
+                    auto self_impl = self.server_impl_;
+                    auto stream = httplib::detail::http_stream(std::move(st.stream));
+                    auto h2 = std::make_shared<http2_session>(std::move(stream),
+                                                              std::move(self_impl),
+                                                              self.core_index_,
+                                                              std::move(prebuffer));
+                    self.server_impl_->handoff_connection(self, h2, remote_endp);
+                    co_return state_t { std::in_place_type<closed_state> };
+                }
+                auto const want = detail::h2c_client_preface.size() - self.read_buffer_.size();
+                auto mb = self.read_buffer_.prepare(want);
+                auto const n = co_await st.stream.async_read_some(mb, util::net_awaitable[ec]);
+                if (ec)
+                {
+                    LOG_TRACE(self.server_impl_->get_logger(), "detect h2c preface failed: {}", ec.message());
+                    co_return state_t { std::in_place_type<closed_state> };
+                }
+                if (n == 0)
+                {
+                    co_return state_t { std::in_place_type<closed_state> };
+                }
+                self.last_activity_ = std::chrono::steady_clock::now();
+                self.read_buffer_.commit(n);
+            }
+        }
+#endif
         co_return state_t { std::in_place_type<http_state>, httplib::detail::http_stream(std::move(st.stream)) };
     }
 
@@ -302,6 +384,35 @@ namespace httplib::server
             co_return state_t { std::in_place_type<closed_state> };
         }
         self.read_buffer_.consume(bytes_used);
+
+#if defined(HTTPLIB_ENABLED_HTTP2) && defined(HTTPLIB_ENABLED_SSL)
+        unsigned char const* alpn = nullptr;
+        unsigned int alpn_len = 0;
+        SSL_get0_alpn_selected(st.stream->native_handle(), &alpn, &alpn_len);
+        if (alpn != nullptr && alpn_len == 2 && std::memcmp(alpn, "h2", 2) == 0)
+        {
+            LOG_TRACE(self.server_impl_->get_logger(), "TLS ALPN selected h2, hand off to HTTP/2 frontend");
+            // TLS 握手后的残留字节属于应用数据（可能与握手包合并在同一段到达），
+            // 必须作为 prebuffer 交给 HTTP/2 会话，不能丢弃。
+            std::string prebuffer;
+            if (self.read_buffer_.size() != 0)
+            {
+                auto const buf = self.read_buffer_.data();
+                prebuffer.assign(static_cast<char const*>(buf.data()), buf.size());
+                self.read_buffer_.clear();
+                self.read_buffer_.release();
+            }
+            auto remote_endp = st.stream->next_layer().socket().remote_endpoint(ec);
+            auto self_impl = self.server_impl_;
+            auto stream = httplib::detail::http_stream(std::move(st.stream));
+            auto h2 = std::make_shared<http2_session>(std::move(stream),
+                                                      std::move(self_impl),
+                                                      self.core_index_,
+                                                      std::move(prebuffer));
+            self.server_impl_->handoff_connection(self, h2, remote_endp);
+            co_return state_t { std::in_place_type<closed_state> };
+        }
+#endif
 
         co_return state_t { std::in_place_type<http_state>, httplib::detail::http_stream(std::move(st.stream)) };
     }

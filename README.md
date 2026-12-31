@@ -2,7 +2,7 @@
 
 [English](README.en.md) | 简体中文
 
-一个面向 C++23 的小巧、易嵌入的 HTTP/1.1 与 WebSocket 服务端 / 客户端库，构建于 [Boost.Asio](https://boost.org) 之上（HTTP 解析用 llhttp，WebSocket 为自有 RFC 6455 实现）。
+一个面向 C++23 的小巧、易嵌入的 HTTP/1.1、可选 HTTP/2（服务端）与 WebSocket 服务端 / 客户端库，构建于 [Boost.Asio](https://boost.org) 之上（HTTP 解析用 llhttp，WebSocket 为自有 RFC 6455 实现）。
 
 版本：见 `httplib::version()`（`<httplib/version.hpp>`）。
 
@@ -21,6 +21,7 @@
 - **重定向** - `resp.set_redirect(url, status)`，客户端可自动跟随
 - **压缩** - Brotli content-encoding（可选，`-DHTTPLIB_ENABLED_COMPRESS=ON`）
 - **SSL/TLS** - 通过 OpenSSL 支持 HTTPS 与 WSS（可选，`-DHTTPLIB_ENABLED_SSL=ON`）
+- **HTTP/2（服务端）** - h2c prior-knowledge 与 TLS ALPN `h2`，同一端口与 HTTP/1.1 共存（可选，`-DHTTPLIB_ENABLED_HTTP2=ON`，需 nghttp2）
 - **JWT** - HS256/HS384/HS512 签名、校验、builder API，错误以 `boost::system::result` 返回
 - **内置中间件** - CORS、Basic Auth、Bearer Auth、JWT Auth、限流、Session（基于 Cookie）、数据库访问 / 查询日志
 - **全局中间件** - `router::use()` 对所有路由生效；`set_post_routing_handler()` 在每个处理器之后运行
@@ -49,6 +50,7 @@
 | fmt | 必需 | 字符串格式化 |
 | llhttp | 必需 | 服务端请求头解析 |
 | OpenSSL | 可选 | SSL/TLS（`HTTPLIB_ENABLED_SSL`） |
+| nghttp2 | 可选 | HTTP/2 服务端（`HTTPLIB_ENABLED_HTTP2`） |
 | Boost.Iostreams + Brotli | 可选 | 压缩（`HTTPLIB_ENABLED_COMPRESS`） |
 | Boost.MySQL (1.85+), Boost.Charconv | 可选 | MySQL 后端（`HTTPLIB_ENABLED_DATABASE_MYSQL`） |
 | SQLite3 | 可选 | SQLite 后端（`HTTPLIB_ENABLED_DATABASE_SQLITE`） |
@@ -72,13 +74,14 @@ ctest --test-dir build -C Debug          # 全部测试
 ctest --test-dir build -C Debug -L http  # 按 label 过滤
 ```
 
-可用 label：`core`、`http`、`client`、`proxy`、`jwt`、`db`。
+可用 label：`core`、`http`、`http2`、`client`、`proxy`、`jwt`、`db`。
 
 ### CMake 选项
 
 | 选项 | 默认值 | 说明 |
 |--------|---------|-------------|
 | `HTTPLIB_ENABLED_SSL` | OFF | 启用 HTTPS/WSS（OpenSSL） |
+| `HTTPLIB_ENABLED_HTTP2` | OFF | 启用 HTTP/2 服务端（nghttp2） |
 | `HTTPLIB_ENABLED_COMPRESS` | OFF | 启用 Brotli 压缩 |
 | `HTTPLIB_ENABLED_DATABASE_MYSQL` | OFF | 启用 MySQL 后端（Boost.MySQL 1.85+、Boost.Charconv） |
 | `HTTPLIB_ENABLED_DATABASE_SQLITE` | OFF | 启用 SQLite 后端（SQLite3） |
@@ -174,6 +177,7 @@ net::co_spawn(ex, [&]() -> net::awaitable<void> {
 | [反向代理](docs/zh/reverse-proxy.md) | `set_reverse_proxy`、上游选择与空闲超时 |
 | [服务端配置](docs/zh/server-config.md) | 超时、大小限制、`form_data`、压缩开关 |
 | [SSL/TLS](docs/zh/tls.md) | 服务端证书、客户端校验与 CA |
+| [HTTP/2（服务端）](docs/zh/http2.md) | h2c / TLS ALPN h2、同端口与 HTTP/1.1 共存、范围与限制 |
 | [静态文件服务](docs/zh/static-files.md) | 挂载点、目录列表、默认文档、尾斜杠语义 |
 | [客户端功能](docs/zh/client.md) | Downloader、Disk Cache、Proxy Client |
 | [数据库](docs/zh/db.md) | 连接池、SQL 构造、行映射、DTO |

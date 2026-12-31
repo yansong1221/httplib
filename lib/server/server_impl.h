@@ -23,6 +23,9 @@
 
 namespace httplib::server
 {
+    class http2_session;
+    class http2_exchange;
+
     class http_server::impl
         : public server_context
         , public std::enable_shared_from_this<http_server::impl>
@@ -138,10 +141,18 @@ namespace httplib::server
                              std::size_t core_index,
                              tcp::endpoint const& remote_endp);
 
+        /// 把已注册的连接交给其 run() 协程执行（调用方已完成链表挂入与计数）。
+        void spawn_connection(std::shared_ptr<server_connection> conn, tcp::endpoint const& remote_endp);
+
+        /// 协议升级时的连接对象交接：同核线程内摘旧挂新，active_sessions 计数保持不变。
+        void handoff_connection(session& old_conn,
+                                std::shared_ptr<server_connection> new_conn,
+                                tcp::endpoint const& remote_endp);
+
         /// 每核接受循环：只在本核 acceptor 上接受连接，就地登记本核 session。
         net::awaitable<boost::system::error_code> accept_loop_core(std::size_t core_index);
 
-        void unlink_session(session& s);
+        void unlink_session(server_connection& s);
 
       private:
         /// 每核 worker 状态与全部线程的所有权/生命周期。
@@ -171,6 +182,8 @@ namespace httplib::server
 
         friend class websocket_conn_impl;
         friend class session;
+        friend class http2_session;
+        friend class http2_exchange;
     };
 
 } // namespace httplib::server

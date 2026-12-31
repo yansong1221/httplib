@@ -11,6 +11,11 @@ file(GLOB_RECURSE HTTPLIB_HEADER_FILES CONFIGURE_DEPENDS "${HTTPLIB_INCLUDE_DIR}
 source_group(TREE ${HTTPLIB_INCLUDE_DIR} PREFIX "include" FILES ${HTTPLIB_HEADER_FILES})
 
 file(GLOB_RECURSE HTTPLIB_SOURCE_FILES CONFIGURE_DEPENDS ${HTTPLIB_LIB_DIR}/*.h ${HTTPLIB_LIB_DIR}/*.c ${HTTPLIB_LIB_DIR}/*.cxx ${HTTPLIB_LIB_DIR}/*.cpp ${HTTPLIB_LIB_DIR}/*.hpp)
+if(NOT HTTPLIB_ENABLED_HTTP2)
+    # HTTP/2 前端依赖 nghttp2，未启用时整目录不参与编译（其他 TU 已用
+    # HTTPLIB_ENABLED_HTTP2 门控相应分支）。
+    list(FILTER HTTPLIB_SOURCE_FILES EXCLUDE REGEX "/server/http2/")
+endif()
 source_group(TREE ${HTTPLIB_LIB_DIR} PREFIX "lib" FILES ${HTTPLIB_SOURCE_FILES})
 
 find_package(Boost REQUIRED COMPONENTS asio json url uuid CONFIG)
@@ -100,6 +105,21 @@ if(HTTPLIB_ENABLED_COMPRESS)
     find_package(unofficial-brotli CONFIG REQUIRED)
 
     target_link_libraries(${MODULE} PRIVATE Boost::iostreams unofficial::brotli::brotlidec unofficial::brotli::brotlienc)
+endif()
+
+if(HTTPLIB_ENABLED_HTTP2)
+    # nghttp2 只被服务端前端内部使用，按 PRIVATE 依赖链接；vcpkg 的 nghttp2 port
+    # 只安装 pkg-config 不安装 CMake config，因此找不到 config 时回退到头/库查找。
+    find_package(nghttp2 CONFIG QUIET)
+    if(NOT TARGET nghttp2::nghttp2)
+        find_path(NGHTTP2_INCLUDE_DIR NAMES nghttp2/nghttp2.h REQUIRED)
+        find_library(NGHTTP2_LIBRARY NAMES nghttp2 libnghttp2 REQUIRED)
+        add_library(nghttp2::nghttp2 UNKNOWN IMPORTED)
+        set_target_properties(nghttp2::nghttp2 PROPERTIES
+            IMPORTED_LOCATION "${NGHTTP2_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${NGHTTP2_INCLUDE_DIR}")
+    endif()
+    target_link_libraries(${MODULE} PRIVATE nghttp2::nghttp2)
 endif()
 # 数据库核心模块无外部依赖；每个后端只查找/链接自己需要的依赖，
 # 未启用的后端 TU 整体为空。

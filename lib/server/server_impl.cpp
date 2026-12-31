@@ -570,6 +570,14 @@ namespace httplib::server
         }
         LOG_TRACE(get_logger(), "[session] running on core {}, total={}", core_index, core.active_sessions);
 
+        spawn_connection(std::move(conn), remote_endp);
+    }
+
+    void
+    http_server::impl::spawn_connection(std::shared_ptr<server_connection> conn, tcp::endpoint const& remote_endp)
+    {
+        auto self = shared_from_this();
+        auto& core = workers_.core(conn->core_index_);
         net::co_spawn(
             core.executor,
             conn->run(),
@@ -603,7 +611,22 @@ namespace httplib::server
     }
 
     void
-    http_server::impl::unlink_session(session& s)
+    http_server::impl::handoff_connection(session& old_conn,
+                                          std::shared_ptr<server_connection> new_conn,
+                                          tcp::endpoint const& remote_endp)
+    {
+        auto& core = workers_.core(new_conn->core_index_);
+        // 同一核线程上同步完成摘旧挂新：active_sessions 计数不变，排空事件不会被误触发。
+        if (old_conn.sessions_hook_.is_linked())
+        {
+            core.sessions.erase(core.sessions.iterator_to(old_conn));
+        }
+        core.sessions.push_front(*new_conn);
+        spawn_connection(std::move(new_conn), remote_endp);
+    }
+
+    void
+    http_server::impl::unlink_session(server_connection& s)
     {
         // session 析构也有一份兜底摘链，用 hook 是否仍链接去重，避免重复递减计数。
         if (!s.sessions_hook_.is_linked())
@@ -667,6 +690,32 @@ namespace httplib::server
         // 开启服务端会话复用：会话缓存与 TLS 1.3 tickets 减少重复握手开销。
         SSL_CTX_set_session_cache_mode(ssl_ctx->native_handle(), SSL_SESS_CACHE_SERVER);
         SSL_CTX_sess_set_cache_size(ssl_ctx->native_handle(), 1024);
+#ifdef HTTPLIB_ENABLED_HTTP2
+        // ALPN 协商：启用 HTTP/2 时优先 h2，其次 http/1.1；客户端未提供匹配协议时不选。
+        SSL_CTX_set_alpn_select_cb(
+            ssl_ctx->native_handle(),
+            [](SSL* /*ssl*/,
+               unsigned char const** out,
+               unsigned char* outlen,
+               unsigned char const* in,
+               unsigned int inlen,
+               void* /*arg*/) -> int
+            {
+                static unsigned char const server_protos[] = { 2, 'h', '2', 8, 'h', 't', 't', 'p', '/', '1', '.', '1' };
+                if (SSL_select_next_proto(const_cast<unsigned char**>(out),
+                                          outlen,
+                                          server_protos,
+                                          static_cast<unsigned int>(sizeof(server_protos)),
+                                          in,
+                                          inlen)
+                    == OPENSSL_NPN_NEGOTIATED)
+                {
+                    return SSL_TLSEXT_ERR_OK;
+                }
+                return SSL_TLSEXT_ERR_NOACK;
+            },
+            nullptr);
+#endif
 #if OPENSSL_VERSION_NUMBER >= 0x1010100fL
         SSL_CTX_set_num_tickets(ssl_ctx->native_handle(), 2);
 #endif

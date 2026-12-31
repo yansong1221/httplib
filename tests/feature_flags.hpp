@@ -39,6 +39,12 @@
 #define HTTPLIB_TEST_DATABASE_ODBC 0
 #endif
 
+#ifdef HTTPLIB_ENABLED_HTTP2
+#define HTTPLIB_TEST_HTTP2 1
+#else
+#define HTTPLIB_TEST_HTTP2 0
+#endif
+
 #include <catch2/catch_test_macros.hpp>
 
 #define SKIP_WITHOUT_SSL()                        \
@@ -84,4 +90,13 @@
         {                                                   \
             SKIP("requires HTTPLIB_ENABLED_DATABASE_ODBC"); \
         }                                                   \
+    } while (false)
+
+#define SKIP_WITHOUT_HTTP2()                        \
+    do                                              \
+    {                                               \
+        if (!HTTPLIB_TEST_HTTP2)                    \
+        {                                           \
+            SKIP("requires HTTPLIB_ENABLED_HTTP2"); \
+        }                                           \
     } while (false)

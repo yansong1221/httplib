@@ -1,4 +1,5 @@
 #pragma once
+#include "core/connection.hpp"
 #include "http/serializer.h"
 #include "httplib/forward.hpp"
 #include "httplib/server/fwd.hpp"
@@ -34,7 +35,9 @@ namespace httplib::server
 
     /// HTTP/1 连接前端：只负责传输阶段（探测 / TLS / WebSocket / CONNECT 隧道）、
     /// 连接级超时与请求/响应复用槽位；单个请求/响应的协议交换由 http1_exchange 承担。
-    class session : public std::enable_shared_from_this<session>
+    class session
+        : public std::enable_shared_from_this<session>
+        , public server_connection
     {
       public:
         // ---- 协议阶段状态：每个分支只持有该阶段的连接资源 ----
@@ -198,7 +201,6 @@ namespace httplib::server
 
       private:
         std::shared_ptr<http_server::impl> server_impl_;
-        std::size_t core_index_ = 0;
         timeout_scheduler::entry read_timeout_entry_;
         timeout_scheduler::entry write_timeout_entry_;
         std::atomic_bool abort_ = false;
@@ -232,9 +234,6 @@ namespace httplib::server
 
         /// 仅在所属核线程上访问（run()、时间轮回调与 abort()）。
         state_t state_;
-
-        /// 用于挂入所属核的活跃会话侵入式链表；链表只在该核线程访问，无锁。
-        boost::intrusive::list_member_hook<> sessions_hook_;
 
         friend class http_server::impl;
         friend class worker_group;
