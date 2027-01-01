@@ -1,0 +1,4 @@
+[submodule "HttpArena"]
+	path = benchmark/HttpArena
+	url = https://github.com/yansong1221/HttpArena.git
+	branch = add-httplib

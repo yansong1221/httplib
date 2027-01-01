@@ -157,3 +157,11 @@ cmake --build . --target stress_test
 - Reports wrk-style: Thread Stats (avg/stdev/max), Latency Distribution (p50/p75/p90/p99), Status Codes, Req/Sec, Transfer/Sec.
 - `--url` is the only target option; `--host`/`--port`/`--path` are replaced.
 - Default method is GET. Use `-X POST --body '...'` for POST.
+
+## Benchmark（HttpArena 压测）
+
+- `benchmark/HttpArena` 是 git submodule：`https://github.com/yansong1221/HttpArena.git`、跟踪分支 `add-httplib`（锁定提交 `0cf5feefc`），用于同机对比其他 HTTP 框架；不参与本库构建，clone 后用 `git submodule update --init benchmark/HttpArena` 拉取。
+- 压测前先 `git -C benchmark/HttpArena pull` 更新入口；`frameworks/httplib/Dockerfile` 的 `ARG HTTPLIB_COMMIT` 固定了待测的 httplib 提交（从 GitHub 拉源码），本地改动需先推到远端再改 pin，或在本地用 `-DHTTPLIB_SOURCE_DIR=<httplib checkout>` 直接编入口。
+- 本地（Linux/WSL2 + Docker）：`./scripts/validate.sh httplib` 做正确性校验，`./scripts/benchmark-lite.sh httplib baseline` 跑单 profile，`./scripts/benchmark.sh httplib --save` 跑整套并保存结果；官方榜单基准由 HttpArena PR 上的 `/benchmark -f httplib` 命令触发 self-hosted runner。
+- 测 Asio io_uring socket/timer 后端时，在入口构建参数中加 `-DHTTPLIB_ENABLED_IO_URING=ON -DHTTPLIB_ENABLED_IO_URING_SOCKETS=ON`，镜像需 `liburing-dev`（构建期）+ `liburing2`（运行期）；对应开关语义见上文 `HTTPLIB_ENABLED_IO_URING_SOCKETS`。
+- WSL2 本地 wrk 对比（epoll / 文件 io_uring / socket io_uring 三组，见提交 `3da0751`）：socket io_uring 吞吐基本持平，明文每请求多耗约 2–4 µs 服务端 CPU；WSL2 虚拟化结果仅供参考，正式结论以原生 Linux / 官方 runner 为准。压测产物与构建目录不进提交。
