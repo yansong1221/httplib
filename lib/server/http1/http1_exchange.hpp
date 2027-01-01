@@ -73,12 +73,25 @@ namespace httplib::server
         void reset_response_writer() noexcept override;
 
         // ---- HTTP/1 连接前端编排 ----
+        enum class sync_write_status
+        {
+            fallback,
+            done,
+            resume,
+        };
+
+        /// 整响应同步写尝试：非 TLS 且走合并写快路径时直接同步完成，返回 done；需要异步
+        /// 续写返回 resume（由 resume_write_after_partial 补完）；无法走快路径返回 fallback。
+        sync_write_status try_write_response(request const& req, response& resp, boost::system::error_code& ec);
+        net::awaitable<boost::system::error_code> resume_write_after_partial(response& resp);
 
         /// 异步整响应写；返回写错误（非空表示写失败，连接应关闭）。
         net::awaitable<boost::system::error_code> async_write(request const& req, response& resp);
 
       private:
         httplib::http::response_serializer& ensure_response_serializer(httplib::http::response_message& msg);
+        /// 接续部分同步写：把已消费一半的 response_serializer 异步写完。
+        net::awaitable<boost::system::error_code> resume_response_serializer();
 
         http1_session& connection_;
 

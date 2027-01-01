@@ -123,6 +123,13 @@ namespace httplib::server
         return std::holds_alternative<http_state>(state_);
     }
 
+    bool
+    http1_session::can_sync_write() const noexcept
+    {
+        auto const* st = std::get_if<http_state>(&state_);
+        return st && !st->stream.is_ssl();
+    }
+
     std::size_t
     http1_session::buffered_size() const noexcept
     {
@@ -226,6 +233,51 @@ namespace httplib::server
         }
         timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
         co_await httplib::http::async_write_response(st->stream, sr, ec);
+    }
+
+    bool
+    http1_session::try_write_transport_sync(httplib::http::response_serializer& sr, boost::system::error_code& ec)
+    {
+        auto* st = std::get_if<http_state>(&state_);
+        if (!st)
+        {
+            ec = net::error::operation_aborted;
+            return true;
+        }
+        auto& sock = st->stream.socket();
+        ec.clear();
+        for (;;)
+        {
+            if (sr.is_done())
+            {
+                return true;
+            }
+            sr.prepare(ec);
+            if (ec)
+            {
+                return true;
+            }
+            if (sr.is_done())
+            {
+                return true;
+            }
+            auto const bufs = sr.buffers();
+            if (bufs.empty())
+            {
+                return true;
+            }
+            auto const n = sock.write_some(bufs, ec);
+            if (ec)
+            {
+                if (ec == net::error::would_block || ec == net::error::try_again)
+                {
+                    ec.clear();
+                    return false;
+                }
+                return true;
+            }
+            sr.consume(n);
+        }
     }
 
     void
@@ -553,7 +605,15 @@ namespace httplib::server
 #endif
                 detail::apply_alt_svc(resp, server_impl->alt_svc_header());
             }
-            write_ec = co_await self.exchange_->async_write(req, resp);
+            auto const wres = self.exchange_->try_write_response(req, resp, write_ec);
+            if (wres == http1_exchange::sync_write_status::fallback)
+            {
+                write_ec = co_await self.exchange_->async_write(req, resp);
+            }
+            else if (wres == http1_exchange::sync_write_status::resume)
+            {
+                write_ec = co_await self.exchange_->resume_write_after_partial(resp);
+            }
             if (write_ec)
             {
                 LOG_TRACE(logger, "write http body failed: {}", write_ec.message());

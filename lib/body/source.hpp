@@ -40,7 +40,7 @@ namespace httplib::detail
     class string_source
     {
       public:
-        explicit string_source(std::string data) : data_(std::make_shared<std::string>(std::move(data))) {}
+        explicit string_source(std::string data) : data_(std::move(data)) {}
 
         source_chunk_t
         next(boost::system::error_code& ec)
@@ -51,17 +51,18 @@ namespace httplib::detail
                 return std::nullopt;
             }
             done_ = true;
-            return source_chunk { net::buffer(*data_), false, data_ };
+            // 单块数据由 source 自身持有且在整消息写完成前一直存活，无需租约。
+            return source_chunk { net::buffer(data_), false, {} };
         }
 
         std::optional<std::uint64_t>
         content_length() const
         {
-            return data_->size();
+            return data_.size();
         }
 
       private:
-        std::shared_ptr<std::string> data_;
+        std::string data_;
         bool done_ = false;
     };
 
@@ -110,10 +111,7 @@ namespace httplib::detail
     class query_params_source
     {
       public:
-        explicit query_params_source(httplib::query::params value)
-            : buffer_(std::make_shared<std::string>(value.encoded()))
-        {
-        }
+        explicit query_params_source(httplib::query::params value) : buffer_(value.encoded()) {}
 
         source_chunk_t
         next(boost::system::error_code& ec)
@@ -124,17 +122,18 @@ namespace httplib::detail
                 return std::nullopt;
             }
             done_ = true;
-            return source_chunk { net::buffer(*buffer_), false, buffer_ };
+            // 单块数据由 source 自身持有且在整消息写完成前一直存活，无需租约。
+            return source_chunk { net::buffer(buffer_), false, {} };
         }
 
         std::optional<std::uint64_t>
         content_length() const
         {
-            return buffer_->size();
+            return buffer_.size();
         }
 
       private:
-        std::shared_ptr<std::string> buffer_;
+        std::string buffer_;
         bool done_ = false;
     };
 

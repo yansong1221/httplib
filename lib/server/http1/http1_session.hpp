@@ -126,6 +126,9 @@ namespace httplib::server
         /// 当前连接是否处于 HTTP/1 请求处理阶段（状态已切换时为 false）。
         bool is_http_transport_active() const noexcept;
 
+        /// 当前连接是否处于明文 HTTP/1 状态（同步合并写快路径的前提）。
+        bool can_sync_write() const noexcept;
+
         /// 请求头解析阶段（或上一请求）遗留在连接读缓冲里的字节。
         std::size_t buffered_size() const noexcept;
         net::const_buffer buffered_data() const noexcept;
@@ -142,6 +145,9 @@ namespace httplib::server
                                                     boost::system::error_code& ec);
         net::awaitable<void> write_transport_response(httplib::http::response_serializer& sr,
                                                       boost::system::error_code& ec);
+
+        /// 非阻塞同步写出 response_serializer；true=写完或出错，false=需要异步续写。
+        bool try_write_transport_sync(httplib::http::response_serializer& sr, boost::system::error_code& ec);
 
       private:
         // 每个阶段的 "then"：返回下一个 state，不分配任务对象。
