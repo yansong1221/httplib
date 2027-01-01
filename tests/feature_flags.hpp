@@ -45,6 +45,12 @@
 #define HTTPLIB_TEST_HTTP2 0
 #endif
 
+#ifdef HTTPLIB_ENABLED_HTTP3
+#define HTTPLIB_TEST_HTTP3 1
+#else
+#define HTTPLIB_TEST_HTTP3 0
+#endif
+
 #include <catch2/catch_test_macros.hpp>
 
 #define SKIP_WITHOUT_SSL()                        \
@@ -98,5 +104,14 @@
         if (!HTTPLIB_TEST_HTTP2)                    \
         {                                           \
             SKIP("requires HTTPLIB_ENABLED_HTTP2"); \
+        }                                           \
+    } while (false)
+
+#define SKIP_WITHOUT_HTTP3()                        \
+    do                                              \
+    {                                               \
+        if (!HTTPLIB_TEST_HTTP3)                    \
+        {                                           \
+            SKIP("requires HTTPLIB_ENABLED_HTTP3"); \
         }                                           \
     } while (false)

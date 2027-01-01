@@ -233,8 +233,9 @@ The client is split into three layers:
 at a time. `begin_exchange()` returns `error::already_in_use` while either the write slot or the
 read slot is occupied. Both eager requests (`async_send_request` and friends) and lazy
 `write_header` create their exchange through `begin_exchange()`, so both have a runtime guard
-rather than relying on caller discipline. The HTTP/2 frontend multiplexes: every `begin_exchange()`
-creates a new `http2_exchange` with its own stream, so several exchanges may be concurrent.
+rather than relying on caller discipline. The HTTP/2 and HTTP/3 frontends multiplex: every `begin_exchange()` creates a new
+`http2_exchange` / `http3_exchange` with its own stream, so several exchanges may be concurrent
+(e.g. with `when_all`).
 
 Slot semantics (HTTP/1):
 
@@ -276,13 +277,16 @@ All mutable state of `http2_frontend` (`bridge_`, `streams_`, `exchanges_`, `out
 two detached coroutines run the read and write loops, tagged by `generation_` + `session_active_`
 so an old loop exiting never touches the new session's state. Each `http2_exchange`'s strand-only
 fields (request/response buffers, state event) are updated on the connection strand, public async
-methods first `dispatch` onto the connection strand, and flow-control credit return after the body
-is consumed also happens on the strand. The frontend records streams as `weak_ptr` while exchanges
-hold a `shared_ptr` to the frontend, avoiding reference cycles. Per-stream timeouts use
-`util::async_event::wait_for` (`overall` starts from the fixed request start time, `step` resets on
-each wait, `never` waits indefinitely); expiry only sends `RST_STREAM(CANCEL)` for that stream and
-returns `timed_out` without closing the connection. When a loop exits or `close()` runs, the
-session notifies all in-flight exchanges with an error and closes the underlying stream.
+entry points `co_spawn` onto the connection strand so the child coroutine is associated with it
+(frontend callbacks contain no `co_await` and are invoked directly by the frontend strand loop),
+and flow-control credit return after the body is consumed also happens on the strand. The frontend
+records streams as `weak_ptr` while exchanges hold a `shared_ptr` to the frontend, avoiding
+reference cycles. Per-stream timeouts use `util::async_event::wait_for` (`overall` starts from the
+fixed request start time, `step` resets on each wait, `never` waits indefinitely); expiry only
+sends `RST_STREAM(CANCEL)` for that stream and returns `timed_out` without closing the connection.
+When a loop exits or `close()` runs, the session notifies all in-flight exchanges with an error and
+closes the underlying stream. `http3_frontend` follows the same strand contract (a single
+recv/send loop plus QUIC timers, without separate read/write coroutines); see [HTTP/3](http3.md).
 
 ### 3.5 Timeout accounting
 

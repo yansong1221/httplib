@@ -14,14 +14,16 @@ namespace httplib::client
     /**
      * @brief 客户端协议前端的公共基类：委托共享连接并维护 lazy writer 计数。
      *
-     * 各前端（http1 / http2 / 协议选择器）共用同一套逻辑端点标识、存活探测、关闭、
-     * 限速与 writer 计数实现，差异只留在各自的 has_active_session() /
+     * 各前端（http1 / http2 / 协议选择器 / http3）共用同一套逻辑端点标识、存活探测、
+     * 关闭、限速与 writer 计数实现，差异只留在各自的 has_active_session() /
      * begin_exchange() / 自定义 async_close() 等覆盖里。
      *
      * @tparam Derived 具体前端类型；同时提供 enable_shared_from_this<Derived> 语义，
      *         使派生类中的 shared_from_this() 仍返回具体类型。
+     * @tparam Connection 共享连接类型；默认 TCP/TLS 的 client_connection，
+     *         HTTP/3 前端传入 quic_connection（两者暴露同一组端点方法）。
      */
-    template <typename Derived>
+    template <typename Derived, typename Connection = client_connection>
     class client_frontend_base
         : public client_frontend
         , public std::enable_shared_from_this<Derived>
@@ -116,13 +118,13 @@ namespace httplib::client
         }
 
       protected:
-        explicit client_frontend_base(std::shared_ptr<client_connection> connection)
+        explicit client_frontend_base(std::shared_ptr<Connection> connection)
             : connection_(std::move(connection))
             , config_(connection_->config())
         {
         }
 
-        std::shared_ptr<client_connection> connection_;
+        std::shared_ptr<Connection> connection_;
         std::shared_ptr<client_config> config_;
         /// 存活的 lazy writer 数（含从未发送、已完成交换的空闲 writer）。
         std::atomic<std::size_t> live_writers_ { 0 };

@@ -85,8 +85,8 @@ tls.set_http_protocol(client::http_protocol::http1 | client::http_protocol::http
 ## Implementation layout
 
 - `lib/server/core/connection.hpp`: protocol-agnostic `server_connection` seam (`run()` / `abort()` /
-  `check_read_idle()`); the sibling HTTP/1 and HTTP/2 frontends both inherit it, leaving room for
-  HTTP/3.
+  `check_read_idle()`); the peer HTTP/1, HTTP/2 and HTTP/3 frontends all inherit it (HTTP/3 see
+  [HTTP/3](http3.md)).
 - `lib/server/core/protocol_detector.*`: neutral ingress negotiation connection driven by the
   listener's protocol set (mixed-listener plaintext/TLS probe, TLS handshake + ALPN, h2c preface
   sniff); it then hands the already-registered connection to `http1_session` or `http2_session` via

@@ -178,6 +178,7 @@ Per-topic docs live under `docs/en/`; this file keeps only what is needed to get
 | [Server Configuration](docs/en/server-config.md) | timeouts, size limits, `form_data`, compression |
 | [SSL/TLS](docs/en/tls.md) | server certificates, client verification, CA |
 | [HTTP/2 (server and client)](docs/en/http2.md) | h2c / TLS ALPN h2, coexistence with HTTP/1.1 on one port, client multiplexing, scope and limits |
+| [HTTP/3 (server and client)](docs/en/http3.md) | QUIC/UDP listeners, Alt-Svc injection, explicit http3 prior-knowledge, scope and limits |
 | [Static File Serving](docs/en/static-files.md) | mount points, directory listing, default documents, trailing-slash rules |
 | [Client Features](docs/en/client.md) | downloader, disk cache, proxy client |
 | [Database](docs/en/db.md) | connection pool, SQL building, row mapping, DTOs |

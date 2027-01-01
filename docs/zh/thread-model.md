@@ -188,8 +188,8 @@ accept 循环结束
 **并发能力由前端决定。** HTTP/1 前端单飞：同一时刻只允许一个交换。`begin_exchange()` 在写
 槽位或读槽位仍被占用时返回 `error::already_in_use`。eager 请求（`async_send_request` 及其族）
 与 lazy 的 `write_header` 都经 `begin_exchange()` 建立交换，因此都有运行期防护，不再依赖调用方
-自觉。HTTP/2 前端多路复用：每次 `begin_exchange()` 新建一个 `http2_exchange` 并分配独立流，
-可并发多个交换。
+自觉。HTTP/2 与 HTTP/3 前端多路复用：每次 `begin_exchange()` 分别新建一个 `http2_exchange` /
+`http3_exchange` 并分配独立流，可并发多个交换；三个前端均支持 `when_all` 式并发请求。
 
 槽位语义（HTTP/1）：
 
@@ -224,11 +224,13 @@ writer 析构（即使尚未发送或上一次交换已完成）。连接池通�
 等）只在连接 strand 上访问，不加锁。会话建立后 `co_spawn` 两个 detached 协程跑读循环与写循环，
 由 `generation_` + `session_active_` 标记会话代次，旧循环退出时不触碰新会话状态。每个
 `http2_exchange` 的 strand-only 字段（请求/响应缓冲、状态事件）在连接 strand 上更新，公开的
-异步接口先 `dispatch` 到连接 strand；响应体读取后的流控归还也在 strand 上完成。前端以
-`weak_ptr` 记录流表，交换持有前端 `shared_ptr`，避免引用环。每流超时用 `util::async_event` 的
-`wait_for`（`overall` 以请求开始时间为固定起点，`step` 每次等待重置，`never` 无限），超时只向
-该流发 `RST_STREAM(CANCEL)` 并返回 `timed_out`，不关闭连接。会话读/写循环退出或 `close()` 时
-统一以错误通知在途交换并关闭底层流。
+异步接口由入口 `co_spawn` 到连接 strand（子协程关联该执行器），前端回调无 `co_await`、由前端
+strand 循环直接调用；响应体读取后的流控归还也在 strand 上完成。前端以 `weak_ptr` 记录流表，
+交换持有前端 `shared_ptr`，避免引用环。每流超时用 `util::async_event` 的 `wait_for`（`overall`
+以请求开始时间为固定起点，`step` 每次等待重置，`never` 无限），超时只向该流发
+`RST_STREAM(CANCEL)` 并返回 `timed_out`，不关闭连接。会话读/写循环退出或 `close()` 时统一以
+错误通知在途交换并关闭底层流。`http3_frontend` 遵循同一 strand 契约（单循环收发 + QUIC
+定时器，无独立读/写协程），详见 [HTTP/3](http3.md)。
 
 ### 3.5 超时计时
 

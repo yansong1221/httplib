@@ -14,6 +14,8 @@
 
 namespace httplib::client
 {
+    class quic_connection;
+
     /**
      * @brief 校验客户端协议集合与端点传输方式是否匹配，并返回规范化集合。
      *
@@ -32,6 +34,11 @@ namespace httplib::client
 
     /// 按规范化后的协议集合构造对应前端（http1 / http2 / 混合 TLS 选择器）。
     std::shared_ptr<client_frontend> make_client_frontend(std::shared_ptr<client_connection> connection,
+                                                          httplib::http_protocol protocols,
+                                                          httplib::url::scheme scheme);
+
+    /// QUIC 形态重载：仅支持显式 `http_protocol::http3`（TLS 端点单独使用）。
+    std::shared_ptr<client_frontend> make_client_frontend(std::shared_ptr<quic_connection> connection,
                                                           httplib::http_protocol protocols,
                                                           httplib::url::scheme scheme);
 

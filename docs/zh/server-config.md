@@ -26,4 +26,4 @@ svr.set_compress_content_types([](std::string_view ct) {
 
 本地端点（例如 `listen(port=0)` 之后）可通过 `svr.local_endpoint()` 获取。
 
-监听端口可用 `server::http_protocol` 位枚举显式选择协议：`listen(host, port, protocols)` 用于明文（`http1` / `h2c`），`listen_tls(host, port, protocols)` 用于 TLS（`http1` / `http2`，经 ALPN 协商）。省略 `protocols` 或传 `http_protocol::none` 时保持兼容默认行为；未启用对应可选能力时选择相关协议会在配置期抛 `protocol_not_supported`。
+监听端口可用 `server::http_protocol` 位枚举显式选择协议：`listen(host, port, protocols)` 用于明文（`http1` / `h2c`），`listen_tls(host, port, protocols)` 用于 TLS（`http1` / `http2` 经 ALPN 协商；`http3` 经同端口 UDP/QUIC 提供，并在 HTTP/1、HTTP/2 响应上自动注入 `Alt-Svc`，详见 [HTTP/3](http3.md)）。省略 `protocols` 或传 `http_protocol::none` 时保持兼容默认行为；未启用对应可选能力时选择相关协议会在配置期抛 `protocol_not_supported`。

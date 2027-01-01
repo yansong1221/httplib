@@ -1,7 +1,6 @@
 #include "http/http2_bridge.hpp"
-#include "http/hop_by_hop.hpp"
 #include "http/message.h"
-#include "httplib/util/string_util.hpp"
+#include "http/nv_pairs.hpp"
 #include <cstring>
 #define NGHTTP2_NO_SSIZE_T
 #include <nghttp2/nghttp2.h>
@@ -24,88 +23,6 @@ namespace httplib::http
                 value.size(),
                 NGHTTP2_NV_FLAG_NONE,
             };
-        }
-
-        /// 把 request_message 转成 nghttp2_nv 数组：四个伪头在前，过滤逐跳头与 Host。
-        std::vector<nghttp2_nv>
-        build_request_nva(httplib::http::request_message const& msg,
-                          std::string_view scheme,
-                          std::string_view authority,
-                          std::string& method_text)
-        {
-            std::vector<nghttp2_nv> nva;
-            nva.reserve(msg.size() + 4);
-
-            std::string_view method = msg.method_string();
-            if (method.empty())
-            {
-                method = http::method_name(msg.method());
-            }
-            method_text.assign(method);
-            nva.push_back(make_nv(":method", method_text));
-
-            nva.push_back(make_nv(":scheme", scheme));
-
-            auto host = msg[http::field::host];
-            if (host.empty())
-            {
-                host = authority;
-            }
-            nva.push_back(make_nv(":authority", host));
-
-            std::string_view target = msg.target();
-            if (target.empty())
-            {
-                target = "/";
-            }
-            nva.push_back(make_nv(":path", target));
-
-            auto const connection_tokens = msg[http::field::connection];
-            for (auto it = msg.begin(); it != msg.end(); ++it)
-            {
-                auto const name = it->name_string();
-                if (name.empty() || name.front() == ':')
-                {
-                    continue;
-                }
-                if (util::iequals(name, "host"))
-                {
-                    continue;
-                }
-                if (http::is_hop_by_hop(name, connection_tokens))
-                {
-                    continue;
-                }
-                nva.push_back(make_nv(name, it->value()));
-            }
-            return nva;
-        }
-
-        /// 把 response_message 转成 nghttp2_nv 数组（:status 在前，逐跳头已过滤）。
-        /// nghttp2 的 submit_response2 / submit_headers 会复制 name/value，因此临时
-        /// 数组与 status 文本只需活到本函数返回前。
-        std::vector<nghttp2_nv>
-        build_response_nva(httplib::http::response_message const& msg, std::string& status_text)
-        {
-            std::vector<nghttp2_nv> nva;
-            nva.reserve(msg.size() + 1);
-            status_text = std::to_string(msg.result_int());
-            nva.push_back(make_nv(":status", status_text));
-            auto const connection_tokens = msg[httplib::http::field::connection];
-            for (auto it = msg.begin(); it != msg.end(); ++it)
-            {
-                auto const name = it->name_string();
-                if (name.empty() || name.front() == ':')
-                {
-                    continue;
-                }
-                if (http::is_hop_by_hop(name, connection_tokens))
-                {
-                    continue;
-                }
-                nva.push_back(make_nv(name, it->value()));
-            }
-            return nva;
         }
 
         http2_bridge*
@@ -411,7 +328,7 @@ namespace httplib::http
             return NGHTTP2_ERR_INVALID_STATE;
         }
         std::string method_text;
-        auto nva = build_request_nva(msg, scheme, authority, method_text);
+        auto nva = detail::build_request_nva<nghttp2_nv>(msg, scheme, authority, method_text, make_nv);
         nghttp2_data_provider2 provider {};
         provider.read_callback = &cb_read_stream_data;
         nghttp2_data_provider2 const* prd = end_stream_with_headers ? nullptr : &provider;
@@ -428,7 +345,7 @@ namespace httplib::http
             return false;
         }
         std::string status_text;
-        auto nva = build_response_nva(msg, status_text);
+        auto nva = detail::build_response_nva<nghttp2_nv>(msg, status_text, make_nv);
         nghttp2_data_provider2 provider {};
         provider.read_callback = &cb_read_stream_data;
         nghttp2_data_provider2 const* prd = end_stream_with_headers ? nullptr : &provider;
@@ -444,7 +361,7 @@ namespace httplib::http
             return false;
         }
         std::string status_text;
-        auto nva = build_response_nva(msg, status_text);
+        auto nva = detail::build_response_nva<nghttp2_nv>(msg, status_text, make_nv);
         return nghttp2_submit_headers(session_, NGHTTP2_FLAG_NONE, stream_id, nullptr, nva.data(), nva.size(), nullptr)
                == 0;
     }

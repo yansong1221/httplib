@@ -5,6 +5,7 @@
 #include "httplib/server/response.hpp"
 #include "httplib/server/router.hpp"
 #include "httplib/server/server.hpp"
+#include "server/core/alt_svc.hpp"
 #include "server/core/content_negotiation.hpp"
 #include "server/core/debug_timer.hpp"
 #include "server/core/dispatcher.hpp"
@@ -597,12 +598,13 @@ namespace httplib::server
             }
 
             boost::system::error_code write_ec;
-#ifdef HTTPLIB_ENABLED_COMPRESS
             if (!get_impl(resp).header_sent())
             {
+#ifdef HTTPLIB_ENABLED_COMPRESS
                 detail::apply_content_negotiation(req, resp, server_impl->get_compress_predicate());
-            }
 #endif
+                detail::apply_alt_svc(resp, server_impl->alt_svc_header());
+            }
             auto const wres = self.exchange_->try_write_response(req, resp, write_ec);
             if (wres == http1_exchange::sync_write_status::fallback)
             {

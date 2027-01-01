@@ -6,6 +6,9 @@
 #ifdef HTTPLIB_ENABLED_HTTP2
 #include "client/http2/http2_frontend.hpp"
 #endif
+#ifdef HTTPLIB_ENABLED_HTTP3
+#include "client/http3/http3_frontend.hpp"
+#endif
 #include <array>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/dispatch.hpp>
@@ -18,9 +21,9 @@ namespace httplib::client
 {
     namespace
     {
-        constexpr std::uint8_t known_protocol_bits = static_cast<std::uint8_t>(http_protocol::http1)
-                                                     | static_cast<std::uint8_t>(http_protocol::http2)
-                                                     | static_cast<std::uint8_t>(http_protocol::h2c);
+        constexpr std::uint8_t known_protocol_bits
+            = static_cast<std::uint8_t>(http_protocol::http1) | static_cast<std::uint8_t>(http_protocol::http2)
+              | static_cast<std::uint8_t>(http_protocol::h2c) | static_cast<std::uint8_t>(http_protocol::http3);
 
         bool
         has_unknown_bits(httplib::http_protocol protocols) noexcept
@@ -44,6 +47,7 @@ namespace httplib::client
         bool const has_http1 = has_protocol(protocols, http_protocol::http1);
         bool const has_http2 = has_protocol(protocols, http_protocol::http2);
         bool const has_h2c = has_protocol(protocols, http_protocol::h2c);
+        bool const has_http3 = has_protocol(protocols, http_protocol::http3);
 
         // 先校验传输方式匹配（与特性开关无关），再校验特性可用性。
         if (!tls)
@@ -75,6 +79,19 @@ namespace httplib::client
         if (has_h2c)
         {
             return boost::system::errc::make_error_code(boost::system::errc::invalid_argument);
+        }
+        if (has_http3)
+        {
+            // QUIC 走 prior knowledge，没有应用层协商回退，不能与 http1/http2 混选。
+            if (protocols != http_protocol::http3)
+            {
+                return boost::system::errc::make_error_code(boost::system::errc::invalid_argument);
+            }
+#if !defined(HTTPLIB_ENABLED_HTTP3) || !defined(HTTPLIB_ENABLED_SSL)
+            return boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported);
+#else
+            return {};
+#endif
         }
         if (has_http2)
         {
@@ -121,6 +138,26 @@ namespace httplib::client
         {
             return std::make_shared<http1_frontend>(std::move(connection));
         }
+        throw boost::system::system_error(
+            boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported),
+            "requested http protocol is not available");
+    }
+
+    std::shared_ptr<client_frontend>
+    make_client_frontend(std::shared_ptr<quic_connection> connection,
+                         httplib::http_protocol protocols,
+                         httplib::url::scheme /*scheme*/)
+    {
+        if (protocols == http_protocol::none)
+        {
+            protocols = http_protocol::http1;
+        }
+#ifdef HTTPLIB_ENABLED_HTTP3
+        if (protocols == http_protocol::http3)
+        {
+            return std::make_shared<http3_frontend>(std::move(connection));
+        }
+#endif
         throw boost::system::system_error(
             boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported),
             "requested http protocol is not available");

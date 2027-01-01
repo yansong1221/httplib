@@ -183,6 +183,41 @@ else()
     message(STATUS "HTTPLIB: skipping httplib_test_http2 (HTTPLIB_ENABLED_HTTP2=OFF)")
 endif()
 
+if(HTTPLIB_ENABLED_HTTP3)
+    find_package(ngtcp2 CONFIG QUIET)
+    if(NOT TARGET ngtcp2::ngtcp2)
+        find_path(NGTCP2_INCLUDE_DIR NAMES ngtcp2/ngtcp2.h REQUIRED)
+        find_library(NGTCP2_LIBRARY NAMES ngtcp2 libngtcp2 REQUIRED)
+        find_library(NGTCP2_CRYPTO_OSSL_LIBRARY NAMES ngtcp2_crypto_ossl libngtcp2_crypto_ossl REQUIRED)
+        add_library(ngtcp2::ngtcp2 UNKNOWN IMPORTED)
+        set_target_properties(ngtcp2::ngtcp2 PROPERTIES
+            IMPORTED_LOCATION "${NGTCP2_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${NGTCP2_INCLUDE_DIR}")
+        add_library(ngtcp2::ngtcp2_crypto_ossl UNKNOWN IMPORTED)
+        set_target_properties(ngtcp2::ngtcp2_crypto_ossl PROPERTIES
+            IMPORTED_LOCATION "${NGTCP2_CRYPTO_OSSL_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${NGTCP2_INCLUDE_DIR}"
+            INTERFACE_LINK_LIBRARIES "ngtcp2::ngtcp2;OpenSSL::SSL")
+    endif()
+    find_package(nghttp3 CONFIG QUIET)
+    if(NOT TARGET nghttp3::nghttp3)
+        find_path(NGHTTP3_INCLUDE_DIR NAMES nghttp3/nghttp3.h REQUIRED)
+        find_library(NGHTTP3_LIBRARY NAMES nghttp3 libnghttp3 REQUIRED)
+        add_library(nghttp3::nghttp3 UNKNOWN IMPORTED)
+        set_target_properties(nghttp3::nghttp3 PROPERTIES
+            IMPORTED_LOCATION "${NGHTTP3_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${NGHTTP3_INCLUDE_DIR}")
+    endif()
+    add_httplib_test(httplib_test_http3 http3
+        http3_test.cpp
+        client_http3_test.cpp
+    )
+    target_link_libraries(httplib_test_http3 PRIVATE
+        ngtcp2::ngtcp2 ngtcp2::ngtcp2_crypto_ossl nghttp3::nghttp3)
+else()
+    message(STATUS "HTTPLIB: skipping httplib_test_http3 (HTTPLIB_ENABLED_HTTP3=OFF)")
+endif()
+
 # 数据库核心模块始终编译；各后端套件在自己的 TU 里按后端宏
 # 编译成 skip 用例（see tests/feature_flags.hpp）。
 add_httplib_test(httplib_test_db db
@@ -197,3 +232,7 @@ add_httplib_test(httplib_test_db db
     odbc_test.cpp
     sqlite_test.cpp
 )
+# 共享库构建会剔除引用 lib/ 内部头的白盒 db 套件；若所有后端又都关闭，
+# 剩余用例全部 SKIP，Catch2 以「无测试运行」退出码 4 结束。向 ctest 声明
+# 该退出码为 skip，避免被误报为失败（其他配置不受影响：实际运行时退出码为 0）。
+set_tests_properties(httplib_test_db PROPERTIES SKIP_RETURN_CODE 4)

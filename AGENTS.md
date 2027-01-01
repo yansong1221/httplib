@@ -28,6 +28,7 @@ cmake --build .
   `-DHTTPLIB_ENABLED_DATABASE_SQLITE=ON` (SQLite3), `-DHTTPLIB_ENABLED_DATABASE_MYSQL=ON`
   (Boost.MySQL 1.85+ / Boost.Charconv), `-DHTTPLIB_ENABLED_DATABASE_ODBC=ON` (unixODBC / `odbc32`).
   Disabled backends are not registered; `connect()` fails with `unknown_backend`.
+- Add `-DHTTPLIB_ENABLED_HTTP3=ON` for HTTP/3 over QUIC (requires SSL; ngtcp2 + nghttp3).
 - JWT is ON by default (`-DHTTPLIB_ENABLED_JWT=OFF` to disable); delegates to jwt-cpp + OpenSSL.
 - Add `-DHTTPLIB_ENABLED_HTTP2=ON` for the HTTP/2 frontends (requires nghttp2; TLS ALPN h2 needs SSL). `nghttp2` is a `PRIVATE` dependency; when OFF, `lib/server/http2/`, `lib/client/http2/` and the shared `/http/http2_bridge.*` are excluded from the build. Server and client both support h2c prior-knowledge + TLS ALPN h2; the client defaults to HTTP/1.1 (`none` = `http1`) and opts in via `http_client::set_http_protocol()`.
 
@@ -125,6 +126,7 @@ Violating any of these introduces a data race or undefined behavior. `docs/zh/th
 - **Run `clang-format` with the repository `.clang-format` on every file you create or edit (`clang-format -i <files>`) after finishing the code change; do not hand-format.**
 - **Write comments in Boost.Asio Doxygen style**: use `/** ... */` blocks with `@brief`, `@param`, `@return`, `@par`, `@note`, `@warning` for public declarations and documented types; use brief `//` comments for non-public implementation rationale (explain intent, invariants and concurrency contracts rather than restating the code).
 - MSVC requires `/bigobj` (set in CMake for the library, tests and every example).
+- **No pass-through forwarding wrappers**: 共用逻辑收敛到共用函数/模板后，调用方直接在调用点实例化或调用它，不要再保留「参数原样转给另一个函数」的一层薄包装（如 `f(a,b) { return detail::f<T>(a,b,hook); }`）。这类转发层只增加跳转和阅读成本，不承载协议差异；确实需要封装的是协议差异本身（如 `make_nv` 的类型与 flag 常量），不是调用路径。
 - **Commit messages** follow `type(scope): 描述`（如 `fix(server): 修复长连接 arena 重置时的悬垂引用`、`perf(http): ...`、`refactor(server): ...`、`docs(style): ...`、`feat(server): ...`）——类型与 scope 必填，描述用中文，不省略 scope。
 
 ## Optional features
@@ -135,6 +137,7 @@ Violating any of these introduces a data race or undefined behavior. `docs/zh/th
   - **SSL**：`use_ssl` / `http_stream::create` 等抛/返回 `protocol_not_supported`（`server_impl.cpp`、`http_stream.hpp` 的 `#else` 分支）。
   - **JWT**：`lib/jwt/*.cpp` 与 `server/middleware/jwt_auth.cpp` 各自以 `#ifdef/#else` 双段编译，失效桩段兜底定义全部公共入口——对象构造/移动正常（空壳），纯查询接口静默返回默认值，带 `error_code&` 的入口置 `jwt::error::not_enabled`，`sign()` 返回该错误的 result；`jwt_auth_middleware::before()` 抛 `not_enabled` 拒绝请求（不可静默放行）。
   - **DATABASE**：核心模块常编；未启用的后端不注册，`connect` / `make_pool` 经注册表返回 `db: unknown backend '...'` 错误码。
+  - **HTTP3**：无独立公共类型，仅 `http_protocol::http3` 位生效面。未启用时服务端 `listen_tls(http3)` 与客户端 `set_http_protocol(http3)` 在配置期抛 `protocol_not_supported`；`lib/CMakeLists.txt` 排除 `/server/http3/`、`/client/http3/` 与 `/http/http3_bridge\.`。
   - **COMPRESS**：无公共 API，仅 lib 内部 TU 门控。`compress/compressor_error.hpp` 只放 `error` 与 `make_error_code`——四套编解码头（gzip/zlib/zstd/brotli）和把异常收敛成 `error_code` 的 `map_*_error` 只属于 `compressor.cpp`，**不要**把它们挪回头文件：这条包含链经 `body_writer.hpp` 进了十多个 TU，是单 TU 前端时间的大头。
 - `HTTPLIB_ENABLED_UNITY_BUILD` turns on CMAKE_UNITY_BUILD for the library; tests stay TU-isolated. `HTTPLIB_ENABLED_PCH` (default ON) adds a precompiled header of Boost.Asio to the library, tests and examples. `HTTPLIB_ENABLED_SIMD` (default ON) enables the internal SSE2/NEON scan primitives in `lib/util/simd.hpp`; turn it OFF to force the scalar fallback. It is a PRIVATE build definition and does not affect the public headers or ABI. `HTTPLIB_ENABLED_EXAMPLES` / `HTTPLIB_ENABLED_TESTS` default ON for root builds.
 - `HTTPLIB_SHARED_LIBRARY` switches library type; `HTTPLIB_API` controls dllimport/dllexport on Windows.

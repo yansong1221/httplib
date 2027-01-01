@@ -73,7 +73,7 @@ tls.set_http_protocol(client::http_protocol::http1 | client::http_protocol::http
 ## 实现位置
 
 - `lib/server/core/connection.hpp`：`server_connection` 协议无关连接接缝（`run()` / `abort()` /
-  `check_read_idle()`），HTTP/1 与 HTTP/2 两条平级前端共同继承，为后续 HTTP/3 预留。
+  `check_read_idle()`），HTTP/1、HTTP/2 与 HTTP/3 三条平级前端共同继承（HTTP/3 见 [HTTP/3](http3.md)）。
 - `lib/server/core/protocol_detector.*`：中立的接入探测连接，按监听协议集合负责传输协商（混合
   监听的明文/TLS 探测、TLS 握手与 ALPN、h2c 前导字节判定），随后通过 `handoff_connection()` 把同一条
   已注册连接交给 `http1_session` 或 `http2_session`（`active_sessions` 计数不变）。

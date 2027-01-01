@@ -18,6 +18,13 @@ if(NOT HTTPLIB_ENABLED_HTTP2)
     list(FILTER HTTPLIB_SOURCE_FILES EXCLUDE REGEX "/client/http2/")
     list(FILTER HTTPLIB_SOURCE_FILES EXCLUDE REGEX "/http/http2_bridge\\.")
 endif()
+if(NOT HTTPLIB_ENABLED_HTTP3)
+    # HTTP/3（QUIC）前端与共用桥接器依赖 ngtcp2 + nghttp3，未启用时相关目录/文件不参与编译
+    #（其他 TU 已用 HTTPLIB_ENABLED_HTTP3 门控相应分支）。
+    list(FILTER HTTPLIB_SOURCE_FILES EXCLUDE REGEX "/server/http3/")
+    list(FILTER HTTPLIB_SOURCE_FILES EXCLUDE REGEX "/client/http3/")
+    list(FILTER HTTPLIB_SOURCE_FILES EXCLUDE REGEX "/http/http3_bridge\\.")
+endif()
 source_group(TREE ${HTTPLIB_LIB_DIR} PREFIX "lib" FILES ${HTTPLIB_SOURCE_FILES})
 
 find_package(Boost REQUIRED COMPONENTS asio json url uuid CONFIG)
@@ -115,6 +122,36 @@ if(HTTPLIB_ENABLED_HTTP2)
             INTERFACE_INCLUDE_DIRECTORIES "${NGHTTP2_INCLUDE_DIR}")
     endif()
     target_link_libraries(${MODULE} PRIVATE nghttp2::nghttp2)
+endif()
+
+if(HTTPLIB_ENABLED_HTTP3)
+    # ngtcp2（OpenSSL 后端）+ nghttp3 只被 HTTP/3 前端内部（服务端与客户端共用）使用，
+    # 按 PRIVATE 依赖链接；vcpkg 同时安装 CMake config，找不到时回退到头/库查找。
+    find_package(ngtcp2 CONFIG QUIET)
+    if(NOT TARGET ngtcp2::ngtcp2)
+        find_path(NGTCP2_INCLUDE_DIR NAMES ngtcp2/ngtcp2.h REQUIRED)
+        find_library(NGTCP2_LIBRARY NAMES ngtcp2 libngtcp2 REQUIRED)
+        find_library(NGTCP2_CRYPTO_OSSL_LIBRARY NAMES ngtcp2_crypto_ossl libngtcp2_crypto_ossl REQUIRED)
+        add_library(ngtcp2::ngtcp2 UNKNOWN IMPORTED)
+        set_target_properties(ngtcp2::ngtcp2 PROPERTIES
+            IMPORTED_LOCATION "${NGTCP2_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${NGTCP2_INCLUDE_DIR}")
+        add_library(ngtcp2::ngtcp2_crypto_ossl UNKNOWN IMPORTED)
+        set_target_properties(ngtcp2::ngtcp2_crypto_ossl PROPERTIES
+            IMPORTED_LOCATION "${NGTCP2_CRYPTO_OSSL_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${NGTCP2_INCLUDE_DIR}"
+            INTERFACE_LINK_LIBRARIES "ngtcp2::ngtcp2;OpenSSL::SSL")
+    endif()
+    find_package(nghttp3 CONFIG QUIET)
+    if(NOT TARGET nghttp3::nghttp3)
+        find_path(NGHTTP3_INCLUDE_DIR NAMES nghttp3/nghttp3.h REQUIRED)
+        find_library(NGHTTP3_LIBRARY NAMES nghttp3 libnghttp3 REQUIRED)
+        add_library(nghttp3::nghttp3 UNKNOWN IMPORTED)
+        set_target_properties(nghttp3::nghttp3 PROPERTIES
+            IMPORTED_LOCATION "${NGHTTP3_LIBRARY}"
+            INTERFACE_INCLUDE_DIRECTORIES "${NGHTTP3_INCLUDE_DIR}")
+    endif()
+    target_link_libraries(${MODULE} PRIVATE ngtcp2::ngtcp2 ngtcp2::ngtcp2_crypto_ossl nghttp3::nghttp3)
 endif()
 # 数据库核心模块无外部依赖；每个后端只查找/链接自己需要的依赖，
 # 未启用的后端 TU 整体为空。

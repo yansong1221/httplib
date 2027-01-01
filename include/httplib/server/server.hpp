@@ -195,7 +195,7 @@ namespace httplib::server
          *                  明文/TLS 混合探测，否则为明文；默认协议集合为 `http1`，启用 HTTP/2
          *                  时额外允许 `http2` 与 `h2c`。
          *
-         * @throws std::invalid_argument @p protocols 包含只适用于 TLS 的 `http2` 位。
+         * @throws std::invalid_argument @p protocols 包含只适用于 TLS 的 `http2`/`http3` 位。
          * @throws boost::system::system_error 选择 `h2c` 但库未启用 HTTP/2 支持。
          *
          * @return 指向本服务器的引用。
@@ -226,16 +226,20 @@ namespace httplib::server
          *
          * @param host 要绑定的地址，例如 @c "127.0.0.1"。
          * @param port 要绑定的端口；为 0 时由内核分配。
-         * @param protocols 允许的协议集合，只能包含 @ref http_protocol::http1 与/或
-         *                  @ref http_protocol::http2。TLS 握手通过 ALPN 协商：允许 `http2`
-         *                  且客户端选择 `h2` 时进入 HTTP/2 前端；否则仅当允许 `http1` 时进入
-         *                  HTTP/1 前端，否则关闭连接。省略或传 @ref http_protocol::none 时使用
-         *                  兼容默认行为：默认协议集合为 `http1`，启用 HTTP/2 时额外允许
-         *                  `http2`（ALPN 协商）。
+         * @param protocols 允许的协议集合，只能包含 @ref http_protocol::http1、
+         *                  @ref http_protocol::http2 与/或 @ref http_protocol::http3。
+         *                  TCP 监听（存在 `http1`/`http2` 位时）：TLS 握手通过 ALPN 协商，允许
+         *                  `http2` 且客户端选择 `h2` 时进入 HTTP/2 前端；否则仅当允许 `http1`
+         *                  时进入 HTTP/1 前端，否则关闭连接。包含 `http3` 时在同一端口额外打开
+         *                  UDP/QUIC 监听（仅 `http3` 时不创建 TCP acceptor）；HTTP/1、HTTP/2
+         *                  响应在未关闭 Alt-Svc 注入时自动携带 @c Alt-Svc 指向该端口。省略或传
+         *                  @ref http_protocol::none 时使用兼容默认行为：默认协议集合为 `http1`，
+         *                  启用 HTTP/2 时额外允许 `http2`（ALPN 协商）。
          *
-         * @throws std::invalid_argument @p protocols 包含只适用于明文的 `h2c` 位。
+         * @throws std::invalid_argument @p protocols 包含只适用于明文的 `h2c` 位，或包含未知位。
          * @throws boost::system::system_error 库未启用 SSL、尚未配置证书，或选择 `http2`
-         *                                   但库未启用 HTTP/2 支持。
+         *                                   但库未启用 HTTP/2 支持，或选择 `http3` 但库未启用
+         *                                   HTTP/3 支持。
          *
          * @par 线程安全
          * 配置阶段。必须在服务器启动前调用。
@@ -561,6 +565,20 @@ namespace httplib::server
          * 配置阶段。必须在服务器启动前调用。
          */
         void set_ssl_file(fs::path const& cert_file, fs::path const& key_file, std::string passwd = {});
+
+        /**
+         * @brief 控制是否在 HTTP/1、HTTP/2 响应中自动注入 @c Alt-Svc 头。
+         *
+         * 默认开启。仅当监听协议集合包含 @ref http_protocol::http3 时生效：
+         * HTTP/1、HTTP/2 响应在尚未发送、且用户没有自行设置 @c Alt-Svc 头时追加
+         * @c Alt-Svc: h3=":<port>"; ma=86400；HTTP/3 响应本身不注入。
+         *
+         * @param enabled 为 @c false 时关闭自动注入。
+         *
+         * @par 线程安全
+         * 配置阶段。必须在服务器启动前调用。
+         */
+        void set_alt_svc(bool enabled);
 
       private:
         http_server(http_server const&) = delete;

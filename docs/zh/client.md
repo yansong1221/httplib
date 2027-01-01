@@ -42,7 +42,8 @@ client.set_download_rate_limit(1024 * 1024);
 
 ## HTTP/2
 
-默认客户端保持 HTTP/1.1；通过 `set_http_protocol()` 显式选择协议集合（详见 [HTTP/2](http2.md)）。
+默认客户端保持 HTTP/1.1；通过 `set_http_protocol()` 显式选择协议集合（详见 [HTTP/2](http2.md)；
+TLS 端点上的 HTTP/3 见 [HTTP/3](http3.md)）。
 连接池按 `(host, port, scheme, protocols)` 分组复用连接：通过 `async_acquire()` 的协议参数指定
 策略（默认 HTTP/1.1），池在新建与归还连接时按该策略配置连接；不合法组合通过句柄错误返回。
 
@@ -54,9 +55,12 @@ tls_client.set_http_protocol(client::http_protocol::http1 | client::http_protoco
 auto handle = co_await pool.async_acquire("http://127.0.0.1:8080", client::http_protocol::h2c);
 ```
 
-HTTP/2 前端支持同一 `http_client` 上的并发多路复用（每个请求一条独立流），逐流超时只
-`RST_STREAM(CANCEL)` 该流，连接与其他流保持可用。不合法组合抛 `std::invalid_argument`，
-未编译进库的能力抛 `protocol_not_supported`。
+HTTP/2 与 HTTP/3 前端均支持同一 `http_client` 上的并发多路复用（每个请求一条独立流），
+可直接在同一个 client 上并发 `co_await` 多个请求（例如 `httplib::util::when_all`）：
+`tls_client.set_http_protocol(client::http_protocol::http3)` 后用同一句柄并发发起多条
+`async_get`。逐流超时只取消该流（HTTP/2 发 `RST_STREAM(CANCEL)`，HTTP/3 重置该 QUIC 流），
+连接与其他流保持可用。不合法组合抛 `std::invalid_argument`，未编译进库的能力抛
+`protocol_not_supported`。
 
 ## Downloader
 

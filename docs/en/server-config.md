@@ -29,6 +29,8 @@ The local endpoint (useful after `listen(port=0)`) is available via `svr.local_e
 
 A listening port can select protocols explicitly with the `server::http_protocol` bit enum:
 `listen(host, port, protocols)` for plaintext (`http1` / `h2c`) and `listen_tls(host, port, protocols)`
-for TLS (`http1` / `http2`, negotiated via ALPN). Omitting `protocols` or passing
+for TLS (`http1` / `http2` negotiated via ALPN; `http3` is served over UDP/QUIC on the same port and
+auto-injects `Alt-Svc` into HTTP/1 and HTTP/2 responses, see [HTTP/3](http3.md)). Omitting
+`protocols` or passing
 `http_protocol::none` keeps the compatibility defaults; selecting a protocol whose optional feature is
 not compiled throws `protocol_not_supported` during configuration.

@@ -2,6 +2,7 @@
 #include "httplib/server/response.hpp"
 #include "httplib/server/router.hpp"
 #include "httplib/util/use_awaitable.hpp"
+#include "server/core/alt_svc.hpp"
 #include "server/core/content_negotiation.hpp"
 #include "server/core/debug_timer.hpp"
 #include "server/core/dispatcher.hpp"
@@ -153,71 +154,19 @@ namespace httplib::server
     void
     http2_session::on_headers_begin(std::int32_t stream_id, bool trailers)
     {
-        if (transport_closed_)
-        {
-            return;
-        }
-        if (trailers)
-        {
-            if (auto* ex = find_stream(stream_id))
-            {
-                ex->begin_headers(true);
-            }
-            return;
-        }
-        auto exchange = std::make_shared<http2_exchange>(*this,
-                                                         stream_id,
-                                                         server_impl_->header_limit(),
-                                                         server_impl_->body_limit());
-        exchange->begin_headers(false);
-        streams_.emplace(stream_id, std::move(exchange));
+        stream_headers_begin(stream_id, trailers);
     }
 
     void
     http2_session::on_header(std::int32_t stream_id, std::string_view name, std::string_view value, bool trailers)
     {
-        auto* ex = find_stream(stream_id);
-        if (!ex || ex->is_closed())
-        {
-            return;
-        }
-        ex->on_header(name, value, trailers);
+        stream_header(stream_id, name, value, trailers);
     }
 
     void
     http2_session::on_headers_complete(std::int32_t stream_id, bool trailers, bool end_stream)
     {
-        auto* ex = find_stream(stream_id);
-        if (!ex || ex->is_closed())
-        {
-            return;
-        }
-        ex->finish_headers(trailers, end_stream);
-        if (trailers)
-        {
-            return;
-        }
-        if (ex->header_too_large())
-        {
-            reject_stream(stream_id, 431);
-            return;
-        }
-        if (ex->body_too_large())
-        {
-            reject_stream(stream_id, 413);
-            return;
-        }
-        if (ex->malformed())
-        {
-            reject_stream(stream_id, 400);
-            return;
-        }
-        auto it = streams_.find(stream_id);
-        if (it == streams_.end())
-        {
-            return;
-        }
-        start_stream(it->second);
+        stream_headers_complete(stream_id, trailers, end_stream);
     }
 
     void
@@ -395,6 +344,7 @@ namespace httplib::server
 #ifdef HTTPLIB_ENABLED_COMPRESS
             detail::apply_content_negotiation(req, resp, server_impl_->get_compress_predicate());
 #endif
+            detail::apply_alt_svc(resp, server_impl_->alt_svc_header());
             auto const write_ec
                 = co_await resp_impl.writer().write_message_coalesced(req.method() == httplib::http::method::head);
             if (write_ec)

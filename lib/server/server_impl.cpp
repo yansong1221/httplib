@@ -11,10 +11,15 @@
 #include "response_impl.hpp"
 #include "reverse_proxy_impl.h"
 #include "router_handle.h"
+#include "server/core/alt_svc.hpp"
 #include "server/core/protocol_detector.hpp"
 #include "server/http1/http1_session.hpp"
 #ifdef HTTPLIB_ENABLED_HTTP2
 #include "server/http2/http2_session.hpp"
+#endif
+#ifdef HTTPLIB_ENABLED_HTTP3
+#include "server/http3/http3_session.hpp"
+#include "server/http3/quic_listener.hpp"
 #endif
 #include "upstream_group.hpp"
 #include "util/logging.hpp"
@@ -22,6 +27,8 @@
 #include <algorithm>
 #include <boost/algorithm/string/join.hpp>
 #include <boost/asio/async_result.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/ip/udp.hpp>
 #include <boost/asio/socket_base.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
@@ -184,6 +191,10 @@ namespace httplib::server
         {
             throw std::invalid_argument("http_protocol::http2 is only valid for TLS listeners");
         }
+        if (has_protocol(protocols, http_protocol::http3))
+        {
+            throw std::invalid_argument("http_protocol::http3 is only valid for TLS listeners");
+        }
 #ifndef HTTPLIB_ENABLED_HTTP2
         if (has_protocol(protocols, http_protocol::h2c))
         {
@@ -218,6 +229,13 @@ namespace httplib::server
         {
             throw std::invalid_argument("http_protocol::h2c is only valid for plaintext listeners");
         }
+#ifndef HTTPLIB_ENABLED_HTTP3
+        if (has_protocol(protocols, http_protocol::http3))
+        {
+            throw boost::system::system_error(
+                boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
+        }
+#endif
 #ifdef HTTPLIB_ENABLED_SSL
 #ifndef HTTPLIB_ENABLED_HTTP2
         if (has_protocol(protocols, http_protocol::http2))
@@ -250,51 +268,115 @@ namespace httplib::server
         tcp::resolver resolver(workers_.control_executor());
         auto results = resolver.resolve(host, std::to_string(port));
         auto endp = tcp::endpoint(*results.begin());
+        boost::system::error_code ec;
+
+        bool const want_udp = has_protocol(protocols, http_protocol::http3);
+        bool const want_tcp = !want_udp || has_protocol(protocols, http_protocol::http1)
+                              || has_protocol(protocols, http_protocol::http2)
+                              || has_protocol(protocols, http_protocol::h2c);
+        if (!want_tcp && !want_udp)
+        {
+            throw std::invalid_argument("at least one listen protocol is required");
+        }
+
         // 每核一个绑定同一地址端口的监听 acceptor，接受循环跑在本核线程上，接受后
         // 就地登记本核 session，无跨核投递。Linux/BSD/macOS 用 SO_REUSEPORT，内核按
         // 四元组哈希把新连接分发到各核；Windows 没有 SO_REUSEPORT，多监听同端口时
         // 连接会集中到单个 acceptor，因此只在 core 0 建立一个监听 acceptor，接受后
         // 再把连接轮询投递到各核（见 accept_loop_core）。
         tcp::endpoint bind_endp = endp;
-        boost::system::error_code ec;
-        for (auto& core : workers_.cores())
+        if (want_tcp)
         {
+            for (auto& core : workers_.cores())
+            {
 #ifdef _WIN32
-            if (core->index != 0)
-            {
-                break;
-            }
-#endif
-            auto ac = std::make_unique<tcp::acceptor>(core->executor);
-            ac->open(endp.protocol());
-            ac->set_option(tcp::acceptor::reuse_address(true));
-#ifdef SO_REUSEPORT
-            int const one = 1;
-            if (::setsockopt(ac->native_handle(), SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)) != 0)
-            {
-                throw boost::system::system_error(boost::system::error_code(errno, boost::system::system_category()));
-            }
-#endif
-            if (bind_endp.port() == 0)
-            {
-                // 端口 0：首个核先绑定拿到内核分配的端口，其余核绑定同一端口。
-                ac->bind(bind_endp);
-                local_endpoint_ = ac->local_endpoint(ec);
-                if (!ec)
+                if (core->index != 0)
                 {
-                    bind_endp = local_endpoint_;
+                    break;
                 }
+#endif
+                auto ac = std::make_unique<tcp::acceptor>(core->executor);
+                ac->open(endp.protocol());
+                ac->set_option(tcp::acceptor::reuse_address(true));
+#ifdef SO_REUSEPORT
+                int const one = 1;
+                if (::setsockopt(ac->native_handle(), SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)) != 0)
+                {
+                    throw boost::system::system_error(
+                        boost::system::error_code(errno, boost::system::system_category()));
+                }
+#endif
+                if (bind_endp.port() == 0)
+                {
+                    // 端口 0：首个核先绑定拿到内核分配的端口，其余核绑定同一端口。
+                    ac->bind(bind_endp);
+                    local_endpoint_ = ac->local_endpoint(ec);
+                    if (!ec)
+                    {
+                        bind_endp = local_endpoint_;
+                    }
+                }
+                else
+                {
+                    ac->bind(bind_endp);
+                }
+                ac->listen(net::socket_base::max_listen_connections);
+                core->acceptor = std::move(ac);
             }
-            else
-            {
-                ac->bind(bind_endp);
-            }
-            ac->listen(net::socket_base::max_listen_connections);
-            core->acceptor = std::move(ac);
+            local_endpoint_ = workers_.core(0).acceptor->local_endpoint(ec);
         }
-        local_endpoint_ = workers_.core(0).acceptor->local_endpoint(ec);
+
+#ifdef HTTPLIB_ENABLED_HTTP3
+        if (want_udp)
+        {
+            using udp = net::ip::udp;
+            udp::endpoint udp_endp(endp.address(), want_tcp ? local_endpoint_.port() : port);
+            for (auto& core : workers_.cores())
+            {
+#ifdef _WIN32
+                if (core->index != 0)
+                {
+                    break;
+                }
+#endif
+                udp::socket sock(core->executor);
+                sock.open(udp_endp.protocol());
+                sock.set_option(udp::socket::reuse_address(true));
+#ifdef SO_REUSEPORT
+                int const one = 1;
+                if (::setsockopt(sock.native_handle(), SOL_SOCKET, SO_REUSEPORT, &one, sizeof(one)) != 0)
+                {
+                    throw boost::system::system_error(
+                        boost::system::error_code(errno, boost::system::system_category()));
+                }
+#endif
+                if (udp_endp.port() == 0)
+                {
+                    sock.bind(udp_endp);
+                    auto const bound = sock.local_endpoint(ec);
+                    if (!ec)
+                    {
+                        udp_endp = bound;
+                        local_endpoint_ = tcp::endpoint(bound.address(), bound.port());
+                    }
+                }
+                else
+                {
+                    sock.bind(udp_endp);
+                }
+                core->udp_listener = std::make_shared<quic_listener>(std::move(sock), this, core->index);
+            }
+        }
+#else
+        if (want_udp)
+        {
+            throw boost::system::system_error(
+                boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
+        }
+#endif
         transport_ = transport;
         protocols_ = protocols;
+        refresh_alt_svc_header();
         workers_.set_listening(true);
 #ifdef _WIN32
         constexpr char const* acceptor_desc = "single acceptor";
@@ -302,11 +384,12 @@ namespace httplib::server
         constexpr char const* acceptor_desc = "per-core acceptors";
 #endif
         LOG_INFO(get_logger(),
-                 "Http Server Listen on: [{}:{}] ({} workers, {})",
+                 "Http Server Listen on: [{}:{}] ({} workers, {}{})",
                  local_endpoint_.address().to_string(),
                  local_endpoint_.port(),
                  workers_.core_count(),
-                 acceptor_desc);
+                 want_tcp ? acceptor_desc : "udp only",
+                 want_udp ? (want_tcp ? ", udp/quic" : "") : "");
     }
 
     std::future<boost::system::error_code>
@@ -378,6 +461,12 @@ namespace httplib::server
                                   }
                                   if (c.stopping)
                                   {
+#ifdef HTTPLIB_ENABLED_HTTP3
+                                      if (c.udp_listener)
+                                      {
+                                          c.udp_listener->stop();
+                                      }
+#endif
                                       return;
                                   }
                                   c.stopping = true;
@@ -385,6 +474,12 @@ namespace httplib::server
                                   {
                                       s.abort();
                                   }
+#ifdef HTTPLIB_ENABLED_HTTP3
+                                  if (c.udp_listener)
+                                  {
+                                      c.udp_listener->stop();
+                                  }
+#endif
                               });
                 }
                 LOG_TRACE(get_logger(), "[server] stopping, {} cores with active sessions", active_cores_.load());
@@ -434,62 +529,97 @@ namespace httplib::server
                     // 每核时间轮为 single_threaded：启停必须回到所属核线程执行并等待完成。
                     co_await core->scheduler->async_start();
                 }
-                // 每核一个绑定同端口的 listener，各核在本核线程上接受连接并就地登记
-                // 本核 session；等全部接受循环因停机退出后再排空会话。
+                // 每核一个绑定同端口的监听器（TCP acceptor 与/或 QUIC UDP 监听器），
+                // 各核在本核线程上接受连接并就地登记本核 session；等全部监听循环因停机
+                // 退出后再排空会话。
                 auto group = std::make_shared<detail::accept_loop_group>();
-                group->remaining.store(workers_.core_count(), std::memory_order_release);
+                std::size_t loop_count = 0;
+                for (auto& core : workers_.cores())
+                {
+                    if (core->acceptor)
+                    {
+                        ++loop_count;
+                    }
+#ifdef HTTPLIB_ENABLED_HTTP3
+                    if (core->udp_listener)
+                    {
+                        ++loop_count;
+                    }
+#endif
+                }
+                group->remaining.store(loop_count, std::memory_order_release);
                 group->done = std::make_shared<util::async_event>(workers_.control_executor());
+                if (loop_count == 0)
+                {
+                    (void)group->done->notify_all();
+                }
                 for (auto& core : workers_.cores())
                 {
                     // 协程 lambda 必须整体交给 co_spawn（由 Asio 把闭包移入协程帧）；
                     // 若先调用成 awaitable 再传，闭包仍在本轮循环的栈上，下一轮覆写
                     // 捕获值会让各核协程读到同一个 index。
-                    net::co_spawn(
-                        core->executor,
-                        [self = shared_from_this(), index = core->index, group]() -> net::awaitable<void>
-                        {
-                            boost::system::error_code loop_ec;
-                            try
+                    if (core->acceptor)
+                    {
+                        net::co_spawn(
+                            core->executor,
+                            [self = shared_from_this(), index = core->index, group]() -> net::awaitable<void>
                             {
-                                loop_ec = co_await self->accept_loop_core(index);
-                            }
-                            catch (std::exception const& e)
-                            {
-                                LOG_ERROR(self->get_logger(), "accept loop exception: {}", e.what());
-                                loop_ec = net::error::make_error_code(net::error::fault);
-                            }
-                            catch (...)
-                            {
-                                LOG_ERROR(self->get_logger(), "accept loop unknown exception");
-                                loop_ec = net::error::make_error_code(net::error::fault);
-                            }
-                            if (loop_ec && loop_ec != net::error::operation_aborted)
-                            {
-                                // 任一核遇到致命接受错误：取消其余核的 acceptor，让所有接受
-                                // 循环一起退出并走正常停机/错误上报路径。
-                                for (auto& other : self->workers_.cores())
+                                boost::system::error_code loop_ec;
+                                try
                                 {
-                                    if (other->index == index)
-                                    {
-                                        continue;
-                                    }
-                                    net::post(other->executor,
-                                              [self, other_index = other->index]()
-                                              {
-                                                  auto& c = self->workers_.core(other_index);
-                                                  if (c.stopping || !c.acceptor)
-                                                  {
-                                                      return;
-                                                  }
-                                                  boost::system::error_code cancel_ec;
-                                                  c.acceptor->cancel(cancel_ec);
-                                                  c.acceptor->close(cancel_ec);
-                                              });
+                                    loop_ec = co_await self->accept_loop_core(index);
                                 }
-                            }
-                            group->finish(loop_ec);
-                        },
-                        net::detached);
+                                catch (std::exception const& e)
+                                {
+                                    LOG_ERROR(self->get_logger(), "accept loop exception: {}", e.what());
+                                    loop_ec = net::error::make_error_code(net::error::fault);
+                                }
+                                catch (...)
+                                {
+                                    LOG_ERROR(self->get_logger(), "accept loop unknown exception");
+                                    loop_ec = net::error::make_error_code(net::error::fault);
+                                }
+                                if (loop_ec && loop_ec != net::error::operation_aborted)
+                                {
+                                    // 任一核遇到致命接受错误：取消其余核的监听循环，让所有
+                                    // 循环一起退出并走正常停机/错误上报路径。
+                                    self->cancel_listen_loops(index);
+                                }
+                                group->finish(loop_ec);
+                            },
+                            net::detached);
+                    }
+#ifdef HTTPLIB_ENABLED_HTTP3
+                    if (auto listener = core->udp_listener)
+                    {
+                        net::co_spawn(
+                            core->executor,
+                            [self = shared_from_this(), listener, index = core->index, group]() -> net::awaitable<void>
+                            {
+                                boost::system::error_code loop_ec;
+                                try
+                                {
+                                    loop_ec = co_await listener->run();
+                                }
+                                catch (std::exception const& e)
+                                {
+                                    LOG_ERROR(self->get_logger(), "udp listener exception: {}", e.what());
+                                    loop_ec = net::error::make_error_code(net::error::fault);
+                                }
+                                catch (...)
+                                {
+                                    LOG_ERROR(self->get_logger(), "udp listener unknown exception");
+                                    loop_ec = net::error::make_error_code(net::error::fault);
+                                }
+                                if (loop_ec && loop_ec != net::error::operation_aborted)
+                                {
+                                    self->cancel_listen_loops(index);
+                                }
+                                group->finish(loop_ec);
+                            },
+                            net::detached);
+                    }
+#endif
                 }
                 auto const wait_result = co_await group->done->wait();
                 (void)wait_result;
@@ -715,6 +845,62 @@ namespace httplib::server
     }
 
     void
+    http_server::impl::install_udp_session(std::shared_ptr<http3_session> session, tcp::endpoint const& remote_endp)
+    {
+#ifdef HTTPLIB_ENABLED_HTTP3
+        auto& core = workers_.core(session->core_index_);
+        if (core.stopping)
+        {
+            return;
+        }
+        std::shared_ptr<server_connection> conn = std::move(session);
+        core.sessions.push_front(*conn);
+        if (core.active_sessions++ == 0)
+        {
+            active_cores_.fetch_add(1, std::memory_order_acq_rel);
+        }
+        LOG_TRACE(get_logger(), "[session] running on core {}, total={}", conn->core_index_, core.active_sessions);
+        spawn_connection(std::move(conn), remote_endp);
+#else
+        (void)session;
+        (void)remote_endp;
+#endif
+    }
+
+    void
+    http_server::impl::cancel_listen_loops(std::size_t except_core)
+    {
+        for (auto& other : workers_.cores())
+        {
+            if (other->index == except_core)
+            {
+                continue;
+            }
+            net::post(other->executor,
+                      [self = shared_from_this(), other_index = other->index]()
+                      {
+                          auto& c = self->workers_.core(other_index);
+                          if (c.stopping)
+                          {
+                              return;
+                          }
+                          if (c.acceptor)
+                          {
+                              boost::system::error_code cancel_ec;
+                              c.acceptor->cancel(cancel_ec);
+                              c.acceptor->close(cancel_ec);
+                          }
+#ifdef HTTPLIB_ENABLED_HTTP3
+                          if (c.udp_listener)
+                          {
+                              c.udp_listener->stop();
+                          }
+#endif
+                      });
+        }
+    }
+
+    void
     http_server::impl::unlink_session(server_connection& s)
     {
         // session 析构也有一份兜底摘链，用 hook 是否仍链接去重，避免重复递减计数。
@@ -755,6 +941,39 @@ namespace httplib::server
     {
         server_context::set_websocket_idle_timeout(dur);
     }
+
+    void
+    http_server::impl::set_alt_svc(bool enabled)
+    {
+        alt_svc_enabled_ = enabled;
+        refresh_alt_svc_header();
+    }
+
+    void
+    http_server::impl::refresh_alt_svc_header()
+    {
+        if (!alt_svc_enabled_ || !has_protocol(protocols_, http_protocol::http3) || local_endpoint_.port() == 0)
+        {
+            alt_svc_header_.clear();
+            return;
+        }
+        alt_svc_header_.clear();
+        alt_svc_header_.append("h3=\":");
+        alt_svc_header_.append(std::to_string(local_endpoint_.port()));
+        alt_svc_header_.append("\"; ma=86400");
+    }
+
+#ifdef HTTPLIB_ENABLED_HTTP3
+    ssl_ctx_st*
+    http_server::impl::quic_ssl_ctx() const noexcept
+    {
+#ifdef HTTPLIB_ENABLED_SSL
+        return quic_ssl_context_ ? quic_ssl_context_->native_handle() : nullptr;
+#else
+        return nullptr;
+#endif
+    }
+#endif
 
     tcp::endpoint const&
     http_server::impl::local_endpoint() const
@@ -842,7 +1061,7 @@ namespace httplib::server
         if (!passwd.empty())
         {
             ssl_ctx->set_password_callback(
-                [pass = std::move(passwd)](auto, auto)
+                [pass = passwd](auto, auto)
                 {
                     if (pass.empty())
                     {
@@ -855,6 +1074,51 @@ namespace httplib::server
         ssl_ctx->use_rsa_private_key(key_file, ssl::context::pem);
 
         ssl_context_ = std::move(ssl_ctx);
+
+#ifdef HTTPLIB_ENABLED_HTTP3
+        // QUIC 专用 SSL_CTX：必须 TLS 1.3，且只通过 ALPN 提供 h3。
+        auto quic_ctx = std::make_shared<ssl::context>(ssl::context::sslv23);
+        quic_ctx->set_options(ssl_options);
+        SSL_CTX_set_min_proto_version(quic_ctx->native_handle(), TLS1_3_VERSION);
+        SSL_CTX_set_alpn_select_cb(
+            quic_ctx->native_handle(),
+            [](SSL* /*ssl*/,
+               unsigned char const** out,
+               unsigned char* outlen,
+               unsigned char const* in,
+               unsigned int inlen,
+               void* /*arg*/) -> int
+            {
+                static unsigned char const h3_proto[] = { 2, 'h', '3' };
+                if (SSL_select_next_proto(const_cast<unsigned char**>(out),
+                                          outlen,
+                                          h3_proto,
+                                          static_cast<unsigned int>(sizeof(h3_proto)),
+                                          in,
+                                          inlen)
+                    == OPENSSL_NPN_NEGOTIATED)
+                {
+                    return SSL_TLSEXT_ERR_OK;
+                }
+                return SSL_TLSEXT_ERR_ALERT_FATAL;
+            },
+            nullptr);
+        if (!passwd.empty())
+        {
+            quic_ctx->set_password_callback(
+                [pass = passwd](auto, auto)
+                {
+                    if (pass.empty())
+                    {
+                        throw std::runtime_error("ssl password is empty!");
+                    }
+                    return pass;
+                });
+        }
+        quic_ctx->use_certificate(cert_file, ssl::context_base::pem);
+        quic_ctx->use_rsa_private_key(key_file, ssl::context::pem);
+        quic_ssl_context_ = std::move(quic_ctx);
+#endif
 #else
         throw boost::system::system_error(
             boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported));
@@ -1065,6 +1329,12 @@ namespace httplib::server
     http_server::set_websocket_idle_timeout(std::chrono::steady_clock::duration const& dur)
     {
         impl_->set_websocket_idle_timeout(dur);
+    }
+
+    void
+    http_server::set_alt_svc(bool enabled)
+    {
+        impl_->set_alt_svc(enabled);
     }
 
     std::chrono::steady_clock::duration

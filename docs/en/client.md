@@ -44,7 +44,7 @@ client.set_download_rate_limit(1024 * 1024);
 ## HTTP/2
 
 The client stays on HTTP/1.1 by default; opt into a protocol set with `set_http_protocol()`
-(see [HTTP/2](http2.md)). The pool keys connections by `(host, port, scheme, protocols)`: pass
+(see [HTTP/2](http2.md); for HTTP/3 on TLS endpoints see [HTTP/3](http3.md)). The pool keys connections by `(host, port, scheme, protocols)`: pass
 the policy to `async_acquire()` (HTTP/1.1 by default); the pool applies it when creating and
 returning connections, and invalid combinations are returned as handle errors.
 
@@ -56,10 +56,14 @@ tls_client.set_http_protocol(client::http_protocol::http1 | client::http_protoco
 auto handle = co_await pool.async_acquire("http://127.0.0.1:8080", client::http_protocol::h2c);
 ```
 
-The HTTP/2 frontend multiplexes concurrent requests on one `http_client` (one stream each); a
-per-stream timeout only resets that stream with `RST_STREAM(CANCEL)`, keeping the connection and
-other streams usable. Invalid combinations throw `std::invalid_argument`; capabilities not compiled
-into the library throw `protocol_not_supported`.
+Both the HTTP/2 and HTTP/3 frontends multiplex concurrent requests on one `http_client` (one
+stream each): `co_await` multiple requests on the same client (for example with
+`httplib::util::when_all`). After
+`tls_client.set_http_protocol(client::http_protocol::http3)`, several `async_get` calls on that
+same handle share one QUIC connection concurrently. A per-stream timeout only cancels that stream
+(`RST_STREAM(CANCEL)` for HTTP/2, resetting the QUIC stream for HTTP/3), keeping the connection
+and other streams usable. Invalid combinations throw `std::invalid_argument`; capabilities not
+compiled into the library throw `protocol_not_supported`.
 
 ## Downloader
 

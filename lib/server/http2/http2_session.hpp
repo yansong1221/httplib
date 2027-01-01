@@ -7,6 +7,7 @@
 #include "httplib/util/async_event.hpp"
 #include "server/core/connection.hpp"
 #include "server/core/read_idle.hpp"
+#include "server/core/session_stream_callbacks.hpp"
 #include "server/core/timeout_scheduler.hpp"
 #include "stream/http_stream.hpp"
 #include <boost/asio/awaitable.hpp>
@@ -33,6 +34,7 @@ namespace httplib::server
     class http2_session
         : public std::enable_shared_from_this<http2_session>
         , public server_connection
+        , public session_stream_callbacks<http2_session, http2_exchange, std::int32_t>
         , private http2_bridge::host
     {
       public:
@@ -68,6 +70,15 @@ namespace httplib::server
         void cancel_stream(std::int32_t stream_id) noexcept;
 
       private:
+        friend class session_stream_callbacks<http2_session, http2_exchange, std::int32_t>;
+
+        /// 传输层是否已失效（请求流回调的共用前置判断，见 session_stream_callbacks）。
+        bool
+        transport_dead() const noexcept
+        {
+            return transport_closed_;
+        }
+
         // ---- http2_bridge::host ----
         void on_headers_begin(std::int32_t stream_id, bool trailers) override;
         void on_header(std::int32_t stream_id, std::string_view name, std::string_view value, bool trailers) override;

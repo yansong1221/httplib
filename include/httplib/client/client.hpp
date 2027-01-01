@@ -140,14 +140,16 @@ namespace httplib::client
          * 协议策略；池在新建与归还连接时会把它重置为该策略，借出后手动修改会在归还时被覆盖。
          *
          * 明文端点只接受 `http1` 或 `h2c`（客户端不做 h2c Upgrade/嗅探，二者不能
-         * 同时选择）；TLS 端点只接受 `http1`、`http2` 或 `http1 | http2`（后者通过
-         * ALPN 优先协商 h2，未选中 h2 时回落 HTTP/1.1）。
+         * 同时选择）；TLS 端点接受 `http1`、`http2`、`http1 | http2`（后者通过 ALPN
+         * 优先协商 h2，未选中 h2 时回落 HTTP/1.1），或单独的 `http3`（QUIC
+         * prior-knowledge，不做 Alt-Svc 自动升级，也不能与 `http1`/`http2` 混用）。
          *
          * @param protocols 协议集合。
          *
          * @throws std::invalid_argument 协议集合与端点传输方式不匹配，或包含未知位。
          * @throws boost::system::system_error 选择 `http2`/`h2c` 但库未启用 HTTP/2，
-         *                                   或 TLS 选择 `http2` 但库未启用 SSL。
+         *                                   选择 `http3` 但库未启用 HTTP/3，或 TLS 选择
+         *                                   `http2`/`http3` 但库未启用 SSL。
          */
         void set_http_protocol(httplib::http_protocol protocols);
 
@@ -211,9 +213,10 @@ namespace httplib::client
         /// \brief 创建一个可延迟发送的请求对象（lazy）。
         /// \details 每次调用返回新对象。返回的 \ref lazy_request 绑定到本 client：
         /// 在其上发送时写请求体走独立缓冲，与 \ref async_send_request 互斥。
-        /// 同一时刻只允许一个请求在途；两个 writer 并发使用、同一 writer 在上一条响应
-        /// 未读取前再次发送，或上一个响应体未读完就开始下一个请求时，write_header
-        /// 返回 \c error::already_in_use。
+        /// 请求互斥由前端裁决：HTTP/1 单飞，两个 writer 并发使用、同一 writer 在上一条
+        /// 响应未读取前再次发送，或上一个响应体未读完就开始下一个请求时，write_header
+        /// 返回 \c error::already_in_use；HTTP/2/HTTP/3 多路复用前端为每个请求分配独立流，
+        /// 可并发多个 writer（writer 存活期间仍占用连接，见 \ref has_active_session）。
         /// \note writer 存活期间该连接不会被放回池（即使尚未发送）：它随时可能再次
         /// write_header。归还池 handle 前应先释放所有 writer，否则连接会随 writer
         /// 析构而关闭，无法复用；把旧 writer 带出借出窗口后继续使用，会与下一个
@@ -226,8 +229,9 @@ namespace httplib::client
         /// \param mode 响应体读取方式，见 \ref body_mode。
         /// \returns \ref response_result：\c response 或 error_code。
         /// \details
-        /// Contract：同一 client 同一时刻最多一个请求在途（见类文档的「单飞行约束」）。
-        /// \c eager 模式下返回即请求结束；\c lazy 模式下必须先读完响应体再发起下一个请求。
+        /// Contract：并发能力由协议前端决定——HTTP/1 单飞，HTTP/2/HTTP/3 支持多路复用
+        /// （见类文档的「单飞与并发能力」）。\c eager 模式下返回即请求结束；\c lazy 模式下
+        /// HTTP/1 必须先读完响应体再发起下一个请求。
         /// 负责：按需连接（含重连）、模板化请求序列化、响应解析、跟随重定向
         /// （次数上限见 \ref set_max_redirects）。
         net::awaitable<response_result> async_send_request(request& req, body_mode mode = body_mode::eager);

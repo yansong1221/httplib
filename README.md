@@ -178,6 +178,7 @@ net::co_spawn(ex, [&]() -> net::awaitable<void> {
 | [服务端配置](docs/zh/server-config.md) | 超时、大小限制、`form_data`、压缩开关 |
 | [SSL/TLS](docs/zh/tls.md) | 服务端证书、客户端校验与 CA |
 | [HTTP/2（服务端 / 客户端）](docs/zh/http2.md) | h2c / TLS ALPN h2、同端口与 HTTP/1.1 共存、客户端多路复用、范围与限制 |
+| [HTTP/3（服务端 / 客户端）](docs/zh/http3.md) | QUIC/UDP 监听、Alt-Svc 注入、显式 http3 prior-knowledge、范围与限制 |
 | [静态文件服务](docs/zh/static-files.md) | 挂载点、目录列表、默认文档、尾斜杠语义 |
 | [客户端功能](docs/zh/client.md) | Downloader、Disk Cache、Proxy Client |
 | [数据库](docs/zh/db.md) | 连接池、SQL 构造、行映射、DTO |

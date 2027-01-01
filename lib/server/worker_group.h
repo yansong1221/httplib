@@ -20,6 +20,8 @@
 
 namespace httplib::server
 {
+    class quic_listener;
+
     /// 服务端线程拓扑：自持模式每核一个单线程 worker io_context 与驱动线程；
     /// 借用模式不创建线程，每个逻辑核是外部执行器上的一条 strand。
     /// 只负责状态所有权与启停/回收生命周期；accept 循环与各核调度器的启停编排留在
@@ -68,6 +70,8 @@ namespace httplib::server
             bool stopping = false;
             /// 本核的监听 acceptor，接受循环运行在本核执行器上。
             std::unique_ptr<tcp::acceptor> acceptor;
+            /// 本核的 QUIC/UDP 监听器（仅监听协议含 http3 时存在），接收循环运行在本核执行器上。
+            std::shared_ptr<quic_listener> udp_listener;
 
             std::size_t index = 0;
         };

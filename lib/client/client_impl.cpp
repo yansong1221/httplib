@@ -3,6 +3,9 @@
 #include "client/core/connection.hpp"
 #include "client/core/protocol_selector.hpp"
 #include "client/core/retry.hpp"
+#ifdef HTTPLIB_ENABLED_HTTP3
+#include "client/http3/quic_connection.hpp"
+#endif
 #include "compress/compressor.hpp"
 #include "headers_impl.hpp"
 #include "httplib/client/error.hpp"
@@ -64,6 +67,15 @@ namespace httplib::client
             {
             }
         }
+        // HTTP/3 走 QUIC/UDP 传输，连接类型与 TCP/TLS 的 client_connection 不同。
+#ifdef HTTPLIB_ENABLED_HTTP3
+        if (config_->protocols.load() == http_protocol::http3)
+        {
+            auto quic = std::make_shared<quic_connection>(executor_, host_, port_, scheme_, config_);
+            frontend_ = make_client_frontend(std::move(quic), config_->protocols.load(), scheme_);
+            return;
+        }
+#endif
         auto connection = std::make_shared<client_connection>(executor_, host_, port_, scheme_, config_);
         frontend_ = make_client_frontend(std::move(connection), config_->protocols.load(), scheme_);
     }
