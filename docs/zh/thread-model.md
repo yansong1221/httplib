@@ -171,24 +171,27 @@ accept 循环结束
   `std::shared_ptr<client_config>`）、重定向与重试策略；`request` / `response` /
   `lazy_request` 只通过协议无关接口 `client_exchange` 做语义读写，不感知 HTTP/1 序列化器、
   HTTP 解析器或 socket。
-- **协议前端**：`client_frontend`（当前实现 `http1_frontend`）负责连接、协议协商、交换分配
-  与连接级生命周期（DNS、连接/重连、超时、限速、单飞槽位）。HTTP/1 前端持有一个连接 strand
-  `net::strand<net::any_io_executor>` 与 resolver，是 `executor()` 的返回值。
-- **协议交换**：`client_exchange`（当前实现 `http1_exchange`）承担单个请求/响应交换的线协议
-  细节；HTTP/1 的 serializer / parser / 分帧都在交换内部，每个操作先 `co_spawn`/`dispatch`
-  到前端 strand。每次 socket 操作前重新 `stream_.load()` 取快照。
-
-未来 HTTP/2、HTTP/3 前端只需实现 `client_frontend` 与 `client_exchange`，即可复用同一套
-业务层、重定向/重试策略与响应读取栈。
+- **协议前端**：`client_frontend`（实现有 `http1_frontend`、`http2_frontend` 以及 TLS
+  `http1 | http2` 时的 `protocol_selector`）负责连接、协议协商、交换分配与连接级生命周期。
+  前端不直接持有 strand/resolver，而是组合持有一个共享的 `client_connection`
+  （`lib/client/core/connection.*`）：strand、resolver、host/port/scheme、`stream_` 原子快照、
+  惰性 TCP/TLS 建连（可带 ALPN）、关闭、存活探测、限速与连接阶段超时都在这里；前端把
+  `executor()` 委托给连接 strand。`protocol_selector` 在首次建连时按 ALPN 选中 `h2` 或回落到
+  HTTP/1.1，再把交换转发给对应的子前端。
+- **协议交换**：`client_exchange`（实现有 `http1_exchange`、`http2_exchange`）承担单个
+  请求/响应交换的线协议细节。HTTP/1 的 serializer / parser / 分帧都在交换内部，每个操作先
+  `co_spawn`/`dispatch` 到前端 strand。HTTP/2 的交换只经 `http2_frontend` 的 strand-only 接口
+  提交请求、读写缓冲与归还流控，所有会话状态都在连接 strand 上串行访问。
 
 ### 3.2 单飞与并发能力
 
 **并发能力由前端决定。** HTTP/1 前端单飞：同一时刻只允许一个交换。`begin_exchange()` 在写
 槽位或读槽位仍被占用时返回 `error::already_in_use`。eager 请求（`async_send_request` 及其族）
 与 lazy 的 `write_header` 都经 `begin_exchange()` 建立交换，因此都有运行期防护，不再依赖调用方
-自觉。支持多路复用的前端可为每个请求分配独立流并允许并发。
+自觉。HTTP/2 前端多路复用：每次 `begin_exchange()` 新建一个 `http2_exchange` 并分配独立流，
+可并发多个交换。
 
-槽位语义：
+槽位语义（HTTP/1）：
 
 - **写槽位**：从 `begin_exchange()` 开始，到响应头到达（`attach_response`）或显式
   `release_request` / 写失败 / `cancel` 结束；由 `write_impl_` weak_ptr 标记载体（eager 为交换
@@ -197,6 +200,8 @@ accept 循环结束
   销毁（`cancel` 并关闭连接）结束；由 `read_impl_` weak_ptr 跟踪。
 
 槽位身份另外记录裸 token 指针用于在不锁弱引用的前提下按身份释放，避免地址复用误匹配。
+`cancel_exchange()` 摘除**取消那一刻**的流再投递关闭，不能直接 `close_on_strand()`——延迟执行
+的关闭若读 `stream_` 会误伤重连后新建的流。
 
 **lazy writer 的存活计数** `live_writers_` 独立于交换槽位：writer 一旦创建就占用连接，直到
 writer 析构（即使尚未发送或上一次交换已完成）。连接池通过 `has_active_session()` 判断复用
@@ -205,20 +210,34 @@ writer 析构（即使尚未发送或上一次交换已完成）。连接池通�
 
 ### 3.3 `stream_mutex_` 保护单飞槽位
 
-`std::recursive_mutex stream_mutex_`（`lib/client/http1_frontend.hpp`）只保护：
+`std::recursive_mutex stream_mutex_`（`lib/client/http1/http1_frontend.hpp`）只保护：
 `write_impl_` 与 `read_impl_` 这对 weak_ptr、对应的裸 token 指针，以及 `has_active_session()`
 / `begin_exchange()` / `attach_response_slot()` / `release_*_slot()` / `cancel_exchange()` 对它们的
 读写。writer 的存活计数 `live_writers_` 是 atomic，由 writer 构造/析构更新。
-**它不保护 socket I/O**——I/O 靠前端 strand；`cancel()` 与 `async_close()` 可从任意线程调用，
-槽位匹配在锁内完成，关闭动作投递到 strand 执行。
+**它不保护 socket I/O**——I/O 靠连接 strand；`cancel()` 与 `async_close()` 可从任意线程调用，
+槽位匹配在锁内完成，关闭动作投递到 strand 执行。`client_connection` 本身无锁，`stream_` 是
+`std::atomic<std::shared_ptr<http_stream>>`，所有写/关闭都在 strand 上完成。
 
-### 3.4 超时计时
+### 3.4 HTTP/2 客户端的并发结构
 
-`http1_frontend` 的 `begin_io()` / `end_io()` 按 `client_config::timeout_policy`（`overall` /
-`step` / `never`）在 strand 上起停 steady_timer。`overall_timer_active_` 是 atomic，因为判定
-需要在读侧也能看到。
+`http2_frontend` 的全部可变状态（`bridge_`、`streams_`、`exchanges_`、`outgoing_`、`generation_`
+等）只在连接 strand 上访问，不加锁。会话建立后 `co_spawn` 两个 detached 协程跑读循环与写循环，
+由 `generation_` + `session_active_` 标记会话代次，旧循环退出时不触碰新会话状态。每个
+`http2_exchange` 的 strand-only 字段（请求/响应缓冲、状态事件）在连接 strand 上更新，公开的
+异步接口先 `dispatch` 到连接 strand；响应体读取后的流控归还也在 strand 上完成。前端以
+`weak_ptr` 记录流表，交换持有前端 `shared_ptr`，避免引用环。每流超时用 `util::async_event` 的
+`wait_for`（`overall` 以请求开始时间为固定起点，`step` 每次等待重置，`never` 无限），超时只向
+该流发 `RST_STREAM(CANCEL)` 并返回 `timed_out`，不关闭连接。会话读/写循环退出或 `close()` 时
+统一以错误通知在途交换并关闭底层流。
 
-### 3.5 契约：必须在连接空闲时调用的接口
+### 3.5 超时计时
+
+`client_connection` 的 `begin_io()` / `end_io()` / `finish_io()` 按 `client_config::timeout_policy`
+（`overall` / `step` / `never`）在 strand 上起停 `http_stream` 的 steady_timer。
+`overall_timer_active_` 是 atomic，因为判定需要在读侧也能看到。HTTP/1 在每次操作起停，HTTP/2
+在建连阶段使用、会话建立后 `finish_io()` 解除，改为逐流 `async_event::wait_for` 计时。
+
+### 3.6 契约：必须在连接空闲时调用的接口
 
 以下接口做**同步** socket 操作或读 socket 状态，调用时连接必须空闲（无在途请求、无未读完的
 lazy 响应），且不得与 `close()` 并发：

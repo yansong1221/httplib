@@ -212,17 +212,20 @@ The client is split into three layers:
   `request` / `response` / `lazy_request` perform semantic reads and writes only through the
   protocol-agnostic `client_exchange` interface and never see the HTTP/1 serializer, HTTP parser,
   or socket.
-- **Protocol frontend**: `client_frontend` (currently `http1_frontend`) owns the connection,
-  protocol negotiation, exchange allocation, and connection-level lifecycle (DNS, connect/reconnect,
-  timeouts, rate limits, single-flight slots). The HTTP/1 frontend holds the connection strand
-  `net::strand<net::any_io_executor>` and resolver, and is what `executor()` returns.
-- **Protocol exchange**: `client_exchange` (currently `http1_exchange`) owns the wire details of a
-  single request/response exchange; HTTP/1 serialization, parsing, and framing live inside the
-  exchange, and each operation first `co_spawn`s/`dispatch`es onto the frontend strand. Every
-  socket operation re-snapshots `stream_.load()`.
-
-A future HTTP/2 or HTTP/3 frontend only needs to implement `client_frontend` and `client_exchange`
-to reuse the same business layer, redirect/retry policy, and response body reading stack.
+- **Protocol frontend**: `client_frontend` (implemented by `http1_frontend`, `http2_frontend`, and
+  `protocol_selector` for TLS `http1 | http2`) owns the connection, protocol negotiation, exchange
+  allocation, and connection-level lifecycle. Frontends do not own the strand/resolver directly;
+  they compose a shared `client_connection` (`lib/client/core/connection.*`) that carries the
+  strand, resolver, host/port/scheme, the atomic `stream_` snapshot, lazy TCP/TLS connect (with
+  optional ALPN), close, liveness probe, rate limits, and connect-phase timeout. Frontends delegate
+  `executor()` to the connection strand. `protocol_selector` picks `h2` or falls back to HTTP/1.1
+  based on ALPN on the first connect and forwards exchanges to the chosen sub-frontend.
+- **Protocol exchange**: `client_exchange` (implemented by `http1_exchange`, `http2_exchange`) owns
+  the wire details of a single request/response exchange. HTTP/1 serialization, parsing, and
+  framing live inside the exchange, and each operation first `co_spawn`s/`dispatch`es onto the
+  frontend strand. An HTTP/2 exchange only talks to `http2_frontend`'s strand-only interface to
+  submit requests, read/write buffers, and return flow-control credit; all session state is
+  accessed serially on the connection strand.
 
 ### 3.2 Single-flight and concurrency capability
 
@@ -230,10 +233,10 @@ to reuse the same business layer, redirect/retry policy, and response body readi
 at a time. `begin_exchange()` returns `error::already_in_use` while either the write slot or the
 read slot is occupied. Both eager requests (`async_send_request` and friends) and lazy
 `write_header` create their exchange through `begin_exchange()`, so both have a runtime guard
-rather than relying on caller discipline. A multiplexed frontend can allocate an independent stream
-per request and allow concurrent exchanges.
+rather than relying on caller discipline. The HTTP/2 frontend multiplexes: every `begin_exchange()`
+creates a new `http2_exchange` with its own stream, so several exchanges may be concurrent.
 
-Slot semantics:
+Slot semantics (HTTP/1):
 
 - **Write slot**: from `begin_exchange()` until the response header arrives (`attach_response`) or
   explicit `release_request` / write failure / `cancel`; `write_impl_` weak_ptr tracks its carrier
@@ -243,7 +246,10 @@ Slot semantics:
   connection); tracked by `read_impl_` weak_ptr.
 
 Slot identity is also recorded as a raw token pointer so slot release can match identity without
-locking the weak_ptr, avoiding false matches after address reuse.
+locking the weak_ptr, avoiding false matches after address reuse. `cancel_exchange()` detaches the
+stream that existed **at cancel time** before posting the close — it must not simply call
+`close_on_strand()`, because a deferred close that reads `stream_` would close the fresh stream
+created by a reconnect.
 
 **Lazy writer liveness** `live_writers_` is independent of exchange slots: a writer occupies the
 connection from creation until destruction (even if it has not started sending or its last exchange
@@ -254,21 +260,39 @@ the old writer would write onto someone else's connection.
 
 ### 3.3 `stream_mutex_` protects single-flight slots
 
-`std::recursive_mutex stream_mutex_` (`lib/client/http1_frontend.hpp`) protects only the pair of
-`weak_ptr`s `write_impl_` / `read_impl_`, their raw token pointers, and the accesses made by
+`std::recursive_mutex stream_mutex_` (`lib/client/http1/http1_frontend.hpp`) protects only the pair
+of `weak_ptr`s `write_impl_` / `read_impl_`, their raw token pointers, and the accesses made by
 `has_active_session()` / `begin_exchange()` / `attach_response_slot()` / `release_*_slot()` /
 `cancel_exchange()`. The **live-writer count** `live_writers_` is an atomic maintained by writer
-construction/destruction. **It does not protect socket I/O** — I/O relies on the frontend strand;
+construction/destruction. **It does not protect socket I/O** — I/O relies on the connection strand;
 `cancel()` and `async_close()` can be called from any thread, slot matching happens under the
-mutex, and closing is dispatched onto the strand.
+mutex, and closing is dispatched onto the strand. `client_connection` itself is lock-free: `stream_`
+is a `std::atomic<std::shared_ptr<http_stream>>` and all writes/closes happen on the strand.
 
-### 3.4 Timeout accounting
+### 3.4 HTTP/2 client concurrency structure
 
-`http1_frontend`'s `begin_io()` / `end_io()` start and stop a steady_timer on the strand according
-to `client_config::timeout_policy` (`overall` / `step` / `never`). `overall_timer_active_` is an
-atomic because the read side needs to observe the decision as well.
+All mutable state of `http2_frontend` (`bridge_`, `streams_`, `exchanges_`, `outgoing_`,
+`generation_`, ...) is accessed only on the connection strand, with no locks. After session setup
+two detached coroutines run the read and write loops, tagged by `generation_` + `session_active_`
+so an old loop exiting never touches the new session's state. Each `http2_exchange`'s strand-only
+fields (request/response buffers, state event) are updated on the connection strand, public async
+methods first `dispatch` onto the connection strand, and flow-control credit return after the body
+is consumed also happens on the strand. The frontend records streams as `weak_ptr` while exchanges
+hold a `shared_ptr` to the frontend, avoiding reference cycles. Per-stream timeouts use
+`util::async_event::wait_for` (`overall` starts from the fixed request start time, `step` resets on
+each wait, `never` waits indefinitely); expiry only sends `RST_STREAM(CANCEL)` for that stream and
+returns `timed_out` without closing the connection. When a loop exits or `close()` runs, the
+session notifies all in-flight exchanges with an error and closes the underlying stream.
 
-### 3.5 Contract: APIs that require an idle connection
+### 3.5 Timeout accounting
+
+`client_connection`'s `begin_io()` / `end_io()` / `finish_io()` start and stop the `http_stream`
+steady_timer on the strand according to `client_config::timeout_policy` (`overall` / `step` /
+`never`). `overall_timer_active_` is an atomic because the read side needs to observe the decision
+as well. HTTP/1 starts/stops it around each operation; HTTP/2 uses it for the connect phase and
+calls `finish_io()` once the session is up, switching to per-stream `async_event::wait_for`.
+
+### 3.6 Contract: APIs that require an idle connection
 
 The following APIs perform **synchronous** socket operations or read socket state. They require
 the connection to be idle (no request in flight, no unread lazy response) and must not race with

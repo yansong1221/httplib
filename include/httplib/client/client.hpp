@@ -5,6 +5,7 @@
 #include "httplib/export.hpp"
 #include "httplib/forward.hpp"
 #include "httplib/fs.hpp"
+#include "httplib/http/protocol.hpp"
 #include "httplib/url/scheme.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <future>
@@ -12,6 +13,11 @@
 
 namespace httplib::client
 {
+    /// 协议位枚举与客户端共用的公共词汇；保留 client 命名空间别名。
+    using ::httplib::has_protocol;
+    using ::httplib::http_protocol;
+    using ::httplib::operator&;
+    using ::httplib::operator|;
 
     /**
      * \brief HTTP 客户端逻辑端点。
@@ -121,6 +127,25 @@ namespace httplib::client
         /// \brief 设置 CA 证书（PEM 格式）。可任意线程调用；仅 SSL 连接生效。
         /// \details 原子替换内部证书快照，对在途请求的后续（重连）也生效。
         void set_ca_cert(std::string_view cert);
+
+        /**
+         * \brief 选择客户端使用的 HTTP 协议集合。
+         *
+         * 配置阶段接口：必须在首个请求/建连之前调用，且不得与在途请求并发；重定向
+         * 派生出的新端点继承该配置。默认（未调用或传 `http_protocol::none`）保持
+         * 兼容的 HTTP/1.1 行为。
+         *
+         * 明文端点只接受 `http1` 或 `h2c`（客户端不做 h2c Upgrade/嗅探，二者不能
+         * 同时选择）；TLS 端点只接受 `http1`、`http2` 或 `http1 | http2`（后者通过
+         * ALPN 优先协商 h2，未选中 h2 时回落 HTTP/1.1）。
+         *
+         * @param protocols 协议集合。
+         *
+         * @throws std::invalid_argument 协议集合与端点传输方式不匹配，或包含未知位。
+         * @throws boost::system::system_error 选择 `http2`/`h2c` 但库未启用 HTTP/2，
+         *                                   或 TLS 选择 `http2` 但库未启用 SSL。
+         */
+        void set_http_protocol(httplib::http_protocol protocols);
 
         /// \brief 设置响应头解析上限（字节）。可任意线程调用；超出时报错关闭连接。
         void set_header_limit(std::uint32_t limit);

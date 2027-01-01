@@ -3,6 +3,7 @@
 #include "httplib/forward.hpp"
 #include "httplib/fs.hpp"
 #include "httplib/http/form_data.hpp"
+#include "httplib/http/protocol.hpp"
 #include "httplib/server/fwd.hpp"
 #include "httplib/server/proxy_interceptor.hpp"
 #include "httplib/server/proxy_strategy.hpp"
@@ -21,51 +22,11 @@
 
 namespace httplib::server
 {
-    /**
-     * @brief 服务端监听端口允许的 HTTP 协议集合（位枚举）。
-     *
-     * 用位或组合多个协议并传给 @ref http_server::listen "listen()" /
-     * @ref http_server::listen_tls "listen_tls()" 的 @p protocols 参数（省略或传
-     * @ref none 时使用兼容默认行为）。传输方式由调用的监听接口决定：
-     * `listen()` 为明文，`listen_tls()` 为 TLS，因此 `http2`（TLS + ALPN）只适用于
-     * `listen_tls()`，`h2c`（明文 prior knowledge）只适用于 `listen()`。
-     *
-     * @par 可选特性
-     * 选择 `http2`/`h2c` 需要库启用 `HTTPLIB_ENABLED_HTTP2`；未启用时在监听配置阶段
-     * 抛出 `protocol_not_supported`，不会静默降级。
-     */
-    enum class http_protocol : std::uint8_t
-    {
-        /// 空集合；作为监听参数时表示未指定协议集合，使用兼容默认行为。
-        none = 0,
-        /// HTTP/1.x，可用于明文与 TLS。
-        http1 = 1u << 0,
-        /// HTTP/2 over TLS（ALPN `h2`）。
-        http2 = 1u << 1,
-        /// HTTP/2 over cleartext（prior knowledge）。
-        h2c = 1u << 2,
-    };
-
-    /// 合并两个协议集合。
-    constexpr http_protocol
-    operator|(http_protocol a, http_protocol b) noexcept
-    {
-        return static_cast<http_protocol>(static_cast<std::uint8_t>(a) | static_cast<std::uint8_t>(b));
-    }
-
-    /// 求两个协议集合的交集。
-    constexpr http_protocol
-    operator&(http_protocol a, http_protocol b) noexcept
-    {
-        return static_cast<http_protocol>(static_cast<std::uint8_t>(a) & static_cast<std::uint8_t>(b));
-    }
-
-    /// @p set 是否包含 @p value 的全部协议位。
-    constexpr bool
-    has_protocol(http_protocol set, http_protocol value) noexcept
-    {
-        return (static_cast<std::uint8_t>(set) & static_cast<std::uint8_t>(value)) == static_cast<std::uint8_t>(value);
-    }
+    /// 协议位枚举与客户端共用的公共词汇；保留 server 命名空间别名以兼容既有代码。
+    using ::httplib::has_protocol;
+    using ::httplib::http_protocol;
+    using ::httplib::operator&;
+    using ::httplib::operator|;
 
     /**
      * @brief 基于 Boost.Asio 的异步 HTTP 服务器。

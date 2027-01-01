@@ -24,5 +24,9 @@ svr.listen_tls(8080, server::http_protocol::http1);   // HTTP/1.1 only
 client::http_client client(svr.executor(), "example.com", 443, url::scheme::tls);
 client.set_verify_ssl(true);
 client.set_ca_cert(ca_pem);   // PEM-encoded CA contents
+
+// Client ALPN: HTTP/1.1 by default; negotiate via ALPN when http2 or http1 | http2 is selected
+client.set_http_protocol(client::http_protocol::http2);                                // ALPN h2 only
+client.set_http_protocol(client::http_protocol::http1 | client::http_protocol::http2); // prefer h2, fall back to HTTP/1.1
 #endif
 ```

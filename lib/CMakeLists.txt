@@ -12,9 +12,11 @@ source_group(TREE ${HTTPLIB_INCLUDE_DIR} PREFIX "include" FILES ${HTTPLIB_HEADER
 
 file(GLOB_RECURSE HTTPLIB_SOURCE_FILES CONFIGURE_DEPENDS ${HTTPLIB_LIB_DIR}/*.h ${HTTPLIB_LIB_DIR}/*.c ${HTTPLIB_LIB_DIR}/*.cxx ${HTTPLIB_LIB_DIR}/*.cpp ${HTTPLIB_LIB_DIR}/*.hpp)
 if(NOT HTTPLIB_ENABLED_HTTP2)
-    # HTTP/2 前端依赖 nghttp2，未启用时整目录不参与编译（其他 TU 已用
-    # HTTPLIB_ENABLED_HTTP2 门控相应分支）。
+    # HTTP/2 前端与共用桥接器依赖 nghttp2，未启用时相关目录/文件不参与编译
+    #（其他 TU 已用 HTTPLIB_ENABLED_HTTP2 门控相应分支）。
     list(FILTER HTTPLIB_SOURCE_FILES EXCLUDE REGEX "/server/http2/")
+    list(FILTER HTTPLIB_SOURCE_FILES EXCLUDE REGEX "/client/http2/")
+    list(FILTER HTTPLIB_SOURCE_FILES EXCLUDE REGEX "/http/http2_bridge\\.")
 endif()
 source_group(TREE ${HTTPLIB_LIB_DIR} PREFIX "lib" FILES ${HTTPLIB_SOURCE_FILES})
 
@@ -100,8 +102,9 @@ if(HTTPLIB_ENABLED_COMPRESS)
 endif()
 
 if(HTTPLIB_ENABLED_HTTP2)
-    # nghttp2 只被服务端前端内部使用，按 PRIVATE 依赖链接；vcpkg 的 nghttp2 port
-    # 只安装 pkg-config 不安装 CMake config，因此找不到 config 时回退到头/库查找。
+    # nghttp2 只被 HTTP/2 前端内部（服务端与客户端共用）使用，按 PRIVATE 依赖链接；
+    # vcpkg 的 nghttp2 port 只安装 pkg-config 不安装 CMake config，因此找不到 config
+    # 时回退到头/库查找。
     find_package(nghttp2 CONFIG QUIET)
     if(NOT TARGET nghttp2::nghttp2)
         find_path(NGHTTP2_INCLUDE_DIR NAMES nghttp2/nghttp2.h REQUIRED)

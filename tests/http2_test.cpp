@@ -185,12 +185,14 @@ namespace
         void
         close()
         {
+#ifdef HTTPLIB_ENABLED_SSL
             if (ssl_)
             {
                 boost::system::error_code ec;
                 ssl_->next_layer().close(ec);
                 ssl_.reset();
             }
+#endif
             if (socket_)
             {
                 boost::system::error_code ec;

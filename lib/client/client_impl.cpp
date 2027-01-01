@@ -1,9 +1,10 @@
 #include "client_impl.h"
 #include "body/codec.hpp"
+#include "client/core/connection.hpp"
+#include "client/core/protocol_selector.hpp"
 #include "client/core/retry.hpp"
 #include "compress/compressor.hpp"
 #include "headers_impl.hpp"
-#include "http1_frontend.hpp"
 #include "httplib/client/error.hpp"
 #include "httplib/fs.hpp"
 #include "httplib/http/enums.hpp"
@@ -12,10 +13,12 @@
 #include "redirect_util.hpp"
 #include "request_impl.h"
 #include "response_impl.h"
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/use_future.hpp>
 #include <boost/system/system_error.hpp>
 #include <format>
 #include <spdlog/spdlog.h>
+#include <stdexcept>
 
 namespace httplib::client
 {
@@ -38,14 +41,47 @@ namespace httplib::client
                             httplib::url::scheme s)
         : executor_(ex)
         , config_(std::make_shared<client_config>())
-        , frontend_(std::make_shared<http1_frontend>(ex, host, port, s, config_))
+        , host_(host)
+        , port_(port)
+        , scheme_(s)
     {
+        config_->protocols.store(http_protocol::http1);
+        rebuild_frontend();
+    }
+
+    void
+    http_client::impl::rebuild_frontend()
+    {
+        auto connection = std::make_shared<client_connection>(executor_, host_, port_, scheme_, config_);
+        frontend_ = make_client_frontend(std::move(connection), config_->protocols.load(), scheme_);
+    }
+
+    void
+    http_client::impl::set_http_protocol(httplib::http_protocol protocols)
+    {
+        http_protocol normalized = http_protocol::http1;
+        auto const ec = validate_client_protocols(protocols, scheme_, normalized);
+        if (ec == boost::system::errc::make_error_code(boost::system::errc::invalid_argument))
+        {
+            throw std::invalid_argument("http_protocol is not valid for this endpoint");
+        }
+        if (ec)
+        {
+            throw boost::system::system_error(ec, "requested http protocol is not available");
+        }
+        if (config_->protocols.load() == normalized)
+        {
+            return;
+        }
+        config_->protocols.store(normalized);
+        rebuild_frontend();
     }
 
     void
     http_client::impl::copy_settings_from(impl const& other)
     {
         config_->copy_settings_from(*other.config_);
+        rebuild_frontend();
     }
 
     void
@@ -219,12 +255,21 @@ namespace httplib::client
                 if (new_host != frontend_->host() || new_port != frontend_->port()
                     || new_ssl != (frontend_->scheme() == url::scheme::tls))
                 {
-                    // CL-02: 跨 origin 重定向时移除 origin-bound 敏感头，避免认证凭据泄露到新主机
+                    // 跨 origin 重定向时移除 origin-bound 敏感头，避免认证凭据泄露到新主机
                     // 借一个 httplib::headers 视图过去
                     auto req_headers = httplib::headers::impl::borrow(req_msg.base());
                     detail::strip_origin_bound_headers(req_headers);
 
                     req_msg.base().target(new_target);
+
+                    http_protocol normalized = http_protocol::http1;
+                    auto const protocol_ec = validate_client_protocols(config_->protocols.load(),
+                                                                       new_ssl ? url::scheme::tls : url::scheme::plain,
+                                                                       normalized);
+                    if (protocol_ec)
+                    {
+                        co_return protocol_ec;
+                    }
 
                     auto new_impl = std::make_shared<impl>(executor_,
                                                            new_host,
@@ -633,6 +678,12 @@ namespace httplib::client
     http_client::set_ca_cert(std::string_view cert)
     {
         impl_->set_ca_cert(cert);
+    }
+
+    void
+    http_client::set_http_protocol(httplib::http_protocol protocols)
+    {
+        impl_->set_http_protocol(protocols);
     }
 
     void

@@ -31,6 +31,8 @@ namespace httplib::client
         std::atomic<std::uint64_t> download_rate_limit { 0 };
         /// Request-body (upload) throughput cap in bytes/sec; 0 means unlimited.
         std::atomic<std::uint64_t> upload_rate_limit { 0 };
+        /// 客户端协议集合（配置期写入；`none` 表示兼容默认 HTTP/1）。
+        std::atomic<httplib::http_protocol> protocols { httplib::http_protocol::none };
 
         client_config() : default_logger_(httplib::detail::make_console_logger("httplib.client")) {}
 
@@ -62,6 +64,7 @@ namespace httplib::client
             body_limit.store(other.body_limit.load());
             download_rate_limit.store(other.download_rate_limit.load());
             upload_rate_limit.store(other.upload_rate_limit.load());
+            protocols.store(other.protocols.load());
             set_logger(other.get_logger());
             ca_cert.store(other.ca_cert.load());
         }

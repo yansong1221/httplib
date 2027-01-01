@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <exception>
+#include <span>
 #include <variant>
 #ifdef HTTPLIB_ENABLED_SSL
 #include "ssl_stream.hpp"
@@ -16,6 +17,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 #endif
 #include "boost/asio/use_awaitable.hpp"
 #include "plain_stream.hpp"
@@ -114,17 +116,15 @@ namespace httplib::detail
         auto
         async_read_some(MutableBufferSequence const& buffers, ReadHandler&& handler)
         {
-            return visit_stream(
-                [&, handler = std::forward<ReadHandler>(handler)](auto& t) mutable
-                { return t.async_read_some(buffers, std::forward<ReadHandler>(handler)); });
+            return visit_stream([&, handler = std::forward<ReadHandler>(handler)](auto& t) mutable
+                                { return t.async_read_some(buffers, std::forward<ReadHandler>(handler)); });
         }
         template <typename ConstBufferSequence, typename WriteHandler>
         auto
         async_write_some(ConstBufferSequence const& buffers, WriteHandler&& handler)
         {
-            return visit_stream(
-                [&, handler = std::forward<WriteHandler>(handler)](auto& t) mutable
-                { return t.async_write_some(buffers, std::forward<WriteHandler>(handler)); });
+            return visit_stream([&, handler = std::forward<WriteHandler>(handler)](auto& t) mutable
+                                { return t.async_write_some(buffers, std::forward<WriteHandler>(handler)); });
         }
 
         bool
@@ -362,14 +362,91 @@ namespace httplib::detail
 #endif
         }
 
+        /**
+         * @brief 设置客户端 TLS ALPN 协议列表。
+         *
+         * 仅作用于当前 SSL 对象，不修改共享的 SSL_CTX；必须在握手前调用。
+         * 明文流返回 @c protocol_not_supported。
+         */
+        boost::system::error_code
+        set_alpn_protocols(std::span<std::string_view const> protocols)
+        {
 #ifdef HTTPLIB_ENABLED_SSL
+            return visit_stream(
+                [&](auto& t) -> boost::system::error_code
+                {
+                    using stream_type = std::decay_t<decltype(t)>;
+                    if constexpr (std::is_same_v<stream_type, tls_stream>)
+                    {
+                        std::vector<unsigned char> wire;
+                        for (auto const protocol : protocols)
+                        {
+                            if (protocol.empty() || protocol.size() > 255)
+                            {
+                                return boost::system::errc::make_error_code(boost::system::errc::invalid_argument);
+                            }
+                            wire.push_back(static_cast<unsigned char>(protocol.size()));
+                            wire.insert(wire.end(), protocol.begin(), protocol.end());
+                        }
+                        if (SSL_set_alpn_protos(t.native_handle(), wire.data(), static_cast<unsigned>(wire.size()))
+                            != 0)
+                        {
+                            return boost::system::errc::make_error_code(boost::system::errc::invalid_argument);
+                        }
+                        return {};
+                    }
+                    else
+                    {
+                        (void)protocols;
+                        return boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported);
+                    }
+                });
+#else
+            (void)protocols;
+            return boost::system::errc::make_error_code(boost::system::errc::protocol_not_supported);
+#endif
+        }
+
+        /// 返回 TLS 握手后 ALPN 选中的协议；未选中或明文流返回空视图。
+        std::string_view
+        alpn_selected()
+        {
+#ifdef HTTPLIB_ENABLED_SSL
+            return visit_stream(
+                [](auto& t) -> std::string_view
+                {
+                    using stream_type = std::decay_t<decltype(t)>;
+                    if constexpr (std::is_same_v<stream_type, tls_stream>)
+                    {
+                        unsigned char const* data = nullptr;
+                        unsigned int len = 0;
+                        SSL_get0_alpn_selected(t.native_handle(), &data, &len);
+                        if (!data || len == 0)
+                        {
+                            return {};
+                        }
+                        return std::string_view(reinterpret_cast<char const*>(data), len);
+                    }
+                    else
+                    {
+                        return {};
+                    }
+                });
+#else
+            return {};
+#endif
+        }
+
         /// \brief lib 内部测试钩子：返回进程内客户端 TLS context 的实际创建次数。
         static std::size_t
         ssl_context_creation_count() noexcept
         {
+#ifdef HTTPLIB_ENABLED_SSL
             return ssl_context_cache().creations.load(std::memory_order_relaxed);
-        }
+#else
+            return 0;
 #endif
+        }
 
         http_stream(stream_t&& stream) : stream_(std::move(stream)) {}
 
@@ -392,7 +469,8 @@ namespace httplib::detail
                 auto stream = std::make_unique<tls_stream>(executor, ssl_ctx);
                 if (!SSL_set_tlsext_host_name(stream->native_handle(), host.c_str()))
                 {
-                    boost::system::error_code ec { static_cast<int>(::ERR_get_error()), net::error::get_ssl_category() };
+                    boost::system::error_code ec { static_cast<int>(::ERR_get_error()),
+                                                   net::error::get_ssl_category() };
                     return ec;
                 }
                 if (verify_ssl)

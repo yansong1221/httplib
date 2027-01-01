@@ -40,6 +40,23 @@ client.set_max_redirects(5);         // 0 = 不跟随重定向
 client.set_download_rate_limit(1024 * 1024);
 ```
 
+## HTTP/2
+
+默认客户端保持 HTTP/1.1；通过配置期接口 `set_http_protocol()` 或连接池参数
+`pool_params::protocols` 显式选择协议集合（详见 [HTTP/2](http2.md)）。
+
+```cpp
+client.set_http_protocol(client::http_protocol::h2c);                                 // 明文 h2c prior-knowledge
+tls_client.set_http_protocol(client::http_protocol::http2);                           // TLS 仅 ALPN h2
+tls_client.set_http_protocol(client::http_protocol::http1 | client::http_protocol::http2); // ALPN 优先 h2，回落 HTTP/1.1
+
+client::http_client_pool pool(ex, { .protocols = client::http_protocol::h2c });
+```
+
+HTTP/2 前端支持同一 `http_client` 上的并发多路复用（每个请求一条独立流），逐流超时只
+`RST_STREAM(CANCEL)` 该流，连接与其他流保持可用。不合法组合抛 `std::invalid_argument`，
+未编译进库的能力抛 `protocol_not_supported`。
+
 ## Downloader
 
 ```cpp

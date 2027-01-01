@@ -271,10 +271,10 @@ namespace httplib::server
     }
 
     std::ptrdiff_t
-    http2_session::on_read_response_data(std::int32_t stream_id,
-                                         unsigned char* buf,
-                                         std::size_t length,
-                                         std::uint32_t* flags)
+    http2_session::on_read_stream_data(std::int32_t stream_id,
+                                       unsigned char* buf,
+                                       std::size_t length,
+                                       std::uint32_t* flags)
     {
         auto it = streams_.find(stream_id);
         if (it == streams_.end() || !it->second)

@@ -75,10 +75,10 @@ namespace httplib::server
         void on_data(std::int32_t stream_id, unsigned char const* data, std::size_t len) override;
         void on_end_stream(std::int32_t stream_id) override;
         void on_stream_close(std::int32_t stream_id, std::uint32_t error_code) override;
-        std::ptrdiff_t on_read_response_data(std::int32_t stream_id,
-                                             unsigned char* buf,
-                                             std::size_t length,
-                                             std::uint32_t* flags) override;
+        std::ptrdiff_t on_read_stream_data(std::int32_t stream_id,
+                                           unsigned char* buf,
+                                           std::size_t length,
+                                           std::uint32_t* flags) override;
 
         net::awaitable<void> read_loop();
         net::awaitable<void> write_loop();

@@ -40,6 +40,8 @@ namespace httplib::client
         int max_redirects = 0;
         bool verify_ssl = true;
         std::string ca_cert;
+        /// 新建连接使用的协议集合；`none` 保持 HTTP/1 兼容默认。
+        http_protocol protocols = http_protocol::none;
     };
 
     class HTTPLIB_API http_client_pool

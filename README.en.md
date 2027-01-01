@@ -2,7 +2,7 @@
 
 English | [简体中文](README.md)
 
-A small, embeddable HTTP/1.1, optional HTTP/2 (server) & WebSocket server and client library for C++23, built on [Boost.Asio](https://boost.org) (HTTP parsing via bundled picohttpparser, WebSocket is an in-house RFC 6455 implementation).
+A small, embeddable HTTP/1.1, optional HTTP/2 (server and client) & WebSocket server and client library for C++23, built on [Boost.Asio](https://boost.org) (HTTP parsing via bundled picohttpparser, WebSocket is an in-house RFC 6455 implementation).
 
 Version: see `httplib::version()` (`<httplib/version.hpp>`).
 
@@ -21,7 +21,7 @@ Version: see `httplib::version()` (`<httplib/version.hpp>`).
 - **Redirects** - `resp.set_redirect(url, status)`, client-side redirect following
 - **Compression** - Brotli content-encoding (optional, `-DHTTPLIB_ENABLED_COMPRESS=ON`)
 - **SSL/TLS** - HTTPS and WSS via OpenSSL (optional, `-DHTTPLIB_ENABLED_SSL=ON`)
-- **HTTP/2 (server)** - h2c prior-knowledge and TLS ALPN `h2`, coexisting with HTTP/1.1 on the same port (optional, `-DHTTPLIB_ENABLED_HTTP2=ON`, requires nghttp2)
+- **HTTP/2 (server and client)** - h2c prior-knowledge and TLS ALPN `h2`, coexisting with HTTP/1.1 on the same port; the client defaults to HTTP/1.1 and can opt into HTTP/2 multiplexing (optional, `-DHTTPLIB_ENABLED_HTTP2=ON`, requires nghttp2)
 - **JWT** - HS256/HS384/HS512 signing, verification, builder API, `boost::system::result` error handling
 - **Built-in middleware** - CORS, Basic Auth, Bearer Auth, JWT Auth, Rate Limiting, Session (cookie-based), DB access / query logging
 - **Global middleware** - `router::use()` applies middleware to all routes; `set_post_routing_handler()` runs after every handler
@@ -49,7 +49,7 @@ Version: see `httplib::version()` (`<httplib/version.hpp>`).
 | spdlog | Yes | Logging |
 | fmt | Yes | String formatting |
 | OpenSSL | Optional | SSL/TLS (`HTTPLIB_ENABLED_SSL`) |
-| nghttp2 | Optional | HTTP/2 server (`HTTPLIB_ENABLED_HTTP2`) |
+| nghttp2 | Optional | HTTP/2 server and client (`HTTPLIB_ENABLED_HTTP2`) |
 | Boost.Iostreams + Brotli | Optional | Compression (`HTTPLIB_ENABLED_COMPRESS`) |
 | Boost.MySQL (1.85+), Boost.Charconv | Optional | MySQL backend (`HTTPLIB_ENABLED_DATABASE_MYSQL`) |
 | SQLite3 | Optional | SQLite backend (`HTTPLIB_ENABLED_DATABASE_SQLITE`) |
@@ -80,7 +80,7 @@ Labels: `core`, `http`, `http2`, `client`, `proxy`, `jwt`, `db`.
 | Option | Default | Description |
 |--------|---------|-------------|
 | `HTTPLIB_ENABLED_SSL` | OFF | Enable HTTPS/WSS (OpenSSL) |
-| `HTTPLIB_ENABLED_HTTP2` | OFF | Enable HTTP/2 server (nghttp2) |
+| `HTTPLIB_ENABLED_HTTP2` | OFF | Enable HTTP/2 server and client (nghttp2) |
 | `HTTPLIB_ENABLED_COMPRESS` | OFF | Enable Brotli compression |
 | `HTTPLIB_ENABLED_DATABASE_MYSQL` | OFF | Enable the MySQL backend (Boost.MySQL 1.85+, Boost.Charconv) |
 | `HTTPLIB_ENABLED_DATABASE_SQLITE` | OFF | Enable the SQLite backend (SQLite3) |
@@ -162,6 +162,7 @@ net::co_spawn(ex, [&]() -> net::awaitable<void> {
 ```
 
 `async_acquire` also accepts a full URL: `co_await pool.async_acquire("http://host:8080")`.
+The pool selects the client protocol set via `pool_params::protocols` (HTTP/1.1 by default; see [HTTP/2](docs/en/http2.md)).
 
 ## Documentation
 
@@ -176,7 +177,7 @@ Per-topic docs live under `docs/en/`; this file keeps only what is needed to get
 | [Reverse Proxy](docs/en/reverse-proxy.md) | `set_reverse_proxy`, upstream selection, idle timeout |
 | [Server Configuration](docs/en/server-config.md) | timeouts, size limits, `form_data`, compression |
 | [SSL/TLS](docs/en/tls.md) | server certificates, client verification, CA |
-| [HTTP/2 (server)](docs/en/http2.md) | h2c / TLS ALPN h2, coexistence with HTTP/1.1 on one port, scope and limits |
+| [HTTP/2 (server and client)](docs/en/http2.md) | h2c / TLS ALPN h2, coexistence with HTTP/1.1 on one port, client multiplexing, scope and limits |
 | [Static File Serving](docs/en/static-files.md) | mount points, directory listing, default documents, trailing-slash rules |
 | [Client Features](docs/en/client.md) | downloader, disk cache, proxy client |
 | [Database](docs/en/db.md) | connection pool, SQL building, row mapping, DTOs |

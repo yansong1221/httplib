@@ -38,7 +38,7 @@ namespace httplib::client
                                        boost::system::error_code& ec)
     {
         co_return co_await net::co_spawn(
-            frontend_->strand_,
+            frontend_->strand(),
             [self = shared_from_this(), &msg, headers_only, &ec]() -> net::awaitable<void>
             { co_await self->write_request_head_on_strand(msg, headers_only, ec); },
             net::use_awaitable);
@@ -75,7 +75,7 @@ namespace httplib::client
     http1_exchange::write_request_body(net::const_buffer data, bool more, boost::system::error_code& ec)
     {
         co_return co_await net::co_spawn(
-            frontend_->strand_,
+            frontend_->strand(),
             [self = shared_from_this(), data, more, &ec]() -> net::awaitable<void>
             { co_await self->write_request_body_on_strand(data, more, ec); },
             net::use_awaitable);
@@ -116,7 +116,7 @@ namespace httplib::client
     net::awaitable<void>
     http1_exchange::write_some_on_strand(httplib::http::request_serializer& serializer, boost::system::error_code& ec)
     {
-        auto s = frontend_->stream_.load();
+        auto s = frontend_->stream();
         if (!s)
         {
             ec = net::error::make_error_code(net::error::not_connected);
@@ -146,7 +146,7 @@ namespace httplib::client
     http1_exchange::read_response_head(httplib::http::method method, boost::system::error_code& ec)
     {
         co_return co_await net::co_spawn(
-            frontend_->strand_,
+            frontend_->strand(),
             [self = shared_from_this(), method, &ec]() -> net::awaitable<void>
             { co_await self->read_response_head_on_strand(method, ec); },
             net::use_awaitable);
@@ -165,7 +165,7 @@ namespace httplib::client
         parser_->body_limit(frontend_->config_->body_limit.load());
         frontend_->buffer_.clear();
 
-        auto s = frontend_->stream_.load();
+        auto s = frontend_->stream();
         if (!s)
         {
             ec = net::error::make_error_code(net::error::not_connected);
@@ -277,7 +277,7 @@ namespace httplib::client
     http1_exchange::read_response_body(net::mutable_buffer buf, boost::system::error_code& ec)
     {
         co_return co_await net::co_spawn(
-            frontend_->strand_,
+            frontend_->strand(),
             [self = shared_from_this(), buf, &ec]() -> net::awaitable<std::size_t>
             { co_return co_await self->read_response_body_on_strand(buf, ec); },
             net::use_awaitable);
@@ -302,7 +302,7 @@ namespace httplib::client
             co_return 0;
         }
 
-        auto s = frontend_->stream_.load();
+        auto s = frontend_->stream();
         if (!s)
         {
             ec = net::error::make_error_code(net::error::not_connected);
@@ -410,7 +410,7 @@ namespace httplib::client
     http1_exchange::reset_for_retry()
     {
         co_return co_await net::co_spawn(
-            frontend_->strand_,
+            frontend_->strand(),
             [self = shared_from_this()]() -> net::awaitable<void> { co_await self->frontend_->async_close(); },
             net::use_awaitable);
     }

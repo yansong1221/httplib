@@ -41,6 +41,24 @@ client.set_max_redirects(5);         // 0 = do not follow redirects
 client.set_download_rate_limit(1024 * 1024);
 ```
 
+## HTTP/2
+
+The client stays on HTTP/1.1 by default; opt into a protocol set with the configuration-time
+`set_http_protocol()` or the pool parameter `pool_params::protocols` (see [HTTP/2](http2.md)).
+
+```cpp
+client.set_http_protocol(client::http_protocol::h2c);                                 // plaintext h2c prior-knowledge
+tls_client.set_http_protocol(client::http_protocol::http2);                           // TLS ALPN h2 only
+tls_client.set_http_protocol(client::http_protocol::http1 | client::http_protocol::http2); // ALPN prefers h2, falls back to HTTP/1.1
+
+client::http_client_pool pool(ex, { .protocols = client::http_protocol::h2c });
+```
+
+The HTTP/2 frontend multiplexes concurrent requests on one `http_client` (one stream each); a
+per-stream timeout only resets that stream with `RST_STREAM(CANCEL)`, keeping the connection and
+other streams usable. Invalid combinations throw `std::invalid_argument`; capabilities not compiled
+into the library throw `protocol_not_supported`.
+
 ## Downloader
 
 ```cpp

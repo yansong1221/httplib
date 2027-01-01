@@ -23,4 +23,8 @@ svr.listen_tls(8080, server::http_protocol::http1);   // 仅 HTTP/1.1
 client::http_client client(svr.executor(), "example.com", 443, url::scheme::tls);
 client.set_verify_ssl(true);
 client.set_ca_cert(ca_pem);   // PEM 编码的 CA 内容
+
+// 客户端 ALPN：默认 HTTP/1.1；显式选择 http2 或 http1 | http2 时经 ALPN 协商
+client.set_http_protocol(client::http_protocol::http2);                                // 仅 ALPN h2
+client.set_http_protocol(client::http_protocol::http1 | client::http_protocol::http2); // 优先 h2，回落 HTTP/1.1
 ```

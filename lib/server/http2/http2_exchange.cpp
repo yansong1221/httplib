@@ -1,44 +1,18 @@
 #include "http2_exchange.hpp"
 #include "http/error.h"
+#include "http/hop_by_hop.hpp"
+#include "http/http2_util.hpp"
 #include "http2_bridge.hpp"
 #include "http2_session.hpp"
 #include <algorithm>
 #include <boost/asio/this_coro.hpp>
 #include <cassert>
-#include <charconv>
 #include <cstring>
 
 namespace httplib::server
 {
     namespace
     {
-        bool
-        is_forbidden_request_header(std::string_view name) noexcept
-        {
-            static constexpr std::string_view forbidden[]
-                = { "connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "http2-settings" };
-            for (auto const f : forbidden)
-            {
-                if (name.size() == f.size())
-                {
-                    bool same = true;
-                    for (std::size_t i = 0; i < name.size(); ++i)
-                    {
-                        if (name[i] != f[i])
-                        {
-                            same = false;
-                            break;
-                        }
-                    }
-                    if (same)
-                    {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-
         bool
         has_uppercase(std::string_view s) noexcept
         {
@@ -50,22 +24,6 @@ namespace httplib::server
                 }
             }
             return false;
-        }
-
-        std::optional<std::uint64_t>
-        parse_content_length(std::string_view s) noexcept
-        {
-            if (s.empty())
-            {
-                return std::nullopt;
-            }
-            std::uint64_t value = 0;
-            auto const res = std::from_chars(s.data(), s.data() + s.size(), value);
-            if (res.ec != std::errc {} || res.ptr != s.data() + s.size())
-            {
-                return std::nullopt;
-            }
-            return value;
         }
     } // namespace
 
@@ -140,7 +98,7 @@ namespace httplib::server
             }
             return;
         }
-        if (is_forbidden_request_header(name))
+        if (http::is_forbidden_request_header(name))
         {
             malformed_ = true;
             return;
@@ -193,7 +151,7 @@ namespace httplib::server
             std::optional<std::uint64_t> parsed;
             for (auto it = range.first; it != range.second; ++it)
             {
-                auto const value = parse_content_length(it->value());
+                auto const value = http::parse_content_length(it->value());
                 if (!value)
                 {
                     malformed_ = true;

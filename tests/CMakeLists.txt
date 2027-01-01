@@ -140,6 +140,7 @@ add_httplib_test(httplib_test_client client
     client_contract_test.cpp
     client_error_test.cpp
     client_pool_test.cpp
+    client_protocol_test.cpp
     client_test.cpp
     downloader_test.cpp
     request_reflection_test.cpp
@@ -175,6 +176,7 @@ if(HTTPLIB_ENABLED_HTTP2)
     endif()
     add_httplib_test(httplib_test_http2 http2
         http2_test.cpp
+        client_http2_test.cpp
     )
     target_link_libraries(httplib_test_http2 PRIVATE nghttp2::nghttp2)
 else()
