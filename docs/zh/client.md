@@ -42,15 +42,16 @@ client.set_download_rate_limit(1024 * 1024);
 
 ## HTTP/2
 
-默认客户端保持 HTTP/1.1；通过配置期接口 `set_http_protocol()` 或连接池参数
-`pool_params::protocols` 显式选择协议集合（详见 [HTTP/2](http2.md)）。
+默认客户端保持 HTTP/1.1；通过 `set_http_protocol()` 显式选择协议集合（详见 [HTTP/2](http2.md)）。
+连接池按 `(host, port, scheme, protocols)` 分组复用连接：通过 `async_acquire()` 的协议参数指定
+策略（默认 HTTP/1.1），池在新建与归还连接时按该策略配置连接；不合法组合通过句柄错误返回。
 
 ```cpp
 client.set_http_protocol(client::http_protocol::h2c);                                 // 明文 h2c prior-knowledge
 tls_client.set_http_protocol(client::http_protocol::http2);                           // TLS 仅 ALPN h2
 tls_client.set_http_protocol(client::http_protocol::http1 | client::http_protocol::http2); // ALPN 优先 h2，回落 HTTP/1.1
 
-client::http_client_pool pool(ex, { .protocols = client::http_protocol::h2c });
+auto handle = co_await pool.async_acquire("http://127.0.0.1:8080", client::http_protocol::h2c);
 ```
 
 HTTP/2 前端支持同一 `http_client` 上的并发多路复用（每个请求一条独立流），逐流超时只

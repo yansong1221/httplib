@@ -162,7 +162,7 @@ net::co_spawn(ex, [&]() -> net::awaitable<void> {
 ```
 
 `async_acquire` 也可直接接收完整 URL：`co_await pool.async_acquire("http://host:8080")`。
-连接池可通过 `pool_params::protocols` 选择客户端协议集合（默认 HTTP/1.1，详见 [HTTP/2](docs/zh/http2.md)）。
+连接池按 `(host, port, scheme, protocols)` 分组复用连接：通过 `async_acquire(host, port, scheme, protocols)`（或 URL 重载）指定协议策略，默认 HTTP/1.1（详见 [HTTP/2](docs/zh/http2.md)）。
 
 ## 文档
 

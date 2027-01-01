@@ -3,6 +3,7 @@
 #include "httplib/client/fwd.hpp"
 #include "httplib/export.hpp"
 #include "httplib/forward.hpp"
+#include "httplib/http/protocol.hpp"
 #include "httplib/url/scheme.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <boost/system/error_code.hpp>
@@ -18,7 +19,7 @@ namespace httplib::client
 
     /**
      * \brief HTTP 客户端连接池参数。
-     * \details \c max_size 为每个 host（route）的连接数上限，\c max_total 为全局连接数上限。
+     * \details \c max_size 为每个 route（host + 协议策略）的连接数上限，\c max_total 为全局连接数上限。
      * 两者对 `0` 的语义不同：`max_size == 0` 表示不再新建连接（已有 idle 连接仍可复用），
      * `max_total == 0` 表示全局不限。其余字段在新建连接时透传给 \c http_client。
      */
@@ -40,8 +41,6 @@ namespace httplib::client
         int max_redirects = 0;
         bool verify_ssl = true;
         std::string ca_cert;
-        /// 新建连接使用的协议集合；`none` 保持 HTTP/1 兼容默认。
-        http_protocol protocols = http_protocol::none;
     };
 
     class HTTPLIB_API http_client_pool
@@ -57,8 +56,9 @@ namespace httplib::client
             std::weak_ptr<impl> pool_;
             std::unique_ptr<http_client> conn_;
             boost::system::error_code error_;
+            http_protocol protocols_ = http_protocol::none;
 
-            client_handle(std::weak_ptr<impl> pool, std::unique_ptr<http_client> conn);
+            client_handle(std::weak_ptr<impl> pool, std::unique_ptr<http_client> conn, http_protocol protocols);
 
           public:
             client_handle();
@@ -111,12 +111,31 @@ namespace httplib::client
         // no connection is available without waiting.
         static constexpr auto default_timeout = std::chrono::seconds(3);
 
+        /// \brief 借出连接，协议策略为默认 HTTP/1.1（等价 `http_protocol::http1`）。
         net::awaitable<client_handle> async_acquire(std::string_view host,
                                                     uint16_t port,
                                                     url::scheme s,
                                                     std::chrono::steady_clock::duration wait_timeout = default_timeout);
 
+        /**
+         * \brief 按指定协议策略借出连接。
+         * \details 连接按 (host, port, scheme, protocols) 分组复用，不同协议策略不共用连接。
+         * 池负责在新建与归还时把连接配置为该协议策略；`none` 等价 `http1`。协议组合与端点
+         * 传输方式不匹配或能力未启用时，返回的句柄携带对应错误码（不抛异常）。
+         */
+        net::awaitable<client_handle> async_acquire(std::string_view host,
+                                                    uint16_t port,
+                                                    url::scheme s,
+                                                    http_protocol protocols,
+                                                    std::chrono::steady_clock::duration wait_timeout = default_timeout);
+
+        /// \brief 借出连接（完整 URL），协议策略为默认 HTTP/1.1。
         net::awaitable<client_handle> async_acquire(std::string_view url,
+                                                    std::chrono::steady_clock::duration wait_timeout = default_timeout);
+
+        /// \brief 按指定协议策略借出连接（完整 URL）。
+        net::awaitable<client_handle> async_acquire(std::string_view url,
+                                                    http_protocol protocols,
                                                     std::chrono::steady_clock::duration wait_timeout = default_timeout);
 
         std::shared_ptr<spdlog::logger> logger() const;
@@ -138,6 +157,7 @@ namespace httplib::client
         /// \ref total_count() 不再更新，不代表当前可用连接数。
         void stop();
 
+        /// \note 统计该 origin 下所有协议策略的连接总和。
         /// \return 在池执行器上完成读取后变为 ready 的 future；不阻塞调用线程。
         /// \note 入参在调用时拷贝，返回的 future 不引用调用方缓冲区。
         std::future<pool_stats> stats(std::string_view host, uint16_t port, url::scheme s) const;

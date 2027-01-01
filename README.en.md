@@ -162,7 +162,7 @@ net::co_spawn(ex, [&]() -> net::awaitable<void> {
 ```
 
 `async_acquire` also accepts a full URL: `co_await pool.async_acquire("http://host:8080")`.
-The pool selects the client protocol set via `pool_params::protocols` (HTTP/1.1 by default; see [HTTP/2](docs/en/http2.md)).
+The pool keys connections by `(host, port, scheme, protocols)`: pass the protocol policy to `async_acquire(host, port, scheme, protocols)` (or the URL overload); the default is HTTP/1.1 (see [HTTP/2](docs/en/http2.md)).
 
 ## Documentation
 

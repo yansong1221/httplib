@@ -1,4 +1,5 @@
 #include "httplib/client/client_pool.hpp"
+#include "client/core/protocol_selector.hpp"
 #include "httplib/client/client.hpp"
 #include "httplib/client/error.hpp"
 #include "httplib/url/url.hpp"
@@ -61,6 +62,15 @@ namespace httplib::client
             bool wait = false;
         };
 
+        std::string
+        make_pool_key(std::string_view origin, http_protocol protocols)
+        {
+            std::string key(origin);
+            key += "#p";
+            key += std::to_string(static_cast<unsigned int>(protocols));
+            return key;
+        }
+
     } // namespace
 
     class http_client_pool::impl
@@ -99,8 +109,15 @@ namespace httplib::client
         async_acquire(std::string_view host,
                       uint16_t port,
                       url::scheme s,
+                      http_protocol protocols,
                       std::chrono::steady_clock::duration wait_timeout)
         {
+            http_protocol normalized = http_protocol::http1;
+            if (auto ec = validate_client_protocols(protocols, s, normalized); ec)
+            {
+                co_return client_handle(ec);
+            }
+
             // 池状态只在自身 strand 上访问：把调用协程切到 strand 后再操作，
             // 后续 await（校验/等待唤醒）都会在 strand 上恢复，因此无需再加锁。
             co_return co_await net::co_spawn(
@@ -113,7 +130,7 @@ namespace httplib::client
                             boost::system::errc::make_error_code(boost::system::errc::operation_canceled));
                     }
 
-                    auto url = url::make_url_value(host, port, s);
+                    auto url = make_pool_key(url::make_url_value(host, port, s), normalized);
 
                     // wait_timeout <= 0 means "fail fast": try once and return an
                     // acquire_timeout immediately if no connection is available
@@ -146,7 +163,7 @@ namespace httplib::client
                         }
 
                         // 被唤醒的等待者保留在队首；只有它自己能绕过“已有等待者”的公平性检查。
-                        auto step = co_await acquire_or_create(url, host, port, s, serving);
+                        auto step = co_await acquire_or_create(url, host, port, s, normalized, serving);
 
                         // 借到连接就直接返回；否则（wait == true，暂无容量）落到等待/排队路径。
                         if (step.handle || !step.wait)
@@ -197,21 +214,21 @@ namespace httplib::client
         }
 
         void
-        release(std::unique_ptr<http_client> conn)
+        release(std::unique_ptr<http_client> conn, http_protocol protocols)
         {
             // 归还可能来自任意线程（client_handle 析构），投递到 strand 串行处理。
             net::co_spawn(
                 get_executor(),
-                [this, self = shared_from_this(), conn = std::move(conn)]() mutable -> net::awaitable<void>
+                [this, self = shared_from_this(), conn = std::move(conn), protocols]() mutable -> net::awaitable<void>
                 {
-                    co_await async_release(std::move(conn));
+                    co_await async_release(std::move(conn), protocols);
                     co_return;
                 },
                 net::detached);
         }
 
         net::awaitable<void>
-        async_release(std::unique_ptr<http_client> conn)
+        async_release(std::unique_ptr<http_client> conn, http_protocol protocols)
         {
             co_await net::dispatch(get_executor(), net::use_awaitable);
 
@@ -219,7 +236,7 @@ namespace httplib::client
             {
                 co_return;
             }
-            auto url = url::make_url_value(conn->host(), conn->port(), conn->scheme());
+            auto url = make_pool_key(url::make_url_value(conn->host(), conn->port(), conn->scheme()), protocols);
             auto st_it = pools_.find(url);
             if (st_it == pools_.end())
             {
@@ -229,9 +246,9 @@ namespace httplib::client
 
             if (!conn->has_active_session() && st_it->second.active_count < cfg_.max_size)
             {
-                // 归池前重置为 pool 配置，避免上一个 borrower 的 timeout/redirect/SSL/logger/CA
-                // 设置污染下一次借出。
-                apply_client_settings(*conn);
+                // 归池前重置为 pool 配置与 route 的协议策略，避免上一个 borrower 的
+                // timeout/redirect/SSL/logger/CA/协议设置污染下一次借出。
+                apply_client_settings(*conn, protocols);
                 st_it->second.idle.push_back({ std::move(conn), std::chrono::steady_clock::now() });
                 get_logger()->trace("client pool: returned connection to idle for {}", url);
             }
@@ -335,11 +352,16 @@ namespace httplib::client
             co_await net::dispatch(get_executor(), net::use_awaitable);
 
             pool_stats s;
-            auto it = pools_.find(key);
-            if (it != pools_.end())
+            std::string prefix = std::move(key);
+            prefix += "#p";
+            for (auto const& [route, st] : pools_)
             {
-                s.idle = it->second.idle.size();
-                s.active = it->second.active_count > 0 ? static_cast<size_t>(it->second.active_count) : 0;
+                if (route.compare(0, prefix.size(), prefix) != 0)
+                {
+                    continue;
+                }
+                s.idle += st.idle.size();
+                s.active += st.active_count > 0 ? static_cast<size_t>(st.active_count) : 0;
             }
             co_return s;
         }
@@ -397,7 +419,7 @@ namespace httplib::client
         }
 
         void
-        apply_client_settings(http_client& c) const
+        apply_client_settings(http_client& c, http_protocol protocols) const
         {
             c.set_timeout_policy(cfg_.timeout_policy);
             c.set_timeout(cfg_.timeout);
@@ -405,7 +427,7 @@ namespace httplib::client
             c.set_verify_ssl(cfg_.verify_ssl);
             // 复用连接必须清掉上一个 borrower 可能设置的 CA cert；空字符串表示回退系统默认。
             c.set_ca_cert(cfg_.ca_cert);
-            c.set_http_protocol(cfg_.protocols);
+            c.set_http_protocol(protocols);
             // 清掉上一个 borrower 设置的限速（例如下载器按连接分摊的速率），
             // 否则下一位借用者会继承不属于它的限速。0 表示不限速。
             c.set_download_rate_limit(0);
@@ -519,14 +541,20 @@ namespace httplib::client
 
         /// 用当前池对象构造一个成功借出的 handle。
         client_handle
-        make_borrowed_handle(std::unique_ptr<http_client> conn)
+        make_borrowed_handle(std::unique_ptr<http_client> conn, http_protocol protocols)
         {
-            return client_handle(std::static_pointer_cast<http_client_pool::impl>(shared_from_this()), std::move(conn));
+            return client_handle(std::static_pointer_cast<http_client_pool::impl>(shared_from_this()),
+                                 std::move(conn),
+                                 protocols);
         }
 
         /// 新建一条连接并借出。容量检查由调用方负责；本函数必然成功返回一个 handle。
         client_handle
-        create_connection(std::string const& url, std::string_view host, uint16_t port, url::scheme s)
+        create_connection(std::string const& url,
+                          std::string_view host,
+                          uint16_t port,
+                          url::scheme s,
+                          http_protocol protocols)
         {
             auto& st = pools_[url];
             inc_active(st);
@@ -537,15 +565,20 @@ namespace httplib::client
             // 问题提前变成建连失败。
             // 传底层 executor（非池 strand）：client 各自 make_strand，连接之间互不串行。
             auto cli = std::make_unique<http_client>(executor_, host, port, s);
-            apply_client_settings(*cli);
+            apply_client_settings(*cli, protocols);
             get_logger()->debug("client pool: created connection for {} (total={})",
                                 url,
                                 total_connections_.load(std::memory_order_relaxed));
-            return make_borrowed_handle(std::move(cli));
+            return make_borrowed_handle(std::move(cli), protocols);
         }
 
         net::awaitable<acquire_step>
-        acquire_or_create(std::string const& url, std::string_view host, uint16_t port, url::scheme s, bool serving)
+        acquire_or_create(std::string const& url,
+                          std::string_view host,
+                          uint16_t port,
+                          url::scheme s,
+                          http_protocol protocols,
+                          bool serving)
         {
             // 未被唤醒的新请求不得越过已有等待者取连接/建连。
             if (!serving && has_live_waiter(url))
@@ -607,18 +640,18 @@ namespace httplib::client
                     }
 
                     inc_active(validated_st);
-                    co_return acquire_step { make_borrowed_handle(std::move(conn)), false };
+                    co_return acquire_step { make_borrowed_handle(std::move(conn), protocols), false };
                 }
 
                 inc_active(st);
-                co_return acquire_step { make_borrowed_handle(std::move(conn)), false };
+                co_return acquire_step { make_borrowed_handle(std::move(conn), protocols), false };
             }
 
             // 没有可复用的空闲连接：有容量就新建，否则交回等待路径。
             // 只有真去新建时才触碰 pools_，避免一次空转的借用留下空的 pool_state 条目。
             if (has_capacity(url))
             {
-                co_return acquire_step { create_connection(url, host, port, s), false };
+                co_return acquire_step { create_connection(url, host, port, s, protocols), false };
             }
 
             co_return acquire_step { {}, true };
@@ -687,9 +720,12 @@ namespace httplib::client
 
     http_client_pool::client_handle::client_handle() : client_handle(make_error_code(error::invalid_handle)) {}
 
-    http_client_pool::client_handle::client_handle(std::weak_ptr<impl> pool, std::unique_ptr<http_client> conn)
+    http_client_pool::client_handle::client_handle(std::weak_ptr<impl> pool,
+                                                   std::unique_ptr<http_client> conn,
+                                                   http_protocol protocols)
         : pool_(std::move(pool))
         , conn_(std::move(conn))
+        , protocols_(protocols)
     {
     }
 
@@ -699,6 +735,7 @@ namespace httplib::client
         : pool_(std::move(other.pool_))
         , conn_(std::move(other.conn_))
         , error_(other.error_)
+        , protocols_(other.protocols_)
     {
         // 成功 handle 被 move 后源对象变为 expired；失败 handle 保留原错误码。
         if (!other.error_ && other.conn_ == nullptr)
@@ -717,6 +754,7 @@ namespace httplib::client
             pool_ = std::move(other.pool_);
             conn_ = std::move(other.conn_);
             error_ = other.error_;
+            protocols_ = other.protocols_;
             if (other_was_live && !other.error_)
             {
                 other.error_ = make_error_code(error::invalid_handle);
@@ -733,7 +771,7 @@ namespace httplib::client
         auto pool = pool_.lock();
         if (pool && conn_)
         {
-            pool->release(std::move(conn_));
+            pool->release(std::move(conn_), protocols_);
             if (!error_)
             {
                 error_ = make_error_code(error::invalid_handle);
@@ -825,11 +863,29 @@ namespace httplib::client
                                     url::scheme s /*= url::scheme::plain*/,
                                     std::chrono::steady_clock::duration wait_timeout /*= default_timeout*/)
     {
-        co_return co_await impl_->async_acquire(host, port, s, wait_timeout);
+        co_return co_await async_acquire(host, port, s, http_protocol::none, wait_timeout);
+    }
+
+    net::awaitable<http_client_pool::client_handle>
+    http_client_pool::async_acquire(std::string_view host,
+                                    uint16_t port,
+                                    url::scheme s,
+                                    http_protocol protocols,
+                                    std::chrono::steady_clock::duration wait_timeout /*= default_timeout*/)
+    {
+        co_return co_await impl_->async_acquire(host, port, s, protocols, wait_timeout);
     }
 
     net::awaitable<http_client_pool::client_handle>
     http_client_pool::async_acquire(std::string_view url,
+                                    std::chrono::steady_clock::duration wait_timeout /*= default_timeout*/)
+    {
+        co_return co_await async_acquire(url, http_protocol::none, wait_timeout);
+    }
+
+    net::awaitable<http_client_pool::client_handle>
+    http_client_pool::async_acquire(std::string_view url,
+                                    http_protocol protocols,
                                     std::chrono::steady_clock::duration wait_timeout /*= default_timeout*/)
     {
         auto r = url::parse_url(url);
@@ -840,7 +896,7 @@ namespace httplib::client
             co_return client_handle(make_error_code(error::invalid_url));
         }
         auto const& u = *r;
-        co_return co_await impl_->async_acquire(u.host, u.effective_port(), u.transport(), wait_timeout);
+        co_return co_await impl_->async_acquire(u.host, u.effective_port(), u.transport(), protocols, wait_timeout);
     }
 
     std::shared_ptr<spdlog::logger>

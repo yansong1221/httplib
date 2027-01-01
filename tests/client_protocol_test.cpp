@@ -2,7 +2,9 @@
 #include "common.hpp"
 #include "httplib/client/client.hpp"
 #include "httplib/client/client_pool.hpp"
+#include <boost/asio/co_spawn.hpp>
 #include <boost/asio/thread_pool.hpp>
+#include <boost/asio/use_future.hpp>
 #include <boost/system/error_code.hpp>
 #include <boost/system/system_error.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -105,13 +107,24 @@ TEST_CASE("client protocol: feature availability gates h2c and http2", "[client]
     pool.join();
 }
 
-TEST_CASE("client protocol: pool_params carries protocol selection", "[client][protocol]")
+TEST_CASE("client protocol: pool acquire rejects invalid protocol for endpoint", "[client][protocol]")
 {
-    httplib::client::pool_params params;
-    REQUIRE(params.protocols == httplib::http_protocol::none);
-    params.protocols = httplib::http_protocol::h2c;
-    REQUIRE(params.protocols == httplib::http_protocol::h2c);
-
-    httplib::client::pool_params configured { .protocols = httplib::http_protocol::http1 };
-    REQUIRE(configured.protocols == httplib::http_protocol::http1);
+    net::thread_pool pool { 1 };
+    auto future = net::co_spawn(
+        pool.get_executor(),
+        [&]() -> net::awaitable<bool>
+        {
+            httplib::client::http_client_pool p(pool.get_executor());
+            auto plain
+                = co_await p.async_acquire("127.0.0.1", 80, httplib::url::scheme::plain, httplib::http_protocol::http2);
+            auto tls
+                = co_await p.async_acquire("localhost", 443, httplib::url::scheme::tls, httplib::http_protocol::h2c);
+            p.stop();
+            co_return plain.has_error() && tls.has_error()
+                && plain.error() == boost::system::errc::make_error_code(boost::system::errc::invalid_argument)
+                && tls.error() == boost::system::errc::make_error_code(boost::system::errc::invalid_argument);
+        },
+        net::use_future);
+    REQUIRE(future.get());
+    pool.join();
 }

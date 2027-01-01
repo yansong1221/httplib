@@ -52,6 +52,18 @@ namespace httplib::client
     void
     http_client::impl::rebuild_frontend()
     {
+        // 切换协议时旧前端可能仍有已建立的空闲连接（HTTP/2 还会持有读写循环），
+        // 先异步关闭再替换，避免会话与 socket 泄漏。
+        if (frontend_ && frontend_->is_open())
+        {
+            try
+            {
+                (void)frontend_->close();
+            }
+            catch (...)
+            {
+            }
+        }
         auto connection = std::make_shared<client_connection>(executor_, host_, port_, scheme_, config_);
         frontend_ = make_client_frontend(std::move(connection), config_->protocols.load(), scheme_);
     }

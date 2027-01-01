@@ -37,7 +37,8 @@ tls.set_http_protocol(client::http_protocol::http1 | client::http_protocol::http
 ## 范围
 
 - **服务端与客户端均支持**：`client::http_client` 默认仍为 HTTP/1.1（`none` 等价于 `http1`）；
-  通过 `set_http_protocol()` 或连接池 `pool_params::protocols` 显式选择协议集合。明文仅允许
+  通过 `set_http_protocol()` 显式选择协议集合；连接池按 `(host, port, scheme, protocols)`
+  分组复用，协议策略作为 `async_acquire()` 参数传入（不合法组合通过句柄错误返回）。明文仅允许
   `http1` 或 `h2c`（不能同时选）；TLS 允许 `http1`、`http2`、`http1 | http2`（ALPN 优先 `h2`，
   未协商出 `h2` 时回落 HTTP/1.1）。配置不合法抛 `std::invalid_argument`；请求了未编译进库的
   能力（`h2c`/`http2` 且未启用 `HTTPLIB_ENABLED_HTTP2`，TLS `http2` 且未启用 SSL）抛

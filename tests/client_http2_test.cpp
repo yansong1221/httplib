@@ -390,7 +390,7 @@ TEST_CASE("HTTP/2 client: h2c client fails against HTTP/1-only server", "[http2]
                    });
 }
 
-TEST_CASE("HTTP/2 client: pool_params forwards protocol selection", "[http2][client]")
+TEST_CASE("HTTP/2 client: pool keys connections by protocol policy", "[http2][client]")
 {
     SKIP_WITHOUT_HTTP2();
     test_common::test_scaffold sc;
@@ -398,25 +398,75 @@ TEST_CASE("HTTP/2 client: pool_params forwards protocol selection", "[http2][cli
         "/hello",
         [](httplib::server::request&, httplib::server::response& resp)
         { resp.set_string_content("hello pool"sv, "text/plain"); });
-    sc.start(httplib::server::http_protocol::h2c);
+    sc.start(httplib::server::http_protocol::http1 | httplib::server::http_protocol::h2c);
+
+    run_on_workers(
+        sc,
+        [&]() -> net::awaitable<void>
+        {
+            httplib::client::http_client_pool pool(sc.executor(), { .max_size = 2 });
+            auto host = sc.endpoint.address().to_string();
+            auto port = sc.endpoint.port();
+
+            auto h2 = co_await pool.async_acquire(host, port, httplib::url::scheme::plain, httplib::http_protocol::h2c);
+            REQUIRE(h2);
+            REQUIRE_FALSE(h2.has_error());
+            h2->set_timeout(std::chrono::seconds(5));
+            {
+                auto resp = UNWRAP(co_await h2->async_get("/hello"));
+                REQUIRE(resp.result() == httplib::http::status::ok);
+                REQUIRE(resp.as_string() == "hello pool");
+            }
+
+            auto h1 = co_await pool.async_acquire(host, port, httplib::url::scheme::plain);
+            REQUIRE(h1);
+            REQUIRE_FALSE(h1.has_error());
+            h1->set_timeout(std::chrono::seconds(5));
+            {
+                auto resp = UNWRAP(co_await h1->async_get("/hello"));
+                REQUIRE(resp.result() == httplib::http::status::ok);
+                REQUIRE(resp.as_string() == "hello pool");
+            }
+
+            // 同一 origin 的两种协议策略各自成组，互不复用连接。
+            auto stats = co_await pool.async_stats(host, port, httplib::url::scheme::plain);
+            REQUIRE(stats.active == 2);
+
+            h2 = {};
+            h1 = {};
+            pool.stop();
+        });
+}
+
+TEST_CASE("HTTP/2 client: switching protocol closes old frontend connection", "[http2][client]")
+{
+    SKIP_WITHOUT_HTTP2();
+    test_common::test_scaffold sc;
+    sc.router().template set_http_handler<httplib::http::method::get>(
+        "/hello",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content("hello switch"sv, "text/plain"); });
+    sc.start(httplib::server::http_protocol::http1 | httplib::server::http_protocol::h2c);
+    sc.client->set_timeout(std::chrono::seconds(5));
 
     run_on_workers(sc,
                    [&]() -> net::awaitable<void>
                    {
-                       httplib::client::http_client_pool pool(
-                           sc.executor(),
-                           { .max_size = 2, .protocols = httplib::http_protocol::h2c });
-                       auto handle = co_await pool.async_acquire(sc.endpoint.address().to_string(),
-                                                                 sc.endpoint.port(),
-                                                                 httplib::url::scheme::plain);
-                       REQUIRE(handle);
-                       REQUIRE_FALSE(handle.has_error());
-                       handle->set_timeout(std::chrono::seconds(5));
-                       auto resp = UNWRAP(co_await handle->async_get("/hello"));
-                       REQUIRE(resp.result() == httplib::http::status::ok);
-                       REQUIRE(resp.as_string() == "hello pool");
-                       handle = {};
-                       pool.stop();
+                       auto const request = [&]() -> net::awaitable<void>
+                       {
+                           auto resp = UNWRAP(co_await sc.client->async_get("/hello"));
+                           REQUIRE(resp.result() == httplib::http::status::ok);
+                           REQUIRE(resp.as_string() == "hello switch");
+                       };
+
+                       sc.client->set_http_protocol(httplib::http_protocol::h2c);
+                       co_await request();
+
+                       sc.client->set_http_protocol(httplib::http_protocol::http1);
+                       co_await request();
+
+                       sc.client->set_http_protocol(httplib::http_protocol::h2c);
+                       co_await request();
                    });
 }
 

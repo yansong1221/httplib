@@ -39,8 +39,9 @@ tls.set_http_protocol(client::http_protocol::http1 | client::http_protocol::http
 ## Scope
 
 - **Both server and client**: `client::http_client` still defaults to HTTP/1.1 (`none` means
-  `http1`); pick a protocol set explicitly via `set_http_protocol()` or the pool parameter
-  `pool_params::protocols`. Plaintext allows only `http1` or `h2c` (not both together); TLS allows
+  `http1`); pick a protocol set explicitly via `set_http_protocol()`. The pool keys connections
+  by `(host, port, scheme, protocols)` and takes the policy as an `async_acquire()` argument
+  (invalid combinations are returned as handle errors). Plaintext allows only `http1` or `h2c` (not both together); TLS allows
   `http1`, `http2`, `http1 | http2` (ALPN prefers `h2`, falling back to HTTP/1.1 when `h2` is not
   negotiated). Invalid combinations throw `std::invalid_argument`; requesting a capability not
   compiled into the library (`h2c`/`http2` without `HTTPLIB_ENABLED_HTTP2`, TLS `http2` without
