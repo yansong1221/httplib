@@ -25,6 +25,8 @@ namespace httplib::client
         , flush_event_(connection_->executor())
         , loops_done_event_(connection_->executor())
     {
+        output_queue_.set_on_data_consumed([this](std::int32_t stream_id, std::size_t payload_len) noexcept
+                                           { on_output_data_frame_consumed(stream_id, payload_len); });
     }
 
     http2_frontend::~http2_frontend() = default;
@@ -249,7 +251,39 @@ namespace httplib::client
             {
                 co_return make_error_code(boost::system::errc::protocol_error);
             }
-            if (added != 0)
+            if (bridge_->direct_data_enabled())
+            {
+                if (!output_queue_.empty())
+                {
+                    auto s = connection_->stream();
+                    if (!s)
+                    {
+                        co_return net::error::make_error_code(net::error::not_connected);
+                    }
+                    while (!output_queue_.empty())
+                    {
+                        output_queue_.collect_buffers(write_buffers_);
+                        if (write_buffers_.empty())
+                        {
+                            output_queue_.clear();
+                            break;
+                        }
+                        boost::system::error_code ec;
+                        auto const n = co_await s->async_write_some_batch(write_buffers_, ec);
+                        if (ec)
+                        {
+                            co_return ec;
+                        }
+                        if (n == 0)
+                        {
+                            co_return net::error::make_error_code(net::error::not_connected);
+                        }
+                        output_queue_.consume(n);
+                    }
+                    continue;
+                }
+            }
+            else if (added != 0)
             {
                 auto s = connection_->stream();
                 if (!s)
@@ -260,9 +294,9 @@ namespace httplib::client
                 std::size_t offset = 0;
                 while (offset < outgoing_.size())
                 {
-                    auto const n = co_await s->async_write_some(
+                    auto const n = co_await s->async_write_some_batch(
                         net::buffer(outgoing_.data() + offset, outgoing_.size() - offset),
-                        util::net_awaitable[ec]);
+                        ec);
                     if (ec)
                     {
                         break;
@@ -326,6 +360,7 @@ namespace httplib::client
         {
             exchange->on_connection_closed(fail_ec);
         }
+        output_queue_.clear();
         connection_->close_on_strand();
         (void)flush_event_.close();
     }
@@ -547,5 +582,56 @@ namespace httplib::client
         }
         *flags |= http2_bridge::data_flag_eof;
         return 0;
+    }
+
+    std::ptrdiff_t
+    http2_frontend::on_read_stream_data_direct(std::int32_t stream_id,
+                                               unsigned char const** data,
+                                               std::size_t length,
+                                               std::uint32_t* flags,
+                                               std::shared_ptr<void>& owner)
+    {
+        if (auto exchange = find_stream(stream_id))
+        {
+            return exchange->on_read_request_data_direct(length, data, flags, owner);
+        }
+        *flags |= http2_bridge::data_flag_eof;
+        return 0;
+    }
+
+    bool
+    http2_frontend::on_queued_control(unsigned char const* data, std::size_t length)
+    {
+        output_queue_.append_control(data, length);
+        return true;
+    }
+
+    bool
+    http2_frontend::on_queued_data_frame(unsigned char const* header,
+                                         unsigned char const* data,
+                                         std::size_t length,
+                                         std::int32_t stream_id,
+                                         bool /*end_stream*/,
+                                         std::shared_ptr<void> owner)
+    {
+        if (header == nullptr || data == nullptr)
+        {
+            return false;
+        }
+        if (auto exchange = find_stream(stream_id))
+        {
+            exchange->on_direct_bytes_queued(length);
+        }
+        output_queue_.append_data_frame(stream_id, header, data, length, std::move(owner));
+        return true;
+    }
+
+    void
+    http2_frontend::on_output_data_frame_consumed(std::int32_t stream_id, std::size_t payload_len) noexcept
+    {
+        if (auto exchange = find_stream(stream_id))
+        {
+            exchange->on_direct_bytes_written(payload_len);
+        }
     }
 } // namespace httplib::client

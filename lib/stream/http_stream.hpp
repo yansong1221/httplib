@@ -127,6 +127,26 @@ namespace httplib::detail
                                 { return t.async_write_some(buffers, std::forward<WriteHandler>(handler)); });
         }
 
+        /// 写出 batch 的前缀并返回消费字节数；TLS 下由连接级聚合缓冲避免 Asio
+        /// 对多 buffer 的 8KiB 线性化复制，明文路径仍直接使用 socket 的 scatter-gather。
+        template <typename ConstBufferSequence>
+        net::awaitable<std::size_t>
+        async_write_some_batch(ConstBufferSequence const& buffers, boost::system::error_code& ec)
+        {
+            ec.clear();
+            if (auto* plain = std::get_if<plain_stream>(&stream_))
+            {
+                co_return co_await plain->async_write_some(buffers, util::net_awaitable[ec]);
+            }
+#ifdef HTTPLIB_ENABLED_SSL
+            if (auto* tls = std::get_if<std::unique_ptr<tls_stream>>(&stream_))
+            {
+                co_return co_await (*tls)->async_write_some_gather(buffers, ec);
+            }
+#endif
+            std::terminate();
+        }
+
         bool
         is_open() const
         {

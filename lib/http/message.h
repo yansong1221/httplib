@@ -1,9 +1,12 @@
 #pragma once
 #include "http/fields.h"
+#include "httplib/forward.hpp"
 #include "httplib/http/enums.hpp"
+#include <boost/asio/buffer.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <memory_resource>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -19,6 +22,9 @@ namespace httplib::http
             void* data = nullptr;
             std::size_t size = 0;
             bool more = false;
+            /// 多段 body 视图：非空时按顺序替代 data/size 指向的单一缓冲，size 仍表示
+            /// 本次 body 的总字节数（供分帧与消费进度计算）。
+            std::span<net::const_buffer const> parts {};
         };
     };
 

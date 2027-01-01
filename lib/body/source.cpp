@@ -25,24 +25,31 @@ namespace httplib::detail
 
     // ---- form_data_source ----
 
-    form_data_source::form_data_source(httplib::form_data body) : body_(std::move(body)) {}
+    form_data_source::form_data_source(httplib::form_data body)
+        : body_(std::make_shared<httplib::form_data>(std::move(body)))
+    {
+    }
 
     source_chunk_t
     form_data_source::next(boost::system::error_code& ec)
     {
         ec = {};
-        if (field_index_ >= body_.fields.size())
+        if (field_index_ >= body_->fields.size())
         {
             return std::nullopt;
         }
-        buffer_.clear();
+        if (!buffer_ || buffer_.use_count() > 1)
+        {
+            buffer_ = std::make_shared<std::string>();
+        }
+        buffer_->clear();
 
-        auto& field_data = body_.fields[field_index_];
+        auto& field_data = body_->fields[field_index_];
         switch (step_)
         {
             case step::header:
             {
-                std::string header = fmt::format("--{}\r\n", body_.boundary);
+                std::string header = fmt::format("--{}\r\n", body_->boundary);
                 header += fmt::format(R"(Content-Disposition: form-data; name="{}")", field_data.name);
                 if (!field_data.filename.empty())
                 {
@@ -54,10 +61,10 @@ namespace httplib::detail
                     header += fmt::format("Content-Type: {}\r\n", field_data.content_type);
                 }
                 header += "\r\n";
-                buffer_ = std::move(header);
+                *buffer_ = std::move(header);
 
                 step_ = step::content;
-                return std::make_pair(net::const_buffer(buffer_.data(), buffer_.size()), true);
+                return source_chunk { net::const_buffer(buffer_->data(), buffer_->size()), true, buffer_ };
             }
             case step::content:
             {
@@ -86,8 +93,12 @@ namespace httplib::detail
                         step_ = step::content_end;
                         return next(ec);
                     }
+                    if (!file_buf_ || file_buf_.use_count() > 1)
+                    {
+                        file_buf_ = std::make_shared<std::array<char, file_buf_size_>>();
+                    }
                     auto n = (std::min)(static_cast<std::uintmax_t>(file_buf_size_), file_remaining_);
-                    file_stream_.read(file_buf_.data(), static_cast<std::streamsize>(n));
+                    file_stream_.read(file_buf_->data(), static_cast<std::streamsize>(n));
                     auto read = static_cast<std::uintmax_t>(file_stream_.gcount());
                     file_remaining_ -= read;
                     if (file_remaining_ == 0)
@@ -95,18 +106,20 @@ namespace httplib::detail
                         file_stream_.close();
                         step_ = step::content_end;
                     }
-                    return std::make_pair(net::const_buffer(file_buf_.data(), read), true);
+                    return source_chunk { net::const_buffer(file_buf_->data(), read), true, file_buf_ };
                 }
                 step_ = step::content_end;
-                return std::make_pair(net::const_buffer(field_data.content.data(), field_data.content.size()), true);
+                return source_chunk { net::const_buffer(field_data.content.data(), field_data.content.size()),
+                                      true,
+                                      body_ };
             }
             case step::content_end:
             {
-                bool is_eof = field_index_ == body_.fields.size() - 1;
+                bool is_eof = field_index_ == body_->fields.size() - 1;
                 std::string end("\r\n");
                 if (is_eof)
                 {
-                    end += fmt::format("--{}--\r\n", body_.boundary);
+                    end += fmt::format("--{}--\r\n", body_->boundary);
                     step_ = step::eof;
                 }
                 else
@@ -114,8 +127,8 @@ namespace httplib::detail
                     step_ = step::header;
                     field_index_++;
                 }
-                buffer_ = std::move(end);
-                return std::make_pair(net::const_buffer(buffer_.data(), buffer_.size()), !is_eof);
+                *buffer_ = std::move(end);
+                return source_chunk { net::const_buffer(buffer_->data(), buffer_->size()), !is_eof, buffer_ };
             }
             default:
                 break;
@@ -161,7 +174,16 @@ namespace httplib::detail
         if (buf_size_ != 0)
         {
             // new char[n] 默认初始化，不做零填充；读入多少字节由 read() 的返回值决定。
-            buf_.reset(new char[buf_size_]);
+            buf_ = std::shared_ptr<char[]>(new char[buf_size_]);
+        }
+    }
+
+    void
+    file_source::ensure_buffer()
+    {
+        if (buf_size_ != 0 && (!buf_ || buf_.use_count() > 1))
+        {
+            buf_ = std::shared_ptr<char[]>(new char[buf_size_]);
         }
     }
 
@@ -202,6 +224,7 @@ namespace httplib::detail
                 close();
                 return std::nullopt;
             }
+            ensure_buffer();
             auto const nread = read(buf_.get(), n);
             if (nread == 0)
             {
@@ -215,7 +238,7 @@ namespace httplib::detail
             {
                 close();
             }
-            return std::make_pair(net::const_buffer(buf_.get(), nread), more);
+            return source_chunk { net::const_buffer(buf_.get(), nread), more, buf_ };
         }
 
         if (!range_index_)
@@ -239,10 +262,11 @@ namespace httplib::detail
                 header += fmt::format("Content-Type: {}\r\n", content_type_);
                 header += fmt::format("Content-Range: bytes {}-{}/{}\r\n", range.first, range.second, file_size_);
                 header += "\r\n";
+                ensure_buffer();
                 net::buffer_copy(net::buffer(buf_.get(), buf_size_), net::buffer(header));
                 step_ = step::content;
                 pos_ = std::nullopt;
-                return std::make_pair(net::const_buffer(buf_.get(), header.size()), true);
+                return source_chunk { net::const_buffer(buf_.get(), header.size()), true, buf_ };
             }
             case step::content:
             {
@@ -258,6 +282,7 @@ namespace httplib::detail
                     step_ = step::content_end;
                     return next(ec);
                 }
+                ensure_buffer();
                 auto const nread = read(buf_.get(), n);
                 if (nread == 0)
                 {
@@ -266,7 +291,7 @@ namespace httplib::detail
                     return std::nullopt;
                 }
                 *pos_ += nread;
-                return std::make_pair(net::const_buffer(buf_.get(), nread), true);
+                return source_chunk { net::const_buffer(buf_.get(), nread), true, buf_ };
             }
             case step::content_end:
             {
@@ -283,8 +308,9 @@ namespace httplib::detail
                     step_ = step::header;
                     (*range_index_)++;
                 }
+                ensure_buffer();
                 net::buffer_copy(net::buffer(buf_.get(), buf_size_), net::buffer(end));
-                return std::make_pair(net::const_buffer(buf_.get(), end.size()), !is_eof);
+                return source_chunk { net::const_buffer(buf_.get(), end.size()), !is_eof, buf_ };
             }
             default:
                 break;

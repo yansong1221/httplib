@@ -24,15 +24,23 @@ namespace httplib::detail
 {
     namespace json = boost::json;
 
-    /// 增量字节生产者的块类型（`more == true` 表示后面还有块）。
+    /// 增量字节生产者产出的一个块：`data` 为本段字节，`more == true` 表示后面还有块，
+    /// `keep_alive` 持有该段底层存储的租约（可空表示借用、由调用方同步消费）。
     /// 各具体 source 非虚，由 @ref source_variant 标签联合分派；压缩与传输由 body_writer 负责。
-    using source_chunk_t = std::optional<std::pair<net::const_buffer, bool>>;
+    struct source_chunk
+    {
+        net::const_buffer data;
+        bool more = false;
+        std::shared_ptr<void> keep_alive;
+    };
+
+    using source_chunk_t = std::optional<source_chunk>;
 
     /// 单块字符串，一次产出。
     class string_source
     {
       public:
-        explicit string_source(std::string data) : data_(std::move(data)) {}
+        explicit string_source(std::string data) : data_(std::make_shared<std::string>(std::move(data))) {}
 
         source_chunk_t
         next(boost::system::error_code& ec)
@@ -43,17 +51,17 @@ namespace httplib::detail
                 return std::nullopt;
             }
             done_ = true;
-            return std::make_pair(net::buffer(data_), false);
+            return source_chunk { net::buffer(*data_), false, data_ };
         }
 
         std::optional<std::uint64_t>
         content_length() const
         {
-            return data_.size();
+            return data_->size();
         }
 
       private:
-        std::string data_;
+        std::shared_ptr<std::string> data_;
         bool done_ = false;
     };
 
@@ -72,13 +80,17 @@ namespace httplib::detail
             {
                 return std::nullopt;
             }
-            auto len = serializer_.read(buffer_, sizeof(buffer_));
+            if (!buffer_ || buffer_.use_count() > 1)
+            {
+                buffer_ = std::make_shared<std::array<char, 32768>>();
+            }
+            auto len = serializer_.read(buffer_->data(), buffer_->size());
             done_ = serializer_.done();
             if (len.size() == 0)
             {
                 return std::nullopt;
             }
-            return std::make_pair(net::const_buffer(len.data(), len.size()), !done_);
+            return source_chunk { net::const_buffer(len.data(), len.size()), !done_, buffer_ };
         }
 
         std::optional<std::uint64_t>
@@ -90,7 +102,7 @@ namespace httplib::detail
       private:
         boost::json::value value_;
         json::serializer serializer_;
-        char buffer_[32768];
+        std::shared_ptr<std::array<char, 32768>> buffer_;
         bool done_ = false;
     };
 
@@ -98,7 +110,10 @@ namespace httplib::detail
     class query_params_source
     {
       public:
-        explicit query_params_source(httplib::query::params value) : buffer_(value.encoded()) {}
+        explicit query_params_source(httplib::query::params value)
+            : buffer_(std::make_shared<std::string>(value.encoded()))
+        {
+        }
 
         source_chunk_t
         next(boost::system::error_code& ec)
@@ -109,17 +124,17 @@ namespace httplib::detail
                 return std::nullopt;
             }
             done_ = true;
-            return std::make_pair(net::buffer(buffer_), false);
+            return source_chunk { net::buffer(*buffer_), false, buffer_ };
         }
 
         std::optional<std::uint64_t>
         content_length() const
         {
-            return buffer_.size();
+            return buffer_->size();
         }
 
       private:
-        std::string buffer_;
+        std::shared_ptr<std::string> buffer_;
         bool done_ = false;
     };
 
@@ -156,14 +171,14 @@ namespace httplib::detail
         }
 
       private:
-        httplib::form_data body_;
+        std::shared_ptr<httplib::form_data> body_;
         std::size_t field_index_ = 0;
-        std::string buffer_;
+        std::shared_ptr<std::string> buffer_;
 
         std::ifstream file_stream_;
         std::uintmax_t file_remaining_ = 0;
         static constexpr std::size_t file_buf_size_ = 8192;
-        std::array<char, file_buf_size_> file_buf_;
+        std::shared_ptr<std::array<char, file_buf_size_>> file_buf_;
 
         enum class step
         {
@@ -175,8 +190,8 @@ namespace httplib::detail
         step step_ = step::header;
     };
 
-    /// file_source 单次读取块大小；body 不超过该值时一次 next() 即可产出全部 body，
-    /// 因此也是 body_writer 合并写阈值的上界。
+    /// file_source 单次读取块大小；小文件可一次 next() 产出全部内容，该值略小于
+    /// write_batch 的单批字节上限。
     inline constexpr std::size_t file_source_chunk_size = 65535;
 
     /// 从文件（单区间 / 多区间 multipart/byteranges）流式产出字节。
@@ -225,6 +240,7 @@ namespace httplib::detail
 
       private:
         std::size_t read(char* dest, std::size_t n);
+        void ensure_buffer();
 
         std::ifstream file_;
         std::size_t file_size_ = 0;
@@ -247,7 +263,8 @@ namespace httplib::detail
         // 读缓冲按实际响应长度精确分配（上限 file_source_chunk_size），不零初始化。
         // 由 file_source 自己管理生命周期：若随对象一起从 request arena 分配，
         // 长连接上每次请求都会在单调 arena 里留下一个 64KiB 块，直到 512 次请求才回收。
-        std::unique_ptr<char[]> buf_;
+        // 以 shared_ptr 持有：上一段仍被协议写队列持有时，下一段换新缓冲而不是覆盖它。
+        std::shared_ptr<char[]> buf_;
         std::size_t buf_size_ = 0;
     };
 
@@ -301,7 +318,8 @@ namespace httplib::detail
         {
             return !std::holds_alternative<std::monostate>(value_);
         }
-        explicit operator bool() const noexcept
+        explicit
+        operator bool() const noexcept
         {
             return has_value();
         }

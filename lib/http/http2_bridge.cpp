@@ -120,12 +120,63 @@ namespace httplib::http
                             void* user_data)
         {
             auto* bridge = bridge_of(user_data);
+            if (bridge->direct_data_enabled())
+            {
+                unsigned char const* data = nullptr;
+                std::shared_ptr<void> owner;
+                auto const produced
+                    = bridge->owner_hook_read_stream_data_direct(stream_id, &data, length, data_flags, owner);
+                if (produced == http2_bridge::data_deferred)
+                {
+                    return NGHTTP2_ERR_DEFERRED;
+                }
+                if (produced < 0)
+                {
+                    return NGHTTP2_ERR_CALLBACK_FAILURE;
+                }
+                if (produced == 0)
+                {
+                    return 0;
+                }
+                if (data == nullptr)
+                {
+                    return NGHTTP2_ERR_CALLBACK_FAILURE;
+                }
+                bridge->set_pending_direct_data(stream_id, data, static_cast<std::size_t>(produced), std::move(owner));
+                *data_flags |= NGHTTP2_DATA_FLAG_NO_COPY;
+                return static_cast<nghttp2_ssize>(produced);
+            }
             auto const produced = bridge->owner_hook_read_stream_data(stream_id, buf, length, data_flags);
             if (produced == http2_bridge::data_deferred)
             {
                 return NGHTTP2_ERR_DEFERRED;
             }
             return static_cast<nghttp2_ssize>(produced);
+        }
+
+        int
+        cb_send_data(nghttp2_session* /*session*/,
+                     nghttp2_frame* frame,
+                     std::uint8_t const* framehd,
+                     std::size_t length,
+                     nghttp2_data_source* /*source*/,
+                     void* user_data)
+        {
+            auto* bridge = bridge_of(user_data);
+            // 服务端和客户端都未启用 PADDED DATA；若库仍要求 padding，保守失败而不是
+            // 发出缺字节的帧。
+            if (frame == nullptr || frame->hd.type != NGHTTP2_DATA || frame->data.padlen != 0)
+            {
+                return NGHTTP2_ERR_CALLBACK_FAILURE;
+            }
+            if (!bridge->owner_hook_queue_data_frame(frame->hd.stream_id,
+                                                     framehd,
+                                                     length,
+                                                     (frame->hd.flags & NGHTTP2_FLAG_END_STREAM) != 0))
+            {
+                return NGHTTP2_ERR_CALLBACK_FAILURE;
+            }
+            return 0;
         }
     } // namespace
 
@@ -201,8 +252,55 @@ namespace httplib::http
         return owner_->on_read_stream_data(stream_id, buf, length, flags);
     }
 
+    std::ptrdiff_t
+    http2_bridge::owner_hook_read_stream_data_direct(std::int32_t stream_id,
+                                                     unsigned char const** data,
+                                                     std::size_t length,
+                                                     std::uint32_t* flags,
+                                                     std::shared_ptr<void>& owner)
+    {
+        if (!owner_)
+        {
+            return http2_bridge::data_deferred;
+        }
+        return owner_->on_read_stream_data_direct(stream_id, data, length, flags, owner);
+    }
+
+    bool
+    http2_bridge::owner_hook_queue_data_frame(std::int32_t stream_id,
+                                              unsigned char const* header,
+                                              std::size_t length,
+                                              bool end_stream)
+    {
+        if (!owner_ || pending_direct_data_ == nullptr || pending_direct_stream_ != stream_id
+            || pending_direct_length_ != length)
+        {
+            return false;
+        }
+        auto const* data = pending_direct_data_;
+        auto owner = std::move(pending_direct_owner_);
+        pending_direct_owner_.reset();
+        pending_direct_stream_ = 0;
+        pending_direct_data_ = nullptr;
+        pending_direct_length_ = 0;
+        return owner_->on_queued_data_frame(header, data, length, stream_id, end_stream, std::move(owner));
+    }
+
+    void
+    http2_bridge::set_pending_direct_data(std::int32_t stream_id,
+                                          unsigned char const* data,
+                                          std::size_t length,
+                                          std::shared_ptr<void> owner) noexcept
+    {
+        pending_direct_stream_ = stream_id;
+        pending_direct_data_ = data;
+        pending_direct_length_ = length;
+        pending_direct_owner_ = std::move(owner);
+    }
+
     http2_bridge::http2_bridge(role r, host& owner) noexcept : owner_(&owner)
     {
+        direct_data_ = owner_->direct_data_enabled();
         if (nghttp2_session_callbacks_new(&callbacks_) != 0)
         {
             callbacks_ = nullptr;
@@ -213,6 +311,7 @@ namespace httplib::http
         nghttp2_session_callbacks_set_on_frame_recv_callback(callbacks_, &cb_frame_recv);
         nghttp2_session_callbacks_set_on_data_chunk_recv_callback(callbacks_, &cb_data_chunk_recv);
         nghttp2_session_callbacks_set_on_stream_close_callback(callbacks_, &cb_stream_close);
+        nghttp2_session_callbacks_set_send_data_callback(callbacks_, &cb_send_data);
 
         nghttp2_option* option = nullptr;
         if (nghttp2_option_new(&option) != 0)
@@ -301,13 +400,29 @@ namespace httplib::http
             if (n < 0)
             {
                 fatal_ = true;
+                pending_direct_owner_.reset();
                 break;
             }
             if (n == 0)
             {
                 break;
             }
-            out.append(reinterpret_cast<char const*>(data), static_cast<std::size_t>(n));
+            if (direct_data_)
+            {
+                // 控制帧与 NO_COPY DATA 帧必须进入同一个有序队列：DATA 帧在
+                // mem_send2 内部经 send_data_callback 已入队，这里把同一次调用
+                // 返回的控制字节追加在它之后，保持 nghttp2 的生成顺序。
+                if (!owner_ || !owner_->on_queued_control(data, static_cast<std::size_t>(n)))
+                {
+                    fatal_ = true;
+                    pending_direct_owner_.reset();
+                    break;
+                }
+            }
+            else
+            {
+                out.append(reinterpret_cast<char const*>(data), static_cast<std::size_t>(n));
+            }
             added += static_cast<std::size_t>(n);
             if (added >= max_batch)
             {

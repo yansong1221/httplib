@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 
 namespace httplib::client
@@ -43,6 +44,9 @@ namespace httplib::client
         net::awaitable<void> write_request_body(net::const_buffer data,
                                                 bool more,
                                                 boost::system::error_code& ec) override;
+        net::awaitable<void> write_request_body_batch(std::span<httplib::http::body_segment const> segments,
+                                                      bool more,
+                                                      boost::system::error_code& ec) override;
         void reset_request_writer() noexcept override;
 
         net::awaitable<void> read_response_head(httplib::http::method method, boost::system::error_code& ec) override;
@@ -69,6 +73,9 @@ namespace httplib::client
         net::awaitable<void> write_request_body_on_strand(net::const_buffer data,
                                                           bool more,
                                                           boost::system::error_code& ec);
+        net::awaitable<void> write_request_body_batch_on_strand(std::span<httplib::http::body_segment const> segments,
+                                                                bool more,
+                                                                boost::system::error_code& ec);
         net::awaitable<void> write_some_on_strand(httplib::http::request_serializer& serializer,
                                                   boost::system::error_code& ec);
 

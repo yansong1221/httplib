@@ -632,17 +632,36 @@ namespace httplib::client
     }
 
     std::ptrdiff_t
-    http3_frontend::on_read_stream_data(std::int64_t stream_id,
-                                        unsigned char* buf,
-                                        std::size_t length,
-                                        std::uint32_t* flags)
+    http3_frontend::on_read_stream_data_direct(std::int64_t stream_id,
+                                               unsigned char const** data,
+                                               std::size_t length,
+                                               std::uint32_t* flags,
+                                               std::shared_ptr<void>& owner)
     {
         if (auto exchange = find_stream(stream_id))
         {
-            return exchange->on_read_request_data(buf, length, flags);
+            return exchange->on_read_request_data_direct(length, data, flags, owner);
         }
         *flags |= http3_bridge::data_flag_eof;
         return 0;
+    }
+
+    void
+    http3_frontend::on_direct_bytes_queued(std::int64_t stream_id, std::size_t len)
+    {
+        if (auto exchange = find_stream(stream_id))
+        {
+            exchange->on_direct_bytes_queued(len);
+        }
+    }
+
+    void
+    http3_frontend::on_direct_bytes_written(std::int64_t stream_id, std::size_t len)
+    {
+        if (auto exchange = find_stream(stream_id))
+        {
+            exchange->on_direct_bytes_written(len);
+        }
     }
 
     void

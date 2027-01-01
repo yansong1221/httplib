@@ -23,8 +23,8 @@ namespace httplib::http
     ///
     /// 一次 prepare() 准备「头剩余 + 分帧前缀 + body 数据 + 分帧后缀 + 终止块」
     /// 的 scatter-gather 缓冲序列，body 字节直接引用消息的 buffer_body 数据
-    /// 零拷贝落地；consume(n) 推进状态。write 驱动循环在头部与首块 body 同时就绪
-    /// 时（合并写路径）一次写出全部字节。
+    /// 零拷贝落地；consume(n) 推进状态。write 驱动循环把头部、分帧与整批 body
+    /// 段放进同一次写出。
     template <class Message>
     class serializer
     {
@@ -95,6 +95,7 @@ namespace httplib::http
 
         void ensure_header_built();
         void build_header();
+        void add_body_pieces(typename Message::body_value_type& body);
         void add_piece(net::const_buffer buf, piece_kind kind);
         void format_chunk_prefix(std::size_t size);
 
@@ -111,8 +112,9 @@ namespace httplib::http
         char chunk_prefix_[24] = {};
         std::size_t chunk_prefix_len_ = 0;
 
-        std::array<net::const_buffer, 6> bufs_ {};
-        std::array<piece_kind, 6> kinds_ {};
+        // 头部/分帧前缀/多段 body/CRLF/终止块：最多 8 段 body + 4 个框架片段。
+        std::array<net::const_buffer, 16> bufs_ {};
+        std::array<piece_kind, 16> kinds_ {};
         std::size_t piece_head_ = 0;
         std::size_t piece_count_ = 0;
     };

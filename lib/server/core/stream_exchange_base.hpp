@@ -3,6 +3,7 @@
 #include "http/hop_by_hop.hpp"
 #include "http/http2_util.hpp"
 #include "http/message.h"
+#include "http/outgoing_body.hpp"
 #include "httplib/forward.hpp"
 #include "httplib/util/async_event.hpp"
 #include "server/core/exchange.hpp"
@@ -18,6 +19,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -128,6 +130,16 @@ namespace httplib::server
         /// 响应体数据提供者：由桥接器的读回调经会话转发到本交换。
         std::ptrdiff_t on_read_response_data(unsigned char* buf, std::size_t length, std::uint32_t* flags) noexcept;
 
+        /// 零拷贝响应体数据提供者：返回段内指针并带出段租约；无数据返回 data_deferred。
+        std::ptrdiff_t on_read_response_data_direct(std::size_t length,
+                                                    unsigned char const** data,
+                                                    std::uint32_t* flags,
+                                                    std::shared_ptr<void>& owner) noexcept;
+        /// 会话把本流的一个 DATA 帧排入输出队列后回报负载字节数（尚未写出）。
+        void on_direct_bytes_queued(std::size_t n) noexcept;
+        /// 输出队列真正写出或丢弃了本流的 DATA 帧后回报负载字节数并唤醒写入协程。
+        void on_direct_bytes_written(std::size_t n) noexcept;
+
         /// 中止本流（提交 RST_STREAM / RESET_STREAM）并唤醒等待者。
         void abort_stream(reset_code_t error_code) noexcept;
 
@@ -145,6 +157,9 @@ namespace httplib::server
         net::awaitable<void> write_response_body(net::const_buffer data,
                                                  bool more,
                                                  boost::system::error_code& ec) override;
+        net::awaitable<void> write_response_body_batch(std::span<httplib::http::body_segment const> segments,
+                                                       bool more,
+                                                       boost::system::error_code& ec) override;
         void reset_response_writer() noexcept override;
 
       protected:
@@ -190,14 +205,10 @@ namespace httplib::server
         std::string request_body_buf_;
         std::size_t request_body_head_ = 0;
 
-        /// 响应写出状态：直接引用 write_response_body 传入的缓冲（调用方在本次写出
-        /// 完成前保持其存活），由 nghttp2/nghttp3 数据回调按流控窗口拉取，省去一次
-        /// 中间拷贝；out_size_ == out_head_ 表示当前数据已被取尽。
-        char const* out_data_ = nullptr;
-        std::size_t out_size_ = 0;
-        std::size_t out_head_ = 0;
+        /// 响应写出状态：待取出的 body 段（含生命周期租约）。nghttp2/nghttp3 数据回调
+        /// 按流控窗口逐段拉取；NO_COPY 模式下段指针直接进入帧队列，租约保留到帧写出。
+        httplib::http::outgoing_body out_;
         bool response_headers_sent_ = false;
-        bool response_eof_ = false;
         bool response_eof_published_ = false;
         bool no_body_response_ = false;
         bool informational_response_ = false;
@@ -693,7 +704,7 @@ namespace httplib::server
         if (no_body)
         {
             no_body_response_ = true;
-            response_eof_ = true;
+            out_.mark_eof();
             response_eof_published_ = true;
         }
     }
@@ -703,6 +714,17 @@ namespace httplib::server
     stream_exchange_base<Derived, Session, Traits>::write_response_body(net::const_buffer data,
                                                                         bool more,
                                                                         boost::system::error_code& ec)
+    {
+        httplib::http::body_segment segment { data, {} };
+        co_await write_response_body_batch(std::span<httplib::http::body_segment const>(&segment, 1), more, ec);
+    }
+
+    template <typename Derived, typename Session, typename Traits>
+    net::awaitable<void>
+    stream_exchange_base<Derived, Session, Traits>::write_response_body_batch(
+        std::span<httplib::http::body_segment const> segments,
+        bool more,
+        boost::system::error_code& ec)
     {
 #ifndef NDEBUG
         auto const current_executor = co_await net::this_coro::executor;
@@ -732,27 +754,26 @@ namespace httplib::server
         if (no_body_response_)
         {
             // 响应头已带 END_STREAM；后续空收尾块忽略，非空 body 属协议错误。
-            if (data.size() != 0)
+            for (auto const& segment : segments)
             {
-                ec = boost::system::errc::make_error_code(boost::system::errc::invalid_argument);
+                if (segment.data.size() != 0)
+                {
+                    ec = boost::system::errc::make_error_code(boost::system::errc::invalid_argument);
+                    co_return;
+                }
             }
             co_return;
         }
-        if (response_eof_)
+        if (out_.eof())
         {
             ec = boost::system::errc::make_error_code(boost::system::errc::invalid_argument);
             co_return;
         }
 
-        if (data.size() != 0)
-        {
-            out_data_ = static_cast<char const*>(data.data());
-            out_size_ = data.size();
-            out_head_ = 0;
-        }
+        out_.append(segments);
         if (!more)
         {
-            response_eof_ = true;
+            out_.mark_eof();
         }
         if (data_deferred_)
         {
@@ -761,7 +782,8 @@ namespace httplib::server
         }
         connection_.wake_writer();
 
-        if (out_head_ == out_size_ && (!response_eof_ || response_eof_published_))
+        auto const complete = [&]() noexcept { return out_.drained() && (!out_.eof() || response_eof_published_); };
+        if (complete())
         {
             co_return;
         }
@@ -779,9 +801,7 @@ namespace httplib::server
             {
                 cancel_timer(write_timer_, write_token_);
                 ec = net::error::make_error_code(net::error::operation_aborted);
-                out_data_ = nullptr;
-                out_size_ = 0;
-                out_head_ = 0;
+                out_.clear();
                 co_return;
             }
             if (write_timed_out_)
@@ -789,21 +809,17 @@ namespace httplib::server
                 write_timed_out_ = false;
                 cancel_timer(write_timer_, write_token_);
                 ec = boost::system::errc::make_error_code(boost::system::errc::timed_out);
-                out_data_ = nullptr;
-                out_size_ = 0;
-                out_head_ = 0;
+                out_.clear();
                 co_return;
             }
-            if (out_head_ == out_size_ && (!response_eof_ || response_eof_published_))
+            if (complete())
             {
                 break;
             }
             auto const result = co_await progress_event_->wait();
             if (result == httplib::util::async_event::wait_result::closed)
             {
-                out_data_ = nullptr;
-                out_size_ = 0;
-                out_head_ = 0;
+                out_.clear();
                 break;
             }
         }
@@ -814,11 +830,8 @@ namespace httplib::server
     void
     stream_exchange_base<Derived, Session, Traits>::reset_response_writer() noexcept
     {
-        out_data_ = nullptr;
-        out_size_ = 0;
-        out_head_ = 0;
+        out_.clear();
         response_headers_sent_ = false;
-        response_eof_ = false;
         response_eof_published_ = false;
         no_body_response_ = false;
         informational_response_ = false;
@@ -831,10 +844,9 @@ namespace httplib::server
                                                                           std::size_t length,
                                                                           std::uint32_t* flags) noexcept
     {
-        auto const avail = out_size_ - out_head_;
-        if (avail == 0)
+        if (!out_.has_pending())
         {
-            if (response_eof_)
+            if (out_.eof())
             {
                 response_eof_published_ = true;
                 *flags |= data_flag_eof;
@@ -844,22 +856,59 @@ namespace httplib::server
             data_deferred_ = true;
             return data_deferred;
         }
-        auto const n = (std::min)(length, avail);
-        std::memcpy(buf, out_data_ + out_head_, n);
-        out_head_ += n;
-        if (out_head_ == out_size_)
-        {
-            out_data_ = nullptr;
-            out_size_ = 0;
-            out_head_ = 0;
-        }
-        if (out_head_ == out_size_ && response_eof_)
+        bool at_eof = false;
+        auto const n = out_.copy_to(buf, length, at_eof);
+        if (at_eof)
         {
             response_eof_published_ = true;
             *flags |= data_flag_eof;
         }
         wake_writers();
         return static_cast<std::ptrdiff_t>(n);
+    }
+
+    template <typename Derived, typename Session, typename Traits>
+    std::ptrdiff_t
+    stream_exchange_base<Derived, Session, Traits>::on_read_response_data_direct(std::size_t length,
+                                                                                 unsigned char const** data,
+                                                                                 std::uint32_t* flags,
+                                                                                 std::shared_ptr<void>& owner) noexcept
+    {
+        if (!out_.has_pending())
+        {
+            if (out_.eof())
+            {
+                response_eof_published_ = true;
+                *flags |= data_flag_eof;
+                wake_writers();
+                return 0;
+            }
+            data_deferred_ = true;
+            return data_deferred;
+        }
+        bool at_eof = false;
+        auto const n = out_.direct_view(length, data, owner, at_eof);
+        if (at_eof)
+        {
+            response_eof_published_ = true;
+            *flags |= data_flag_eof;
+        }
+        return static_cast<std::ptrdiff_t>(n);
+    }
+
+    template <typename Derived, typename Session, typename Traits>
+    void
+    stream_exchange_base<Derived, Session, Traits>::on_direct_bytes_queued(std::size_t n) noexcept
+    {
+        out_.add_queued(n);
+    }
+
+    template <typename Derived, typename Session, typename Traits>
+    void
+    stream_exchange_base<Derived, Session, Traits>::on_direct_bytes_written(std::size_t n) noexcept
+    {
+        out_.sub_queued(n);
+        wake_writers();
     }
 
     template <typename Derived, typename Session, typename Traits>

@@ -113,6 +113,24 @@ namespace httplib::http
 
     template <class Message>
     void
+    serializer<Message>::add_body_pieces(typename Message::body_value_type& body)
+    {
+        if (!body.parts.empty())
+        {
+            for (auto const& part : body.parts)
+            {
+                if (part.size() != 0)
+                {
+                    add_piece(part, piece_kind::body);
+                }
+            }
+            return;
+        }
+        add_piece(net::const_buffer(body.data, body.size), piece_kind::body);
+    }
+
+    template <class Message>
+    void
     serializer<Message>::format_chunk_prefix(std::size_t size)
     {
         auto const r = std::to_chars(chunk_prefix_, chunk_prefix_ + sizeof(chunk_prefix_), size, 16);
@@ -191,7 +209,7 @@ namespace httplib::http
             }
             format_chunk_prefix(body.size);
             add_piece(net::const_buffer(chunk_prefix_, chunk_prefix_len_), piece_kind::other);
-            add_piece(net::const_buffer(body.data, body.size), piece_kind::body);
+            add_body_pieces(body);
             add_piece(net::const_buffer(kCrlf, kCrlfLen), piece_kind::other);
             if (!body.more)
             {
@@ -222,7 +240,7 @@ namespace httplib::http
             }
             return;
         }
-        add_piece(net::const_buffer(body.data, body.size), piece_kind::body);
+        add_body_pieces(body);
         if (!body.more)
         {
             complete_pending_ = true;
@@ -264,7 +282,10 @@ namespace httplib::http
             else if (kind == piece_kind::body)
             {
                 auto& body = msg_.body();
-                body.data = static_cast<char*>(body.data) + take;
+                if (body.parts.empty() && body.data != nullptr)
+                {
+                    body.data = static_cast<char*>(body.data) + take;
+                }
                 body.size -= take;
             }
             n -= take;
@@ -299,7 +320,7 @@ namespace httplib::http
                 {
                     co_return;
                 }
-                auto const n = co_await stream.async_write_some(bufs, util::net_awaitable[ec]);
+                auto const n = co_await stream.async_write_some_batch(bufs, ec);
                 if (ec)
                 {
                     co_return;
@@ -333,7 +354,7 @@ namespace httplib::http
                 {
                     co_return;
                 }
-                auto const n = co_await stream.async_write_some(bufs, util::net_awaitable[ec]);
+                auto const n = co_await stream.async_write_some_batch(bufs, ec);
                 if (ec)
                 {
                     co_return;
@@ -389,7 +410,7 @@ namespace httplib::http
         {
             co_return;
         }
-        auto const n = co_await stream.async_write_some(bufs, util::net_awaitable[ec]);
+        auto const n = co_await stream.async_write_some_batch(bufs, ec);
         if (ec)
         {
             co_return;

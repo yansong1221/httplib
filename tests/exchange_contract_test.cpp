@@ -231,7 +231,7 @@ namespace
         {
             co_return boost::system::error_code {};
         }
-        co_return co_await impl.writer().write_message_coalesced(req.method() == method::head);
+        co_return co_await impl.writer().write_message(req.method() == method::head);
     }
 
     std::size_t

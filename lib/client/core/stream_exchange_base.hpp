@@ -3,6 +3,7 @@
 #include "client/core/exchange.hpp"
 #include "http/error.h"
 #include "http/http2_util.hpp"
+#include "http/outgoing_body.hpp"
 #include "httplib/client/error.hpp"
 #include "httplib/forward.hpp"
 #include "httplib/util/async_event.hpp"
@@ -22,6 +23,7 @@
 #include <cstring>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -106,6 +108,9 @@ namespace httplib::client
         net::awaitable<void> write_request_body(net::const_buffer data,
                                                 bool more,
                                                 boost::system::error_code& ec) override;
+        net::awaitable<void> write_request_body_batch(std::span<httplib::http::body_segment const> segments,
+                                                      bool more,
+                                                      boost::system::error_code& ec) override;
 
         net::awaitable<void> read_response_head(httplib::http::method method, boost::system::error_code& ec) override;
         httplib::http::response_message&
@@ -163,6 +168,12 @@ namespace httplib::client
         void on_stream_closed(reset_code_t error_code) noexcept;
         void on_connection_closed(boost::system::error_code ec) noexcept;
         std::ptrdiff_t on_read_request_data(unsigned char* buf, std::size_t length, std::uint32_t* flags) noexcept;
+        std::ptrdiff_t on_read_request_data_direct(std::size_t length,
+                                                   unsigned char const** data,
+                                                   std::uint32_t* flags,
+                                                   std::shared_ptr<void>& owner) noexcept;
+        void on_direct_bytes_queued(std::size_t n) noexcept;
+        void on_direct_bytes_written(std::size_t n) noexcept;
         stream_id_t
         stream_id() const noexcept
         {
@@ -172,9 +183,9 @@ namespace httplib::client
         net::awaitable<void> write_request_head_on_strand(httplib::http::request_message& msg,
                                                           bool headers_only,
                                                           boost::system::error_code& ec);
-        net::awaitable<void> write_request_body_on_strand(net::const_buffer data,
-                                                          bool more,
-                                                          boost::system::error_code& ec);
+        net::awaitable<void> write_request_body_batch_on_strand(std::span<httplib::http::body_segment const> segments,
+                                                                bool more,
+                                                                boost::system::error_code& ec);
         net::awaitable<void> read_response_head_on_strand(httplib::http::method method, boost::system::error_code& ec);
         net::awaitable<std::size_t> read_response_body_on_strand(net::mutable_buffer buf,
                                                                  boost::system::error_code& ec);
@@ -219,11 +230,7 @@ namespace httplib::client
 
         // ---- 请求侧 ----
         httplib::http::method request_method_ = httplib::http::method::unknown;
-        std::string request_body_;
-        std::size_t request_body_head_ = 0;
-        std::size_t request_bytes_queued_ = 0;
-        std::size_t request_bytes_consumed_ = 0;
-        bool request_eof_ = false;
+        httplib::http::outgoing_body request_out_;
         bool request_eof_delivered_ = false;
         bool provider_deferred_ = false;
 
@@ -293,7 +300,7 @@ namespace httplib::client
         stream_id_.store(id);
         if (headers_only)
         {
-            request_eof_ = true;
+            request_out_.mark_eof();
             request_eof_delivered_ = true;
         }
     }
@@ -304,19 +311,31 @@ namespace httplib::client
                                                                         bool more,
                                                                         boost::system::error_code& ec)
     {
+        httplib::http::body_segment segment { data, {} };
+        co_await write_request_body_batch(std::span<httplib::http::body_segment const>(&segment, 1), more, ec);
+    }
+
+    template <typename Derived, typename Frontend, typename Traits>
+    net::awaitable<void>
+    stream_exchange_base<Derived, Frontend, Traits>::write_request_body_batch(
+        std::span<httplib::http::body_segment const> segments,
+        bool more,
+        boost::system::error_code& ec)
+    {
         auto self = this->shared_from_this();
         co_await net::co_spawn(
             executor_,
-            [self, data, more, &ec]() -> net::awaitable<void>
-            { co_await self->write_request_body_on_strand(data, more, ec); },
+            [self, segments, more, &ec]() -> net::awaitable<void>
+            { co_await self->write_request_body_batch_on_strand(segments, more, ec); },
             net::use_awaitable);
     }
 
     template <typename Derived, typename Frontend, typename Traits>
     net::awaitable<void>
-    stream_exchange_base<Derived, Frontend, Traits>::write_request_body_on_strand(net::const_buffer data,
-                                                                                  bool more,
-                                                                                  boost::system::error_code& ec)
+    stream_exchange_base<Derived, Frontend, Traits>::write_request_body_batch_on_strand(
+        std::span<httplib::http::body_segment const> segments,
+        bool more,
+        boost::system::error_code& ec)
     {
         ec.clear();
         if (finished_ || stream_error_set_)
@@ -329,27 +348,22 @@ namespace httplib::client
             ec = make_error_code(boost::system::errc::invalid_argument);
             co_return;
         }
-        if (more && data.size() == 0)
+        std::size_t total = 0;
+        for (auto const& segment : segments)
+        {
+            total += segment.data.size();
+        }
+        if (more && total == 0)
         {
             co_return;
         }
 
-        if (data.size() > 0)
-        {
-            if (request_body_head_ > 0)
-            {
-                request_body_.erase(0, request_body_head_);
-                request_body_head_ = 0;
-            }
-            auto const bytes = static_cast<char const*>(data.data());
-            request_body_.append(bytes, data.size());
-            request_bytes_queued_ += data.size();
-        }
+        request_out_.append(segments);
         if (!more)
         {
-            request_eof_ = true;
+            request_out_.mark_eof();
         }
-        if (data.size() > 0 || !more)
+        if (total != 0 || !more)
         {
             if (provider_deferred_)
             {
@@ -371,9 +385,9 @@ namespace httplib::client
                 ec = net::error::make_error_code(net::error::operation_aborted);
                 co_return;
             }
-            bool const need_consume = request_bytes_consumed_ < request_bytes_queued_;
-            bool const need_eof = request_eof_ && !request_eof_delivered_;
-            if (!need_consume && !need_eof)
+            bool const need_data = request_out_.has_pending() || !request_out_.queued_empty();
+            bool const need_eof = request_out_.eof() && !request_eof_delivered_;
+            if (!need_data && !need_eof)
             {
                 co_return;
             }
@@ -558,11 +572,7 @@ namespace httplib::client
                     self->frontend_->unregister_exchange(self.get(), self->stream_id_.load());
                 }
                 self->stream_id_.store(no_stream_id);
-                self->request_body_.clear();
-                self->request_body_head_ = 0;
-                self->request_bytes_queued_ = 0;
-                self->request_bytes_consumed_ = 0;
-                self->request_eof_ = false;
+                self->request_out_.clear();
                 self->request_eof_delivered_ = false;
                 self->provider_deferred_ = false;
                 self->response_body_.clear();
@@ -1089,19 +1099,11 @@ namespace httplib::client
             state_event_.notify_all();
             return 0;
         }
-        auto const available = request_body_.size() - request_body_head_;
-        if (available > 0)
+        if (request_out_.has_pending())
         {
-            auto const n = (std::min)(available, length);
-            std::memcpy(buf, request_body_.data() + request_body_head_, n);
-            request_body_head_ += n;
-            request_bytes_consumed_ += n;
-            if (request_body_head_ == request_body_.size())
-            {
-                request_body_.clear();
-                request_body_head_ = 0;
-            }
-            if (request_eof_ && request_body_.empty())
+            bool at_eof = false;
+            auto const n = request_out_.copy_to(buf, length, at_eof);
+            if (at_eof)
             {
                 *flags |= data_flag_eof;
                 request_eof_delivered_ = true;
@@ -1109,7 +1111,7 @@ namespace httplib::client
             state_event_.notify_all();
             return static_cast<std::ptrdiff_t>(n);
         }
-        if (request_eof_)
+        if (request_out_.eof())
         {
             *flags |= data_flag_eof;
             request_eof_delivered_ = true;
@@ -1118,5 +1120,58 @@ namespace httplib::client
         }
         provider_deferred_ = true;
         return data_deferred;
+    }
+
+    template <typename Derived, typename Frontend, typename Traits>
+    std::ptrdiff_t
+    stream_exchange_base<Derived, Frontend, Traits>::on_read_request_data_direct(std::size_t length,
+                                                                                 unsigned char const** data,
+                                                                                 std::uint32_t* flags,
+                                                                                 std::shared_ptr<void>& owner) noexcept
+    {
+        provider_deferred_ = false;
+        if (finished_ || stream_error_set_ || aborted_)
+        {
+            *flags |= data_flag_eof;
+            request_eof_delivered_ = true;
+            state_event_.notify_all();
+            return 0;
+        }
+        if (request_out_.has_pending())
+        {
+            bool at_eof = false;
+            auto const n = request_out_.direct_view(length, data, owner, at_eof);
+            if (at_eof)
+            {
+                *flags |= data_flag_eof;
+                request_eof_delivered_ = true;
+            }
+            // 数据段已交给帧队列：等 on_direct_bytes_written 确认写出后再唤醒写入方。
+            return static_cast<std::ptrdiff_t>(n);
+        }
+        if (request_out_.eof())
+        {
+            *flags |= data_flag_eof;
+            request_eof_delivered_ = true;
+            state_event_.notify_all();
+            return 0;
+        }
+        provider_deferred_ = true;
+        return data_deferred;
+    }
+
+    template <typename Derived, typename Frontend, typename Traits>
+    void
+    stream_exchange_base<Derived, Frontend, Traits>::on_direct_bytes_queued(std::size_t n) noexcept
+    {
+        request_out_.add_queued(n);
+    }
+
+    template <typename Derived, typename Frontend, typename Traits>
+    void
+    stream_exchange_base<Derived, Frontend, Traits>::on_direct_bytes_written(std::size_t n) noexcept
+    {
+        request_out_.sub_queued(n);
+        state_event_.notify_all();
     }
 } // namespace httplib::client

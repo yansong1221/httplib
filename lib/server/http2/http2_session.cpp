@@ -33,6 +33,8 @@ namespace httplib::server
         , write_timeout_entry_(server_impl_->scheduler_for(core_index))
     {
         is_ssl_ = stream_.is_ssl();
+        output_queue_.set_on_data_consumed([this](std::int32_t stream_id, std::size_t payload_len) noexcept
+                                           { on_output_data_frame_consumed(stream_id, payload_len); });
         boost::system::error_code ec;
         local_endpoint_ = stream_.socket().local_endpoint(ec);
         remote_endpoint_ = stream_.socket().remote_endpoint(ec);
@@ -234,6 +236,58 @@ namespace httplib::server
         return it->second->on_read_response_data(buf, length, flags);
     }
 
+    std::ptrdiff_t
+    http2_session::on_read_stream_data_direct(std::int32_t stream_id,
+                                              unsigned char const** data,
+                                              std::size_t length,
+                                              std::uint32_t* flags,
+                                              std::shared_ptr<void>& owner)
+    {
+        auto it = streams_.find(stream_id);
+        if (it == streams_.end() || !it->second)
+        {
+            *flags |= http2_bridge::data_flag_eof;
+            return 0;
+        }
+        return it->second->on_read_response_data_direct(length, data, flags, owner);
+    }
+
+    bool
+    http2_session::on_queued_control(unsigned char const* data, std::size_t length)
+    {
+        output_queue_.append_control(data, length);
+        return true;
+    }
+
+    bool
+    http2_session::on_queued_data_frame(unsigned char const* header,
+                                        unsigned char const* data,
+                                        std::size_t length,
+                                        std::int32_t stream_id,
+                                        bool /*end_stream*/,
+                                        std::shared_ptr<void> owner)
+    {
+        if (header == nullptr || data == nullptr)
+        {
+            return false;
+        }
+        if (auto* exchange = find_stream(stream_id))
+        {
+            exchange->on_direct_bytes_queued(length);
+        }
+        output_queue_.append_data_frame(stream_id, header, data, length, std::move(owner));
+        return true;
+    }
+
+    void
+    http2_session::on_output_data_frame_consumed(std::int32_t stream_id, std::size_t payload_len) noexcept
+    {
+        if (auto* exchange = find_stream(stream_id))
+        {
+            exchange->on_direct_bytes_written(payload_len);
+        }
+    }
+
     http2_exchange*
     http2_session::find_stream(std::int32_t stream_id) noexcept
     {
@@ -346,7 +400,7 @@ namespace httplib::server
 #endif
             detail::apply_alt_svc(resp, server_impl_->alt_svc_header());
             auto const write_ec
-                = co_await resp_impl.writer().write_message_coalesced(req.method() == httplib::http::method::head);
+                = co_await resp_impl.writer().write_message(req.method() == httplib::http::method::head);
             if (write_ec)
             {
                 if (!exchange->is_closed())
@@ -436,6 +490,8 @@ namespace httplib::server
     net::awaitable<void>
     http2_session::write_loop()
     {
+        auto const timeout_for_write
+            = [this]() { return aborting_ ? std::chrono::milliseconds(200) : server_impl_->write_timeout(); };
         for (;;)
         {
             if (transport_closed_)
@@ -448,19 +504,52 @@ namespace httplib::server
             {
                 break;
             }
-            if (added != 0)
+            if (bridge_ && bridge_->direct_data_enabled())
             {
-                auto const timeout = aborting_ ? std::chrono::milliseconds(200) : server_impl_->write_timeout();
+                if (!output_queue_.empty())
+                {
+                    bool failed = false;
+                    while (!output_queue_.empty())
+                    {
+                        output_queue_.collect_buffers(write_buffers_);
+                        if (write_buffers_.empty())
+                        {
+                            output_queue_.clear();
+                            break;
+                        }
+                        boost::system::error_code ec;
+                        std::size_t n = 0;
+                        write_timeout_expired_ = false;
+                        {
+                            timeout_scope guard(write_timeout_entry_, write_timeout_token_, timeout_for_write());
+                            n = co_await stream_.async_write_some_batch(write_buffers_, ec);
+                        }
+                        if (ec || write_timeout_expired_ || n == 0)
+                        {
+                            failed = true;
+                            break;
+                        }
+                        output_queue_.consume(n);
+                    }
+                    if (failed)
+                    {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            else if (added != 0)
+            {
                 write_timeout_expired_ = false;
                 boost::system::error_code ec;
                 {
-                    timeout_scope guard(write_timeout_entry_, write_timeout_token_, timeout);
+                    timeout_scope guard(write_timeout_entry_, write_timeout_token_, timeout_for_write());
                     std::size_t offset = 0;
                     while (offset < outgoing_.size())
                     {
-                        auto const n = co_await stream_.async_write_some(
+                        auto const n = co_await stream_.async_write_some_batch(
                             net::buffer(outgoing_.data() + offset, outgoing_.size() - offset),
-                            util::net_awaitable[ec]);
+                            ec);
                         if (ec)
                         {
                             break;
@@ -513,6 +602,7 @@ namespace httplib::server
                 entry.second->on_connection_closed();
             }
         }
+        output_queue_.clear();
         streams_.clear();
         boost::system::error_code close_ec;
         stream_.close(close_ec);

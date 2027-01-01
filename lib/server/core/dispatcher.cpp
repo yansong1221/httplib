@@ -61,7 +61,7 @@ namespace httplib::server
                                                             exchange,
                                                             get_impl(req).arena_resource());
                     cont_resp.set_empty_content(http::status::continue_);
-                    auto ec = co_await get_impl(cont_resp).writer().write_message_coalesced(false);
+                    auto ec = co_await get_impl(cont_resp).writer().write_message(false);
                     if (ec)
                     {
                         LOG_TRACE(logger, "write http body failed: {}", ec.message());

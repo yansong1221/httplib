@@ -45,7 +45,7 @@ namespace
             {
                 break;
             }
-            out.append(static_cast<char const*>(chunk->first.data()), chunk->first.size());
+            out.append(static_cast<char const*>(chunk->data.data()), chunk->data.size());
         }
         return out;
     }
@@ -786,7 +786,7 @@ TEST_CASE("stream_encoder: encoding an empty string still emits a valid gzip str
     REQUIRE(body::decode(*wire, "gzip", 1024));
 }
 
-TEST_CASE("body_writer: coalesced write falls back to two-step for large responses", "[body_pipeline]")
+TEST_CASE("body_writer: legacy serializer task composes header and body", "[body_pipeline]")
 {
     net::io_context ioc;
     auto ex = ioc.get_executor();
@@ -803,7 +803,7 @@ TEST_CASE("body_writer: coalesced write falls back to two-step for large respons
     {
         auto fut = net::co_spawn(
             ioc,
-            [&]() -> net::awaitable<void> { ec = co_await writer.write_message_coalesced(headers_only); },
+            [&]() -> net::awaitable<void> { ec = co_await writer.write_message(headers_only); },
             net::use_future);
         ioc.restart();
         ioc.run();
@@ -811,26 +811,14 @@ TEST_CASE("body_writer: coalesced write falls back to two-step for large respons
         REQUIRE_FALSE(ec);
     };
 
-    // 小响应：header + body 一次写出，不单独写头，因此共用一个写超时作用域。
     std::string const small(1024, 'a');
     writer.set_string(small, "text/plain");
     send();
-    REQUIRE(task.header_calls_ == 0);
+    REQUIRE(task.header_calls_ == 1);
     REQUIRE(task.write_calls_ == 1);
     REQUIRE(task.body() == small);
     REQUIRE(writer.base()[httplib::http::field::content_length] == "1024");
 
-    // 阈值内的较大响应（60KB）仍一次写出。
-    task.reset_record();
-    std::string const medium(60 * 1024, 'b');
-    writer.set_string(medium, "text/plain");
-    send();
-    REQUIRE(task.header_calls_ == 0);
-    REQUIRE(task.write_calls_ == 1);
-    REQUIRE(task.body() == medium);
-
-    // 超过阈值（file_source 单块大小 65535）：回退两步写，保留 header 写完时刷新写超时的机会；
-    // 回退判定在 source_->next() 之前，source 未被消费，body 仍然完整。
     task.reset_record();
     std::string const large(65536, 'c');
     writer.set_string(large, "text/plain");
@@ -840,14 +828,14 @@ TEST_CASE("body_writer: coalesced write falls back to two-step for large respons
     REQUIRE(task.body() == large);
     REQUIRE(writer.base()[httplib::http::field::content_length] == "65536");
 
-    // HEAD：只写头，同样走两步路径，不产出任何 body 字节。
+    // HEAD：只写头，不产出任何 body 字节。
     task.reset_record();
     writer.set_string(small, "text/plain");
     send(true);
     REQUIRE(task.header_calls_ == 1);
     REQUIRE(task.body().empty());
 
-    // 空 body：empty_source 不产块，必须回退两步写（204 等无 body 响应依赖此路径）。
+    // 空 body：empty_source 不产块，写空结束块把序列化器驱动到 done。
     task.reset_record();
     writer.set_empty();
     send();

@@ -1,4 +1,5 @@
 #pragma once
+#include "http/body_segment.hpp"
 #include "http/message.h"
 #include "httplib/forward.hpp"
 #include <boost/asio/any_io_executor.hpp>
@@ -9,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 namespace httplib::server
 {
@@ -69,25 +71,43 @@ namespace httplib::server
                                                          boost::system::error_code& ec)
             = 0;
 
+        /// 为即将跟随 body 的普通响应准备响应头。协议前端可以只装配头而不立即写出，
+        /// 等首块 body 到达后把两者合并为同一写批次；流式写头、HEAD 和 1xx 仍必须调用
+        /// write_response_head() 立即刷新。默认实现退化为立即写出。
+        virtual net::awaitable<void>
+        write_response_head_deferred(httplib::http::response_message& msg, boost::system::error_code& ec)
+        {
+            co_await write_response_head(msg, false, ec);
+        }
+
         /// 写出一块响应体；more == false 表示本次响应结束。
         virtual net::awaitable<void> write_response_body(net::const_buffer data,
                                                          bool more,
                                                          boost::system::error_code& ec)
             = 0;
 
-        /// 一次写出「响应头 + msg.body() 中已挂接的单块 body」。
-        /// 默认实现退化为 write_response_head() + write_response_body()；HTTP/1
-        /// 等可按需覆盖以保留 header 与首块 body 合并为一次写出的快路径。
+        /// 写出一批有序 body 段；more == false 表示本次响应结束。默认逐段退化为
+        /// write_response_body，协议前端可以覆盖为多缓冲区 scatter-gather 或批量成帧。
+        /// 段的 keep_alive 在调用返回前由调用方保持，前端若将引用排入异步队列则需自行持有。
         virtual net::awaitable<void>
-        write_response_message(httplib::http::response_message& msg, bool headers_only, boost::system::error_code& ec)
+        write_response_body_batch(std::span<httplib::http::body_segment const> segments,
+                                  bool more,
+                                  boost::system::error_code& ec)
         {
-            co_await write_response_head(msg, headers_only, ec);
-            if (ec || headers_only)
+            if (segments.empty())
             {
+                co_await write_response_body(net::const_buffer {}, more, ec);
                 co_return;
             }
-            auto const& body = msg.body();
-            co_await write_response_body(net::const_buffer(body.data, body.size), body.more, ec);
+            for (std::size_t i = 0; i < segments.size(); ++i)
+            {
+                bool const seg_more = more || i + 1 < segments.size();
+                co_await write_response_body(segments[i].data, seg_more, ec);
+                if (ec)
+                {
+                    co_return;
+                }
+            }
         }
 
         /// 丢弃/重置当前响应写出状态（响应对象复用或改写前调用）。

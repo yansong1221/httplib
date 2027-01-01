@@ -2,6 +2,7 @@
 #include "client/core/connection.hpp"
 #include "client/core/frontend_base.hpp"
 #include "client/http2/http2_bridge.hpp"
+#include "http/http2_output_queue.hpp"
 #include "httplib/forward.hpp"
 #include "httplib/util/async_event.hpp"
 #include <atomic>
@@ -15,6 +16,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <vector>
 
 namespace httplib::client
 {
@@ -82,6 +84,24 @@ namespace httplib::client
                                            unsigned char* buf,
                                            std::size_t length,
                                            std::uint32_t* flags) override;
+        bool
+        direct_data_enabled() const noexcept override
+        {
+            return true;
+        }
+        std::ptrdiff_t on_read_stream_data_direct(std::int32_t stream_id,
+                                                  unsigned char const** data,
+                                                  std::size_t length,
+                                                  std::uint32_t* flags,
+                                                  std::shared_ptr<void>& owner) override;
+        bool on_queued_control(unsigned char const* data, std::size_t length) override;
+        bool on_queued_data_frame(unsigned char const* header,
+                                  unsigned char const* data,
+                                  std::size_t length,
+                                  std::int32_t stream_id,
+                                  bool end_stream,
+                                  std::shared_ptr<void> owner) override;
+        void on_output_data_frame_consumed(std::int32_t stream_id, std::size_t payload_len) noexcept;
 
         struct connect_attempt
         {
@@ -109,6 +129,8 @@ namespace httplib::client
         httplib::util::async_event loops_done_event_;
 
         std::string outgoing_;
+        httplib::http::http2_output_queue output_queue_;
+        std::vector<net::const_buffer> write_buffers_;
         std::shared_ptr<connect_attempt> connecting_;
         std::uint64_t generation_ = 0;
         std::size_t loop_count_ = 0;

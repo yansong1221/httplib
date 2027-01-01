@@ -73,10 +73,13 @@ TEST_CASE("HTTP/2 client: h2c GET and POST", "[http2][client]")
 
                        httplib::headers post_headers;
                        post_headers.set("x-trace", "t1");
+                       post_headers.set("accept-encoding", "identity");
                        auto post_resp = UNWRAP(
                            co_await sc.client->async_post("/echo?x=1", "payload-body", "text/plain", {}, post_headers));
                        REQUIRE(post_resp.result() == httplib::http::status::ok);
                        REQUIRE(post_resp.as_string() == "POST /echo?x=1 t1 payload-body");
+                       // 固定 identity：COMPRESS=ON 时客户端默认带 Accept-Encoding，压缩响应
+                       // 没有 Content-Length，本用例只想验证整消息响应的长度分帧。
                        REQUIRE(post_resp.content_length() == std::string_view("POST /echo?x=1 t1 payload-body").size());
                    });
 }
@@ -334,7 +337,11 @@ TEST_CASE("HTTP/2 client: HEAD and 204 responses have empty bodies", "[http2][cl
     run_on_workers(sc,
                    [&]() -> net::awaitable<void>
                    {
-                       auto head = UNWRAP(co_await sc.client->async_head("/data"));
+                       // 固定 identity：COMPRESS=ON 时压缩的 HEAD 响应不带 Content-Length，
+                       // 本用例验证 HEAD 保留整消息的长度头。
+                       httplib::headers head_headers;
+                       head_headers.set("accept-encoding", "identity");
+                       auto head = UNWRAP(co_await sc.client->async_head("/data", {}, head_headers));
                        REQUIRE(head.result() == httplib::http::status::ok);
                        REQUIRE(head["content-length"] == "10");
                        REQUIRE(head.content_length() == 10);

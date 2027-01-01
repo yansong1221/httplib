@@ -1,4 +1,5 @@
 #pragma once
+#include "http/body_segment.hpp"
 #include "http/message.h"
 #include "httplib/forward.hpp"
 #include <boost/asio/any_io_executor.hpp>
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <span>
 
 namespace httplib::client
 {
@@ -55,19 +57,28 @@ namespace httplib::client
                                                         boost::system::error_code& ec)
             = 0;
 
-        /// 一次写出「请求头 + msg.body() 中已挂接的单块 body」。
-        /// 默认实现退化为 write_request_head() + write_request_body()；HTTP/1
-        /// 等可按需覆盖以保留合并写快路径。
+        /// 写出一批有序请求体段；more == false 表示本次请求体结束。默认逐段退化为
+        /// write_request_body，协议前端可以覆盖为多缓冲区 scatter-gather 或批量成帧。
+        /// 段的 keep_alive 在调用返回前由调用方保持，前端若把引用排入异步队列则需自行持有。
         virtual net::awaitable<void>
-        write_request_message(httplib::http::request_message& msg, bool headers_only, boost::system::error_code& ec)
+        write_request_body_batch(std::span<httplib::http::body_segment const> segments,
+                                 bool more,
+                                 boost::system::error_code& ec)
         {
-            co_await write_request_head(msg, headers_only, ec);
-            if (ec || headers_only)
+            if (segments.empty())
             {
+                co_await write_request_body(net::const_buffer {}, more, ec);
                 co_return;
             }
-            auto const& body = msg.body();
-            co_await write_request_body(net::const_buffer(body.data, body.size), body.more, ec);
+            for (std::size_t i = 0; i < segments.size(); ++i)
+            {
+                bool const seg_more = more || i + 1 < segments.size();
+                co_await write_request_body(segments[i].data, seg_more, ec);
+                if (ec)
+                {
+                    co_return;
+                }
+            }
         }
 
         /// 丢弃/重置当前请求写出状态（请求对象复用或失败重试前调用）。

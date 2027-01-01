@@ -490,8 +490,7 @@ namespace httplib::websocket
         {
             while (!data.empty())
             {
-                auto const n
-                    = co_await http.async_write_some(net::buffer(data.data(), data.size()), util::net_awaitable[ec]);
+                auto const n = co_await http.async_write_some_batch(net::buffer(data.data(), data.size()), ec);
                 if (ec)
                 {
                     co_return;

@@ -3,6 +3,7 @@
 #include "http1_frontend.hpp"
 #include "httplib/client/error.hpp"
 #include "httplib/util/use_awaitable.hpp"
+#include <array>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/error.hpp>
 #include <cassert>
@@ -74,15 +75,26 @@ namespace httplib::client
     net::awaitable<void>
     http1_exchange::write_request_body(net::const_buffer data, bool more, boost::system::error_code& ec)
     {
+        httplib::http::body_segment segment { data, {} };
+        co_await write_request_body_batch(std::span<httplib::http::body_segment const>(&segment, 1), more, ec);
+    }
+
+    net::awaitable<void>
+    http1_exchange::write_request_body_batch(std::span<httplib::http::body_segment const> segments,
+                                             bool more,
+                                             boost::system::error_code& ec)
+    {
         co_return co_await net::co_spawn(
             frontend_->strand(),
-            [self = shared_from_this(), data, more, &ec]() -> net::awaitable<void>
-            { co_await self->write_request_body_on_strand(data, more, ec); },
+            [self = shared_from_this(), segments, more, &ec]() -> net::awaitable<void>
+            { co_await self->write_request_body_batch_on_strand(segments, more, ec); },
             net::use_awaitable);
     }
 
     net::awaitable<void>
-    http1_exchange::write_request_body_on_strand(net::const_buffer data, bool more, boost::system::error_code& ec)
+    http1_exchange::write_request_body_batch_on_strand(std::span<httplib::http::body_segment const> segments,
+                                                       bool more,
+                                                       boost::system::error_code& ec)
     {
         ec.clear();
         if (!request_serializer_ || !request_serializer_msg_)
@@ -90,12 +102,32 @@ namespace httplib::client
             ec = boost::system::errc::make_error_code(boost::system::errc::invalid_argument);
             co_return;
         }
+        if (segments.size() > 8)
+        {
+            for (std::size_t i = 0; i < segments.size(); ++i)
+            {
+                co_await write_request_body_on_strand(segments[i].data, more || i + 1 < segments.size(), ec);
+                if (ec)
+                {
+                    co_return;
+                }
+            }
+            co_return;
+        }
 
         auto& serializer = *request_serializer_;
         auto& msg = serializer.get();
-        msg.body().data = data.size() > 0 ? const_cast<void*>(data.data()) : nullptr;
-        msg.body().size = data.size();
+        std::array<net::const_buffer, 8> parts {};
+        std::size_t total = 0;
+        for (std::size_t i = 0; i < segments.size(); ++i)
+        {
+            parts[i] = segments[i].data;
+            total += parts[i].size();
+        }
+        msg.body().data = nullptr;
+        msg.body().size = total;
         msg.body().more = more;
+        msg.body().parts = std::span<net::const_buffer const>(parts.data(), segments.size());
         serializer.split(false);
 
         while (!serializer.is_done())
@@ -108,9 +140,21 @@ namespace httplib::client
                 {
                     ec.clear();
                 }
-                co_return;
+                break;
             }
         }
+        msg.body().parts = {};
+        msg.body().data = nullptr;
+        msg.body().size = 0;
+    }
+
+    net::awaitable<void>
+    http1_exchange::write_request_body_on_strand(net::const_buffer data, bool more, boost::system::error_code& ec)
+    {
+        httplib::http::body_segment segment { data, {} };
+        co_await write_request_body_batch_on_strand(std::span<httplib::http::body_segment const>(&segment, 1),
+                                                    more,
+                                                    ec);
     }
 
     net::awaitable<void>

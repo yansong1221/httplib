@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -99,12 +100,18 @@ namespace httplib::http
             virtual void on_stream_reset(std::int64_t stream_id, std::uint64_t error_code) = 0;
             /// 对端发送 STOP_SENDING（要求本端停止发送）。
             virtual void on_stream_stop_sending(std::int64_t stream_id, std::uint64_t error_code) = 0;
-            /// 读取流发送方向的数据到 buf：返回写入字节数，或 data_deferred；EOF 时置 data_flag_eof。
-            virtual std::ptrdiff_t on_read_stream_data(std::int64_t stream_id,
-                                                       unsigned char* buf,
-                                                       std::size_t length,
-                                                       std::uint32_t* flags)
+            /// 零拷贝读取流发送方向的数据：成功时 @p data 与 @p owner 返回有效负载与其生命周期租约，
+            /// 返回值是可用字节数；暂无数据返回 data_deferred；EOF 时置 data_flag_eof。
+            virtual std::ptrdiff_t on_read_stream_data_direct(std::int64_t stream_id,
+                                                              unsigned char const** data,
+                                                              std::size_t length,
+                                                              std::uint32_t* flags,
+                                                              std::shared_ptr<void>& owner)
                 = 0;
+            /// 从数据提供者取出并已交给 HTTP/3 帧队列、尚未写入 QUIC 数据包的负载字节数。
+            virtual void on_direct_bytes_queued(std::int64_t stream_id, std::size_t len) = 0;
+            /// 上述排队负载中已写入 QUIC 数据包（交给传输序列化）的字节数。
+            virtual void on_direct_bytes_written(std::int64_t stream_id, std::size_t len) = 0;
             /// 本端已发送的流数据被对端确认（len 为新确认的字节数）。
             virtual void on_stream_data_acked(std::int64_t stream_id, std::size_t len) = 0;
             /// 新增/移除一个本端连接 ID（用于服务端数据报路由）。
@@ -297,15 +304,18 @@ namespace httplib::http
         void hook_add_connection_id(unsigned char const* cid, std::size_t len);
         void hook_remove_connection_id(unsigned char const* cid, std::size_t len);
         void hook_connection_closed();
-        /// 内部：nghttp3 数据提供者入口；经 host 把数据拷入暂存块并返回块大小。
-        std::ptrdiff_t hook_read_stream_data(std::int64_t stream_id,
-                                             unsigned char* buf,
-                                             std::size_t length,
-                                             std::uint32_t* flags) noexcept;
+        /// 内部：nghttp3 数据提供者入口；经 host 取直接视图并记录生命周期租约。
+        std::ptrdiff_t hook_read_stream_data_direct(std::int64_t stream_id,
+                                                    unsigned char const** data,
+                                                    std::size_t length,
+                                                    std::uint32_t* flags,
+                                                    std::shared_ptr<void>& owner) noexcept;
+        void hook_direct_bytes_queued(std::int64_t stream_id, std::size_t len);
+        void hook_direct_bytes_written(std::int64_t stream_id, std::size_t len);
         /// 内部：建立 HTTP/3 控制流/QPACK 流；握手就绪回调调用。
         bool hook_setup_http();
 
-        /// 内部：nghttp3 读回调分块暂存；每个块保持地址稳定直到被确认。
+        /// 内部：每条流待确认的直接负载段；地址在确认/流关闭前保持稳定。
         struct tx_state;
         struct impl;
 

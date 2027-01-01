@@ -31,8 +31,8 @@ namespace httplib::http
         /// 客户端首个 Initial 的目标连接 ID 长度（>= NGTCP2_MIN_INITIAL_DCIDLEN）。
         constexpr std::size_t client_dcid_len = 18;
 
-        /// 一次发送给 nghttp3 的流数据块上限；块地址在确认前保持稳定。
-        constexpr std::size_t tx_chunk_capacity = 16 * 1024;
+        /// 零拷贝模式下单次交给 nghttp3 的负载上限；限制单条流的突发排队量。
+        constexpr std::size_t direct_read_capacity = 64 * 1024;
         /// 单次写出的 UDP 数据报缓冲上限。
         constexpr std::size_t max_datagram_size = 1500;
 
@@ -73,35 +73,78 @@ namespace httplib::http
 
     } // namespace
 
-    /// 单条流待确认的发送数据块；块地址在 acked_stream_data 之前保持稳定。
+    /// 单条流交给 nghttp3 的直接负载段。
+    ///
+    /// nghttp3 把这些 vec 作为 ALIEN 缓冲存入流 outq，并在 acked_stream_data 之后才释放；
+    /// ngtcp2 又要求被 STREAM 帧覆盖的字节保持到 acknowledged/流关闭。因此 owner 必须一直
+    /// 持有到 on_acked 掉出了该段，而 written 只用于回报“已交给传输序列化”的进度。
     struct http3_bridge::tx_state
     {
-        struct chunk
+        struct direct_span
         {
-            std::vector<unsigned char> data;
-            std::size_t head = 0;
+            unsigned char const* data = nullptr;
+            std::size_t len = 0;
+            /// 已确认（acked_stream_data）的前缀字节数。
+            std::size_t acked = 0;
+            /// 已写入 QUIC 数据包的前缀字节数。
+            std::size_t written = 0;
+            std::shared_ptr<void> owner;
         };
 
-        std::deque<chunk> chunks;
+        std::deque<direct_span> spans;
+        /// spans 中下一个尚未完全写出的段下标（从队首计数）。
+        std::size_t write_index = 0;
 
         void
         on_acked(std::size_t n) noexcept
         {
-            while (n > 0 && !chunks.empty())
+            while (n > 0 && !spans.empty())
             {
-                auto& c = chunks.front();
-                auto const avail = c.data.size() - c.head;
+                auto& span = spans.front();
+                auto const avail = span.len - span.acked;
                 if (n >= avail)
                 {
                     n -= avail;
-                    chunks.pop_front();
+                    spans.pop_front();
+                    if (write_index > 0)
+                    {
+                        --write_index;
+                    }
                 }
                 else
                 {
-                    c.head += n;
+                    span.acked += n;
                     n = 0;
                 }
             }
+            if (spans.empty())
+            {
+                write_index = 0;
+            }
+        }
+
+        /// 标记 [base, base + len) 这段已写出的 vec 前缀；返回新写出的直接负载字节数。
+        std::size_t
+        on_written(unsigned char const* base, std::size_t len) noexcept
+        {
+            while (write_index < spans.size() && spans[write_index].written == spans[write_index].len)
+            {
+                ++write_index;
+            }
+            if (len == 0 || write_index >= spans.size())
+            {
+                return 0;
+            }
+            auto& span = spans[write_index];
+            auto const next = span.data + span.written;
+            if (base < next || base >= span.data + span.len)
+            {
+                return 0;
+            }
+            auto const end = (std::min)(span.data + span.len, base + len);
+            auto const delta = static_cast<std::size_t>(end - next);
+            span.written += delta;
+            return delta;
         }
     };
 
@@ -664,26 +707,21 @@ namespace httplib::http
             {
                 return NGHTTP3_ERR_CALLBACK_FAILURE;
             }
-            auto& state = im->streams[stream_id];
-            state.chunks.emplace_back();
-            auto& chunk = state.chunks.back();
-            chunk.data.resize(tx_chunk_capacity);
+            unsigned char const* data = nullptr;
+            std::shared_ptr<void> owner;
             std::uint32_t flags = 0;
             auto const produced
-                = im->self->hook_read_stream_data(stream_id, chunk.data.data(), chunk.data.size(), &flags);
+                = im->self->hook_read_stream_data_direct(stream_id, &data, direct_read_capacity, &flags, owner);
             if (produced == http3_bridge::data_deferred)
             {
-                state.chunks.pop_back();
                 return NGHTTP3_ERR_WOULDBLOCK;
             }
             if (produced < 0)
             {
-                state.chunks.pop_back();
                 return NGHTTP3_ERR_CALLBACK_FAILURE;
             }
             if (produced == 0)
             {
-                state.chunks.pop_back();
                 if ((flags & http3_bridge::data_flag_eof) != 0)
                 {
                     *pflags |= NGHTTP3_DATA_FLAG_EOF;
@@ -691,13 +729,28 @@ namespace httplib::http
                 }
                 return NGHTTP3_ERR_WOULDBLOCK;
             }
-            chunk.data.resize(static_cast<std::size_t>(produced));
-            vec[0].base = chunk.data.data();
-            vec[0].len = chunk.data.size();
+            if (data == nullptr)
+            {
+                return NGHTTP3_ERR_CALLBACK_FAILURE;
+            }
+            auto const len = static_cast<std::size_t>(produced);
+            if (!owner)
+            {
+                // 没有租约的借用缓冲只能保证到本次写调用返回；而 ngtcp2 要求数据保持到
+                // ACK/流关闭，因此复制到由 tx_state 持有的缓冲，保证地址在所有延迟阶段有效。
+                auto copy = std::make_shared<std::vector<unsigned char>>(data, data + len);
+                data = copy->data();
+                owner = std::move(copy);
+            }
+            auto& state = im->streams[stream_id];
+            state.spans.push_back({ data, len, 0, 0, std::move(owner) });
+            vec[0].base = const_cast<std::uint8_t*>(data);
+            vec[0].len = len;
             if ((flags & http3_bridge::data_flag_eof) != 0)
             {
                 *pflags |= NGHTTP3_DATA_FLAG_EOF;
             }
+            im->self->hook_direct_bytes_queued(stream_id, len);
             return 1;
         }
 
@@ -1404,6 +1457,49 @@ namespace httplib::http
                                                           reinterpret_cast<ngtcp2_vec const*>(vec.data()),
                                                           static_cast<std::size_t>(sveccnt),
                                                           ts);
+            // 把 ngtcp2 本次消费的流字节同步给 nghttp3，并按 vec 与直接负载的对应关系
+            // 回报其中已写入 QUIC 数据包的 payload 字节（vec 列表按输出顺序排列，
+            // 前 ndatalen 字节即本次被 STREAM 帧编码的部分）。
+            auto const commit_write_offset = [&]() noexcept -> bool
+            {
+                if (!impl_->httpconn || ndatalen < 0)
+                {
+                    return true;
+                }
+                auto const rv
+                    = nghttp3_conn_add_write_offset(impl_->httpconn, stream_id, static_cast<std::uint64_t>(ndatalen));
+                if (rv != 0)
+                {
+                    ngtcp2_ccerr_set_application_error(&impl_->last_error,
+                                                       nghttp3_err_infer_quic_app_error_code(rv),
+                                                       nullptr,
+                                                       0);
+                    (void)write_connection_close(ts);
+                    mark_dead();
+                    return false;
+                }
+                if (ndatalen > 0)
+                {
+                    std::size_t remaining = static_cast<std::size_t>(ndatalen);
+                    std::size_t direct_written = 0;
+                    if (auto it = impl_->streams.find(stream_id); it != impl_->streams.end())
+                    {
+                        auto& state = it->second;
+                        for (std::size_t i = 0; i < static_cast<std::size_t>(sveccnt) && remaining > 0; ++i)
+                        {
+                            auto const vlen = static_cast<std::size_t>(vec[i].len);
+                            auto const take = (std::min)(vlen, remaining);
+                            direct_written += state.on_written(vec[i].base, take);
+                            remaining -= take;
+                        }
+                    }
+                    if (direct_written != 0)
+                    {
+                        hook_direct_bytes_written(stream_id, direct_written);
+                    }
+                }
+                return true;
+            };
             if (nwrite < 0)
             {
                 if (nwrite == NGTCP2_ERR_STREAM_DATA_BLOCKED)
@@ -1427,21 +1523,9 @@ namespace httplib::http
                 }
                 if (nwrite == NGTCP2_ERR_WRITE_MORE)
                 {
-                    if (impl_->httpconn && ndatalen >= 0)
+                    if (!commit_write_offset())
                     {
-                        auto const rv = nghttp3_conn_add_write_offset(impl_->httpconn,
-                                                                      stream_id,
-                                                                      static_cast<std::uint64_t>(ndatalen));
-                        if (rv != 0)
-                        {
-                            ngtcp2_ccerr_set_application_error(&impl_->last_error,
-                                                               nghttp3_err_infer_quic_app_error_code(rv),
-                                                               nullptr,
-                                                               0);
-                            (void)write_connection_close(ts);
-                            mark_dead();
-                            return;
-                        }
+                        return;
                     }
                     continue;
                 }
@@ -1450,24 +1534,13 @@ namespace httplib::http
                 mark_dead();
                 return;
             }
+            if (!commit_write_offset())
+            {
+                return;
+            }
             if (nwrite == 0)
             {
                 break;
-            }
-            if (impl_->httpconn && ndatalen >= 0)
-            {
-                auto const rv
-                    = nghttp3_conn_add_write_offset(impl_->httpconn, stream_id, static_cast<std::uint64_t>(ndatalen));
-                if (rv != 0)
-                {
-                    ngtcp2_ccerr_set_application_error(&impl_->last_error,
-                                                       nghttp3_err_infer_quic_app_error_code(rv),
-                                                       nullptr,
-                                                       0);
-                    (void)write_connection_close(ts);
-                    mark_dead();
-                    return;
-                }
             }
             if (owner_)
             {
@@ -1844,15 +1917,34 @@ namespace httplib::http
     }
 
     std::ptrdiff_t
-    http3_bridge::hook_read_stream_data(std::int64_t stream_id,
-                                        unsigned char* buf,
-                                        std::size_t length,
-                                        std::uint32_t* flags) noexcept
+    http3_bridge::hook_read_stream_data_direct(std::int64_t stream_id,
+                                               unsigned char const** data,
+                                               std::size_t length,
+                                               std::uint32_t* flags,
+                                               std::shared_ptr<void>& owner) noexcept
     {
         if (!owner_)
         {
             return data_deferred;
         }
-        return owner_->on_read_stream_data(stream_id, buf, length, flags);
+        return owner_->on_read_stream_data_direct(stream_id, data, length, flags, owner);
+    }
+
+    void
+    http3_bridge::hook_direct_bytes_queued(std::int64_t stream_id, std::size_t len)
+    {
+        if (owner_)
+        {
+            owner_->on_direct_bytes_queued(stream_id, len);
+        }
+    }
+
+    void
+    http3_bridge::hook_direct_bytes_written(std::int64_t stream_id, std::size_t len)
+    {
+        if (owner_)
+        {
+            owner_->on_direct_bytes_written(stream_id, len);
+        }
     }
 } // namespace httplib::http

@@ -3,6 +3,7 @@
 #include <boost/asio/buffer.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 
@@ -72,6 +73,48 @@ namespace httplib::http
                                                        std::size_t length,
                                                        std::uint32_t* flags)
                 = 0;
+
+            /// 是否启用直接 DATA 帧输出（NO_COPY）。启用后 nghttp2 不再把 body 复制到
+            /// 其内部缓冲，而是经下方两个回调直接进入连接输出队列。
+            virtual bool
+            direct_data_enabled() const noexcept
+            {
+                return false;
+            }
+
+            /// 直接读取流方向数据：返回指针、可读上限内字节数与 EOF 标志；无数据返回
+            /// data_deferred。返回的指针须保持有效直到 on_queued_data_frame 的整帧被消费；
+            /// owner 接收对应段的生命周期租约，随 DATA 帧一起交给输出队列。
+            virtual std::ptrdiff_t
+            on_read_stream_data_direct(std::int32_t /*stream_id*/,
+                                       unsigned char const** /*data*/,
+                                       std::size_t /*length*/,
+                                       std::uint32_t* /*flags*/,
+                                       std::shared_ptr<void>& /*owner*/)
+            {
+                return data_deferred;
+            }
+
+            /// 追加协议控制字节（非 DATA 帧）到连接输出队列；返回 false 表示失败。
+            virtual bool
+            on_queued_control(unsigned char const* /*data*/, std::size_t /*length*/)
+            {
+                return false;
+            }
+
+            /// 追加一个完整 DATA 帧到连接输出队列。header 为 9 字节帧头，data 为 NO_COPY
+            /// 返回的负载视图，owner 为该段的租约；调用时立即入队但不复制负载。
+            /// 返回 false 表示失败。
+            virtual bool
+            on_queued_data_frame(unsigned char const* /*header*/,
+                                 unsigned char const* /*data*/,
+                                 std::size_t /*length*/,
+                                 std::int32_t /*stream_id*/,
+                                 bool /*end_stream*/,
+                                 std::shared_ptr<void> /*owner*/)
+            {
+                return false;
+            }
         };
 
         http2_bridge(role r, host& owner) noexcept;
@@ -85,6 +128,13 @@ namespace httplib::http
         initialized() const noexcept
         {
             return session_ != nullptr;
+        }
+
+        /// 是否启用 NO_COPY 直接 DATA 帧输出（由宿主决定）。
+        bool
+        direct_data_enabled() const noexcept
+        {
+            return direct_data_;
         }
 
         /// 处理来自对端的字节；返回 false 表示会话进入致命错误（调用方应关闭连接）。
@@ -126,6 +176,19 @@ namespace httplib::http
                                                    unsigned char* buf,
                                                    std::size_t length,
                                                    std::uint32_t* flags);
+        std::ptrdiff_t owner_hook_read_stream_data_direct(std::int32_t stream_id,
+                                                          unsigned char const** data,
+                                                          std::size_t length,
+                                                          std::uint32_t* flags,
+                                                          std::shared_ptr<void>& owner);
+        bool owner_hook_queue_data_frame(std::int32_t stream_id,
+                                         unsigned char const* header,
+                                         std::size_t length,
+                                         bool end_stream);
+        void set_pending_direct_data(std::int32_t stream_id,
+                                     unsigned char const* data,
+                                     std::size_t length,
+                                     std::shared_ptr<void> owner) noexcept;
 
       protected:
         /// 提交请求 HEADERS 并返回分配的 stream id；失败返回负值。
@@ -147,5 +210,11 @@ namespace httplib::http
         nghttp2_session* session_ = nullptr;
         nghttp2_session_callbacks* callbacks_ = nullptr;
         bool fatal_ = false;
+        bool direct_data_ = false;
+        unsigned char const* pending_direct_data_ = nullptr;
+        std::size_t pending_direct_length_ = 0;
+        std::int32_t pending_direct_stream_ = 0;
+        std::shared_ptr<void> pending_direct_owner_;
+        std::size_t serialized_bytes_ = 0;
     };
 } // namespace httplib::http

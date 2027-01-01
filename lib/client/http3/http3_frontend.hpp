@@ -75,10 +75,13 @@ namespace httplib::client
         void on_stream_close(std::int64_t stream_id, std::uint64_t error_code) override;
         void on_stream_reset(std::int64_t stream_id, std::uint64_t error_code) override;
         void on_stream_stop_sending(std::int64_t stream_id, std::uint64_t error_code) override;
-        std::ptrdiff_t on_read_stream_data(std::int64_t stream_id,
-                                           unsigned char* buf,
-                                           std::size_t length,
-                                           std::uint32_t* flags) override;
+        std::ptrdiff_t on_read_stream_data_direct(std::int64_t stream_id,
+                                                  unsigned char const** data,
+                                                  std::size_t length,
+                                                  std::uint32_t* flags,
+                                                  std::shared_ptr<void>& owner) override;
+        void on_direct_bytes_queued(std::int64_t stream_id, std::size_t len) override;
+        void on_direct_bytes_written(std::int64_t stream_id, std::size_t len) override;
         void on_stream_data_acked(std::int64_t stream_id, std::size_t len) override;
         void on_add_connection_id(unsigned char const* cid, std::size_t len) override;
         void on_remove_connection_id(unsigned char const* cid, std::size_t len) override;

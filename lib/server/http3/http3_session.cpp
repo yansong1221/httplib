@@ -352,10 +352,11 @@ namespace httplib::server
     }
 
     std::ptrdiff_t
-    http3_session::on_read_stream_data(std::int64_t stream_id,
-                                       unsigned char* buf,
-                                       std::size_t length,
-                                       std::uint32_t* flags)
+    http3_session::on_read_stream_data_direct(std::int64_t stream_id,
+                                              unsigned char const** data,
+                                              std::size_t length,
+                                              std::uint32_t* flags,
+                                              std::shared_ptr<void>& owner)
     {
         auto it = streams_.find(stream_id);
         if (it == streams_.end() || !it->second)
@@ -363,7 +364,26 @@ namespace httplib::server
             *flags |= httplib::http::http3_bridge::data_flag_eof;
             return 0;
         }
-        return it->second->on_read_response_data(buf, length, flags);
+        return it->second->on_read_response_data_direct(length, data, flags, owner);
+    }
+
+    void
+    http3_session::on_direct_bytes_queued(std::int64_t stream_id, std::size_t len)
+    {
+        auto it = streams_.find(stream_id);
+        if (it != streams_.end() && it->second)
+        {
+            it->second->on_direct_bytes_queued(len);
+        }
+    }
+
+    void
+    http3_session::on_direct_bytes_written(std::int64_t stream_id, std::size_t len)
+    {
+        if (auto* exchange = find_stream(stream_id))
+        {
+            exchange->on_direct_bytes_written(len);
+        }
     }
 
     void
@@ -528,7 +548,7 @@ namespace httplib::server
             detail::apply_content_negotiation(req, resp, server_impl_->get_compress_predicate());
 #endif
             auto const write_ec
-                = co_await resp_impl.writer().write_message_coalesced(req.method() == httplib::http::method::head);
+                = co_await resp_impl.writer().write_message(req.method() == httplib::http::method::head);
             if (write_ec)
             {
                 if (!exchange->is_closed())
