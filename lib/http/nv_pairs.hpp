@@ -15,7 +15,7 @@ namespace httplib::http::detail
      * nghttp2_nv 与 nghttp3_nv 的字段布局与过滤规则一致（四个请求伪头在前、
      * :status 在前，过滤 Host 与逐跳头），差异只在具体 nv 类型与 flag 常量。
      * 两个桥接器各自提供 `make_nv(name, value)`，本模板负责展开与过滤；
-     * 返回的数组与 method_text / status_text 只在提交帧的调用期间存活。
+     * 返回的数组与 status_text 只在提交帧的调用期间存活，头字节直接引用 msg 中的存储。
      */
     template <typename Nv>
     using make_nv_fn = Nv (*)(std::string_view, std::string_view) noexcept;
@@ -26,7 +26,6 @@ namespace httplib::http::detail
     build_request_nva(request_message const& msg,
                       std::string_view scheme,
                       std::string_view authority,
-                      std::string& method_text,
                       make_nv_fn<Nv> make_nv)
     {
         std::vector<Nv> nva;
@@ -37,8 +36,7 @@ namespace httplib::http::detail
         {
             method = http::method_name(msg.method());
         }
-        method_text.assign(method);
-        nva.push_back(make_nv(":method", method_text));
+        nva.push_back(make_nv(":method", method));
         nva.push_back(make_nv(":scheme", scheme));
 
         auto host = msg[http::field::host];

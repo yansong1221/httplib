@@ -442,8 +442,7 @@ namespace httplib::http
         {
             return NGHTTP2_ERR_INVALID_STATE;
         }
-        std::string method_text;
-        auto nva = detail::build_request_nva<nghttp2_nv>(msg, scheme, authority, method_text, make_nv);
+        auto nva = detail::build_request_nva<nghttp2_nv>(msg, scheme, authority, make_nv);
         nghttp2_data_provider2 provider {};
         provider.read_callback = &cb_read_stream_data;
         nghttp2_data_provider2 const* prd = end_stream_with_headers ? nullptr : &provider;

@@ -236,7 +236,6 @@ namespace httplib::client
 
         // ---- 响应侧 ----
         httplib::http::response_message response_msg_;
-        std::vector<std::pair<std::string, std::string>> pending_headers_;
         int pending_status_ = 0;
         bool pending_has_status_ = false;
         std::size_t header_bytes_ = 0;
@@ -578,7 +577,6 @@ namespace httplib::client
                 self->response_body_.clear();
                 self->response_body_head_ = 0;
                 self->response_body_received_ = 0;
-                self->pending_headers_.clear();
                 self->pending_status_ = 0;
                 self->pending_has_status_ = false;
                 self->header_bytes_ = 0;
@@ -823,7 +821,8 @@ namespace httplib::client
     void
     stream_exchange_base<Derived, Frontend, Traits>::on_response_headers_begin() noexcept
     {
-        pending_headers_.clear();
+        response_msg_.clear();
+        response_msg_.version(11);
         pending_status_ = 0;
         pending_has_status_ = false;
     }
@@ -863,7 +862,7 @@ namespace httplib::client
         {
             return;
         }
-        pending_headers_.emplace_back(std::string(name), std::string(value));
+        response_msg_.insert(name, value);
     }
 
     template <typename Derived, typename Frontend, typename Traits>
@@ -872,7 +871,6 @@ namespace httplib::client
     {
         if (stream_error_set_)
         {
-            pending_headers_.clear();
             pending_status_ = 0;
             pending_has_status_ = false;
             return;
@@ -881,14 +879,12 @@ namespace httplib::client
         {
             if (headers_received_)
             {
-                pending_headers_.clear();
                 if (end_stream)
                 {
                     on_response_end_stream();
                 }
                 return;
             }
-            pending_headers_.clear();
             set_error_abort(make_error_code(http::error::bad_status), cancel_code);
             return;
         }
@@ -896,7 +892,7 @@ namespace httplib::client
 
         if (status >= 100 && status < 200)
         {
-            pending_headers_.clear();
+            response_msg_.clear();
             pending_status_ = 0;
             pending_has_status_ = false;
             if ((forbid_101_upgrade && status == 101) || end_stream)
@@ -907,7 +903,6 @@ namespace httplib::client
         }
         if (headers_received_)
         {
-            pending_headers_.clear();
             pending_status_ = 0;
             pending_has_status_ = false;
             if (end_stream)
@@ -918,15 +913,13 @@ namespace httplib::client
         }
         if (status < 200 || status > 999)
         {
-            pending_headers_.clear();
+            response_msg_.clear();
             pending_status_ = 0;
             pending_has_status_ = false;
             set_error_abort(make_error_code(http::error::bad_status), cancel_code);
             return;
         }
 
-        response_msg_.clear();
-        response_msg_.version(11);
         response_msg_.result(static_cast<http::status>(status));
         auto const reason = http::status_reason(static_cast<http::status>(status));
         if (reason != "<unknown-status>")
@@ -936,11 +929,11 @@ namespace httplib::client
 
         std::optional<std::uint64_t> parsed_content_length;
         bool malformed = false;
-        for (auto const& header : pending_headers_)
+        for (auto it = response_msg_.begin(); it != response_msg_.end(); ++it)
         {
-            if (httplib::util::iequals(header.first, "content-length"))
+            if (httplib::util::iequals(it->name_string(), "content-length"))
             {
-                auto const value = http::parse_content_length(header.second);
+                auto const value = http::parse_content_length(it->value());
                 if (!value || (parsed_content_length && *parsed_content_length != *value))
                 {
                     malformed = true;
@@ -948,9 +941,7 @@ namespace httplib::client
                 }
                 parsed_content_length = value;
             }
-            response_msg_.insert(header.first, header.second);
         }
-        pending_headers_.clear();
         pending_status_ = 0;
         pending_has_status_ = false;
         if (malformed)

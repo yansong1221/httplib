@@ -1646,8 +1646,7 @@ namespace httplib::http
         {
             return false;
         }
-        std::string method_text;
-        auto nva = detail::build_request_nva<nghttp3_nv>(msg, scheme, authority, method_text, make_nv);
+        auto nva = detail::build_request_nva<nghttp3_nv>(msg, scheme, authority, make_nv);
         nghttp3_data_reader dr {};
         dr.read_data = &cb_http_read_data;
         auto const* pdr = end_stream_with_headers ? nullptr : &dr;
