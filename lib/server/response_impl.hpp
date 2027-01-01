@@ -244,7 +244,10 @@ namespace httplib::server
                                  std::format("bytes {}-{}/{}", range.first, range.second, file_size));
             }
 
-            this->set_file(std::move(file), std::move(resolved_content_type), std::move(ranges));
+            this->set_file(std::move(file),
+                           std::move(resolved_content_type),
+                           std::move(ranges),
+                           static_cast<std::uint64_t>(file_size));
             if (!content_encoding.empty())
             {
                 this->base().set(httplib::http::field::content_encoding, content_encoding);

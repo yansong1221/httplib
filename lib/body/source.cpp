@@ -128,15 +128,41 @@ namespace httplib::detail
     file_source::file_source(std::ifstream file,
                              httplib::http::ranges ranges,
                              std::string content_type,
-                             std::string boundary)
+                             std::string boundary,
+                             std::optional<std::uint64_t> file_size)
         : file_(std::move(file))
         , ranges_(std::move(ranges))
         , content_type_(std::move(content_type))
         , boundary_(std::move(boundary))
     {
-        file_.seekg(0, std::ios::end);
-        file_size_ = static_cast<std::size_t>(file_.tellg());
-        file_.seekg(0, std::ios::beg);
+        if (file_size)
+        {
+            auto const max_size = (std::numeric_limits<std::size_t>::max)();
+            file_size_ = *file_size > max_size ? max_size : static_cast<std::size_t>(*file_size);
+        }
+        else
+        {
+            file_.seekg(0, std::ios::end);
+            auto const end = file_.tellg();
+            file_size_ = end > 0 ? static_cast<std::size_t>(end) : 0;
+            file_.seekg(0, std::ios::beg);
+        }
+
+        std::size_t chunk_size = file_size_;
+        if (ranges_.size() == 1)
+        {
+            auto const& range = ranges_.entries().front();
+            chunk_size = clamp_to_size(range.second - range.first + 1);
+        }
+        chunk_size = (std::min)(chunk_size, file_source_chunk_size);
+        // 多区间响应把 multipart 头尾也复用同一块缓冲，至少留出一次头部的空间。
+        std::size_t const header_reserve = ranges_.size() > 1 ? boundary_.size() + content_type_.size() + 160 : 0;
+        buf_size_ = (std::max)(chunk_size, header_reserve);
+        if (buf_size_ != 0)
+        {
+            // new char[n] 默认初始化，不做零填充；读入多少字节由 read() 的返回值决定。
+            buf_.reset(new char[buf_size_]);
+        }
     }
 
     std::size_t
@@ -169,16 +195,14 @@ namespace httplib::detail
                 pos_ = static_cast<std::uint64_t>(range.first);
                 file_.seekg(range.first);
             }
-            std::size_t const n = (std::min)(
-                sizeof(buf_),
-                clamp_to_size(range.second - static_cast<std::int64_t>(*pos_)));
+            std::size_t const n = (std::min)(buf_size_, clamp_to_size(range.second - static_cast<std::int64_t>(*pos_)));
             if (n == 0)
             {
                 ec = {};
                 close();
                 return std::nullopt;
             }
-            auto const nread = read(buf_, n);
+            auto const nread = read(buf_.get(), n);
             if (nread == 0)
             {
                 ec = httplib::http::error::short_read;
@@ -191,7 +215,7 @@ namespace httplib::detail
             {
                 close();
             }
-            return std::make_pair(net::const_buffer(buf_, nread), more);
+            return std::make_pair(net::const_buffer(buf_.get(), nread), more);
         }
 
         if (!range_index_)
@@ -215,10 +239,10 @@ namespace httplib::detail
                 header += fmt::format("Content-Type: {}\r\n", content_type_);
                 header += fmt::format("Content-Range: bytes {}-{}/{}\r\n", range.first, range.second, file_size_);
                 header += "\r\n";
-                net::buffer_copy(net::buffer(buf_, sizeof(buf_)), net::buffer(header));
+                net::buffer_copy(net::buffer(buf_.get(), buf_size_), net::buffer(header));
                 step_ = step::content;
                 pos_ = std::nullopt;
-                return std::make_pair(net::const_buffer(buf_, header.size()), true);
+                return std::make_pair(net::const_buffer(buf_.get(), header.size()), true);
             }
             case step::content:
             {
@@ -227,15 +251,14 @@ namespace httplib::detail
                     pos_ = static_cast<std::uint64_t>(range.first);
                     file_.seekg(range.first);
                 }
-                std::size_t const n = (std::min)(
-                    sizeof(buf_),
-                    clamp_to_size(range.second - static_cast<std::int64_t>(*pos_)));
+                std::size_t const n
+                    = (std::min)(buf_size_, clamp_to_size(range.second - static_cast<std::int64_t>(*pos_)));
                 if (n == 0)
                 {
                     step_ = step::content_end;
                     return next(ec);
                 }
-                auto const nread = read(buf_, n);
+                auto const nread = read(buf_.get(), n);
                 if (nread == 0)
                 {
                     ec = httplib::http::error::short_read;
@@ -243,7 +266,7 @@ namespace httplib::detail
                     return std::nullopt;
                 }
                 *pos_ += nread;
-                return std::make_pair(net::const_buffer(buf_, nread), true);
+                return std::make_pair(net::const_buffer(buf_.get(), nread), true);
             }
             case step::content_end:
             {
@@ -260,8 +283,8 @@ namespace httplib::detail
                     step_ = step::header;
                     (*range_index_)++;
                 }
-                net::buffer_copy(net::buffer(buf_, sizeof(buf_)), net::buffer(end));
-                return std::make_pair(net::const_buffer(buf_, end.size()), !is_eof);
+                net::buffer_copy(net::buffer(buf_.get(), buf_size_), net::buffer(end));
+                return std::make_pair(net::const_buffer(buf_.get(), end.size()), !is_eof);
             }
             default:
                 break;

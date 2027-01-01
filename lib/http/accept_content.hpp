@@ -18,8 +18,8 @@ namespace httplib::http
 
         bool parse(std::string_view header_value);
 
-        /// 无 q 参数的常见 Accept-Encoding 快路径：零容器分配，按声明顺序取首个支持的编码。
-        /// 含 ';' 时回退到完整解析（保留 q 值优先级语义）。
+        /// 直接扫描 Accept-Encoding（含 q 参数）：零容器分配，按 q 值与声明顺序选择；
+        /// 语义与 parse + server_apply_encoding 一致。
         static std::string select_encoding(std::string_view header_value);
 
         /// 在客户端可接受的编码中，按 q 值优先级选出 @p available 中首选的一个；

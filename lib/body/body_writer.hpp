@@ -228,7 +228,10 @@ namespace httplib::detail
         }
 
         void
-        set_file(std::ifstream file, std::string content_type, httplib::http::ranges ranges)
+        set_file(std::ifstream file,
+                 std::string content_type,
+                 httplib::http::ranges ranges,
+                 std::optional<std::uint64_t> file_size = std::nullopt)
         {
             reset();
             if (ranges.empty() || ranges.size() == 1)
@@ -238,7 +241,8 @@ namespace httplib::detail
                                                               std::move(file),
                                                               std::move(ranges),
                                                               std::move(content_type),
-                                                              "");
+                                                              "",
+                                                              file_size);
             }
             else
             {
@@ -249,7 +253,8 @@ namespace httplib::detail
                                                               std::move(file),
                                                               std::move(ranges),
                                                               std::move(content_type),
-                                                              std::move(boundary));
+                                                              std::move(boundary),
+                                                              file_size);
             }
         }
 

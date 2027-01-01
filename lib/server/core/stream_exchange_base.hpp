@@ -190,8 +190,11 @@ namespace httplib::server
         std::string request_body_buf_;
         std::size_t request_body_head_ = 0;
 
-        /// 响应写出状态。
-        std::string out_buf_;
+        /// 响应写出状态：直接引用 write_response_body 传入的缓冲（调用方在本次写出
+        /// 完成前保持其存活），由 nghttp2/nghttp3 数据回调按流控窗口拉取，省去一次
+        /// 中间拷贝；out_size_ == out_head_ 表示当前数据已被取尽。
+        char const* out_data_ = nullptr;
+        std::size_t out_size_ = 0;
         std::size_t out_head_ = 0;
         bool response_headers_sent_ = false;
         bool response_eof_ = false;
@@ -743,7 +746,9 @@ namespace httplib::server
 
         if (data.size() != 0)
         {
-            out_buf_.append(static_cast<char const*>(data.data()), data.size());
+            out_data_ = static_cast<char const*>(data.data());
+            out_size_ = data.size();
+            out_head_ = 0;
         }
         if (!more)
         {
@@ -756,7 +761,7 @@ namespace httplib::server
         }
         connection_.wake_writer();
 
-        if (out_buf_.size() == out_head_ && (!response_eof_ || response_eof_published_))
+        if (out_head_ == out_size_ && (!response_eof_ || response_eof_published_))
         {
             co_return;
         }
@@ -774,6 +779,9 @@ namespace httplib::server
             {
                 cancel_timer(write_timer_, write_token_);
                 ec = net::error::make_error_code(net::error::operation_aborted);
+                out_data_ = nullptr;
+                out_size_ = 0;
+                out_head_ = 0;
                 co_return;
             }
             if (write_timed_out_)
@@ -781,15 +789,21 @@ namespace httplib::server
                 write_timed_out_ = false;
                 cancel_timer(write_timer_, write_token_);
                 ec = boost::system::errc::make_error_code(boost::system::errc::timed_out);
+                out_data_ = nullptr;
+                out_size_ = 0;
+                out_head_ = 0;
                 co_return;
             }
-            if (out_buf_.size() == out_head_ && (!response_eof_ || response_eof_published_))
+            if (out_head_ == out_size_ && (!response_eof_ || response_eof_published_))
             {
                 break;
             }
             auto const result = co_await progress_event_->wait();
             if (result == httplib::util::async_event::wait_result::closed)
             {
+                out_data_ = nullptr;
+                out_size_ = 0;
+                out_head_ = 0;
                 break;
             }
         }
@@ -800,7 +814,8 @@ namespace httplib::server
     void
     stream_exchange_base<Derived, Session, Traits>::reset_response_writer() noexcept
     {
-        out_buf_.clear();
+        out_data_ = nullptr;
+        out_size_ = 0;
         out_head_ = 0;
         response_headers_sent_ = false;
         response_eof_ = false;
@@ -816,7 +831,7 @@ namespace httplib::server
                                                                           std::size_t length,
                                                                           std::uint32_t* flags) noexcept
     {
-        auto const avail = out_buf_.size() - out_head_;
+        auto const avail = out_size_ - out_head_;
         if (avail == 0)
         {
             if (response_eof_)
@@ -830,14 +845,15 @@ namespace httplib::server
             return data_deferred;
         }
         auto const n = (std::min)(length, avail);
-        std::memcpy(buf, out_buf_.data() + out_head_, n);
+        std::memcpy(buf, out_data_ + out_head_, n);
         out_head_ += n;
-        if (out_head_ == out_buf_.size())
+        if (out_head_ == out_size_)
         {
-            out_buf_.clear();
+            out_data_ = nullptr;
+            out_size_ = 0;
             out_head_ = 0;
         }
-        if (out_buf_.size() == out_head_ && response_eof_)
+        if (out_head_ == out_size_ && response_eof_)
         {
             response_eof_published_ = true;
             *flags |= data_flag_eof;

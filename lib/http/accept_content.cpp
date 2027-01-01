@@ -8,6 +8,29 @@ namespace httplib::http
 {
     namespace
     {
+        double
+        parse_q_value(std::string_view value)
+        {
+            value = util::detail::trim_ascii_space(value);
+            if (value.size() >= 2 && value.front() == '"' && value.back() == '"')
+            {
+                value = value.substr(1, value.size() - 2);
+            }
+            if (value.empty())
+            {
+                return 0.0;
+            }
+            double q = 0.0;
+            auto const* begin = value.data();
+            auto const* end = begin + value.size();
+            auto const result = std::from_chars(begin, end, q);
+            if (result.ec != std::errc {} || result.ptr != end)
+            {
+                return 0.0;
+            }
+            return q;
+        }
+
         template <typename Available>
         std::string
         select_best(std::vector<encoding_content::header_element> const& elements, Available&& available)
@@ -28,13 +51,7 @@ namespace httplib::http
                     {
                         continue;
                     }
-                    auto const* begin = text.data();
-                    auto const* end = begin + text.size();
-                    auto const result = std::from_chars(begin, end, q);
-                    if (result.ec != std::errc {} || result.ptr != end)
-                    {
-                        q = 0.0;
-                    }
+                    q = parse_q_value(text);
                     break;
                 }
                 if (q <= 0.0)
@@ -56,30 +73,69 @@ namespace httplib::http
         std::string
         select_encoding_impl(std::string_view header_value, Available&& available)
         {
-            if (header_value.find(';') != std::string_view::npos)
+            // 直接逐段扫描逗号/分号分隔的列表，不构造容器与中间字符串；
+            // 语义与 encoding_content::parse + select_best 一致。
+            std::string best;
+            double best_q = -1.0;
+            std::size_t pos = 0;
+            while (pos < header_value.size())
             {
-                encoding_content content;
-                content.parse(header_value);
-                return select_best(content.elements_, available);
-            }
-
-            // 无 q 参数时全部权重为 1，按声明顺序取首个可用的编码。
-            std::string selected;
-            util::split_visit(
-                header_value,
-                ",",
-                [&](std::string_view token)
+                auto const comma = header_value.find(',', pos);
+                auto const token_end = comma == std::string_view::npos ? header_value.size() : comma;
+                auto token = util::detail::trim_ascii_space(header_value.substr(pos, token_end - pos));
+                pos = comma == std::string_view::npos ? header_value.size() : comma + 1;
+                if (token.empty())
                 {
-                    token = util::detail::trim_ascii_space(token);
-                    if (available(token))
+                    continue;
+                }
+
+                auto const semi = token.find(';');
+                auto const name = util::detail::trim_ascii_space(
+                    token.substr(0, semi == std::string_view::npos ? token.size() : semi));
+                if (name.empty() || !available(name))
+                {
+                    continue;
+                }
+
+                double q = 1.0;
+                if (semi != std::string_view::npos)
+                {
+                    std::size_t param_pos = semi + 1;
+                    while (param_pos < token.size())
                     {
-                        selected.assign(token);
-                        return false;
+                        auto const next_semi = token.find(';', param_pos);
+                        auto const param_end = next_semi == std::string_view::npos ? token.size() : next_semi;
+                        auto param = util::detail::trim_ascii_space(token.substr(param_pos, param_end - param_pos));
+                        param_pos = next_semi == std::string_view::npos ? token.size() : next_semi + 1;
+                        if (param.empty())
+                        {
+                            continue;
+                        }
+                        auto const eq = param.find('=');
+                        if (eq == std::string_view::npos)
+                        {
+                            continue;
+                        }
+                        auto const key = util::detail::trim_ascii_space(param.substr(0, eq));
+                        if (util::iequals(key, "q"))
+                        {
+                            q = parse_q_value(param.substr(eq + 1));
+                        }
                     }
-                    return true;
-                },
-                false);
-            return selected;
+                }
+                if (q <= 0.0)
+                {
+                    continue;
+                }
+
+                // 按客户端 q 值选择；q 相同则保留客户端声明顺序。
+                if (q > best_q)
+                {
+                    best.assign(name);
+                    best_q = q;
+                }
+            }
+            return best;
         }
     } // namespace
 

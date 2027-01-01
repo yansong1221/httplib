@@ -183,10 +183,13 @@ namespace httplib::detail
     class file_source
     {
       public:
+        /// @param file_size 调用方已知的文件大小时传入，跳过构造时的两次 seek；
+        ///        未知时留空，由构造函数自行定位到文件末尾测得大小。
         file_source(std::ifstream file,
                     httplib::http::ranges ranges,
                     std::string content_type,
-                    std::string boundary);
+                    std::string boundary,
+                    std::optional<std::uint64_t> file_size = std::nullopt);
 
         std::optional<std::uint64_t>
         content_length() const
@@ -240,7 +243,12 @@ namespace httplib::detail
             eof
         };
         step step_ = step::header;
-        char buf_[file_source_chunk_size] = {};
+
+        // 读缓冲按实际响应长度精确分配（上限 file_source_chunk_size），不零初始化。
+        // 由 file_source 自己管理生命周期：若随对象一起从 request arena 分配，
+        // 长连接上每次请求都会在单调 arena 里留下一个 64KiB 块，直到 512 次请求才回收。
+        std::unique_ptr<char[]> buf_;
+        std::size_t buf_size_ = 0;
     };
 
     /// body_writer 持有的内容 source（标签联合代替 shared_ptr<source> 虚多态）。

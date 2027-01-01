@@ -23,6 +23,8 @@ namespace httplib::server
         mount_point_entry::dir_format_type directory_type = mount_point_entry::dir_format_type::json;
         std::vector<std::string> default_document_name = { "index.html", "index.htm" };
         bool precompressed = false;
+        /// 挂载根的规范化路径，注册时计算一次；每请求只规范化目标路径再与它比对。
+        fs::path::string_type canonical_base;
     };
 
     namespace detail
@@ -71,21 +73,9 @@ namespace httplib::server
             return false;
         }
 
-        inline static bool
-        is_within(fs::path const& path, fs::path const& base_dir, std::error_code& ec)
+        inline bool
+        path_within_base(fs::path::string_type const& resolved, fs::path::string_type const& base)
         {
-            auto canonical_base = fs::weakly_canonical(base_dir, ec);
-            if (ec)
-            {
-                return false;
-            }
-            auto canonical_path = fs::weakly_canonical(path, ec);
-            if (ec)
-            {
-                return false;
-            }
-            auto base = canonical_base.string();
-            auto resolved = canonical_path.string();
             if (resolved.size() < base.size())
             {
                 return false;
@@ -99,7 +89,25 @@ namespace httplib::server
                 return true;
             }
             // 尾带分隔符的根路径（如驱动器根 `C:\`），其下任意路径均在界内
-            return base.size() > 0 && base.back() == fs::path::preferred_separator && resolved.rfind(base, 0) == 0;
+            return !base.empty() && base.back() == fs::path::preferred_separator && resolved.rfind(base, 0) == 0;
+        }
+
+        /// 路径规范化后是否仍在挂载根内。存在路径调 canonical（一次 realpath）走快路径；
+        /// 不存在的路径回退 weakly_canonical 以保留原有的存在性与越界判定语义。
+        inline bool
+        is_within(fs::path const& path, fs::path::string_type const& canonical_base, std::error_code& ec)
+        {
+            auto canonical_path = fs::canonical(path, ec);
+            if (ec)
+            {
+                ec.clear();
+                canonical_path = fs::weakly_canonical(path, ec);
+                if (ec)
+                {
+                    return false;
+                }
+            }
+            return path_within_base(canonical_path.native(), canonical_base);
         }
 
         /// 在响应上追加 Vary: Accept-Encoding（按逗号 token 大小写不敏感判重）。
@@ -139,58 +147,107 @@ namespace httplib::server
             std::string_view encoding;
         };
 
+        /// 候选变体是否为挂载根内的普通文件。非符号链接直接由 stat 结果判定
+        /// （父目录已随原始文件规范化并在挂载根内）；符号链接才解析目标再校验是否越界。
+        inline bool
+        variant_is_regular_inside(fs::path const& candidate, fs::path::string_type const& canonical_base)
+        {
+            std::error_code ec;
+            auto const st = fs::symlink_status(candidate, ec);
+            if (ec)
+            {
+                return false;
+            }
+            if (fs::is_regular_file(st))
+            {
+                return true;
+            }
+            if (!fs::is_symlink(st))
+            {
+                return false;
+            }
+            auto const target = fs::canonical(candidate, ec);
+            if (ec)
+            {
+                return false;
+            }
+            auto const target_st = fs::status(target, ec);
+            if (ec || !fs::is_regular_file(target_st))
+            {
+                return false;
+            }
+            return path_within_base(target.native(), canonical_base);
+        }
+
         /// 在原始文件旁的 `.br` / `.gz` 兄弟文件中按 Accept-Encoding 选择一个。
         /// 没有可用变体或客户端不接受任何变体时返回 nullopt；只要存在变体就追加
         /// Vary: Accept-Encoding（原始表示同样需要缓存按编码区分）。
         inline std::optional<precompressed_variant>
         select_precompressed_variant(std::string_view accept_encoding,
                                      fs::path const& original_path,
-                                     fs::path const& base_dir,
+                                     fs::path::string_type const& canonical_base,
                                      response& res)
         {
             static constexpr std::string_view encodings[] = { "br", "gzip" };
             static constexpr std::string_view suffixes[] = { ".br", ".gz" };
 
-            fs::path candidate_paths[2];
-            bool candidate_exists[2] = { false, false };
-            std::string_view available[2];
-            std::size_t available_count = 0;
-            for (std::size_t i = 0; i < 2; ++i)
+            std::optional<fs::path> candidate_paths[2];
+            bool checked[2] = { false, false };
+            bool present[2] = { false, false };
+            auto ensure = [&](std::size_t i) -> bool
             {
-                candidate_paths[i] = original_path;
-                candidate_paths[i] += suffixes[i];
-                std::error_code ec;
-                if (!fs::is_regular_file(candidate_paths[i], ec) || !is_within(candidate_paths[i], base_dir, ec))
+                if (!checked[i])
                 {
-                    continue;
+                    checked[i] = true;
+                    fs::path candidate = original_path;
+                    candidate += suffixes[i];
+                    if (variant_is_regular_inside(candidate, canonical_base))
+                    {
+                        present[i] = true;
+                        candidate_paths[i] = std::move(candidate);
+                    }
                 }
-                candidate_exists[i] = true;
-                available[available_count++] = encodings[i];
-            }
-            if (available_count == 0)
+                return present[i];
+            };
+            auto make_variant
+                = [&](std::size_t i) { return precompressed_variant { std::move(*candidate_paths[i]), encodings[i] }; };
+
+            // 先按请求头挑出首选的编码名（不看磁盘），存在才检查文件；命中时只做一次 stat。
+            std::size_t first = 2;
+            if (!accept_encoding.empty())
             {
-                return std::nullopt;
+                std::string_view const all[] = { encodings[0], encodings[1] };
+                auto const selected
+                    = httplib::http::encoding_content::select_encoding(accept_encoding,
+                                                                       std::span<std::string_view const>(all));
+                if (!selected.empty())
+                {
+                    first = httplib::util::iequals(selected, encodings[0]) ? 0 : 1;
+                }
             }
 
-            append_vary_accept_encoding(res);
-            if (accept_encoding.empty())
+            if (first != 2)
             {
-                return std::nullopt;
+                if (ensure(first))
+                {
+                    append_vary_accept_encoding(res);
+                    return make_variant(first);
+                }
+                std::string_view const other[] = { encodings[1 - first] };
+                if (!httplib::http::encoding_content::select_encoding(accept_encoding,
+                                                                      std::span<std::string_view const>(other))
+                         .empty()
+                    && ensure(1 - first))
+                {
+                    append_vary_accept_encoding(res);
+                    return make_variant(1 - first);
+                }
             }
 
-            auto selected = httplib::http::encoding_content::select_encoding(
-                accept_encoding,
-                std::span<std::string_view const>(available, available_count));
-            if (selected.empty())
+            // 未命中可发送的变体：仍要按“是否存在任意变体”决定是否附加 Vary。
+            if (ensure(0) || ensure(1))
             {
-                return std::nullopt;
-            }
-            for (std::size_t i = 0; i < 2; ++i)
-            {
-                if (candidate_exists[i] && httplib::util::iequals(selected, encodings[i]))
-                {
-                    return precompressed_variant { candidate_paths[i], encodings[i] };
-                }
+                append_vary_accept_encoding(res);
             }
             return std::nullopt;
         }
@@ -201,6 +258,9 @@ namespace httplib::server
         : impl_(std::make_unique<impl>(mount_point, base_dir))
     {
         impl_->mount_segments = detail::split_mount_point(impl_->mount_point);
+        std::error_code ec;
+        auto canonical = fs::weakly_canonical(impl_->base_dir, ec);
+        impl_->canonical_base = (ec ? impl_->base_dir : canonical).native();
     }
     mount_point_entry::mount_point_entry(mount_point_entry const& other) : impl_(std::make_unique<impl>(*other.impl_))
     {
@@ -302,12 +362,13 @@ namespace httplib::server
 
         std::error_code ec;
         auto path = impl_->base_dir / relative_path;
-        if (!detail::is_within(path, impl_->base_dir, ec))
+        if (!detail::is_within(path, impl_->canonical_base, ec))
         {
             res.set_error_content(http::status::forbidden);
             return;
         }
-        if (!fs::exists(path, ec))
+        auto const st = fs::status(path, ec);
+        if (ec || st.type() == fs::file_type::not_found)
         {
             res.set_error_content(http::status::not_found);
             return;
@@ -319,7 +380,7 @@ namespace httplib::server
             {
                 auto variant = detail::select_precompressed_variant(req[http::field::accept_encoding],
                                                                     file_path,
-                                                                    impl_->base_dir,
+                                                                    impl_->canonical_base,
                                                                     res);
                 // Range 的字节区间按原始表示的语义返回，不能落到压缩表示上。
                 if (variant && req[http::field::range].empty())
@@ -334,12 +395,12 @@ namespace httplib::server
 
         if (!dir_requested)
         {
-            if (fs::is_regular_file(path, ec))
+            if (st.type() == fs::file_type::regular)
             {
                 serve_file(path);
                 return;
             }
-            if (fs::is_directory(path, ec))
+            if (st.type() == fs::file_type::directory)
             {
                 // 目录列表已关闭且没有默认文档时，补完斜杠也只会 403。这里不做
                 // 无意义的重定向；同时无尾斜杠的 URL 本身不指向可服务的文件，
@@ -367,7 +428,7 @@ namespace httplib::server
             return;
         }
 
-        if (!fs::is_directory(path, ec))
+        if (st.type() != fs::file_type::directory)
         {
             // 例如 /file.txt/：尾斜杠明确要求目录，不能回退成文件。
             res.set_error_content(http::status::not_found);
