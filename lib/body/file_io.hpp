@@ -25,7 +25,7 @@ namespace httplib::detail
     ///
     /// - Windows：自开 @c CreateFileW（@c FILE_SHARE_DELETE 允许响应在途时原子替换路径），
     ///   以 @c random_access_file 经 IOCP 异步读取。
-    /// - Linux + @c HTTPLIB_ENABLED_IO_URING：以 @c random_access_file 经 io_uring 异步读取；
+    /// - Linux（常链接 liburing）：以 @c random_access_file 经 io_uring 异步读取；
     ///   运行期不可用时永久回退到线程池。
     /// - 其它 POSIX：线程池 + @c pread。
     ///
