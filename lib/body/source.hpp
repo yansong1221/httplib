@@ -4,7 +4,7 @@
 #include "httplib/forward.hpp"
 #include "httplib/http/form_data.hpp"
 #include "httplib/query/params.hpp"
-#include "util/request_arena.hpp"
+#include "util/pooled_block_resource.hpp"
 #include <array>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/buffer.hpp>
@@ -76,7 +76,7 @@ namespace httplib::detail
         json_serializer_buffer() noexcept {}
     };
 
-    static_assert(sizeof(json_serializer_buffer) + 256 <= pooled_block_resource::large_block_size);
+    static_assert(sizeof(json_serializer_buffer) + 256 <= pooled_block_resource::medium_block_size);
 
     /// 复用 pooled_block_resource 的大块档：缓冲与 shared_ptr 控制块一次分配、按线程复用。
     inline std::shared_ptr<json_serializer_buffer>
@@ -291,9 +291,8 @@ namespace httplib::detail
         };
         step step_ = step::header;
 
-        // 读缓冲按实际响应长度精确分配（上限 file_source_chunk_size），不零初始化。
-        // 由 file_source 自己管理生命周期：若随对象一起从 request arena 分配，
-        // 长连接上每次请求都会在单调 arena 里留下一个 64KiB 块，直到 512 次请求才回收。
+        // 读缓冲按实际响应长度从 pooled_block_resource 精确分配（上限
+        // file_source_chunk_size），不零初始化；不放入 512 请求才复位的 request arena。
         // 以 shared_ptr 持有：上一段仍被协议写队列持有时，下一段换新缓冲而不是覆盖它。
         std::shared_ptr<char[]> buf_;
         std::size_t buf_size_ = 0;

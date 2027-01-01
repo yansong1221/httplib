@@ -1,5 +1,6 @@
 #include "body/source.hpp"
 #include "http/error.h"
+#include "util/pooled_block_resource.hpp"
 #include <algorithm>
 #include <boost/asio/buffer.hpp>
 #include <boost/system/error_code.hpp>
@@ -26,6 +27,20 @@ namespace httplib::detail
             return u >= static_cast<std::uint64_t>((std::numeric_limits<std::size_t>::max)())
                        ? (std::numeric_limits<std::size_t>::max)()
                        : static_cast<std::size_t>(u);
+        }
+
+        /// 从 pooled_block_resource 取一块精确大小的读缓冲；shared_ptr 控制块走 2 KiB 档，
+        /// 缓冲本体按大小落在 2 KiB / 32 KiB / 64 KiB 档，稳态无全局分配。
+        std::shared_ptr<char[]>
+        make_pooled_buffer(std::size_t n)
+        {
+            auto& pool = pooled_block_resource::instance();
+            constexpr auto align = pooled_block_resource::block_alignment;
+            auto* p = static_cast<char*>(pool.allocate(n, align));
+            return std::shared_ptr<char[]>(
+                p,
+                [&pool, n](char* q) noexcept { pool.deallocate(q, n, align); },
+                std::pmr::polymorphic_allocator<char>(&pool));
         }
     } // namespace
 
@@ -206,8 +221,8 @@ namespace httplib::detail
         buf_size_ = (std::max)(chunk_size, header_reserve);
         if (buf_size_ != 0)
         {
-            // new char[n] 默认初始化，不做零填充；读入多少字节由 read 的返回值决定。
-            buf_ = std::shared_ptr<char[]>(new char[buf_size_]);
+            // 不做零填充；读入多少字节由 read 的返回值决定。
+            buf_ = make_pooled_buffer(buf_size_);
         }
     }
 
@@ -216,7 +231,7 @@ namespace httplib::detail
     {
         if (buf_size_ != 0 && (!buf_ || buf_.use_count() > 1))
         {
-            buf_ = std::shared_ptr<char[]>(new char[buf_size_]);
+            buf_ = make_pooled_buffer(buf_size_);
         }
     }
 
