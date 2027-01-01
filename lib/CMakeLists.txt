@@ -124,7 +124,15 @@ if(HTTPLIB_ENABLED_HTTP2)
     target_link_libraries(${MODULE} PRIVATE nghttp2::nghttp2)
 endif()
 
-if(HTTPLIB_ENABLED_IO_URING)
+if(HTTPLIB_ENABLED_IO_URING_SOCKETS)
+    # 实验开关：Asio io_uring 默认后端（无 epoll）。IO_URING_AS_DEFAULT 由
+    # !EPOLL && IO_URING 推导，socket/acceptor/timer 全走 io_uring_service。
+    # 宏与 liburing 必须 PUBLIC：宏要覆盖库自身、测试/示例及下游消费者所有 Asio TU
+    # （公共头含 Asio 且类型随宏变化）；Asio 内联代码引用 liburing 符号。
+    target_compile_definitions(${MODULE} PUBLIC BOOST_ASIO_HAS_IO_URING=1 BOOST_ASIO_DISABLE_EPOLL=1)
+    target_include_directories(${MODULE} PUBLIC ${LIBURING_INCLUDE_DIR})
+    target_link_libraries(${MODULE} PUBLIC ${LIBURING_LIBRARY})
+elseif(HTTPLIB_ENABLED_IO_URING)
     # Boost.Asio 不自动探测 io_uring，且仅让本库的 file_io.cpp 可见该宏（不传播到
     # 测试/示例，避免它们被迫链接 liburing）。运行期 ring 初始化失败由文件读取层回退线程池。
     target_compile_definitions(${MODULE} PRIVATE BOOST_ASIO_HAS_IO_URING=1)
