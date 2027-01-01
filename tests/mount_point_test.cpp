@@ -786,3 +786,92 @@ TEST_CASE("Static mount: copied entry keeps normalized prefix", "[mount]")
             co_return;
         });
 }
+
+TEST_CASE("Static mount: serves precompressed variants by Accept-Encoding", "[mount]")
+{
+    temporary_dir tmp("httplib_mount_precompressed");
+    write_file(tmp.path() / "app.js", "console.log('original');");
+    write_file(tmp.path() / "app.js.br", "BR-ENCODED-BYTES");
+    write_file(tmp.path() / "app.js.gz", "GZIP-ENCODED-BYTES");
+    write_file(tmp.path() / "plain.bin", "plain only");
+
+    {
+        test_common::test_scaffold sc;
+        auto mp = httplib::server::mount_point_entry("/static", tmp.path());
+        mp.set_precompressed(true);
+        sc.server.router().set_static_mount_point(std::move(mp));
+        sc.start();
+
+        auto body_of = [](std::string const& raw)
+        {
+            auto pos = raw.find("\r\n\r\n");
+            REQUIRE(pos != std::string::npos);
+            return raw.substr(pos + 4);
+        };
+
+        // br q 更高时直接发送 .br 兄弟文件，Content-Type 取原始文件扩展名，按文件长度分帧。
+        auto br = test_common::raw_request(sc.endpoint,
+                                           "GET /static/app.js HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+                                           "Accept-Encoding: br;q=1, gzip;q=0.8\r\n\r\n");
+        REQUIRE(br.starts_with("HTTP/1.1 200"));
+        REQUIRE(test_common::raw_header(br, "Content-Encoding") == "br");
+        REQUIRE(test_common::raw_header(br, "Content-Type") == "application/javascript");
+        REQUIRE(test_common::raw_header(br, "Content-Length")
+                == std::to_string(std::string_view("BR-ENCODED-BYTES").size()));
+        REQUIRE(test_common::raw_header(br, "Transfer-Encoding").empty());
+        REQUIRE(test_common::raw_header(br, "Vary").find("Accept-Encoding") != std::string::npos);
+        REQUIRE(body_of(br) == "BR-ENCODED-BYTES");
+
+        auto gz = test_common::raw_request(sc.endpoint,
+                                           "GET /static/app.js HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+                                           "Accept-Encoding: gzip\r\n\r\n");
+        REQUIRE(gz.starts_with("HTTP/1.1 200"));
+        REQUIRE(test_common::raw_header(gz, "Content-Encoding") == "gzip");
+        REQUIRE(test_common::raw_header(gz, "Content-Type") == "application/javascript");
+        REQUIRE(body_of(gz) == "GZIP-ENCODED-BYTES");
+
+        // q=0 排除某个编码后回退到另一个可接受变体。
+        auto exclude = test_common::raw_request(sc.endpoint,
+                                                "GET /static/app.js HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+                                                "Accept-Encoding: br;q=0, gzip;q=0.5\r\n\r\n");
+        REQUIRE(test_common::raw_header(exclude, "Content-Encoding") == "gzip");
+        REQUIRE(body_of(exclude) == "GZIP-ENCODED-BYTES");
+
+        // 无 Accept-Encoding 时发送原始文件，但仍声明 Vary 以便缓存区分表示。
+        auto identity = test_common::raw_request(sc.endpoint,
+                                                 "GET /static/app.js HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+        REQUIRE(identity.starts_with("HTTP/1.1 200"));
+        REQUIRE(test_common::raw_header(identity, "Content-Encoding").empty());
+        REQUIRE(test_common::raw_header(identity, "Content-Type") == "application/javascript");
+        REQUIRE(test_common::raw_header(identity, "Content-Length") == "24");
+        REQUIRE(test_common::raw_header(identity, "Vary").find("Accept-Encoding") != std::string::npos);
+        REQUIRE(body_of(identity) == "console.log('original');");
+
+        // Range 请求回退原始文件的字节区间，不落到压缩表示上。
+        auto range = test_common::raw_request(sc.endpoint,
+                                              "GET /static/app.js HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+                                              "Range: bytes=0-6\r\nAccept-Encoding: br\r\n\r\n");
+        REQUIRE(range.starts_with("HTTP/1.1 206"));
+        REQUIRE(test_common::raw_header(range, "Content-Encoding").empty());
+        REQUIRE(test_common::raw_header(range, "Content-Range") == "bytes 0-6/24");
+        REQUIRE(body_of(range) == "console");
+
+        // 没有兄弟文件的资源保持普通行为（非可压缩类型避免现场压缩干扰断言）。
+        auto plain = test_common::raw_request(sc.endpoint,
+                                              "GET /static/plain.bin HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+                                              "Accept-Encoding: br, gzip\r\n\r\n");
+        REQUIRE(plain.starts_with("HTTP/1.1 200"));
+        REQUIRE(test_common::raw_header(plain, "Content-Encoding").empty());
+        REQUIRE(test_common::raw_header(plain, "Vary").empty());
+        REQUIRE(body_of(plain) == "plain only");
+
+        // 修改磁盘上的原始文件与预压缩变体后，下一次请求必须读到新内容。
+        write_file(tmp.path() / "app.js", "console.log('updated!');");
+        write_file(tmp.path() / "app.js.br", "NEW-BR-STREAM");
+        auto updated = test_common::raw_request(sc.endpoint,
+                                                "GET /static/app.js HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+                                                "Accept-Encoding: br\r\n\r\n");
+        REQUIRE(test_common::raw_header(updated, "Content-Encoding") == "br");
+        REQUIRE(body_of(updated) == "NEW-BR-STREAM");
+    }
+}

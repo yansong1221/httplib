@@ -27,6 +27,12 @@ namespace httplib::server::detail
         {
             return;
         }
+        // 已带 Content-Encoding 的响应体由调用方自行负责（例如预压缩静态文件），
+        // 不再按请求重新协商并覆盖响应头。
+        if (!resp[httplib::http::field::content_encoding].empty())
+        {
+            return;
+        }
         if (auto accept_encoding = req[httplib::http::field::accept_encoding]; !accept_encoding.empty())
         {
             if (auto encoding = httplib::http::encoding_content::select_encoding(accept_encoding); !encoding.empty())

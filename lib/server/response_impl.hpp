@@ -163,6 +163,18 @@ namespace httplib::server
         void
         set_file_content(fs::path const& path, httplib::headers const& req_header = {})
         {
+            set_file_content_variant(path, req_header, {}, {});
+        }
+
+        /// 发送 @p path 指向的文件；@p content_encoding 非空时表示该文件已是按此编码
+        /// 预压缩好的表示（Content-Type 仍由 @p content_type 或原文件扩展名决定），
+        /// 写 body 时原样发送，不再走压缩器。
+        void
+        set_file_content_variant(fs::path const& path,
+                                 httplib::headers const& req_header,
+                                 std::string_view content_type,
+                                 std::string_view content_encoding)
+        {
             if (header_sent())
             {
                 return;
@@ -210,14 +222,20 @@ namespace httplib::server
                 return;
             }
 
-            std::string content_type(util::get_mime_type(path.extension().string()));
+            std::string resolved_content_type(content_type.empty() ? util::get_mime_type(path.extension().string())
+                                                                   : std::string(content_type));
 
             this->base().set(httplib::http::field::etag, file_etag_str);
             this->base().set(httplib::http::field::last_modified, file_gmt_date_str);
             this->base().result(ranges.empty() ? httplib::http::status::ok : httplib::http::status::partial_content);
             if (ranges.empty())
             {
-                this->base().set(httplib::http::field::accept_ranges, "bytes");
+                // 预压缩表示暂不支持 Range（调用方需在 Range 请求上回退原始表示），
+                // 不对外广告 Accept-Ranges。
+                if (content_encoding.empty())
+                {
+                    this->base().set(httplib::http::field::accept_ranges, "bytes");
+                }
             }
             else if (ranges.size() == 1)
             {
@@ -226,7 +244,12 @@ namespace httplib::server
                                  std::format("bytes {}-{}/{}", range.first, range.second, file_size));
             }
 
-            this->set_file(std::move(file), std::move(content_type), std::move(ranges));
+            this->set_file(std::move(file), std::move(resolved_content_type), std::move(ranges));
+            if (!content_encoding.empty())
+            {
+                this->base().set(httplib::http::field::content_encoding, content_encoding);
+                this->set_preencoded(true);
+            }
         }
 
         void

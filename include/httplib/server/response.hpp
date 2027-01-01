@@ -148,6 +148,12 @@ namespace httplib::server
             set_json_content(httplib::json::value_from(data), status);
         }
 
+        /// \brief 声明响应体已按 \c Content-Encoding 编码完成。
+        /// \details 默认情况下框架把 \c Content-Encoding 当作压缩指令，写 body 时调用
+        ///          压缩器；置为 \c true 后 body 原样发送、不再压缩，同时不改写响应头。
+        ///          适用于已保存或已压缩好的字节（例如预压缩静态文件）。
+        void set_preencoded(bool value);
+
         /// \brief 以文件内容作为响应体，自动处理 \c Range、\c ETag 与 \c Last-Modified。
         /// \param path 文件路径。
         /// \param req_header 用于条件请求与 Range 的请求头，通常传 \c req.base()。

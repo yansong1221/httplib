@@ -1,9 +1,15 @@
 #include "httplib/server/mount_point_entry.hpp"
+#include "html/html.h"
+#include "http/accept_content.hpp"
 #include "httplib/server/request.hpp"
 #include "httplib/server/response.hpp"
-#include "html/html.h"
+#include "httplib/util/string_util.hpp"
 #include "path_segments.hpp"
 #include "request_impl.hpp"
+#include "response_impl.hpp"
+#include "util/mime_types.hpp"
+#include <optional>
+#include <span>
 
 namespace httplib::server
 {
@@ -16,6 +22,7 @@ namespace httplib::server
         bool enabled_directory = true;
         mount_point_entry::dir_format_type directory_type = mount_point_entry::dir_format_type::json;
         std::vector<std::string> default_document_name = { "index.html", "index.htm" };
+        bool precompressed = false;
     };
 
     namespace detail
@@ -93,6 +100,99 @@ namespace httplib::server
             }
             // 尾带分隔符的根路径（如驱动器根 `C:\`），其下任意路径均在界内
             return base.size() > 0 && base.back() == fs::path::preferred_separator && resolved.rfind(base, 0) == 0;
+        }
+
+        /// 在响应上追加 Vary: Accept-Encoding（按逗号 token 大小写不敏感判重）。
+        inline void
+        append_vary_accept_encoding(response& res)
+        {
+            auto existing = res[httplib::http::field::vary];
+            if (existing.empty())
+            {
+                res.set(httplib::http::field::vary, "Accept-Encoding");
+                return;
+            }
+            bool present = false;
+            httplib::util::split_visit(existing,
+                                       ",",
+                                       [&](std::string_view token)
+                                       {
+                                           if (httplib::util::iequals(token, "Accept-Encoding"))
+                                           {
+                                               present = true;
+                                               return false;
+                                           }
+                                           return true;
+                                       });
+            if (present)
+            {
+                return;
+            }
+            std::string value(existing);
+            value.append(", Accept-Encoding");
+            res.set(httplib::http::field::vary, value);
+        }
+
+        struct precompressed_variant
+        {
+            fs::path path;
+            std::string_view encoding;
+        };
+
+        /// 在原始文件旁的 `.br` / `.gz` 兄弟文件中按 Accept-Encoding 选择一个。
+        /// 没有可用变体或客户端不接受任何变体时返回 nullopt；只要存在变体就追加
+        /// Vary: Accept-Encoding（原始表示同样需要缓存按编码区分）。
+        inline std::optional<precompressed_variant>
+        select_precompressed_variant(std::string_view accept_encoding,
+                                     fs::path const& original_path,
+                                     fs::path const& base_dir,
+                                     response& res)
+        {
+            static constexpr std::string_view encodings[] = { "br", "gzip" };
+            static constexpr std::string_view suffixes[] = { ".br", ".gz" };
+
+            fs::path candidate_paths[2];
+            bool candidate_exists[2] = { false, false };
+            std::string_view available[2];
+            std::size_t available_count = 0;
+            for (std::size_t i = 0; i < 2; ++i)
+            {
+                candidate_paths[i] = original_path;
+                candidate_paths[i] += suffixes[i];
+                std::error_code ec;
+                if (!fs::is_regular_file(candidate_paths[i], ec) || !is_within(candidate_paths[i], base_dir, ec))
+                {
+                    continue;
+                }
+                candidate_exists[i] = true;
+                available[available_count++] = encodings[i];
+            }
+            if (available_count == 0)
+            {
+                return std::nullopt;
+            }
+
+            append_vary_accept_encoding(res);
+            if (accept_encoding.empty())
+            {
+                return std::nullopt;
+            }
+
+            auto selected = httplib::http::encoding_content::select_encoding(
+                accept_encoding,
+                std::span<std::string_view const>(available, available_count));
+            if (selected.empty())
+            {
+                return std::nullopt;
+            }
+            for (std::size_t i = 0; i < 2; ++i)
+            {
+                if (candidate_exists[i] && httplib::util::iequals(selected, encodings[i]))
+                {
+                    return precompressed_variant { candidate_paths[i], encodings[i] };
+                }
+            }
+            return std::nullopt;
         }
 
     } // namespace detail
@@ -213,11 +313,30 @@ namespace httplib::server
             return;
         }
 
+        auto serve_file = [&](fs::path const& file_path)
+        {
+            if (impl_->precompressed)
+            {
+                auto variant = detail::select_precompressed_variant(req[http::field::accept_encoding],
+                                                                    file_path,
+                                                                    impl_->base_dir,
+                                                                    res);
+                // Range 的字节区间按原始表示的语义返回，不能落到压缩表示上。
+                if (variant && req[http::field::range].empty())
+                {
+                    auto content_type = util::get_mime_type(file_path.extension().string());
+                    get_impl(res).set_file_content_variant(variant->path, req.base(), content_type, variant->encoding);
+                    return;
+                }
+            }
+            res.set_file_content(file_path, req.base());
+        };
+
         if (!dir_requested)
         {
             if (fs::is_regular_file(path, ec))
             {
-                res.set_file_content(path, req.base());
+                serve_file(path);
                 return;
             }
             if (fs::is_directory(path, ec))
@@ -260,7 +379,7 @@ namespace httplib::server
             auto doc_path = path / doc_name;
             if (fs::is_regular_file(doc_path, ec))
             {
-                res.set_file_content(doc_path, req.base());
+                serve_file(doc_path);
                 return;
             }
         }
@@ -313,6 +432,12 @@ namespace httplib::server
     mount_point_entry::set_default_document_name(std::vector<std::string> const& default_document_name)
     {
         impl_->default_document_name = default_document_name;
+    }
+
+    void
+    mount_point_entry::set_precompressed(bool enabled)
+    {
+        impl_->precompressed = enabled;
     }
 
 } // namespace httplib::server
