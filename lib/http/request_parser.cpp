@@ -2,6 +2,7 @@
 #include "http/error.h"
 #include "http/picohttpparser.h"
 #include <boost/system/error_code.hpp>
+#include <cassert>
 #include <string_view>
 #include <utility>
 
@@ -90,7 +91,28 @@ namespace httplib::http
             return false;
         }
 
-        auto const scan = this->scan_parsed_headers(pico_headers_.data(), num_headers, message_);
+        // 头部整段只复制这一次：request line 与所有字段名/值都成为块上的只读视图，
+        // 不再逐字段分配/复制字符串。
+        char const* const block_base = message_.begin_view_block(data, head_len, num_headers);
+        auto const to_block = [block_base, data, head_len](char const* ptr, std::size_t len) -> std::string_view
+        {
+            if (len == 0)
+            {
+                return {};
+            }
+            auto const off = static_cast<std::size_t>(ptr - data);
+            assert(off <= head_len && len <= head_len - off);
+            return std::string_view(block_base + off, len);
+        };
+        auto const scan = this->scan_parsed_headers_impl(
+            pico_headers_.data(),
+            num_headers,
+            [&](httplib::http::field f, std::string_view name, std::string_view value)
+            {
+                auto const to_block_view = [&to_block](std::string_view v) -> std::string_view
+                { return v.empty() ? std::string_view {} : to_block(v.data(), v.size()); };
+                message_.insert_view(f, to_block_view(name), to_block_view(value));
+            });
         if (!scan.valid)
         {
             message_.clear();
@@ -98,8 +120,12 @@ namespace httplib::http
             return false;
         }
 
-        message_.method_string(std::string_view(method, method_len));
-        message_.target(std::string_view(path, path_len));
+        auto const raw_method = std::string_view(method, method_len);
+        auto const method_id = httplib::http::method_from_name(raw_method);
+        message_.assign_parsed_line(method_id,
+                                    method_id == httplib::http::method::unknown ? to_block(method, method_len)
+                                                                                : std::string_view {},
+                                    to_block(path, path_len));
         message_.version(static_cast<unsigned>(10 + minor_version));
 
         if (scan.has_transfer_encoding && !message_.chunked())

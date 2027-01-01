@@ -107,10 +107,19 @@ namespace httplib::http
         request_message& operator=(request_message&&);
         ~request_message();
 
+        /// 清空字段条目与起始行状态（解析器复用当前消息前调用）。
+        void clear() noexcept;
+
         httplib::http::method method() const noexcept;
         void method(httplib::http::method m) noexcept;
         std::string_view method_string() const noexcept;
         void method_string(std::string_view s);
+
+        /// 解析快路径：方法/目标直接以视图指向消息自有头部块，不复制字符串。
+        /// raw_method 仅在未知方法时保留；标准方法由静态枚举名字提供。
+        void assign_parsed_line(httplib::http::method m,
+                                std::string_view raw_method,
+                                std::string_view target_view) noexcept;
 
         std::string_view target() const noexcept;
         void target(std::string_view s);
@@ -120,6 +129,11 @@ namespace httplib::http
         httplib::http::method method_ = httplib::http::method::unknown;
         std::pmr::string method_string_;
         std::pmr::string target_;
+        // 只读块模式下的起始行视图；块由基类 fields 持有且 move 时地址不变。
+        std::string_view method_view_;
+        std::string_view target_view_;
+        bool method_is_view_ = false;
+        bool target_is_view_ = false;
     };
 
     /// 私有 HTTP 响应消息模型：在 message_base 上补状态码与原因短语。

@@ -411,6 +411,45 @@ TEST_CASE("Client respects user-agent header", "[http-methods]")
         });
 }
 
+TEST_CASE("Server: mutable request headers materialize parsed views", "[http-methods]")
+{
+    run(
+        [](auto& server)
+        {
+            server.router().template set_http_handler<httplib::http::method::get>(
+                "/mutate-headers",
+                [](httplib::server::request& req, httplib::server::response& resp)
+                {
+                    auto const before = std::string(req[httplib::http::field::user_agent]);
+                    auto const extra = std::string(req["X-Extra"]);
+                    bool const had_added = req.has("X-Added");
+
+                    auto h = req.base();
+                    h.set(httplib::http::field::user_agent, "rewritten");
+                    h.insert("X-Added", "1");
+                    h.erase("X-Extra");
+
+                    std::string body = before + "|" + extra + "|" + (had_added ? "yes" : "no") + "|"
+                                       + std::string(req[httplib::http::field::user_agent]) + "|"
+                                       + std::string(req["X-Added"]) + "|" + (req.has("X-Extra") ? "yes" : "no");
+                    set_text(resp, body);
+                });
+        },
+        [](auto& client) -> net::awaitable<void>
+        {
+            httplib::headers req_headers;
+            req_headers.set(httplib::http::field::user_agent, "initial");
+            req_headers.set("X-Extra", "keep");
+            for (int i = 0; i < 2; ++i)
+            {
+                auto resp = UNWRAP(co_await client.async_get("/mutate-headers", {}, req_headers));
+                REQUIRE(resp.result() == httplib::http::status::ok);
+                REQUIRE(resp.as_string() == "initial|keep|no|rewritten|1|no");
+            }
+            co_return;
+        });
+}
+
 TEST_CASE("Multiple query parameters", "[http-methods]")
 {
     run(
@@ -467,21 +506,19 @@ TEST_CASE("Server query params decode lazily on first access", "[http-methods]")
         },
         [](auto& client) -> net::awaitable<void>
         {
-            auto resp = UNWRAP(co_await client.async_get(
-                "/lazy-query",
-                params({
-                    { "a", "1" },
-                    { "b", "2" }
-                }),
-                base_headers()));
+            auto resp = UNWRAP(co_await client.async_get("/lazy-query",
+                                                         params({
+                                                             { "a", "1" },
+                                                             { "b", "2" }
+            }),
+                                                         base_headers()));
             REQUIRE(resp.result() == httplib::http::status::ok);
 
-            auto resp2 = UNWRAP(co_await client.async_get(
-                "/ignored-query",
-                params({
-                    { "unused", "value" }
-                }),
-                base_headers()));
+            auto resp2 = UNWRAP(co_await client.async_get("/ignored-query",
+                                                          params({
+                                                              { "unused", "value" }
+            }),
+                                                          base_headers()));
             REQUIRE(resp2.result() == httplib::http::status::ok);
             co_return;
         });
