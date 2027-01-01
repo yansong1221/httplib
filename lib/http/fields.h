@@ -1,7 +1,6 @@
 #pragma once
 #include "httplib/http/enums.hpp"
 #include <array>
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -111,73 +110,27 @@ namespace httplib::http
       public:
         using allocator_type = allocator<char>;
 
-        /// 标记条目为「只读视图」构造：名字/值指向 fields 的头部块，不复制字符串。
-        struct view_tag
-        {
-        };
-
-        /// 字段条目：自有（拥有 name/value 字符串）与只读视图（指向 fields::block_）
-        /// 两种形态共用一个存储联合，避免给自有模式平白增加视图成员的开销。
-        ///
-        /// 服务端请求头解析使用「整块复制 + 只读视图」形态：头部整段字节一次 copy
-        /// 进 block_，条目的视图只保存指向 block_ 的 string_view。首次写入
-        /// （set/insert/erase/begin_header）会经 materialize() 把全部视图物化为
-        /// 自有字符串；只读查询与遍历不触发复制。
+        /// 字段集合拥有全部字段名与值的内存；对外返回的 string_view 只在对应条目
+        /// 被修改/删除或集合销毁前有效，不依赖任何外部输入缓冲或线程局部缓存。
         struct entry
         {
-            struct owned_fields
-            {
-                std::pmr::string name;
-                std::pmr::string value;
-
-                owned_fields(std::pmr::memory_resource* mr, std::string_view n, std::string_view v);
-                owned_fields(owned_fields const&) = delete;
-                owned_fields& operator=(owned_fields const&) = delete;
-                owned_fields(owned_fields&&) noexcept = default;
-                owned_fields& operator=(owned_fields&&) noexcept = default;
-                ~owned_fields() = default;
-            };
-
-            struct view_fields
-            {
-                std::string_view name;
-                std::string_view value;
-            };
-
-            union storage_type
-            {
-                owned_fields owned;
-                view_fields view;
-
-                storage_type() noexcept {}
-                ~storage_type() {}
-            };
-
-            // 标准头字段的枚举标签；未知头为 unknown，靠名字做大小写不敏感比较。
+            // 标准头字段的枚举标签；未知头为 unknown，靠 name_ 做大小写不敏感比较。
             // 标准头之间的查找/覆盖/删除只比较这个整数，免去逐条 iequals。
             httplib::http::field field_ = httplib::http::field::unknown;
-            storage_type storage_;
-            bool view_ = false;
+            // 标准头名直接由 field_name(field_) 的静态字面量提供，这里只保存未知头名。
+            std::pmr::string name_;
+            // 字段值由本集合独占持有（落在请求级 arena 或普通堆上）。
+            std::pmr::string value_;
 
-            /// 已知字段枚举与原始名字/值：标准头忽略 n，未知头把名字复制进 owned.name。
+            /// 已知字段枚举与原始名字/值：标准头忽略 n，未知头把名字复制进 name_。
             entry(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view n, std::string_view v);
             /// 已知标准字段枚举构造（名字来自 field_name）。
             entry(std::pmr::memory_resource* mr, httplib::http::field f, std::string_view v);
-            /// 只读视图构造：name/value 必须指向 fields 的头部块。
-            entry(std::pmr::memory_resource* mr,
-                  httplib::http::field f,
-                  std::string_view n,
-                  std::string_view v,
-                  view_tag);
 
             entry(entry const&) = delete;
             entry& operator=(entry const&) = delete;
-            entry(entry&& other) noexcept;
-            entry& operator=(entry&& other) noexcept;
-            ~entry();
-
-            /// 把视图条目就地物化为自有字符串（已自有时为空操作）。
-            void materialize(std::pmr::memory_resource* mr);
+            entry(entry&&) noexcept = default;
+            entry& operator=(entry&&) noexcept = default;
 
             std::string_view
             name_string() const noexcept
@@ -186,21 +139,20 @@ namespace httplib::http
                 {
                     return field_name(field_);
                 }
-                return view_ ? storage_.view.name : std::string_view(storage_.owned.name);
+                return name_;
             }
 
             std::string_view
             value() const noexcept
             {
-                return view_ ? storage_.view.value : std::string_view(storage_.owned.value);
+                return value_;
             }
 
             /// 值缓冲供 begin_header 流式追加写入。
             std::pmr::string&
             mutable_value() noexcept
             {
-                assert(!view_);
-                return storage_.owned.value;
+                return value_;
             }
         };
 
@@ -241,16 +193,6 @@ namespace httplib::http
         void insert(httplib::http::field f, std::string_view value);
         /// 追加一个已知为未知头的字段，跳过字段表查找（名字和值仍复制到自有内存）。
         void insert_unknown(std::string_view name, std::string_view value);
-
-        /// 把 [data, data + len) 整体复制为集合自有的头部块并清空现有字段，进入
-        /// 只读视图模式。返回块基址；后续 insert_view 的视图必须指向该块。
-        char const* begin_view_block(char const* data, std::size_t len, std::size_t reserve_entries = 0);
-
-        /// 视图模式追加字段（仍保持同名字段相邻归组）；name/value 必须指向当前视图块。
-        void insert_view(httplib::http::field f, std::string_view name, std::string_view value);
-
-        /// 把视图条目全部物化为自有字符串（写操作前的冷路径）；块存储保持有效。
-        void materialize();
 
         /// 流式写入一个字段：在同名组末尾插入空值 entry，返回其值缓冲供逐块追加。
         /// 指针仅在下一次修改本集合（begin_header / insert / set / erase / clear）前有效。
@@ -311,32 +253,7 @@ namespace httplib::http
         void erase_impl(std::string_view name);
         void copy_entries(fields const& other);
 
-        /// 头部块存储：裸内存来自字段集合自己的 memory_resource，同资源的 move
-        /// 构造 / move 赋值只转移指针，块地址保持不变（视图条目和 string_view 依赖它）。
-        class owned_block
-        {
-          public:
-            explicit owned_block(std::pmr::memory_resource* resource) noexcept;
-            ~owned_block();
-            owned_block(owned_block const&) = delete;
-            owned_block& operator=(owned_block const&) = delete;
-            owned_block(owned_block&& other) noexcept;
-            owned_block& operator=(owned_block&& other) noexcept;
-
-            /// 复制 [data, data + len) 到块内并保留既有容量（跨请求复用）。
-            char const* assign(char const* data, std::size_t len);
-
-          private:
-            void reset() noexcept;
-
-            std::pmr::memory_resource* resource_ = nullptr;
-            char* data_ = nullptr;
-            std::size_t capacity_ = 0;
-        };
-
-        owned_block block_;
         entries_type entries_;
         std::array<std::uint64_t, field_mask_words> present_ {};
-        bool view_mode_ = false;
     };
 } // namespace httplib::http

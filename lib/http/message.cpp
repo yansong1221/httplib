@@ -435,58 +435,9 @@ namespace httplib::http
 
     request_message::request_message(request_message&&) noexcept = default;
 
-    request_message&
-    request_message::operator=(request_message&& other)
-    {
-        if (this != &other)
-        {
-            bool const same_allocator = fields::get_allocator() == other.fields::get_allocator();
-            message_base::operator=(std::move(other));
-            method_ = other.method_;
-            method_string_ = std::move(other.method_string_);
-            target_ = std::move(other.target_);
-            if (same_allocator)
-            {
-                method_view_ = other.method_view_;
-                target_view_ = other.target_view_;
-                method_is_view_ = other.method_is_view_;
-                target_is_view_ = other.target_is_view_;
-            }
-            else
-            {
-                // 资源不同时基类把字段复制到本集合且不接管对方的头部块，起始行视图
-                // 必须同步物化为自有字符串，避免指向对方的块。
-                if (other.method_is_view_)
-                {
-                    method_string_.assign(other.method_view_.data(), other.method_view_.size());
-                }
-                method_view_ = {};
-                method_is_view_ = false;
-                if (other.target_is_view_)
-                {
-                    target_.assign(other.target_view_.data(), other.target_view_.size());
-                }
-                target_view_ = {};
-                target_is_view_ = false;
-            }
-        }
-        return *this;
-    }
+    request_message& request_message::operator=(request_message&&) = default;
 
     request_message::~request_message() = default;
-
-    void
-    request_message::clear() noexcept
-    {
-        fields::clear();
-        method_ = httplib::http::method::unknown;
-        method_string_.clear();
-        target_.clear();
-        method_view_ = {};
-        target_view_ = {};
-        method_is_view_ = false;
-        target_is_view_ = false;
-    }
 
     httplib::http::method
     request_message::method() const noexcept
@@ -499,28 +450,24 @@ namespace httplib::http
     {
         method_ = m;
         method_string_.clear();
-        method_view_ = {};
-        method_is_view_ = false;
     }
 
     std::string_view
     request_message::method_string() const noexcept
     {
         // 标准方法直接返回静态名字，避免每次请求都把 "GET" 等复制进 pmr 字符串；
-        // 只有未知/扩展方法才需要保留原始字节（解析路径为头部块视图）。
+        // 只有未知/扩展方法才需要保留原始字节。
         if (method_ != httplib::http::method::unknown)
         {
             return method_name(method_);
         }
-        return method_is_view_ ? method_view_ : std::string_view(method_string_);
+        return { method_string_.data(), method_string_.size() };
     }
 
     void
     request_message::method_string(std::string_view s)
     {
         method_ = method_from_name(s);
-        method_view_ = {};
-        method_is_view_ = false;
         if (method_ == httplib::http::method::unknown)
         {
             method_string_.assign(s.data(), s.size());
@@ -531,48 +478,22 @@ namespace httplib::http
         }
     }
 
-    void
-    request_message::assign_parsed_line(httplib::http::method m,
-                                        std::string_view raw_method,
-                                        std::string_view target_view) noexcept
-    {
-        method_ = m;
-        method_string_.clear();
-        if (m == httplib::http::method::unknown)
-        {
-            method_view_ = raw_method;
-            method_is_view_ = true;
-        }
-        else
-        {
-            method_view_ = {};
-            method_is_view_ = false;
-        }
-        target_.clear();
-        target_view_ = target_view;
-        target_is_view_ = true;
-    }
-
     std::string_view
     request_message::target() const noexcept
     {
-        return target_is_view_ ? target_view_ : std::string_view(target_);
+        return { target_.data(), target_.size() };
     }
 
     void
     request_message::target(std::string_view s)
     {
         target_.assign(s.data(), s.size());
-        target_view_ = {};
-        target_is_view_ = false;
     }
 
     void
     request_message::target(std::pmr::string&& s) noexcept
     {
         target_ = std::move(s);
-        target_view_ = {};
-        target_is_view_ = false;
     }
 
     bool

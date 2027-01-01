@@ -72,10 +72,10 @@ namespace httplib::http::detail
         }
 
         /// 遍历 pico 解析出的头部：校验 Content-Length / Transfer-Encoding 冲突与非法值，
-        /// 对每条通过校验的字段调用 on_header(field, raw_name, raw_value)。
-        template <class OnHeader>
+        /// 并把字段复制写入消息的自有存储。
+        template <class Message>
         static header_scan_result
-        scan_parsed_headers_impl(pico::phr_header const* headers, std::size_t num_headers, OnHeader&& on_header)
+        scan_parsed_headers(pico::phr_header const* headers, std::size_t num_headers, Message& message)
         {
             header_scan_result result;
             for (std::size_t i = 0; i < num_headers; ++i)
@@ -105,7 +105,14 @@ namespace httplib::http::detail
                 {
                     result.has_transfer_encoding = true;
                 }
-                on_header(f, name, value);
+                if (f != httplib::http::field::unknown)
+                {
+                    message.insert(f, value);
+                }
+                else
+                {
+                    message.insert_unknown(name, value);
+                }
             }
             if (result.has_content_length && result.has_transfer_encoding)
             {
@@ -113,26 +120,6 @@ namespace httplib::http::detail
                 result.err = error::bad_content_length;
             }
             return result;
-        }
-
-        /// 遍历 pico 解析出的头部并把字段复制写入消息的自有存储（响应侧路径）。
-        template <class Message>
-        static header_scan_result
-        scan_parsed_headers(pico::phr_header const* headers, std::size_t num_headers, Message& message)
-        {
-            return scan_parsed_headers_impl(headers,
-                                            num_headers,
-                                            [&](httplib::http::field f, std::string_view name, std::string_view value)
-                                            {
-                                                if (f != httplib::http::field::unknown)
-                                                {
-                                                    message.insert(f, value);
-                                                }
-                                                else
-                                                {
-                                                    message.insert_unknown(name, value);
-                                                }
-                                            });
         }
 
         /// 原地重置到下一条消息的公共状态；调用方重置派生类字段并清空消息。

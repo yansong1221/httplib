@@ -13,8 +13,7 @@ namespace httplib::http
 {
     /** HTTP/1 请求解析器（picohttpparser 驱动）。
 
-        头部由 picohttpparser 解析：头部整段字节只复制一次进消息自有的 header_block，
-        request line 与字段名/值都是块上的只读视图（首次写入才物化为自有字符串），
+        头部由 picohttpparser 解析并填充到私有 HTTP 消息模型（字段集合按请求 arena 分配），
         与既有 request 接口保持同一数据形态；body 不再经过 flat_buffer 中转：
           - Content-Length：由调用方直接从流读入目标缓冲；
           - chunked：内部分帧状态机把负载直接写入调用方目标缓冲。
