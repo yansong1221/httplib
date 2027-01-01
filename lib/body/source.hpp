@@ -4,6 +4,7 @@
 #include "httplib/forward.hpp"
 #include "httplib/http/form_data.hpp"
 #include "httplib/query/params.hpp"
+#include "util/request_arena.hpp"
 #include <array>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/buffer.hpp>
@@ -67,6 +68,24 @@ namespace httplib::detail
         bool done_ = false;
     };
 
+    /// JSON 增量序列化的单块缓冲；用户提供空构造函数以避免 32 KiB 值初始化清零。
+    struct json_serializer_buffer
+    {
+        static constexpr std::size_t capacity = 32768;
+        char data[capacity];
+        json_serializer_buffer() noexcept {}
+    };
+
+    static_assert(sizeof(json_serializer_buffer) + 256 <= pooled_block_resource::large_block_size);
+
+    /// 复用 pooled_block_resource 的大块档：缓冲与 shared_ptr 控制块一次分配、按线程复用。
+    inline std::shared_ptr<json_serializer_buffer>
+    acquire_json_buffer()
+    {
+        return std::allocate_shared<json_serializer_buffer>(
+            std::pmr::polymorphic_allocator<json_serializer_buffer>(&pooled_block_resource::instance()));
+    }
+
     /// 递增序列化 JSON（`boost::json::serializer`）。
     class json_source
     {
@@ -82,11 +101,12 @@ namespace httplib::detail
             {
                 return std::nullopt;
             }
+            // 上一段仍被写队列持有时另取一块，避免覆盖在途字节。
             if (!buffer_ || buffer_.use_count() > 1)
             {
-                buffer_ = std::make_shared<std::array<char, 32768>>();
+                buffer_ = acquire_json_buffer();
             }
-            auto len = serializer_.read(buffer_->data(), buffer_->size());
+            auto len = serializer_.read(buffer_->data, json_serializer_buffer::capacity);
             done_ = serializer_.done();
             if (len.size() == 0)
             {
@@ -104,7 +124,7 @@ namespace httplib::detail
       private:
         boost::json::value value_;
         json::serializer serializer_;
-        std::shared_ptr<std::array<char, 32768>> buffer_;
+        std::shared_ptr<json_serializer_buffer> buffer_;
         bool done_ = false;
     };
 

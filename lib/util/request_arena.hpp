@@ -10,10 +10,13 @@ namespace httplib::detail
     /// 请求级 arena 的上游资源：按线程缓存固定大小的块，避免每条空闲连接常驻 1 KiB
     /// 内联缓冲，也避免每次请求都向全局分配器申请/归还内存。请求结束后块归还到
     /// 所在线程的缓存，超过缓存容量时直接释放。
+    /// 另有大块档供 32 KiB 级的响应写缓冲与 shared_ptr 控制块合并分配复用。
     class pooled_block_resource final : public std::pmr::memory_resource
     {
       public:
         static constexpr std::size_t block_size = 2048;
+        // 32 KiB 序列化缓冲 + allocate_shared 控制块与对齐余量。
+        static constexpr std::size_t large_block_size = 32768 + 1024;
         static constexpr std::size_t block_alignment = alignof(std::max_align_t);
 
         static pooled_block_resource&
@@ -24,11 +27,10 @@ namespace httplib::detail
         }
 
       private:
+        template <std::size_t Capacity>
         struct thread_cache
         {
-            static constexpr std::size_t capacity = 64;
-
-            std::array<void*, capacity> blocks {};
+            std::array<void*, Capacity> blocks {};
             std::size_t count = 0;
 
             ~thread_cache()
@@ -40,29 +42,32 @@ namespace httplib::detail
             }
         };
 
-        static thread_cache&
+        template <std::size_t Capacity>
+        static thread_cache<Capacity>&
         cache() noexcept
         {
-            thread_local thread_cache value;
+            thread_local thread_cache<Capacity> value;
             return value;
         }
 
+        template <std::size_t Size, std::size_t Capacity>
         static void*
         acquire_block()
         {
-            auto& c = cache();
+            auto& c = cache<Capacity>();
             if (c.count > 0)
             {
                 return c.blocks[--c.count];
             }
-            return ::operator new(block_size, std::align_val_t { block_alignment });
+            return ::operator new(Size, std::align_val_t { block_alignment });
         }
 
+        template <std::size_t Size, std::size_t Capacity>
         static void
         release_block(void* p) noexcept
         {
-            auto& c = cache();
-            if (c.count < thread_cache::capacity)
+            auto& c = cache<Capacity>();
+            if (c.count < Capacity)
             {
                 c.blocks[c.count++] = p;
                 return;
@@ -73,9 +78,16 @@ namespace httplib::detail
         void*
         do_allocate(std::size_t bytes, std::size_t alignment) override
         {
-            if (bytes <= block_size && alignment <= block_alignment)
+            if (alignment <= block_alignment)
             {
-                return acquire_block();
+                if (bytes <= block_size)
+                {
+                    return acquire_block<block_size, 64>();
+                }
+                if (bytes <= large_block_size)
+                {
+                    return acquire_block<large_block_size, 8>();
+                }
             }
             return std::pmr::new_delete_resource()->allocate(bytes, alignment);
         }
@@ -83,10 +95,18 @@ namespace httplib::detail
         void
         do_deallocate(void* p, std::size_t bytes, std::size_t alignment) override
         {
-            if (bytes <= block_size && alignment <= block_alignment)
+            if (alignment <= block_alignment)
             {
-                release_block(p);
-                return;
+                if (bytes <= block_size)
+                {
+                    release_block<block_size, 64>(p);
+                    return;
+                }
+                if (bytes <= large_block_size)
+                {
+                    release_block<large_block_size, 8>(p);
+                    return;
+                }
             }
             std::pmr::new_delete_resource()->deallocate(p, bytes, alignment);
         }
