@@ -37,6 +37,13 @@ namespace httplib::server
         void set_directory_format(dir_format_type type);
         void set_default_document_name(std::vector<std::string> const& default_document_name);
 
+        /// 开启/关闭预压缩静态文件（默认关闭）。开启后，若原始文件旁存在同名
+        /// `.br` / `.gz` 兄弟文件且客户端接受对应编码，按 \c Accept-Encoding 的 q 值
+        /// 择优直接发送预压缩文件（保留原文件扩展名对应的 Content-Type，附带
+        /// Content-Encoding 与 Vary: Accept-Encoding）；Range 请求回退原始文件。
+        /// 每次请求都按磁盘上的当前文件解析，不做内容缓存。
+        void set_precompressed(bool enabled);
+
         /// 处理静态文件请求。路径按 request::decoded_segments() 逐段消费：
         /// - 目录存在但 URL 无尾 '/'：301 补齐；若目录列表已关闭且没有默认文档，
         ///   直接返回 404（不做必然通向 403 的重定向，也不暴露目录存在性）；

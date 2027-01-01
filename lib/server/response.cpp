@@ -46,6 +46,12 @@ namespace httplib::server
     }
 
     void
+    response::set_preencoded(bool value)
+    {
+        impl_->set_preencoded(value);
+    }
+
+    void
     response::set(std::string_view name, std::string_view value)
     {
         impl_->base().set(name, value);

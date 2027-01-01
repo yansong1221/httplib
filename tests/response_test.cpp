@@ -248,6 +248,46 @@ TEST_CASE("Response: ndjson writer reports operation_aborted after response dest
 }
 
 #ifdef HTTPLIB_ENABLED_COMPRESS
+TEST_CASE("Response: preencoded body is sent verbatim", "[response][compression]")
+{
+    std::string encoded;
+    {
+        auto& factory = httplib::compress::compressor_factory::instance();
+        auto encoder = factory.create("gzip");
+        REQUIRE(encoder);
+        boost::system::error_code ec;
+        encoder->init(httplib::compress::compressor::mode::encode, ec);
+        REQUIRE_FALSE(ec);
+        encoder->write(net::buffer(std::string("preencoded payload")), false, ec);
+        REQUIRE_FALSE(ec);
+        auto buf = encoder->buffer();
+        encoded.assign(static_cast<char const*>(buf.data()), buf.size());
+    }
+
+    test_common::test_scaffold sc;
+    sc.server.router().set_http_handler<httplib::http::method::get>(
+        "/preencoded",
+        [&](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set(httplib::http::field::content_encoding, "gzip");
+            resp.set_preencoded(true);
+            resp.set_string_content(std::string(encoded), "text/plain");
+        });
+    sc.start();
+
+    // Accept-Encoding 首选 br，但响应头已声明 gzip 且 body 已预编码：不得被重新协商覆盖，
+    // 也不得再走 gzip 压缩器（否则长度与字节都会变）。
+    auto raw = test_common::raw_request(sc.endpoint,
+                                        "GET /preencoded HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+                                        "Accept-Encoding: br, gzip\r\n\r\n");
+    REQUIRE(raw.starts_with("HTTP/1.1 200"));
+    REQUIRE(test_common::raw_header(raw, "Content-Encoding") == "gzip");
+    REQUIRE(test_common::raw_header(raw, "Content-Length") == std::to_string(encoded.size()));
+    REQUIRE(test_common::raw_header(raw, "Transfer-Encoding").empty());
+    auto body = raw.substr(raw.find("\r\n\r\n") + 4);
+    REQUIRE(body == encoded);
+}
+
 TEST_CASE("Response: stream_writer gzip compression", "[response][compression]")
 {
     run(
@@ -1261,7 +1301,10 @@ TEST_CASE("response: HTTP/1.0 unknown-length body forces connection close", "[re
         [](httplib::server::request&, httplib::server::response& resp)
         {
             resp.keep_alive(true);
-            resp.set_json_content(boost::json::object {{"code", -1}, {"msg", "bad"}});
+            resp.set_json_content(boost::json::object {
+                { "code",    -1 },
+                {  "msg", "bad" }
+            });
         });
     sc.start();
 

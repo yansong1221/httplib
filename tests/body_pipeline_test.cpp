@@ -496,6 +496,18 @@ TEST_CASE("accept_content: parses comma lists and attributes", "[body_pipeline]"
     REQUIRE(parsed.elements_.empty());
 }
 
+TEST_CASE("accept_content: selects among listed encodings by q", "[body_pipeline]")
+{
+    std::string_view const available[] = { "br", "gzip" };
+
+    REQUIRE(httplib::http::encoding_content::select_encoding("gzip, br", available) == "gzip");
+    REQUIRE(httplib::http::encoding_content::select_encoding("br, gzip", available) == "br");
+    REQUIRE(httplib::http::encoding_content::select_encoding("gzip;q=0.4, br;q=0.9", available) == "br");
+    REQUIRE(httplib::http::encoding_content::select_encoding("br;q=0, gzip;q=0.5", available) == "gzip");
+    REQUIRE(httplib::http::encoding_content::select_encoding("identity", available).empty());
+    REQUIRE(httplib::http::encoding_content::select_encoding("br;q=0, gzip;q=0", available).empty());
+}
+
 TEST_CASE("file_source streams file content", "[body_pipeline]")
 {
     auto path = httplib::fs::temp_directory_path() / "httplib_body_pipeline_file_source.bin";

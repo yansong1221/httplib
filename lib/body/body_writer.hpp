@@ -183,6 +183,14 @@ namespace httplib::detail
             msg_.keep_alive(value);
         }
 
+        /// 声明 body 已按 \c Content-Encoding 编码完成：写 body 时原样发送，不再调用压缩器。
+        /// 仅影响写路径，不改写 \c Content-Encoding 头；连接复用重置响应时恢复默认（false）。
+        void
+        set_preencoded(bool value) noexcept
+        {
+            preencoded_ = value;
+        }
+
         // ---- 内容注入 ----
 
         void
@@ -289,14 +297,15 @@ namespace httplib::detail
         void
         prepare_payload()
         {
-            auto const encoding = refresh_encoding();
+            refresh_encoding();
             bool const has_source = static_cast<bool>(source_);
             auto const length = has_source ? source_.content_length() : std::optional<std::uint64_t> {};
             // 转换编码（gzip/br/...）会改写字节长度，明文 Content-Length 不再成立。
             // 分帧由 msg_.prepare_payload() 完成：只在 HTTP/1.1 上选 chunked，
             // 而 HTTP/1.0 没有 chunked 传输编码，只能不写 Content-Length、靠关连接定界 body。
             // 空 body（长度已知为 0）无需编码，交给下面的长度分支记 CL:0。
-            if (!encoding.empty() && has_source && (!length || *length != 0))
+            // preencoded 或非受支持的 Content-Encoding 只是响应头，不改变已挂 source 的字节。
+            if (transforms_encoding() && has_source && (!length || *length != 0))
             {
                 msg_.erase(httplib::http::field::content_length);
                 msg_.body() = {};
@@ -450,6 +459,7 @@ namespace httplib::detail
         {
             header_sent_ = false;
             transforms_encoding_ = false;
+            preencoded_ = false;
             semantic_done_ = false;
             msg_.clear();
         }
@@ -1108,8 +1118,8 @@ namespace httplib::detail
         refresh_encoding()
         {
             auto const encoding = msg_[httplib::http::field::content_encoding];
-            transforms_encoding_
-                = !encoding.empty() && compress::compressor_factory::instance().is_supported_encoding(encoding);
+            transforms_encoding_ = !preencoded_ && !encoding.empty()
+                                   && compress::compressor_factory::instance().is_supported_encoding(encoding);
             return encoding;
         }
 
@@ -1255,6 +1265,8 @@ namespace httplib::detail
         bool semantic_done_ = false;
         /// Content-Encoding 是否为受支持的转换编码，见 @ref refresh_encoding。
         bool transforms_encoding_ = false;
+        /// body 是否已按 Content-Encoding 预编码（true 时原样发送，不再压缩）。
+        bool preencoded_ = false;
 
         // 序列化器的 is_header_done() / is_done() 不是 const 成员，但
         // header_done() / body_done() 要作为只读查询使用；与原先 unique_ptr 在
