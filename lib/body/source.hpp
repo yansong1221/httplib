@@ -1,15 +1,16 @@
 #pragma once
+#include "body/file_io.hpp"
 #include "http/ranges.hpp"
 #include "httplib/forward.hpp"
 #include "httplib/http/form_data.hpp"
 #include "httplib/query/params.hpp"
 #include <array>
+#include <boost/asio/awaitable.hpp>
 #include <boost/asio/buffer.hpp>
 #include <boost/json/serializer.hpp>
 #include <boost/json/value.hpp>
 #include <cstddef>
 #include <cstdint>
-#include <fstream>
 #include <memory>
 #include <memory_resource>
 #include <optional>
@@ -155,13 +156,23 @@ namespace httplib::detail
         }
     };
 
-    /// 递增构建 multipart/form-data（字段 + 文件流），自持 form_data。
+    /// 递增构建 multipart/form-data（字段 + 文件），自持 form_data。
     class form_data_source
     {
       public:
         explicit form_data_source(httplib::form_data body);
 
         source_chunk_t next(boost::system::error_code& ec);
+
+        /// 异步取下一块：文件字段经 @ref file_reader 读取，其余字段直接复用 @ref next。
+        net::awaitable<source_chunk_t> async_next(boost::system::error_code& ec);
+
+        /// @return 是否含有需要读文件（无法走同步快路径）的字段。
+        bool
+        has_file_fields() const noexcept
+        {
+            return has_file_fields_;
+        }
 
         std::optional<std::uint64_t>
         content_length() const
@@ -170,14 +181,18 @@ namespace httplib::detail
         }
 
       private:
+        net::awaitable<source_chunk_t> next_file_chunk(boost::system::error_code& ec);
+
         std::shared_ptr<httplib::form_data> body_;
         std::size_t field_index_ = 0;
         std::shared_ptr<std::string> buffer_;
 
-        std::ifstream file_stream_;
+        std::unique_ptr<file_reader> reader_;
+        std::uintmax_t file_offset_ = 0;
         std::uintmax_t file_remaining_ = 0;
         static constexpr std::size_t file_buf_size_ = 8192;
         std::shared_ptr<std::array<char, file_buf_size_>> file_buf_;
+        bool has_file_fields_ = false;
 
         enum class step
         {
@@ -197,9 +212,9 @@ namespace httplib::detail
     class file_source
     {
       public:
-        /// @param file_size 调用方已知的文件大小时传入，跳过构造时的两次 seek；
-        ///        未知时留空，由构造函数自行定位到文件末尾测得大小。
-        file_source(std::ifstream file,
+        /// @param reader  已打开的文件读取器，所有权转入本对象。
+        /// @param file_size 调用方已知的文件大小时传入；未知时取 @ref file_reader::size。
+        file_source(file_reader reader,
                     httplib::http::ranges ranges,
                     std::string content_type,
                     std::string boundary,
@@ -208,7 +223,7 @@ namespace httplib::detail
         std::optional<std::uint64_t>
         content_length() const
         {
-            if (!file_.is_open())
+            if (!reader_.is_open())
             {
                 return std::nullopt;
             }
@@ -225,23 +240,20 @@ namespace httplib::detail
             return std::nullopt;
         }
 
-        source_chunk_t next(boost::system::error_code& ec);
+        /// 异步取下一块：按绝对偏移读取文件，状态机单一路径。
+        net::awaitable<source_chunk_t> async_next(boost::system::error_code& ec);
 
         /// 读完或出错后立即释放底层文件句柄（Windows 下别让复用槽位继续锁住文件）。
         void
-        close()
+        close() noexcept
         {
-            if (file_.is_open())
-            {
-                file_.close();
-            }
+            reader_.close();
         }
 
       private:
-        std::size_t read(char* dest, std::size_t n);
         void ensure_buffer();
 
-        std::ifstream file_;
+        file_reader reader_;
         std::size_t file_size_ = 0;
         httplib::http::ranges ranges_;
         std::string content_type_;
@@ -322,6 +334,19 @@ namespace httplib::detail
         {
             return has_value();
         }
+        bool
+        requires_async_io() const noexcept
+        {
+            if (std::holds_alternative<pmr_source_ptr<file_source>>(value_))
+            {
+                return true;
+            }
+            if (auto const* p = std::get_if<pmr_source_ptr<form_data_source>>(&value_))
+            {
+                return *p && (*p)->has_file_fields();
+            }
+            return false;
+        }
         void
         reset() noexcept
         {
@@ -354,6 +379,8 @@ namespace httplib::detail
             }
         }
 
+        /// 同步取下一块：只用于纯内存 source。文件读取（file_source、带文件字段的
+        /// form_data_source）必须走 @ref async_next。
         source_chunk_t
         next(boost::system::error_code& ec)
         {
@@ -364,6 +391,11 @@ namespace httplib::detail
                     if constexpr (std::is_same_v<T, std::monostate>)
                     {
                         ec = {};
+                        return std::nullopt;
+                    }
+                    else if constexpr (std::is_same_v<T, pmr_source_ptr<file_source>>)
+                    {
+                        ec = boost::system::errc::make_error_code(boost::system::errc::operation_not_supported);
                         return std::nullopt;
                     }
                     else if constexpr (is_pmr_source_ptr<T>::value)
@@ -381,6 +413,32 @@ namespace httplib::detail
                     }
                 },
                 value_);
+        }
+
+        /// 异步取下一块：文件 source 走原生异步读，其余 source 走同步路径。
+        /// 调用期间本对象须保持存活（由 body_writer 的写协程保证）。
+        net::awaitable<source_chunk_t>
+        async_next(boost::system::error_code& ec)
+        {
+            if (auto* p = std::get_if<pmr_source_ptr<file_source>>(&value_))
+            {
+                if (!*p)
+                {
+                    ec = {};
+                    co_return std::nullopt;
+                }
+                co_return co_await (*p)->async_next(ec);
+            }
+            if (auto* p = std::get_if<pmr_source_ptr<form_data_source>>(&value_))
+            {
+                if (!*p)
+                {
+                    ec = {};
+                    co_return std::nullopt;
+                }
+                co_return co_await (*p)->async_next(ec);
+            }
+            co_return next(ec);
         }
 
         std::optional<std::uint64_t>

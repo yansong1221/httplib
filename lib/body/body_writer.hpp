@@ -262,7 +262,7 @@ namespace httplib::detail
         }
 
         void
-        set_file(std::ifstream file,
+        set_file(httplib::detail::file_reader reader,
                  std::string content_type,
                  httplib::http::ranges ranges,
                  std::optional<std::uint64_t> file_size = std::nullopt)
@@ -272,7 +272,7 @@ namespace httplib::detail
             {
                 msg_.set(httplib::http::field::content_type, content_type);
                 source_.emplace<httplib::detail::file_source>(arena_,
-                                                              std::move(file),
+                                                              std::move(reader),
                                                               std::move(ranges),
                                                               std::move(content_type),
                                                               "",
@@ -284,7 +284,7 @@ namespace httplib::detail
                 msg_.set(httplib::http::field::content_type,
                          std::format("multipart/byteranges; boundary={}", boundary));
                 source_.emplace<httplib::detail::file_source>(arena_,
-                                                              std::move(file),
+                                                              std::move(reader),
                                                               std::move(ranges),
                                                               std::move(content_type),
                                                               std::move(boundary),
@@ -653,7 +653,7 @@ namespace httplib::detail
                     return prepared_write();
                 }
                 prepare_payload();
-                if (transforms_encoding() || !source_ || msg_.chunked())
+                if (transforms_encoding() || !source_ || source_.requires_async_io() || msg_.chunked())
                 {
                     return prepared_write();
                 }
@@ -911,7 +911,7 @@ namespace httplib::detail
                     {
                         for (;;)
                         {
-                            auto chunk = source_.next(ec);
+                            auto chunk = co_await source_.async_next(ec);
                             if (ec)
                             {
                                 batch.clear();
@@ -943,7 +943,7 @@ namespace httplib::detail
                     // 分段租约只在喂入期间需要，压缩产物写出前由编码器内部缓冲持有。
                     for (;;)
                     {
-                        auto chunk = source_.next(ec);
+                        auto chunk = co_await source_.async_next(ec);
                         if (ec)
                         {
                             batch.clear();
@@ -976,7 +976,7 @@ namespace httplib::detail
                     httplib::detail::source_chunk_t chunk;
                     if (source_)
                     {
-                        chunk = source_.next(ec);
+                        chunk = co_await source_.async_next(ec);
                         if (ec)
                         {
                             co_return ec;
@@ -1065,7 +1065,7 @@ namespace httplib::detail
                     httplib::detail::source_chunk_t chunk;
                     if (source_)
                     {
-                        chunk = source_.next(ec);
+                        chunk = co_await source_.async_next(ec);
                         if (ec)
                         {
                             co_return ec;

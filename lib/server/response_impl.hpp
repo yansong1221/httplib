@@ -215,8 +215,9 @@ namespace httplib::server
                 return;
             }
 
-            std::ifstream file(path, std::ios::binary | std::ios::in);
-            if (!file.is_open())
+            httplib::detail::file_reader reader(path);
+            boost::system::error_code open_ec;
+            if (!reader.open(open_ec))
             {
                 set_error_content(httplib::http::status::forbidden);
                 return;
@@ -244,7 +245,7 @@ namespace httplib::server
                                  std::format("bytes {}-{}/{}", range.first, range.second, file_size));
             }
 
-            this->set_file(std::move(file),
+            this->set_file(std::move(reader),
                            std::move(resolved_content_type),
                            std::move(ranges),
                            static_cast<std::uint64_t>(file_size));

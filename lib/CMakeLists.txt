@@ -124,6 +124,14 @@ if(HTTPLIB_ENABLED_HTTP2)
     target_link_libraries(${MODULE} PRIVATE nghttp2::nghttp2)
 endif()
 
+if(HTTPLIB_ENABLED_IO_URING)
+    # Boost.Asio 不自动探测 io_uring，且仅让本库的 file_io.cpp 可见该宏（不传播到
+    # 测试/示例，避免它们被迫链接 liburing）。运行期 ring 初始化失败由文件读取层回退线程池。
+    target_compile_definitions(${MODULE} PRIVATE BOOST_ASIO_HAS_IO_URING=1)
+    target_include_directories(${MODULE} PRIVATE ${LIBURING_INCLUDE_DIR})
+    target_link_libraries(${MODULE} PRIVATE ${LIBURING_LIBRARY})
+endif()
+
 if(HTTPLIB_ENABLED_HTTP3)
     # ngtcp2（OpenSSL 后端）+ nghttp3 只被 HTTP/3 前端内部（服务端与客户端共用）使用，
     # 按 PRIVATE 依赖链接；vcpkg 同时安装 CMake config，找不到时回退到头/库查找。

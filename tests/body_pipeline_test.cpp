@@ -7,10 +7,13 @@
 #include "http/accept_content.hpp"
 #include "http/ranges.hpp"
 #include <algorithm>
+#include <atomic>
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/co_spawn.hpp>
+#include <boost/asio/detached.hpp>
 #include <boost/asio/error.hpp>
 #include <boost/asio/io_context.hpp>
+#include <boost/asio/post.hpp>
 #include <boost/asio/use_awaitable.hpp>
 #include <boost/asio/use_future.hpp>
 #include <boost/core/ignore_unused.hpp>
@@ -47,6 +50,43 @@ namespace
             }
             out.append(static_cast<char const*>(chunk->data.data()), chunk->data.size());
         }
+        return out;
+    }
+
+    body::file_reader
+    open_reader(httplib::fs::path const& path)
+    {
+        body::file_reader reader(path);
+        boost::system::error_code ec;
+        REQUIRE(reader.open(ec));
+        REQUIRE_FALSE(ec);
+        return reader;
+    }
+
+    template <typename Source>
+    std::string
+    pull_async(Source& src)
+    {
+        net::io_context ioc { 1 };
+        std::string out;
+        boost::system::error_code ec;
+        net::co_spawn(
+            ioc,
+            [&]() -> net::awaitable<void>
+            {
+                for (;;)
+                {
+                    auto chunk = co_await src.async_next(ec);
+                    REQUIRE_FALSE(ec);
+                    if (!chunk)
+                    {
+                        break;
+                    }
+                    out.append(static_cast<char const*>(chunk->data.data()), chunk->data.size());
+                }
+            },
+            net::detached);
+        ioc.run();
         return out;
     }
 
@@ -517,20 +557,276 @@ TEST_CASE("file_source streams file content", "[body_pipeline]")
         f.write(content.data(), static_cast<std::streamsize>(content.size()));
     }
 
-    std::ifstream file(path, std::ios::binary | std::ios::in);
-    REQUIRE(file.is_open());
-    body::file_source src(std::move(file), {}, "", "");
-    REQUIRE(pull(src) == content);
+    body::file_source src(open_reader(path), {}, "", "");
+    REQUIRE(pull_async(src) == content);
 
     httplib::http::ranges ranges;
     ranges.add({ 0, 4 });
-    std::ifstream ranged_file(path, std::ios::binary | std::ios::in);
-    REQUIRE(ranged_file.is_open());
-    body::file_source ranged(std::move(ranged_file), ranges, "application/octet-stream", "");
-    REQUIRE(pull(ranged) == content.substr(0, 5));
+    body::file_source ranged(open_reader(path), ranges, "application/octet-stream", "");
+    REQUIRE(pull_async(ranged) == content.substr(0, 5));
 
     std::error_code ec;
     httplib::fs::remove(path, ec);
+}
+
+TEST_CASE("file_source async_next offloads reads and allows replacing file", "[body_pipeline]")
+{
+    auto path = httplib::fs::temp_directory_path() / "httplib_body_pipeline_async_file_source.bin";
+    std::string const content(3 * body::file_source_chunk_size + 123, 'A');
+    {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        f.write(content.data(), static_cast<std::streamsize>(content.size()));
+    }
+
+    net::io_context ioc { 1 };
+    std::atomic<bool> io_responded { false };
+    boost::system::error_code ec;
+    std::string out;
+
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            // 单线程 io_context 上，若 async_next 同步阻塞，这个 post 不可能在它返回前执行。
+            net::post(ioc.get_executor(), [&] { io_responded.store(true); });
+            body::file_source src(open_reader(path), {}, "", "", content.size());
+            for (;;)
+            {
+                auto chunk = co_await src.async_next(ec);
+                REQUIRE(co_await net::this_coro::executor == net::any_io_executor(ioc.get_executor()));
+                REQUIRE_FALSE(ec);
+                if (!chunk)
+                {
+                    break;
+                }
+                REQUIRE(io_responded.load());
+                out.append(static_cast<char const*>(chunk->data.data()), chunk->data.size());
+            }
+        },
+        net::detached);
+    ioc.run();
+    REQUIRE(out == content);
+
+    // 句柄已随 src 析构关闭：可立即替换文件内容，下一次读取看到新内容。
+    std::string const replaced = "replaced-content-after-response";
+    {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        f.write(replaced.data(), static_cast<std::streamsize>(replaced.size()));
+    }
+    body::file_source src2(open_reader(path), {}, "", "", replaced.size());
+    REQUIRE(pull_async(src2) == replaced);
+
+    std::error_code cleanup_ec;
+    httplib::fs::remove(path, cleanup_ec);
+}
+
+TEST_CASE("file_source reads multiple ranges as multipart asynchronously", "[body_pipeline]")
+{
+    auto path = httplib::fs::temp_directory_path() / "httplib_body_pipeline_multipart_range.bin";
+    std::string const content = "0123456789abcdef";
+    {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        f.write(content.data(), static_cast<std::streamsize>(content.size()));
+    }
+
+    httplib::http::ranges ranges;
+    ranges.add({ 0, 3 });
+    ranges.add({ 8, 11 });
+    body::file_source src(open_reader(path), ranges, "application/octet-stream", "BOUNDARY");
+
+    std::string expected = "--BOUNDARY\r\nContent-Type: application/octet-stream\r\n"
+                           "Content-Range: bytes 0-3/16\r\n\r\n0123\r\n"
+                           "--BOUNDARY\r\nContent-Type: application/octet-stream\r\n"
+                           "Content-Range: bytes 8-11/16\r\n\r\n89ab\r\n"
+                           "--BOUNDARY--\r\n";
+    REQUIRE(pull_async(src) == expected);
+
+    std::error_code ec;
+    httplib::fs::remove(path, ec);
+}
+
+TEST_CASE("file_source keeps the old file readable after the path is replaced", "[body_pipeline]")
+{
+    auto dir = httplib::fs::temp_directory_path();
+    auto path = dir / "httplib_body_pipeline_replace.bin";
+    auto replacement = dir / "httplib_body_pipeline_replace.tmp";
+    std::string const original(2 * body::file_source_chunk_size + 7, 'A');
+    std::string const updated(3 * body::file_source_chunk_size + 11, 'B');
+    {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        f.write(original.data(), static_cast<std::streamsize>(original.size()));
+    }
+    {
+        std::ofstream f(replacement, std::ios::binary | std::ios::trunc);
+        f.write(updated.data(), static_cast<std::streamsize>(updated.size()));
+    }
+
+    net::io_context ioc { 1 };
+    boost::system::error_code coro_ec;
+    bool first_more = false;
+    std::string out;
+
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            body::file_reader reader(path);
+            if (!reader.open(coro_ec))
+            {
+                co_return;
+            }
+            body::file_source src(std::move(reader), {}, "", "", original.size());
+            auto chunk = co_await src.async_next(coro_ec);
+            if (coro_ec || !chunk)
+            {
+                co_return;
+            }
+            first_more = chunk->more;
+            out.append(static_cast<char const*>(chunk->data.data()), chunk->data.size());
+
+            // 旧句柄仍在读出：Windows 依赖 FILE_SHARE_DELETE 允许删除/重命名，POSIX 本就允许。
+            std::error_code replace_ec;
+            httplib::fs::remove(path, replace_ec);
+            if (replace_ec)
+            {
+                coro_ec = replace_ec;
+                co_return;
+            }
+            httplib::fs::rename(replacement, path, replace_ec);
+            if (replace_ec)
+            {
+                coro_ec = replace_ec;
+                co_return;
+            }
+
+            for (;;)
+            {
+                auto next_chunk = co_await src.async_next(coro_ec);
+                if (coro_ec || !next_chunk)
+                {
+                    break;
+                }
+                out.append(static_cast<char const*>(next_chunk->data.data()), next_chunk->data.size());
+            }
+        },
+        net::detached);
+    ioc.run();
+
+    REQUIRE_FALSE(coro_ec);
+    REQUIRE(first_more);
+    REQUIRE(out == original);
+
+    // 新请求打开同一路径读到替换后的内容。
+    body::file_source src2(open_reader(path), {}, "", "", updated.size());
+    REQUIRE(pull_async(src2) == updated);
+
+    std::error_code cleanup_ec;
+    httplib::fs::remove(path, cleanup_ec);
+}
+
+TEST_CASE("form_data_source reads file fields asynchronously", "[body_pipeline]")
+{
+    auto path = httplib::fs::temp_directory_path() / "httplib_body_pipeline_form_file.bin";
+    std::string const file_content(2 * 8192 + 37, 'F');
+    {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        f.write(file_content.data(), static_cast<std::streamsize>(file_content.size()));
+    }
+
+    httplib::form_data form;
+    form.boundary = "----formboundary";
+    {
+        httplib::form_data::field f;
+        f.name = "a";
+        f.content = "1";
+        form.fields.push_back(std::move(f));
+    }
+    {
+        httplib::form_data::field f;
+        f.name = "upload";
+        f.filename = "up.bin";
+        f.content_type = "application/octet-stream";
+        f.file_path = path;
+        form.fields.push_back(std::move(f));
+    }
+
+    body::form_data_source src(std::move(form));
+    REQUIRE(src.has_file_fields());
+
+    std::string expected
+        = "------formboundary\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n1\r\n"
+          "------formboundary\r\nContent-Disposition: form-data; name=\"upload\"; filename=\"up.bin\"\r\n"
+          "Content-Type: application/octet-stream\r\n\r\n"
+          + file_content + "\r\n------formboundary--\r\n";
+    REQUIRE(pull_async(src) == expected);
+
+    std::error_code ec;
+    httplib::fs::remove(path, ec);
+}
+
+TEST_CASE("form_data_source reports a missing file field", "[body_pipeline]")
+{
+    auto missing = httplib::fs::temp_directory_path() / "httplib_body_pipeline_no_such_file.bin";
+    std::error_code cleanup_ec;
+    httplib::fs::remove(missing, cleanup_ec);
+
+    httplib::form_data form;
+    form.boundary = "----b";
+    httplib::form_data::field f;
+    f.name = "upload";
+    f.filename = "missing.bin";
+    f.file_path = missing;
+    form.fields.push_back(std::move(f));
+
+    net::io_context ioc { 1 };
+    boost::system::error_code out_ec;
+    bool got_content = true;
+    net::co_spawn(
+        ioc,
+        [&]() -> net::awaitable<void>
+        {
+            body::form_data_source src(std::move(form));
+            auto header = co_await src.async_next(out_ec);
+            if (out_ec || !header)
+            {
+                co_return;
+            }
+            auto content = co_await src.async_next(out_ec);
+            got_content = content.has_value();
+        },
+        net::detached);
+    ioc.run();
+
+    REQUIRE(out_ec == boost::system::errc::make_error_code(boost::system::errc::no_such_file_or_directory));
+    REQUIRE_FALSE(got_content);
+}
+
+TEST_CASE("file_reader opens missing paths with an error and close releases the file", "[body_pipeline]")
+{
+    auto path = httplib::fs::temp_directory_path() / "httplib_body_pipeline_reader_open.bin";
+    std::error_code cleanup_ec;
+    httplib::fs::remove(path, cleanup_ec);
+
+    body::file_reader missing(path);
+    boost::system::error_code ec;
+    REQUIRE_FALSE(missing.open(ec));
+    REQUIRE(ec);
+    REQUIRE_FALSE(missing.is_open());
+
+    {
+        std::ofstream f(path, std::ios::binary | std::ios::trunc);
+        f.write("abc", 3);
+    }
+    body::file_reader reader(path);
+    REQUIRE(reader.open(ec));
+    REQUIRE_FALSE(ec);
+    REQUIRE(reader.is_open());
+    REQUIRE(reader.size() == 3);
+    reader.close();
+    REQUIRE_FALSE(reader.is_open());
+
+    std::error_code del_ec;
+    REQUIRE(httplib::fs::remove(path, del_ec));
 }
 
 #ifdef HTTPLIB_ENABLED_COMPRESS

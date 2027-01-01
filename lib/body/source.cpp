@@ -1,8 +1,14 @@
 #include "body/source.hpp"
 #include "http/error.h"
 #include <algorithm>
+#include <boost/asio/buffer.hpp>
+#include <boost/system/error_code.hpp>
+#include <cstdint>
+#include <cstring>
 #include <fmt/format.h>
 #include <limits>
+#include <memory>
+#include <utility>
 
 namespace httplib::detail
 {
@@ -28,6 +34,9 @@ namespace httplib::detail
     form_data_source::form_data_source(httplib::form_data body)
         : body_(std::make_shared<httplib::form_data>(std::move(body)))
     {
+        has_file_fields_ = std::any_of(body_->fields.begin(),
+                                       body_->fields.end(),
+                                       [](auto const& f) { return f.file_path.has_value(); });
     }
 
     source_chunk_t
@@ -70,43 +79,9 @@ namespace httplib::detail
             {
                 if (field_data.file_path)
                 {
-                    if (!file_stream_.is_open())
-                    {
-                        file_stream_.open(*field_data.file_path, std::ios::in | std::ios::binary);
-                        if (!file_stream_.is_open())
-                        {
-                            ec = boost::system::errc::make_error_code(boost::system::errc::no_such_file_or_directory);
-                            return std::nullopt;
-                        }
-                        std::error_code fs_ec;
-                        file_remaining_ = fs::file_size(*field_data.file_path, fs_ec);
-                        if (fs_ec)
-                        {
-                            file_stream_.close();
-                            ec = fs_ec;
-                            return std::nullopt;
-                        }
-                    }
-                    if (file_remaining_ == 0)
-                    {
-                        file_stream_.close();
-                        step_ = step::content_end;
-                        return next(ec);
-                    }
-                    if (!file_buf_ || file_buf_.use_count() > 1)
-                    {
-                        file_buf_ = std::make_shared<std::array<char, file_buf_size_>>();
-                    }
-                    auto n = (std::min)(static_cast<std::uintmax_t>(file_buf_size_), file_remaining_);
-                    file_stream_.read(file_buf_->data(), static_cast<std::streamsize>(n));
-                    auto read = static_cast<std::uintmax_t>(file_stream_.gcount());
-                    file_remaining_ -= read;
-                    if (file_remaining_ == 0)
-                    {
-                        file_stream_.close();
-                        step_ = step::content_end;
-                    }
-                    return source_chunk { net::const_buffer(file_buf_->data(), read), true, file_buf_ };
+                    // 文件字段只能经 async_next 读取，避免在事件循环线程上阻塞。
+                    ec = boost::system::errc::make_error_code(boost::system::errc::operation_not_supported);
+                    return std::nullopt;
                 }
                 step_ = step::content_end;
                 return source_chunk { net::const_buffer(field_data.content.data(), field_data.content.size()),
@@ -136,30 +111,88 @@ namespace httplib::detail
         return std::nullopt;
     }
 
+    net::awaitable<source_chunk_t>
+    form_data_source::async_next(boost::system::error_code& ec)
+    {
+        ec.clear();
+        if (field_index_ >= body_->fields.size())
+        {
+            co_return std::nullopt;
+        }
+        if (step_ == step::content && body_->fields[field_index_].file_path)
+        {
+            co_return co_await next_file_chunk(ec);
+        }
+        co_return next(ec);
+    }
+
+    net::awaitable<source_chunk_t>
+    form_data_source::next_file_chunk(boost::system::error_code& ec)
+    {
+        ec.clear();
+        auto& field_data = body_->fields[field_index_];
+        if (!reader_)
+        {
+            reader_ = std::make_unique<file_reader>(*field_data.file_path);
+            boost::system::error_code open_ec;
+            if (!reader_->open(open_ec))
+            {
+                reader_.reset();
+                ec = boost::system::errc::make_error_code(boost::system::errc::no_such_file_or_directory);
+                co_return std::nullopt;
+            }
+            file_offset_ = 0;
+            file_remaining_ = reader_->size();
+        }
+        if (file_remaining_ == 0)
+        {
+            reader_.reset();
+            step_ = step::content_end;
+            co_return next(ec);
+        }
+        if (!file_buf_ || file_buf_.use_count() > 1)
+        {
+            file_buf_ = std::make_shared<std::array<char, file_buf_size_>>();
+        }
+        auto const n
+            = static_cast<std::size_t>((std::min)(static_cast<std::uintmax_t>(file_buf_size_), file_remaining_));
+        auto const read = co_await reader_->async_read_at(file_offset_, file_buf_->data(), n, ec);
+        if (ec)
+        {
+            reader_.reset();
+            co_return std::nullopt;
+        }
+        if (read == 0)
+        {
+            reader_.reset();
+            ec = httplib::http::error::short_read;
+            co_return std::nullopt;
+        }
+        file_offset_ += read;
+        file_remaining_ -= read;
+        if (file_remaining_ == 0)
+        {
+            reader_.reset();
+            step_ = step::content_end;
+        }
+        co_return source_chunk { net::const_buffer(file_buf_->data(), read), true, file_buf_ };
+    }
+
     // ---- file_source ----
 
-    file_source::file_source(std::ifstream file,
+    file_source::file_source(file_reader reader,
                              httplib::http::ranges ranges,
                              std::string content_type,
                              std::string boundary,
                              std::optional<std::uint64_t> file_size)
-        : file_(std::move(file))
+        : reader_(std::move(reader))
         , ranges_(std::move(ranges))
         , content_type_(std::move(content_type))
         , boundary_(std::move(boundary))
     {
-        if (file_size)
-        {
-            auto const max_size = (std::numeric_limits<std::size_t>::max)();
-            file_size_ = *file_size > max_size ? max_size : static_cast<std::size_t>(*file_size);
-        }
-        else
-        {
-            file_.seekg(0, std::ios::end);
-            auto const end = file_.tellg();
-            file_size_ = end > 0 ? static_cast<std::size_t>(end) : 0;
-            file_.seekg(0, std::ios::beg);
-        }
+        auto const max_size = (std::numeric_limits<std::size_t>::max)();
+        auto const raw_size = file_size ? *file_size : reader_.size();
+        file_size_ = raw_size > max_size ? max_size : static_cast<std::size_t>(raw_size);
 
         std::size_t chunk_size = file_size_;
         if (ranges_.size() == 1)
@@ -173,7 +206,7 @@ namespace httplib::detail
         buf_size_ = (std::max)(chunk_size, header_reserve);
         if (buf_size_ != 0)
         {
-            // new char[n] 默认初始化，不做零填充；读入多少字节由 read() 的返回值决定。
+            // new char[n] 默认初始化，不做零填充；读入多少字节由 read 的返回值决定。
             buf_ = std::shared_ptr<char[]>(new char[buf_size_]);
         }
     }
@@ -187,136 +220,136 @@ namespace httplib::detail
         }
     }
 
-    std::size_t
-    file_source::read(char* dest, std::size_t n)
-    {
-        file_.read(dest, static_cast<std::streamsize>(n));
-        return static_cast<std::size_t>(file_.gcount());
-    }
-
-    source_chunk_t
-    file_source::next(boost::system::error_code& ec)
+    net::awaitable<source_chunk_t>
+    file_source::async_next(boost::system::error_code& ec)
     {
         ec = {};
-
-        if (ranges_.size() == 1 || ranges_.empty())
+        for (;;)
         {
-            httplib::http::ranges::range_type range;
-            if (ranges_.empty())
+            if (ranges_.size() <= 1)
             {
-                range = { 0, static_cast<std::int64_t>(file_size_) };
-            }
-            else
-            {
-                range = ranges_.entries().front();
-                range.second = range.second + 1;
-            }
+                httplib::http::ranges::range_type range;
+                if (ranges_.empty())
+                {
+                    range = { 0, static_cast<std::int64_t>(file_size_) };
+                }
+                else
+                {
+                    range = ranges_.entries().front();
+                    range.second = range.second + 1;
+                }
 
-            if (!pos_)
-            {
-                pos_ = static_cast<std::uint64_t>(range.first);
-                file_.seekg(range.first);
-            }
-            std::size_t const n = (std::min)(buf_size_, clamp_to_size(range.second - static_cast<std::int64_t>(*pos_)));
-            if (n == 0)
-            {
-                ec = {};
-                close();
-                return std::nullopt;
-            }
-            ensure_buffer();
-            auto const nread = read(buf_.get(), n);
-            if (nread == 0)
-            {
-                ec = httplib::http::error::short_read;
-                close();
-                return std::nullopt;
-            }
-            *pos_ += nread;
-            bool const more = *pos_ < static_cast<std::uint64_t>(range.second);
-            if (!more)
-            {
-                close();
-            }
-            return source_chunk { net::const_buffer(buf_.get(), nread), more, buf_ };
-        }
-
-        if (!range_index_)
-        {
-            range_index_ = 0;
-            step_ = step::header;
-        }
-
-        if (*range_index_ >= static_cast<int>(ranges_.size()))
-        {
-            ec = {};
-            close();
-            return std::nullopt;
-        }
-        auto const& range = ranges_.at(static_cast<std::size_t>(*range_index_));
-        switch (step_)
-        {
-            case step::header:
-            {
-                std::string header = fmt::format("--{}\r\n", boundary_);
-                header += fmt::format("Content-Type: {}\r\n", content_type_);
-                header += fmt::format("Content-Range: bytes {}-{}/{}\r\n", range.first, range.second, file_size_);
-                header += "\r\n";
-                ensure_buffer();
-                net::buffer_copy(net::buffer(buf_.get(), buf_size_), net::buffer(header));
-                step_ = step::content;
-                pos_ = std::nullopt;
-                return source_chunk { net::const_buffer(buf_.get(), header.size()), true, buf_ };
-            }
-            case step::content:
-            {
                 if (!pos_)
                 {
                     pos_ = static_cast<std::uint64_t>(range.first);
-                    file_.seekg(range.first);
                 }
                 std::size_t const n
                     = (std::min)(buf_size_, clamp_to_size(range.second - static_cast<std::int64_t>(*pos_)));
                 if (n == 0)
                 {
-                    step_ = step::content_end;
-                    return next(ec);
+                    close();
+                    co_return std::nullopt;
                 }
                 ensure_buffer();
-                auto const nread = read(buf_.get(), n);
+                auto const nread = co_await reader_.async_read_at(*pos_, buf_.get(), n, ec);
+                if (ec)
+                {
+                    close();
+                    co_return std::nullopt;
+                }
                 if (nread == 0)
                 {
                     ec = httplib::http::error::short_read;
                     close();
-                    return std::nullopt;
+                    co_return std::nullopt;
                 }
                 *pos_ += nread;
-                return source_chunk { net::const_buffer(buf_.get(), nread), true, buf_ };
-            }
-            case step::content_end:
-            {
-                bool is_eof = (*range_index_) == static_cast<int>(ranges_.size()) - 1;
-                std::string end("\r\n");
-                if (is_eof)
+                bool const more = *pos_ < static_cast<std::uint64_t>(range.second);
+                if (!more)
                 {
-                    end += fmt::format("--{}--\r\n", boundary_);
-                    step_ = step::eof;
                     close();
                 }
-                else
-                {
-                    step_ = step::header;
-                    (*range_index_)++;
-                }
-                ensure_buffer();
-                net::buffer_copy(net::buffer(buf_.get(), buf_size_), net::buffer(end));
-                return source_chunk { net::const_buffer(buf_.get(), end.size()), !is_eof, buf_ };
+                co_return source_chunk { net::const_buffer(buf_.get(), nread), more, buf_ };
             }
-            default:
-                break;
-        }
-        close();
-        return std::nullopt;
-    }
 
+            if (!range_index_)
+            {
+                range_index_ = 0;
+                step_ = step::header;
+            }
+            if (*range_index_ >= static_cast<int>(ranges_.size()))
+            {
+                close();
+                co_return std::nullopt;
+            }
+            auto const& range = ranges_.at(static_cast<std::size_t>(*range_index_));
+            switch (step_)
+            {
+                case step::header:
+                {
+                    std::string header = fmt::format("--{}\r\n", boundary_);
+                    header += fmt::format("Content-Type: {}\r\n", content_type_);
+                    header += fmt::format("Content-Range: bytes {}-{}/{}\r\n", range.first, range.second, file_size_);
+                    header += "\r\n";
+                    ensure_buffer();
+                    net::buffer_copy(net::buffer(buf_.get(), buf_size_), net::buffer(header));
+                    step_ = step::content;
+                    pos_ = std::nullopt;
+                    co_return source_chunk { net::const_buffer(buf_.get(), header.size()), true, buf_ };
+                }
+                case step::content:
+                {
+                    if (!pos_)
+                    {
+                        pos_ = static_cast<std::uint64_t>(range.first);
+                    }
+                    std::size_t const n
+                        = (std::min)(buf_size_, clamp_to_size(range.second + 1 - static_cast<std::int64_t>(*pos_)));
+                    if (n == 0)
+                    {
+                        step_ = step::content_end;
+                        continue;
+                    }
+                    ensure_buffer();
+                    auto const nread = co_await reader_.async_read_at(*pos_, buf_.get(), n, ec);
+                    if (ec)
+                    {
+                        close();
+                        co_return std::nullopt;
+                    }
+                    if (nread == 0)
+                    {
+                        ec = httplib::http::error::short_read;
+                        close();
+                        co_return std::nullopt;
+                    }
+                    *pos_ += nread;
+                    co_return source_chunk { net::const_buffer(buf_.get(), nread), true, buf_ };
+                }
+                case step::content_end:
+                {
+                    bool is_eof = (*range_index_) == static_cast<int>(ranges_.size()) - 1;
+                    std::string end("\r\n");
+                    if (is_eof)
+                    {
+                        end += fmt::format("--{}--\r\n", boundary_);
+                        step_ = step::eof;
+                        close();
+                    }
+                    else
+                    {
+                        step_ = step::header;
+                        (*range_index_)++;
+                    }
+                    ensure_buffer();
+                    net::buffer_copy(net::buffer(buf_.get(), buf_size_), net::buffer(end));
+                    co_return source_chunk { net::const_buffer(buf_.get(), end.size()), !is_eof, buf_ };
+                }
+                default:
+                    break;
+            }
+            close();
+            co_return std::nullopt;
+        }
+    }
 } // namespace httplib::detail

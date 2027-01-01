@@ -4,7 +4,6 @@
 #include "request_impl.h"
 #include "util/mime_types.hpp"
 #include <boost/json/value.hpp>
-#include <fstream>
 
 namespace httplib::client
 {
@@ -239,14 +238,15 @@ namespace httplib::client
     void
     request::set_file_body(fs::path const& path, boost::system::error_code& ec)
     {
-        std::ifstream file(path, std::ios::binary | std::ios::in);
-        if (!file.is_open())
+        httplib::detail::file_reader reader(path);
+        boost::system::error_code open_ec;
+        if (!reader.open(open_ec))
         {
             ec = boost::system::errc::make_error_code(boost::system::errc::no_such_file_or_directory);
             return;
         }
         std::string content_type(util::get_mime_type(path.extension().string()));
-        impl_->set_file(std::move(file), content_type, httplib::http::ranges {});
+        impl_->set_file(std::move(reader), content_type, httplib::http::ranges {});
     }
 
 } // namespace httplib::client
