@@ -535,6 +535,184 @@ namespace httplib::detail
             return write_message_impl(headers_only);
         }
 
+        /// 把一条消息预检并准备成「头 + 单块 body」形态，供协议前端用自己的写原语
+        /// 一次性发出（例如 HTTP/1 前端的非阻塞同步 socket 写）。返回的 lease 在存活
+        /// 期间持有写锁；调用方需用 complete_ok() / complete_error() / mark_partial()
+        /// 收口，或直接析构释放锁。该接口不感知任何线协议或连接类型。
+        class prepared_write
+        {
+            friend class body_writer;
+
+          public:
+            enum class state
+            {
+                fallback, ///< 不满足单块写出条件，尚未写出任何字节
+                ready,    ///< msg.body() 已挂好单块 body，可一次性写出
+                failed,   ///< source 准备失败，ec 给出原因，连接不可复用
+            };
+
+            prepared_write() noexcept = default;
+            prepared_write(prepared_write&& other) noexcept = default;
+            prepared_write& operator=(prepared_write&& other) noexcept = default;
+            prepared_write(prepared_write const&) = delete;
+            prepared_write& operator=(prepared_write const&) = delete;
+
+            state
+            result() const noexcept
+            {
+                return state_;
+            }
+
+            boost::system::error_code const&
+            error() const noexcept
+            {
+                return ec_;
+            }
+
+            message_t&
+            message() noexcept
+            {
+                return writer_->msg_;
+            }
+
+            message_t const&
+            message() const noexcept
+            {
+                return writer_->msg_;
+            }
+
+            /// 写出成功：记录 header 已上线且整条消息完成。
+            void
+            complete_ok() noexcept
+            {
+                if (writer_)
+                {
+                    writer_->header_sent_ = true;
+                    writer_->semantic_done_ = true;
+                }
+            }
+
+            /// 写出失败：记录 header 已上线事实并关闭 keep-alive。
+            void
+            complete_error() noexcept
+            {
+                if (writer_)
+                {
+                    writer_->header_sent_ = true;
+                    writer_->msg_.keep_alive(false);
+                }
+            }
+
+            /// 已写出部分字节，剩余部分由调用方经 resume_coalesced_write() 异步补完；
+            /// 释放写锁且不更新完成状态。
+            void
+            mark_partial() noexcept
+            {
+                writer_ = nullptr;
+                lock_.reset();
+            }
+
+          private:
+            prepared_write(body_writer* writer,
+                           state result,
+                           boost::system::error_code ec,
+                           util::async_mutex::guard lock) noexcept
+                : writer_(writer)
+                , state_(result)
+                , ec_(ec)
+                , lock_(std::move(lock))
+            {
+            }
+
+            body_writer* writer_ = nullptr;
+            state state_ = state::fallback;
+            boost::system::error_code ec_;
+            util::async_mutex::guard lock_;
+        };
+
+        /// 尝试准备单块合并写；不满足条件（HEAD、已写头、需要分块/压缩、body 为空
+        /// 或超阈值、写锁被占用等）返回 fallback，调用方应回退到通用异步写路径。
+        /// 仅语义响应写路径支持；其他 Task 形态恒返回 fallback。
+        prepared_write
+        try_prepare_coalesced_write(bool headers_only, boost::system::error_code& ec)
+        {
+            ec.clear();
+            if constexpr (!semantic_response_writer_v<IsRequest, Task>)
+            {
+                return prepared_write();
+            }
+            else
+            {
+                if (headers_only || !task_ || !write_mutex_ || header_done())
+                {
+                    return prepared_write();
+                }
+                auto lock = write_mutex_->try_lock();
+                if (!lock)
+                {
+                    return prepared_write();
+                }
+                prepare_payload();
+                if (transforms_encoding() || !source_ || msg_.chunked())
+                {
+                    return prepared_write();
+                }
+                auto const body_length = source_.content_length();
+                if (!body_length || *body_length == 0 || *body_length > coalesce_limit_)
+                {
+                    return prepared_write();
+                }
+                auto chunk = source_.next(ec);
+                if (ec || !chunk || chunk->more)
+                {
+                    msg_.keep_alive(false);
+                    ec = ec ? ec : invalid_argument();
+                    return prepared_write(this, prepared_write::state::failed, ec, std::move(lock));
+                }
+                msg_.body().data = const_cast<void*>(chunk->data.data());
+                msg_.body().size = chunk->data.size();
+                msg_.body().more = false;
+                msg_.body().parts = {};
+                reset_serializer();
+                return prepared_write(this, prepared_write::state::ready, {}, std::move(lock));
+            }
+        }
+
+        /// 接续 prepared_write::mark_partial() 之后的部分写出：在写锁内执行
+        /// resume_fn（返回 awaitable<error_code>，由协议前端驱动自己的写原语），
+        /// 并按结果收口 header_sent / body_done / keep_alive 状态。
+        template <typename ResumeFn>
+        net::awaitable<boost::system::error_code>
+        resume_coalesced_write(ResumeFn&& resume_fn)
+        {
+            static_assert(semantic_response_writer_v<IsRequest, Task>,
+                          "resume_coalesced_write requires a semantic response exchange task");
+            util::async_mutex::guard lock;
+            if (write_mutex_)
+            {
+                lock = co_await write_mutex_->lock();
+                if (!lock)
+                {
+                    co_return aborted();
+                }
+            }
+            auto ec = co_await resume_fn();
+            header_sent_ = true;
+            if (ec == httplib::http::error::need_buffer)
+            {
+                ec = {};
+            }
+            else if (ec)
+            {
+                msg_.keep_alive(false);
+            }
+            else
+            {
+                semantic_done_ = true;
+            }
+            co_return ec;
+        }
+
         // ---- 流式写 ----
 
         /// 写出 header 并进入流式写模式。分帧（chunked / content-length）由调用方在
@@ -604,6 +782,10 @@ namespace httplib::detail
         }
 
       private:
+        /// 合并写允许的最大 body 字节数；超过则回退两步写以保留 header 写完的超时刷新点。
+        /// 以 file_source 单块大小作为上界，保证有长度的 source 一次 next() 产出全部 body。
+        static constexpr std::size_t coalesce_limit_ = file_source_chunk_size;
+
         /// 旧 serializer Task 的内联同步写能力（客户端/旧测试）；语义响应写路径的
         /// 同步快路径由协议前端自行实现，不在此探测。
         static constexpr bool has_sync_write_v = []() constexpr

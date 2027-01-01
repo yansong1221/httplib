@@ -187,6 +187,59 @@ namespace httplib::server
         co_return 0;
     }
 
+    http1_exchange::sync_write_status
+    http1_exchange::try_write_response(request const& req, response& resp, boost::system::error_code& ec)
+    {
+        ec.clear();
+        auto& impl = get_impl(resp);
+        if (impl.stream_incomplete())
+        {
+            resp.keep_alive(false);
+        }
+        if (impl.header_sent())
+        {
+            return sync_write_status::done;
+        }
+        // 同步合并写只属于 HTTP/1 非 TLS 单连接；其他传输形态一律走通用异步写。
+        if (!connection_.can_sync_write())
+        {
+            return sync_write_status::fallback;
+        }
+        using prepared_write = httplib::detail::body_writer<false, http_exchange>::prepared_write;
+        auto prepared = impl.writer().try_prepare_coalesced_write(req.method() == http::method::head, ec);
+        switch (prepared.result())
+        {
+            case prepared_write::state::fallback:
+                return sync_write_status::fallback;
+            case prepared_write::state::failed:
+                return sync_write_status::done;
+            case prepared_write::state::ready:
+                break;
+        }
+        auto& sr = ensure_response_serializer(prepared.message());
+        if (!connection_.try_write_transport_sync(sr, ec))
+        {
+            prepared.mark_partial();
+            return sync_write_status::resume;
+        }
+        if (ec)
+        {
+            prepared.complete_error();
+        }
+        else
+        {
+            prepared.complete_ok();
+        }
+        return sync_write_status::done;
+    }
+
+    net::awaitable<boost::system::error_code>
+    http1_exchange::resume_write_after_partial(response& resp)
+    {
+        co_return co_await get_impl(resp).writer().resume_coalesced_write([this]()
+                                                                          { return resume_response_serializer(); });
+    }
+
     net::awaitable<boost::system::error_code>
     http1_exchange::async_write(request const& req, response& resp)
     {
@@ -360,4 +413,21 @@ namespace httplib::server
         }
     }
 
+    net::awaitable<boost::system::error_code>
+    http1_exchange::resume_response_serializer()
+    {
+#ifndef NDEBUG
+        auto const current_executor = co_await net::this_coro::executor;
+        assert(current_executor == net::any_io_executor(connection_.executor())
+               && "http1_exchange::resume_response_serializer must run on the connection's core executor");
+#endif
+        if (!response_serializer_)
+        {
+            boost::system::error_code ec = net::error::operation_aborted;
+            co_return ec;
+        }
+        boost::system::error_code ec;
+        co_await connection_.write_transport_response(*response_serializer_, ec);
+        co_return ec;
+    }
 } // namespace httplib::server
