@@ -513,6 +513,41 @@ namespace httplib::http
     }
 
     void
+    fields::retain_only(std::initializer_list<httplib::http::field> keep) noexcept
+    {
+        auto wanted = [&keep](httplib::http::field f) noexcept
+        {
+            for (auto k : keep)
+            {
+                if (k == f)
+                {
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto write = entries_.begin();
+        for (auto cur = entries_.begin(), last = entries_.end(); cur != last; ++cur)
+        {
+            if (!wanted(cur->field_))
+            {
+                continue;
+            }
+            if (cur != write)
+            {
+                *write = std::move(*cur);
+            }
+            ++write;
+        }
+        entries_.erase(write, entries_.end());
+        present_.fill(0);
+        for (auto const& e : entries_)
+        {
+            mark_field(e.field_);
+        }
+    }
+
+    void
     fields::erase_impl(std::string_view name)
     {
         for (auto it = entries_.begin(); it != entries_.end();)

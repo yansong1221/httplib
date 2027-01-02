@@ -493,7 +493,8 @@ namespace httplib::detail
             return header_sent_;
         }
 
-        /// 连接级对象复用时清除「头已写出」闩锁与消息头（保留字段集合容量）。
+        /// 连接级对象复用时清除「头已写出」闩锁；字段集合由调用方按需清理
+        /// （response 槽位保留 Server/Date 原地覆盖，client 每次显式 clear）。
         void
         reset_header_sent() noexcept
         {
@@ -502,7 +503,6 @@ namespace httplib::detail
             preencoded_ = false;
             semantic_done_ = false;
             encoder_dirty_ = true;
-            msg_.clear();
         }
 
         /// 序列化器是否已驱动到消息结束。整消息写完、或流式最后一块 \c more == false

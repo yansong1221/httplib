@@ -207,6 +207,11 @@ namespace httplib::http
         void erase(httplib::http::field f);
         void clear() noexcept;
 
+        /// 只保留 @p keep 里的标准字段（同名重复组整体保留），其余条目原地析构。
+        /// 保留条目的位置与值缓冲容量不动，供连接级复用原地覆盖旧值（稳态零分配）；
+        /// 存在性位图按存活条目重建。用于响应槽位跨请求复用时清掉上一响应的处理器字段。
+        void retain_only(std::initializer_list<httplib::http::field> keep) noexcept;
+
       private:
         /// 标准字段枚举的取值个数（用于按位索引存在性位图）。
         static constexpr std::size_t field_enum_count = []() constexpr

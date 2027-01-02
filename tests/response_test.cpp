@@ -790,6 +790,46 @@ TEST_CASE("Response: custom response headers", "[response]")
         });
 }
 
+// 回归：HTTP/1 keep-alive 复用响应槽位时不清 fields，上一响应的处理器字段（X-Stale、
+// ETag、Content-Type 等）会整批泄漏进下一响应；既有测试全走 Connection: close，
+// 每次都是新槽位，所以从未暴露。修复后 restart 只保留 Server/Date 两个默认条目，
+// 其余原地丢弃（保留条目的值缓冲容量复用，稳态零分配）。
+TEST_CASE("response: keep-alive reuse does not leak the previous response's headers", "[response]")
+{
+    test_common::test_scaffold sc;
+    sc.server.router().set_http_handler<httplib::http::method::get>(
+        "/leaky",
+        [](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set("X-Stale", "1");
+            resp.set(httplib::http::field::etag, "W/\"stale\"");
+            resp.set_string_content("first"sv, "application/json"sv);
+        });
+    sc.server.router().set_http_handler<httplib::http::method::get>(
+        "/fresh",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content("second"sv, "text/plain"sv); });
+    sc.start();
+
+    auto [first, second]
+        = test_common::raw_keepalive_requests(sc.endpoint,
+                                              "GET /leaky HTTP/1.1\r\nHost: x\r\n\r\n",
+                                              "GET /fresh HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+
+    // 首响应带出全部处理器字段。
+    REQUIRE(test_common::raw_header(first, "X-Stale") == "1");
+    REQUIRE(test_common::raw_header(first, "ETag") == "W/\"stale\"");
+    REQUIRE(test_common::raw_header(first, "Content-Type") == "application/json");
+
+    // 次响应必须干净：无残留字段，默认头仍在，分帧按新 body 重算。
+    REQUIRE(test_common::raw_header(second, "X-Stale").empty());
+    REQUIRE(test_common::raw_header(second, "ETag").empty());
+    REQUIRE(test_common::raw_header(second, "Content-Type") == "text/plain");
+    REQUIRE(test_common::raw_header(second, "Content-Length") == "6");
+    REQUIRE_FALSE(test_common::raw_header(second, "Server").empty());
+    REQUIRE_FALSE(test_common::raw_header(second, "Date").empty());
+}
+
 TEST_CASE("Response: redirect 302", "[response]")
 {
     run(

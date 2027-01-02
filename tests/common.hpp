@@ -20,6 +20,7 @@
 #include <spdlog/spdlog.h>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #ifdef _DEBUG
@@ -195,6 +196,92 @@ namespace test_common
             value.remove_prefix(1);
         }
         return std::string(value);
+    }
+
+    /// 裸 socket 在同一条 keep-alive 连接上先后发两条请求，返回各自的完整响应字节。
+    ///
+    /// 首响应按 Content-Length 定界读完（调用方保证首响应是 CL 分帧，且不带
+    /// Accept-Encoding），第二条须自带 Connection: close，读到 EOF 为止。
+    /// 服务端只在收到第二条请求后才写第二响应，不存在半包串扰。
+    inline std::pair<std::string, std::string>
+    raw_keepalive_requests(httplib::tcp::endpoint ep, std::string_view first, std::string_view second)
+    {
+        net::io_context ioc;
+        std::string r1;
+        std::string r2;
+        boost::system::error_code result_ec;
+
+        net::co_spawn(
+            ioc,
+            [&]() -> net::awaitable<void>
+            {
+                net::ip::tcp::socket sock { ioc };
+                boost::system::error_code ec;
+
+                sock.connect(ep, ec);
+                if (ec)
+                {
+                    result_ec = ec;
+                    co_return;
+                }
+
+                net::write(sock, net::buffer(first), ec);
+                if (ec)
+                {
+                    result_ec = ec;
+                    co_return;
+                }
+
+                char buf[4096];
+                for (;;)
+                {
+                    auto const n = sock.read_some(net::buffer(buf), ec);
+                    if (ec)
+                    {
+                        result_ec = ec;
+                        co_return;
+                    }
+                    r1.append(buf, n);
+                    auto const head_end = r1.find("\r\n\r\n");
+                    if (head_end == std::string::npos)
+                    {
+                        continue;
+                    }
+                    auto const cl = std::stoul(std::string(raw_header(r1, "Content-Length")));
+                    if (r1.size() >= head_end + 4 + cl)
+                    {
+                        break;
+                    }
+                }
+
+                net::write(sock, net::buffer(second), ec);
+                if (ec)
+                {
+                    result_ec = ec;
+                    co_return;
+                }
+                for (;;)
+                {
+                    auto const n = sock.read_some(net::buffer(buf), ec);
+                    if (ec)
+                    {
+                        // EOF：服务端按 Connection: close 关闭，是预期结局。
+                        break;
+                    }
+                    r2.append(buf, n);
+                }
+            },
+            [result_ec](std::exception_ptr e)
+            {
+                if (e)
+                {
+                    std::rethrow_exception(e);
+                }
+            });
+
+        ioc.run();
+        REQUIRE_FALSE(result_ec);
+        return { std::move(r1), std::move(r2) };
     }
 
     /// 响应首行里的 HTTP 版本号，例如 "HTTP/1.0 200 OK" -> 10、"HTTP/1.1 200 OK" -> 11。

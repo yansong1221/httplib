@@ -311,9 +311,12 @@ namespace httplib::server
             return epoch_;
         }
 
-        /// 连接级复用：原地重置消息/分帧/序列化器与默认头，保留字段集合与 header_buf_ 容量。
-        /// 递增 epoch 让旧 stream_writer 的弱引用失效，不会写进下一条响应。
-        /// 连接对象与写锁在首次构造/attach 时已就绪，同连接复用无需每请求重新挂接。
+        /// 连接级复用：原地重置消息/分帧/序列化器，字段集合只保留 Server/Date 两个默认
+        /// 条目（位置与值缓冲容量原样不动，随后的 set() 原地覆盖旧值，稳态零分配），
+        /// 其余条目原地析构——上一响应的处理器字段（ETag/X-Custom/Content-Type 等）
+        /// 不得随 keep-alive 槽位泄漏进下一响应。递增 epoch 让旧 stream_writer 的弱引用
+        /// 失效，不会写进下一条响应。连接对象与写锁在首次构造/attach 时已就绪，
+        /// 同连接复用无需每请求重新挂接。
         void
         restart(unsigned int version, bool keep_alive)
         {
@@ -323,6 +326,8 @@ namespace httplib::server
             this->reset_header_sent();
             this->base().result(httplib::http::status::not_found);
             this->base().version(version);
+            static_cast<http::fields&>(this->base())
+                .retain_only({ httplib::http::field::server, httplib::http::field::date });
             this->base().set(httplib::http::field::server, detail::get_server_string());
             this->base().set(httplib::http::field::date, detail::get_current_gmt_date());
             this->keep_alive(keep_alive);
