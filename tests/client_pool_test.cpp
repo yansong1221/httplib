@@ -700,6 +700,49 @@ TEST_CASE("client_pool: reuses a server-closed connection transparently", "[clie
         });
 }
 
+TEST_CASE("client_pool: reuses a server-closed connection with POST body", "[client_pool]")
+{
+    run_with_server(
+        [](httplib::server::http_server& server)
+        {
+            server.set_read_timeout(std::chrono::milliseconds(200));
+            server.router().template set_http_handler<httplib::http::method::post>(
+                "/echo",
+                [](httplib::server::request& req, httplib::server::response& resp)
+                { resp.set_string_content(req.as_string(), "text/plain"); });
+        },
+        [](net::any_io_executor ex, httplib::tcp::endpoint const& ep) -> net::awaitable<void>
+        {
+            httplib::client::http_client_pool p(ex, { .max_size = 1, .idle_timeout = std::chrono::seconds(30) });
+            auto host = ep.address().to_string();
+            auto port = ep.port();
+
+            {
+                auto h = co_await p.async_acquire(host, port, httplib::url::scheme::plain);
+                REQUIRE(h);
+                auto r = co_await h->async_post("/echo", std::string_view("first"), "text/plain"sv);
+                REQUIRE(r.has_value());
+            }
+
+            // The server closes the idle connection after its read timeout.
+            net::steady_timer timer(ex);
+            timer.expires_after(std::chrono::milliseconds(800));
+            boost::system::error_code ec;
+            co_await timer.async_wait(httplib::util::net_awaitable[ec]);
+
+            // Deferred head + first body batch is one write; on a dead pooled connection
+            // it must reconnect and replay the same buffered batch instead of failing.
+            auto h2 = co_await p.async_acquire(host, port, httplib::url::scheme::plain);
+            REQUIRE(h2);
+            auto r2 = co_await h2->async_post("/echo", std::string_view("second-body"), "text/plain"sv);
+            REQUIRE(r2.has_value());
+            CHECK(r2->result() == httplib::http::status::ok);
+            CHECK(r2->as_string() == "second-body");
+
+            p.stop();
+        });
+}
+
 TEST_CASE("client_pool: validate_on_borrow discards dead idle connection", "[client_pool]")
 {
     run_with_server(

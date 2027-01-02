@@ -1,4 +1,5 @@
 #include "http1_exchange.hpp"
+#include "client/core/retry.hpp"
 #include "http/error.h"
 #include "http1_frontend.hpp"
 #include "httplib/client/error.hpp"
@@ -28,6 +29,9 @@ namespace httplib::client
         {
             request_serializer_.emplace(msg);
             request_serializer_msg_ = &msg;
+            head_deferred_ = false;
+            request_started_ = false;
+            request_retried_ = false;
         }
         return *request_serializer_;
     }
@@ -61,6 +65,9 @@ namespace httplib::client
         }
 
         serializer.split(true);
+        head_deferred_ = false;
+        request_started_ = false;
+        request_retried_ = false;
         while (!serializer.is_header_done())
         {
             co_await write_some_on_strand(serializer, ec);
@@ -69,6 +76,38 @@ namespace httplib::client
                 co_return;
             }
         }
+    }
+
+    net::awaitable<void>
+    http1_exchange::write_request_head_deferred(httplib::http::request_message& msg, boost::system::error_code& ec)
+    {
+        co_return co_await net::co_spawn(
+            frontend_->strand(),
+            [self = shared_from_this(), &msg, &ec]() -> net::awaitable<void>
+            { co_await self->write_request_head_deferred_on_strand(msg, ec); },
+            net::use_awaitable);
+    }
+
+    net::awaitable<void>
+    http1_exchange::write_request_head_deferred_on_strand(httplib::http::request_message& msg,
+                                                          boost::system::error_code& ec)
+    {
+        ec.clear();
+        auto& serializer = ensure_request_serializer(msg);
+        if (!serializer.is_header_done())
+        {
+            co_await frontend_->co_connect(ec);
+            if (ec)
+            {
+                co_return;
+            }
+        }
+        // 只绑定并保留 serializer；头部字节推迟到首个 body 批次，由序列化器把
+        // 头、chunk 前缀与 body 段组成同一个 scatter-gather 批次一次写出。
+        serializer.split(false);
+        head_deferred_ = true;
+        request_started_ = false;
+        request_retried_ = false;
     }
 
     net::awaitable<void>
@@ -127,6 +166,20 @@ namespace httplib::client
                 if (ec == httplib::http::error::need_buffer)
                 {
                     ec.clear();
+                    break;
+                }
+                // 头仍延迟且本次请求尚无任何字节上线：多半是复用的空闲连接已被
+                // 对端关闭。失败的写出未消费 serializer，重连后原样重发同一批缓冲。
+                if (head_deferred_ && !request_started_ && !request_retried_ && detail::is_retryable(ec))
+                {
+                    request_retried_ = true;
+                    ec.clear();
+                    co_await frontend_->co_connect(ec);
+                    if (ec)
+                    {
+                        co_return;
+                    }
+                    continue;
                 }
                 break;
             }
@@ -142,18 +195,18 @@ namespace httplib::client
                                                     ec);
     }
 
-    net::awaitable<void>
+    net::awaitable<std::size_t>
     http1_exchange::write_some_on_strand(httplib::http::request_serializer& serializer, boost::system::error_code& ec)
     {
         auto s = frontend_->stream();
         if (!s)
         {
             ec = net::error::make_error_code(net::error::not_connected);
-            co_return;
+            co_return 0;
         }
 
         frontend_->begin_io();
-        co_await httplib::http::async_write_request_some(*s, serializer, ec);
+        auto const n = co_await httplib::http::async_write_request_some(*s, serializer, ec);
         if (ec)
         {
             if (ec != httplib::http::error::need_buffer)
@@ -161,7 +214,12 @@ namespace httplib::client
                 co_await frontend_->async_close();
             }
         }
+        else if (n > 0)
+        {
+            request_started_ = true;
+        }
         frontend_->end_io();
+        co_return n;
     }
 
     void
@@ -169,6 +227,9 @@ namespace httplib::client
     {
         request_serializer_.reset();
         request_serializer_msg_ = nullptr;
+        head_deferred_ = false;
+        request_started_ = false;
+        request_retried_ = false;
     }
 
     net::awaitable<void>

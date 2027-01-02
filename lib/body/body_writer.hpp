@@ -905,7 +905,14 @@ namespace httplib::detail
             {
                 if constexpr (IsRequest)
                 {
-                    co_await task_->write_request_head(msg_, headers_only, ec);
+                    if (headers_only)
+                    {
+                        co_await task_->write_request_head(msg_, true, ec);
+                    }
+                    else
+                    {
+                        co_await task_->write_request_head_deferred(msg_, ec);
+                    }
                 }
                 else if (headers_only)
                 {

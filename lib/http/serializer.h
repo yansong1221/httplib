@@ -187,7 +187,8 @@ namespace httplib::http
                                              boost::system::error_code& ec);
 
     /// 单步写出（客户端 strand 驱动的一轮 prepare + write_some + consume）。
-    net::awaitable<void> async_write_request_some(http_stream& stream,
-                                                  request_serializer& sr,
-                                                  boost::system::error_code& ec);
+    /// @return 本次消费的字节数；已结束、需要输入或出错时为 0（出错见 @p ec）。
+    net::awaitable<std::size_t> async_write_request_some(http_stream& stream,
+                                                         request_serializer& sr,
+                                                         boost::system::error_code& ec);
 } // namespace httplib::http

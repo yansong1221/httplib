@@ -388,33 +388,34 @@ namespace httplib::http
         return write_message_impl(stream, sr, ec);
     }
 
-    net::awaitable<void>
+    net::awaitable<std::size_t>
     async_write_request_some(http_stream& stream, request_serializer& sr, boost::system::error_code& ec)
     {
         ec.clear();
         if (sr.is_done())
         {
-            co_return;
+            co_return 0;
         }
         sr.prepare(ec);
         if (ec)
         {
-            co_return;
+            co_return 0;
         }
         if (sr.is_done())
         {
-            co_return;
+            co_return 0;
         }
         auto const bufs = sr.buffers();
         if (bufs.empty())
         {
-            co_return;
+            co_return 0;
         }
         auto const n = co_await stream.async_write_some_batch(bufs, ec);
         if (ec)
         {
-            co_return;
+            co_return 0;
         }
         sr.consume(n);
+        co_return n;
     }
 } // namespace httplib::http

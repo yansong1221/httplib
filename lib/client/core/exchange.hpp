@@ -51,6 +51,15 @@ namespace httplib::client
                                                         boost::system::error_code& ec)
             = 0;
 
+        /// 延迟写出请求头：允许协议前端把头部字节与首个 body 批次合并成一次写出。
+        /// 调用后头部可能在内存中尚未上线，调用方必须随后通过 write_request_body /
+        /// write_request_body_batch(..., false) 驱动写出；默认实现保持立即写头。
+        virtual net::awaitable<void>
+        write_request_head_deferred(httplib::http::request_message& msg, boost::system::error_code& ec)
+        {
+            co_await write_request_head(msg, false, ec);
+        }
+
         /// 写出一块请求体；more == false 表示本次请求体结束。
         virtual net::awaitable<void> write_request_body(net::const_buffer data,
                                                         bool more,

@@ -41,6 +41,8 @@ namespace httplib::client
         net::awaitable<void> write_request_head(httplib::http::request_message& msg,
                                                 bool headers_only,
                                                 boost::system::error_code& ec) override;
+        net::awaitable<void> write_request_head_deferred(httplib::http::request_message& msg,
+                                                         boost::system::error_code& ec) override;
         net::awaitable<void> write_request_body(net::const_buffer data,
                                                 bool more,
                                                 boost::system::error_code& ec) override;
@@ -70,14 +72,17 @@ namespace httplib::client
         net::awaitable<void> write_request_head_on_strand(httplib::http::request_message& msg,
                                                           bool headers_only,
                                                           boost::system::error_code& ec);
+        net::awaitable<void> write_request_head_deferred_on_strand(httplib::http::request_message& msg,
+                                                                   boost::system::error_code& ec);
         net::awaitable<void> write_request_body_on_strand(net::const_buffer data,
                                                           bool more,
                                                           boost::system::error_code& ec);
         net::awaitable<void> write_request_body_batch_on_strand(std::span<httplib::http::body_segment const> segments,
                                                                 bool more,
                                                                 boost::system::error_code& ec);
-        net::awaitable<void> write_some_on_strand(httplib::http::request_serializer& serializer,
-                                                  boost::system::error_code& ec);
+        /// 单步写出请求序列化器；@return 本次消费的字节数（出错或无需写出时为 0）。
+        net::awaitable<std::size_t> write_some_on_strand(httplib::http::request_serializer& serializer,
+                                                         boost::system::error_code& ec);
 
         net::awaitable<void> read_response_head_on_strand(httplib::http::method method, boost::system::error_code& ec);
         net::awaitable<std::size_t> read_response_body_on_strand(net::mutable_buffer buf,
@@ -91,6 +96,13 @@ namespace httplib::client
         /// HTTP/1 请求序列化器，惰性绑定到当前请求消息。
         std::optional<httplib::http::request_serializer> request_serializer_;
         httplib::http::request_message* request_serializer_msg_ = nullptr;
+
+        /// 头是否延迟到首个 body 批次一并写出。
+        bool head_deferred_ = false;
+        /// 本次请求是否已有字节成功写入连接（deferred 头下的死连接重试判定）。
+        bool request_started_ = false;
+        /// deferred 首写失败后是否已在本交换内重连重发过一次。
+        bool request_retried_ = false;
 
         /// 单飞槽位身份（裸指针仅用于与前端槽位匹配，不拥有对象）。
         std::atomic<void const*> write_token_ { nullptr };
