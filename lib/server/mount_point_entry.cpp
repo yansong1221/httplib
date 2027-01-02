@@ -7,6 +7,7 @@
 #include "path_segments.hpp"
 #include "request_impl.hpp"
 #include "response_impl.hpp"
+#include "util/file_stat.hpp"
 #include "util/mime_types.hpp"
 #include <optional>
 #include <span>
@@ -367,14 +368,14 @@ namespace httplib::server
             res.set_error_content(http::status::forbidden);
             return;
         }
-        auto const st = fs::status(path, ec);
-        if (ec || st.type() == fs::file_type::not_found)
+        httplib::detail::file_stat st;
+        if (!httplib::detail::stat_file(path, st, ec) || st.type == fs::file_type::not_found)
         {
             res.set_error_content(http::status::not_found);
             return;
         }
 
-        auto serve_file = [&](fs::path const& file_path)
+        auto serve_file = [&](fs::path const& file_path, httplib::detail::file_stat const* meta)
         {
             if (impl_->precompressed)
             {
@@ -390,17 +391,22 @@ namespace httplib::server
                     return;
                 }
             }
+            if (meta)
+            {
+                get_impl(res).set_file_content_with_stat(file_path, req.base(), {}, {}, *meta);
+                return;
+            }
             res.set_file_content(file_path, req.base());
         };
 
         if (!dir_requested)
         {
-            if (st.type() == fs::file_type::regular)
+            if (st.type == fs::file_type::regular)
             {
-                serve_file(path);
+                serve_file(path, &st);
                 return;
             }
-            if (st.type() == fs::file_type::directory)
+            if (st.type == fs::file_type::directory)
             {
                 // 目录列表已关闭且没有默认文档时，补完斜杠也只会 403。这里不做
                 // 无意义的重定向；同时无尾斜杠的 URL 本身不指向可服务的文件，
@@ -428,7 +434,7 @@ namespace httplib::server
             return;
         }
 
-        if (st.type() != fs::file_type::directory)
+        if (st.type != fs::file_type::directory)
         {
             // 例如 /file.txt/：尾斜杠明确要求目录，不能回退成文件。
             res.set_error_content(http::status::not_found);
@@ -438,9 +444,10 @@ namespace httplib::server
         for (auto const& doc_name : impl_->default_document_name)
         {
             auto doc_path = path / doc_name;
-            if (fs::is_regular_file(doc_path, ec))
+            httplib::detail::file_stat doc_stat;
+            if (httplib::detail::stat_file(doc_path, doc_stat, ec) && doc_stat.type == fs::file_type::regular)
             {
-                serve_file(doc_path);
+                serve_file(doc_path, &doc_stat);
                 return;
             }
         }

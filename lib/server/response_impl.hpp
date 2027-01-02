@@ -2,12 +2,12 @@
 #include "body/body_writer.hpp"
 #include "body/boundary.hpp"
 #include "body/source.hpp"
-#include "html/html.h"
 #include "http/date.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/server/stream_writer.hpp"
 #include "httplib/version.hpp"
 #include "server/core/exchange.hpp"
+#include "util/file_stat.hpp"
 #include "util/mime_types.hpp"
 #include <ctime>
 #include <fmt/format.h>
@@ -179,19 +179,31 @@ namespace httplib::server
             {
                 return;
             }
+            httplib::detail::file_stat meta;
             std::error_code ec;
-            auto file_size = fs::file_size(path, ec);
-            if (ec)
+            if (!httplib::detail::stat_file(path, meta, ec))
             {
                 set_error_content(httplib::http::status::not_found);
                 return;
             }
-            auto file_write_time = httplib::detail::file_last_write_time(path, ec);
-            if (ec)
+            set_file_content_with_stat(path, req_header, content_type, content_encoding, meta);
+        }
+
+        /// 以调用方已 stat 得到的 @p meta 发送文件，避免同一路径在一次请求内重复
+        /// 取大小与修改时间（静态挂载已 stat 过一次时直接复用）。
+        void
+        set_file_content_with_stat(fs::path const& path,
+                                   httplib::headers const& req_header,
+                                   std::string_view content_type,
+                                   std::string_view content_encoding,
+                                   httplib::detail::file_stat const& meta)
+        {
+            if (header_sent())
             {
-                set_error_content(httplib::http::status::not_found);
                 return;
             }
+            auto const file_size = meta.size;
+            auto const file_write_time = meta.last_write_time;
 
             httplib::http::ranges ranges;
             if (!ranges.parse(req_header[httplib::http::field::range], file_size))
