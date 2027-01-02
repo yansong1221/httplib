@@ -7,10 +7,10 @@
 // 压缩层错误码。
 //
 // 本头只放 error 枚举与 make_error_code——它们被压缩路径的调用方（codec、
-// body reader/writer）与测试直接使用。底层编解码库（boost::iostreams 的
-// gzip/zlib/zstd 与 brotli）以异常形式报错，把异常收敛成 error_code 的
-// map_*_error 只被 compressor.cpp 使用，定义也已搬进该 .cpp：这样
-// body_writer.hpp → codec.hpp → 本头 的包含链不再拖进四套编解码头。
+// body reader/writer）与测试直接使用。底层编解码库（zlib / zstd / Brotli 的
+// 原生 C API）以返回码报错，把返回码收敛成 error_code 的 map_*_error 只被
+// compressor.cpp 使用，定义也已搬进该 .cpp：这样 body_writer.hpp → codec.hpp
+// → 本头 的包含链不再拖进 zlib / zstd / Brotli 头。
 // ============================================================================
 namespace httplib::compress
 {
@@ -21,7 +21,7 @@ namespace httplib::compress
         bad_header = 3,        // 头无效或压缩方法不受支持
         bad_data = 4,          // 压缩数据流损坏（zlib data error）
         bad_checksum = 5,      // CRC-32 / 原始长度校验不符
-        incomplete = 6,        // 流不完整 / 输入不足（含非 gzip 流的无进展情形）
+        incomplete = 6,        // 流不完整 / 输入不足
         invalid_parameter = 7, // encode 专属：压缩参数/配置非法（级别、窗口等越界）
     };
     inline boost::system::error_code

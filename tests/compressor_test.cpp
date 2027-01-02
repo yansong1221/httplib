@@ -4,6 +4,7 @@
 #include "feature_flags.hpp"
 #include <boost/asio/buffer.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -29,11 +30,19 @@ TEST_CASE("Compressor: supported_encoding returns known list", "[compressor]")
     SKIP_WITHOUT_COMPRESS();
     auto encodings = factory.supported_encoding();
     REQUIRE_FALSE(encodings.empty());
+    REQUIRE(factory.is_supported_encoding("gzip") == static_cast<bool>(HTTPLIB_TEST_COMPRESS_ZLIB));
+    REQUIRE(factory.is_supported_encoding("deflate") == static_cast<bool>(HTTPLIB_TEST_COMPRESS_ZLIB));
+    REQUIRE(factory.is_supported_encoding("zstd") == static_cast<bool>(HTTPLIB_TEST_COMPRESS_ZSTD));
+    REQUIRE(factory.is_supported_encoding("br") == static_cast<bool>(HTTPLIB_TEST_COMPRESS_BROTLI));
+    REQUIRE(encodings.size()
+            == static_cast<std::size_t>(HTTPLIB_TEST_COMPRESS_ZLIB) * 2
+                   + static_cast<std::size_t>(HTTPLIB_TEST_COMPRESS_ZSTD)
+                   + static_cast<std::size_t>(HTTPLIB_TEST_COMPRESS_BROTLI));
 }
 
 TEST_CASE("Compressor: gzip encode/decode roundtrip", "[compressor]")
 {
-    SKIP_WITHOUT_COMPRESS();
+    SKIP_WITHOUT_COMPRESS_ZLIB();
 
     auto& factory = httplib::compress::compressor_factory::instance();
     REQUIRE(factory.is_supported_encoding("gzip"));
@@ -110,24 +119,24 @@ namespace
 
 TEST_CASE("Compressor: truncated gzip body maps to incomplete, not exception", "[compressor]")
 {
-    SKIP_WITHOUT_COMPRESS();
+    SKIP_WITHOUT_COMPRESS_ZLIB();
 
     auto compressed = gzip_encode(std::string(4096, 'A'));
     REQUIRE(compressed.size() >= 4);
     feed_corrupt(compressed.substr(0, compressed.size() / 2), httplib::compress::error::incomplete);
 }
 
-// boost 把"非 gzip 流/无进展"统一报为 Z_BUF_ERROR，与截断同码，无法区分。
-TEST_CASE("Compressor: corrupt gzip body maps to error_code, not exception", "[compressor]")
+// 原生 inflate 对非 gzip 头返回 Z_DATA_ERROR("incorrect header check")，可归因为 bad_header。
+TEST_CASE("Compressor: corrupt gzip body maps to bad_header, not exception", "[compressor]")
 {
-    SKIP_WITHOUT_COMPRESS();
+    SKIP_WITHOUT_COMPRESS_ZLIB();
 
-    feed_corrupt(std::string("this is definitely not a gzip stream at all", 48), httplib::compress::error::incomplete);
+    feed_corrupt(std::string("this is definitely not a gzip stream at all", 48), httplib::compress::error::bad_header);
 }
 
 TEST_CASE("Compressor: gzip checksum mismatch maps to bad_checksum", "[compressor]")
 {
-    SKIP_WITHOUT_COMPRESS();
+    SKIP_WITHOUT_COMPRESS_ZLIB();
 
     auto compressed = gzip_encode(std::string(4096, 'A'));
     REQUIRE(compressed.size() >= 8);
@@ -138,7 +147,7 @@ TEST_CASE("Compressor: gzip checksum mismatch maps to bad_checksum", "[compresso
 
 TEST_CASE("Compressor: zstd bad magic maps to bad_header", "[compressor]")
 {
-    SKIP_WITHOUT_COMPRESS();
+    SKIP_WITHOUT_COMPRESS_ZSTD();
 
     // zstd 帧魔数错误对应 ZSTD_error_prefix_unknown（-10）→ bad_header。
     std::string wire(32, 0);
@@ -146,9 +155,26 @@ TEST_CASE("Compressor: zstd bad magic maps to bad_header", "[compressor]")
     feed_corrupt(wire, httplib::compress::error::bad_header, "zstd");
 }
 
+TEST_CASE("Compressor: deflate corrupt block maps to bad_header", "[compressor]")
+{
+    SKIP_WITHOUT_COMPRESS_ZLIB();
+
+    // BTYPE=11 是保留块类型，zlib 报 "invalid block type" → bad_header。
+    feed_corrupt(std::string(48, '\x07'), httplib::compress::error::bad_header, "deflate");
+}
+
+TEST_CASE("Compressor: truncated zstd body maps to incomplete", "[compressor]")
+{
+    SKIP_WITHOUT_COMPRESS_ZSTD();
+
+    auto compressed = encode("zstd", std::string(4096, 'C'));
+    REQUIRE(compressed.size() >= 8);
+    feed_corrupt(compressed.substr(0, compressed.size() / 2), httplib::compress::error::incomplete, "zstd");
+}
+
 TEST_CASE("Compressor: brotli roundtrip via stream_decoder", "[compressor]")
 {
-    SKIP_WITHOUT_COMPRESS();
+    SKIP_WITHOUT_COMPRESS_BROTLI();
 
     std::string original = "brotli roundtrip payload 0123456789";
     auto wire = encode("br", original);
@@ -182,7 +208,7 @@ TEST_CASE("Compressor: brotli roundtrip via stream_decoder", "[compressor]")
 
 TEST_CASE("Compressor: brotli corrupt input maps to error_code, not exception", "[compressor]")
 {
-    SKIP_WITHOUT_COMPRESS();
+    SKIP_WITHOUT_COMPRESS_BROTLI();
 
     // 非 brotli 数据：开头即无效 → bad_header。
     feed_corrupt(std::string(64, '\0'), httplib::compress::error::bad_header, "br");
@@ -194,7 +220,9 @@ TEST_CASE("Compressor: brotli corrupt input maps to error_code, not exception", 
 
 TEST_CASE("Compressor: stream_encoder resets in place across streams and encodings", "[compressor]")
 {
-    SKIP_WITHOUT_COMPRESS();
+    SKIP_WITHOUT_COMPRESS_ZLIB();
+    SKIP_WITHOUT_COMPRESS_ZSTD();
+    SKIP_WITHOUT_COMPRESS_BROTLI();
 
     body::stream_encoder encoder;
     auto roundtrip = [&](std::string_view encoding, std::string const& plain)
@@ -224,4 +252,38 @@ TEST_CASE("Compressor: stream_encoder resets in place across streams and encodin
     encoder.reset("identity", ec);
     REQUIRE_FALSE(ec);
     REQUIRE_FALSE(encoder.transforms());
+}
+
+TEST_CASE("Compressor: same compressor resets in place across 1000 gzip streams", "[compressor]")
+{
+    SKIP_WITHOUT_COMPRESS_ZLIB();
+
+    auto& factory = httplib::compress::compressor_factory::instance();
+    auto encoder = factory.create("gzip");
+    auto decoder = factory.create("gzip");
+    REQUIRE(encoder != nullptr);
+    REQUIRE(decoder != nullptr);
+
+    boost::system::error_code ec;
+    for (int i = 0; i < 1000; ++i)
+    {
+        std::string const plain = "gzip in-place reset stream " + std::to_string(i) + std::string(i % 64, 'z');
+
+        encoder->init(httplib::compress::compressor::mode::encode, ec);
+        REQUIRE_FALSE(ec);
+        encoder->write(boost::asio::buffer(plain), false, ec);
+        REQUIRE_FALSE(ec);
+        encoder->finish(ec);
+        REQUIRE_FALSE(ec);
+        auto compressed = encoder->buffer();
+
+        decoder->init(httplib::compress::compressor::mode::decode, ec);
+        REQUIRE_FALSE(ec);
+        decoder->write(compressed, true, ec);
+        REQUIRE_FALSE(ec);
+        decoder->finish(ec);
+        REQUIRE_FALSE(ec);
+        auto decompressed = decoder->buffer();
+        REQUIRE(std::string(static_cast<char const*>(decompressed.data()), decompressed.size()) == plain);
+    }
 }

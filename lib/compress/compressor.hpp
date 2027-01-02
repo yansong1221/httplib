@@ -10,8 +10,8 @@
 
 namespace httplib::compress
 {
-    /// Content-Encoding 编解码器。非虚 PIMPL：重实现只在 compressor.cpp 里，
-    /// 不让 Boost.Iostreams / Brotli 头扩散到包含 codec.hpp 的十几个 TU。
+    /// Content-Encoding 编解码器。非虚 PIMPL：zlib / zstd / Brotli 头只留在
+    /// lib/compress/{zlib,zstd,brotli}_codec.cpp，不扩散到包含 codec.hpp 的十几个 TU。
     class compressor
     {
       public:
@@ -30,9 +30,9 @@ namespace httplib::compress
 
         /** 初始化或就地复位编解码状态。
 
-            可在同一 compressor 上重复调用以开始新的一条流：旧过滤链析构释放 filter，
-            原地重建按 \c m 的新链，同时保留输出缓冲容量。跨编码复用需另建 compressor
-            （filter 类型不同）。
+            可在同一 compressor 上重复调用以开始新的一条流：原生编解码器状态就地复位
+            （zlib deflateReset/inflateReset、zstd *Ctx_reset、Brotli 实例复用），
+            不释放已分配的内部状态表，同时保留输出缓冲容量。跨编码复用需另建 compressor。
         */
         void init(mode m, boost::system::error_code& ec);
         net::const_buffer buffer() const;

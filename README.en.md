@@ -50,7 +50,7 @@ Version: see `httplib::version()` (`<httplib/version.hpp>`).
 | fmt | Yes | String formatting |
 | OpenSSL | Optional | SSL/TLS (`HTTPLIB_ENABLED_SSL`) |
 | nghttp2 | Optional | HTTP/2 server and client (`HTTPLIB_ENABLED_HTTP2`) |
-| Boost.Iostreams + Brotli | Optional | Compression (`HTTPLIB_ENABLED_COMPRESS`) |
+| zlib + zstd + Brotli | Optional | Compression (`HTTPLIB_ENABLED_COMPRESS`, per-backend via `HTTPLIB_ENABLED_COMPRESS_{ZLIB,ZSTD,BROTLI}`) |
 | Boost.MySQL (1.85+), Boost.Charconv | Optional | MySQL backend (`HTTPLIB_ENABLED_DATABASE_MYSQL`) |
 | SQLite3 | Optional | SQLite backend (`HTTPLIB_ENABLED_DATABASE_SQLITE`) |
 | ODBC (unixODBC / `odbc32`) | Optional | ODBC backend (`HTTPLIB_ENABLED_DATABASE_ODBC`) |

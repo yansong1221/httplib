@@ -50,7 +50,7 @@
 | fmt | 必需 | 字符串格式化 |
 | OpenSSL | 可选 | SSL/TLS（`HTTPLIB_ENABLED_SSL`） |
 | nghttp2 | 可选 | HTTP/2 服务端与客户端（`HTTPLIB_ENABLED_HTTP2`） |
-| Boost.Iostreams + Brotli | 可选 | 压缩（`HTTPLIB_ENABLED_COMPRESS`） |
+| zlib + zstd + Brotli | 可选 | 压缩（`HTTPLIB_ENABLED_COMPRESS`，可按 `HTTPLIB_ENABLED_COMPRESS_{ZLIB,ZSTD,BROTLI}` 单独裁剪） |
 | Boost.MySQL (1.85+), Boost.Charconv | 可选 | MySQL 后端（`HTTPLIB_ENABLED_DATABASE_MYSQL`） |
 | SQLite3 | 可选 | SQLite 后端（`HTTPLIB_ENABLED_DATABASE_SQLITE`） |
 | ODBC（unixODBC / `odbc32`） | 可选 | ODBC 后端（`HTTPLIB_ENABLED_DATABASE_ODBC`） |

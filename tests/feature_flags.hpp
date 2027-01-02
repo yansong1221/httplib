@@ -21,6 +21,24 @@
 #define HTTPLIB_TEST_COMPRESS 0
 #endif
 
+#ifdef HTTPLIB_ENABLED_COMPRESS_ZLIB
+#define HTTPLIB_TEST_COMPRESS_ZLIB 1
+#else
+#define HTTPLIB_TEST_COMPRESS_ZLIB 0
+#endif
+
+#ifdef HTTPLIB_ENABLED_COMPRESS_ZSTD
+#define HTTPLIB_TEST_COMPRESS_ZSTD 1
+#else
+#define HTTPLIB_TEST_COMPRESS_ZSTD 0
+#endif
+
+#ifdef HTTPLIB_ENABLED_COMPRESS_BROTLI
+#define HTTPLIB_TEST_COMPRESS_BROTLI 1
+#else
+#define HTTPLIB_TEST_COMPRESS_BROTLI 0
+#endif
+
 #ifdef HTTPLIB_ENABLED_DATABASE_MYSQL
 #define HTTPLIB_TEST_DATABASE_MYSQL 1
 #else
@@ -69,6 +87,33 @@
         {                                              \
             SKIP("requires HTTPLIB_ENABLED_COMPRESS"); \
         }                                              \
+    } while (false)
+
+#define SKIP_WITHOUT_COMPRESS_ZLIB()                        \
+    do                                                      \
+    {                                                       \
+        if (!HTTPLIB_TEST_COMPRESS_ZLIB)                    \
+        {                                                   \
+            SKIP("requires HTTPLIB_ENABLED_COMPRESS_ZLIB"); \
+        }                                                   \
+    } while (false)
+
+#define SKIP_WITHOUT_COMPRESS_ZSTD()                        \
+    do                                                      \
+    {                                                       \
+        if (!HTTPLIB_TEST_COMPRESS_ZSTD)                    \
+        {                                                   \
+            SKIP("requires HTTPLIB_ENABLED_COMPRESS_ZSTD"); \
+        }                                                   \
+    } while (false)
+
+#define SKIP_WITHOUT_COMPRESS_BROTLI()                        \
+    do                                                        \
+    {                                                         \
+        if (!HTTPLIB_TEST_COMPRESS_BROTLI)                    \
+        {                                                     \
+            SKIP("requires HTTPLIB_ENABLED_COMPRESS_BROTLI"); \
+        }                                                     \
     } while (false)
 
 #define SKIP_WITHOUT_DATABASE_MYSQL()                        \
