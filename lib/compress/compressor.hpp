@@ -28,6 +28,12 @@ namespace httplib::compress
         compressor(compressor&&) noexcept;
         compressor& operator=(compressor&&) noexcept;
 
+        /** 初始化或就地复位编解码状态。
+
+            可在同一 compressor 上重复调用以开始新的一条流：旧过滤链析构释放 filter，
+            原地重建按 \c m 的新链，同时保留输出缓冲容量。跨编码复用需另建 compressor
+            （filter 类型不同）。
+        */
         void init(mode m, boost::system::error_code& ec);
         net::const_buffer buffer() const;
         void write(net::const_buffer const& buffer, bool more, boost::system::error_code& ec);

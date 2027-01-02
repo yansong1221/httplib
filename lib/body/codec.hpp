@@ -78,6 +78,7 @@ namespace httplib::detail
       public:
         stream_encoder() = default;
 
+        /** 复位为一条新的 \c encoding 编码流；同编码就地复用已有 compressor。 */
         void reset(std::string_view encoding, boost::system::error_code& ec);
 
         bool
@@ -109,6 +110,8 @@ namespace httplib::detail
 
       private:
         compress::compressor::ptr compressor_;
+        /// 当前 compressor 的编码名（非转换编码时为空），用于同编码就地复位判定。
+        std::string encoding_;
         bool finished_ = false;
     };
 

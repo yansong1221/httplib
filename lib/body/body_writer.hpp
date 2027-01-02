@@ -312,7 +312,8 @@ namespace httplib::detail
             reset_serializer();
             source_.reset();
             msg_.body() = {};
-            encoder_.reset();
+            // 保留编码器对象与底层缓冲，下一次编码前按当前 Content-Encoding 就地复位。
+            encoder_dirty_ = true;
         }
 
         /// 准备写入一个新 body：丢掉 body payload 与上一个 body 留下的 Content-Length。
@@ -450,7 +451,7 @@ namespace httplib::detail
                 if (semantic_done_)
                 {
                     reset_serializer();
-                    encoder_.reset();
+                    encoder_dirty_ = true;
                 }
                 // 请求对象复用时清除上一次写出的头状态（保留消息头字段）。
                 // 重定向的 req.reset() 也会走 reset_serializer() 而不留下 semantic_done_，
@@ -463,7 +464,7 @@ namespace httplib::detail
                 if (sr_ && sr_->is_done())
                 {
                     reset_serializer();
-                    encoder_.reset();
+                    encoder_dirty_ = true;
                 }
             }
         }
@@ -500,6 +501,7 @@ namespace httplib::detail
             transforms_encoding_ = false;
             preencoded_ = false;
             semantic_done_ = false;
+            encoder_dirty_ = true;
             msg_.clear();
         }
 
@@ -1271,26 +1273,37 @@ namespace httplib::detail
             }
         }
 
+        /// 复位编码器：新 body 按当前 Content-Encoding 就地复位（同编码复用 compressor），
+        /// 同一 body 的后续块只消费上一轮产物。
+        boost::system::error_code
+        prepare_encoder()
+        {
+            if (!encoder_)
+            {
+                encoder_ = std::make_unique<httplib::detail::stream_encoder>();
+            }
+            if (encoder_dirty_)
+            {
+                encoder_dirty_ = false;
+                boost::system::error_code ec;
+                encoder_->reset(msg_[httplib::http::field::content_encoding], ec);
+                return ec;
+            }
+            encoder_->consume_all();
+            return {};
+        }
+
         /// 动态压缩批次写：把一批明文段喂入编码器，产物经统一批量写接口一次落地。
         /// final 为真表示这是最后一批：关闭并冲刷编码器，且即使产物为空也写出结束块。
         net::awaitable<boost::system::error_code>
         write_encoded_batch_locked(httplib::detail::write_batch& batch, bool final)
         {
-            boost::system::error_code ec;
-            if (!encoder_)
+            boost::system::error_code ec = prepare_encoder();
+            if (ec)
             {
-                encoder_.emplace();
-                encoder_->reset(msg_[httplib::http::field::content_encoding], ec);
-                if (ec)
-                {
-                    batch.clear();
-                    msg_.keep_alive(false);
-                    co_return ec;
-                }
-            }
-            else
-            {
-                encoder_->consume_all();
+                batch.clear();
+                msg_.keep_alive(false);
+                co_return ec;
             }
             auto const segments = batch.segments();
             for (std::size_t i = 0; i < segments.size(); ++i)
@@ -1349,21 +1362,11 @@ namespace httplib::detail
                 co_return co_await write_raw_locked(data, more);
             }
 
-            boost::system::error_code ec;
-            if (!encoder_)
+            boost::system::error_code ec = prepare_encoder();
+            if (ec)
             {
-                encoder_.emplace();
-                encoder_->reset(msg_[httplib::http::field::content_encoding], ec);
-                if (ec)
-                {
-                    msg_.keep_alive(false);
-                    co_return ec;
-                }
-            }
-            else
-            {
-                // 上一轮产物已被写尽（write_raw_locked 驱动到消费完），可安全清理后喂入新明文。
-                encoder_->consume_all();
+                msg_.keep_alive(false);
+                co_return ec;
             }
             encoder_->feed(data, more, ec);
             if (ec)
@@ -1426,7 +1429,10 @@ namespace httplib::detail
         // header_done() / body_done() 要作为只读查询使用；与原先 unique_ptr 在
         // const 成员函数里返回非 const 指针的语义保持一致。
         mutable std::optional<serializer_t> sr_;
-        /// Content-Encoding 编码器，按需懒初始化（仅在需要压缩时存在）。
-        std::optional<httplib::detail::stream_encoder> encoder_;
+        /// Content-Encoding 编码器，按连接复用；仅在需要压缩时才分配，避免每个
+        /// 请求/响应槽位常驻编码器状态。
+        std::unique_ptr<httplib::detail::stream_encoder> encoder_;
+        /// 下一个 body 开始前需按当前 Content-Encoding 复位编码器。
+        bool encoder_dirty_ = true;
     };
 } // namespace httplib::detail

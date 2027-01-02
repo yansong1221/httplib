@@ -153,8 +153,28 @@ namespace httplib::detail
     {
         ec = {};
         finished_ = false;
-        compressor_.reset();
+        if (!compress::compressor_factory::instance().is_supported_encoding(encoding))
+        {
+            compressor_.reset();
+            encoding_.clear();
+            return;
+        }
+        if (compressor_ && util::iequals(encoding_, encoding))
+        {
+            compressor_->init(compress::compressor::mode::encode, ec);
+            if (ec)
+            {
+                compressor_.reset();
+                encoding_.clear();
+            }
+            return;
+        }
+        encoding_.assign(encoding);
         compressor_ = make_compressor(encoding, compress::compressor::mode::encode, ec);
+        if (ec)
+        {
+            encoding_.clear();
+        }
     }
 
     void

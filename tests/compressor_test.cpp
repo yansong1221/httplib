@@ -191,3 +191,37 @@ TEST_CASE("Compressor: brotli corrupt input maps to error_code, not exception", 
     REQUIRE_FALSE(wire.empty());
     feed_corrupt(wire.substr(0, wire.size() / 2), httplib::compress::error::incomplete, "br");
 }
+
+TEST_CASE("Compressor: stream_encoder resets in place across streams and encodings", "[compressor]")
+{
+    SKIP_WITHOUT_COMPRESS();
+
+    body::stream_encoder encoder;
+    auto roundtrip = [&](std::string_view encoding, std::string const& plain)
+    {
+        boost::system::error_code ec;
+        encoder.reset(encoding, ec);
+        REQUIRE_FALSE(ec);
+        REQUIRE(encoder.transforms());
+        encoder.feed(boost::asio::buffer(plain), false, ec);
+        REQUIRE_FALSE(ec);
+        encoder.flush(ec);
+        REQUIRE_FALSE(ec);
+        auto out = encoder.buffer();
+        std::string wire(static_cast<char const*>(out.data()), out.size());
+        auto decoded = body::decode(wire, encoding);
+        REQUIRE(decoded.has_value());
+        REQUIRE(*decoded == plain);
+        encoder.consume_all();
+    };
+
+    roundtrip("gzip", "first gzip payload");
+    roundtrip("gzip", "second gzip payload with longer text 0123456789");
+    roundtrip("br", "switch to brotli payload");
+    roundtrip("deflate", "switch to deflate payload");
+
+    boost::system::error_code ec;
+    encoder.reset("identity", ec);
+    REQUIRE_FALSE(ec);
+    REQUIRE_FALSE(encoder.transforms());
+}

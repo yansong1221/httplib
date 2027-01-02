@@ -7,14 +7,20 @@
 #include "compress/brotli_error.hpp"
 #include "compress/compressor_error.hpp"
 #include <array>
-#include <boost/asio/streambuf.hpp>
+#include <boost/iostreams/categories.hpp>
 #include <boost/iostreams/filter/gzip.hpp>
 #include <boost/iostreams/filter/zlib.hpp>
 #include <boost/iostreams/filter/zstd.hpp>
 #include <boost/iostreams/filtering_stream.hpp>
+#include <cstddef>
+#include <cstring>
 #include <exception>
+#include <ios>
+#include <memory>
+#include <new>
 #include <stdexcept>
 #include <variant>
+#include <vector>
 #include <zlib.h>
 #include <zstd_errors.h>
 #endif
@@ -186,11 +192,84 @@ namespace httplib::compress
     // 不再需要虚基类 / basic_compressor / 四个 adapter。
     namespace
     {
+        /// 压缩产物缓冲：就地清空且保留容量。
+        /// 不用 net::streambuf：其 gptr / pptr 在 chain::reset() 后错位，复用会把
+        /// 未初始化字节暴露给 data()。
+        struct buffer_storage
+        {
+            std::vector<char> data;
+            std::size_t size = 0;
+
+            std::streamsize
+            write(char const* s, std::streamsize n)
+            {
+                auto const count = static_cast<std::size_t>(n);
+                if (size + count > data.size())
+                {
+                    data.resize(size + count);
+                }
+                std::memcpy(data.data() + size, s, count);
+                size += count;
+                return n;
+            }
+
+            net::const_buffer
+            buffer() const
+            {
+                return net::buffer(data.data(), size);
+            }
+
+            void
+            clear() noexcept
+            {
+                size = 0;
+            }
+
+            void
+            consume(std::size_t bytes)
+            {
+                if (bytes >= size)
+                {
+                    size = 0;
+                    return;
+                }
+                std::memmove(data.data(), data.data() + bytes, size - bytes);
+                size -= bytes;
+            }
+        };
+
+        /// 推入过滤链的 Sink：chain::push 按值拷贝组件，故以 shared_ptr 共享存储。
+        struct output_buffer
+        {
+            using category = io::sink_tag;
+            using char_type = char;
+
+            std::shared_ptr<buffer_storage> storage;
+
+            std::streamsize
+            write(char const* s, std::streamsize n)
+            {
+                return storage->write(s, n);
+            }
+        };
+
         struct codec_state
         {
             compressor::mode mode = compressor::mode::decode;
-            net::streambuf buffer_;
-            io::filtering_ostreambuf stream_;
+            std::shared_ptr<buffer_storage> buffer_ = std::make_shared<buffer_storage>();
+            // 过滤链原地重建：chain::reset() 复用已关闭的链会把未初始化字节带入下一次压缩，
+            // 而 filtering_ostreambuf 本身不含堆缓冲，placement new 可零分配复位。
+            using stream_type = io::filtering_ostreambuf;
+            alignas(stream_type) std::byte stream_storage_[sizeof(stream_type)] {};
+            stream_type* stream_ = nullptr;
+
+            ~codec_state()
+            {
+                if (stream_)
+                {
+                    stream_->~stream_type();
+                }
+            }
 
             template <typename Codec>
             void
@@ -199,8 +278,15 @@ namespace httplib::compress
                 mode = m;
                 try
                 {
-                    Codec::push_filter(m, stream_);
-                    stream_.push(buffer_);
+                    if (stream_)
+                    {
+                        stream_->~stream_type();
+                        stream_ = nullptr;
+                    }
+                    buffer_->clear();
+                    stream_ = new (stream_storage_) stream_type();
+                    Codec::push_filter(m, *stream_);
+                    stream_->push(output_buffer { buffer_ });
                 }
                 catch (...)
                 {
@@ -213,10 +299,10 @@ namespace httplib::compress
             {
                 try
                 {
-                    io::write(stream_, static_cast<char const*>(buffer.data()), buffer.size());
+                    io::write(*stream_, static_cast<char const*>(buffer.data()), buffer.size());
                     if (!more)
                     {
-                        io::close(stream_);
+                        io::close(*stream_);
                     }
                 }
                 catch (...)
@@ -230,7 +316,7 @@ namespace httplib::compress
             {
                 try
                 {
-                    io::close(stream_);
+                    io::close(*stream_);
                 }
                 catch (...)
                 {
@@ -241,19 +327,19 @@ namespace httplib::compress
             net::const_buffer
             buffer() const
             {
-                return buffer_.data();
+                return buffer_->buffer();
             }
 
             void
             consume_all()
             {
-                buffer_.consume(buffer_.size());
+                buffer_->clear();
             }
 
             void
             consume(std::size_t bytes)
             {
-                buffer_.consume(bytes);
+                buffer_->consume(bytes);
             }
         };
 
