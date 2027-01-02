@@ -266,7 +266,20 @@ namespace httplib::server
             {
                 return true;
             }
-            auto const n = sock.write_some(bufs, ec);
+            // 小响应（头 + body <= 512B）拼进栈上连续缓冲后单次 write，
+            // 取代两块 buffer 的 writev；sr.consume(n) 仍按头/body 分段推进状态。
+            std::size_t n = 0;
+            if (bufs.size() == 2 && net::buffer_size(bufs) <= 512)
+            {
+                char scratch[512];
+                std::memcpy(scratch, bufs[0].data(), bufs[0].size());
+                std::memcpy(scratch + bufs[0].size(), bufs[1].data(), bufs[1].size());
+                n = sock.write_some(net::buffer(scratch, net::buffer_size(bufs)), ec);
+            }
+            else
+            {
+                n = sock.write_some(bufs, ec);
+            }
             if (ec)
             {
                 if (ec == net::error::would_block || ec == net::error::try_again)
