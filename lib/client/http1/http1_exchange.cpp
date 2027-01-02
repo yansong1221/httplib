@@ -3,7 +3,6 @@
 #include "http1_frontend.hpp"
 #include "httplib/client/error.hpp"
 #include "httplib/util/use_awaitable.hpp"
-#include <array>
 #include <boost/asio/co_spawn.hpp>
 #include <boost/asio/error.hpp>
 #include <cassert>
@@ -102,7 +101,7 @@ namespace httplib::client
             ec = boost::system::errc::make_error_code(boost::system::errc::invalid_argument);
             co_return;
         }
-        if (segments.size() > 8)
+        if (segments.size() > httplib::http::body_parts_binding::max_parts)
         {
             for (std::size_t i = 0; i < segments.size(); ++i)
             {
@@ -116,18 +115,7 @@ namespace httplib::client
         }
 
         auto& serializer = *request_serializer_;
-        auto& msg = serializer.get();
-        std::array<net::const_buffer, 8> parts {};
-        std::size_t total = 0;
-        for (std::size_t i = 0; i < segments.size(); ++i)
-        {
-            parts[i] = segments[i].data;
-            total += parts[i].size();
-        }
-        msg.body().data = nullptr;
-        msg.body().size = total;
-        msg.body().more = more;
-        msg.body().parts = std::span<net::const_buffer const>(parts.data(), segments.size());
+        httplib::http::body_parts_binding binding(serializer.get().body(), segments, more);
         serializer.split(false);
 
         while (!serializer.is_done())
@@ -143,9 +131,6 @@ namespace httplib::client
                 break;
             }
         }
-        msg.body().parts = {};
-        msg.body().data = nullptr;
-        msg.body().size = 0;
     }
 
     net::awaitable<void>

@@ -377,7 +377,7 @@ namespace httplib::server
             ec = net::error::operation_not_supported;
             co_return;
         }
-        if (segments.size() > 8)
+        if (segments.size() > httplib::http::body_parts_binding::max_parts)
         {
             for (std::size_t i = 0; i < segments.size(); ++i)
             {
@@ -390,23 +390,9 @@ namespace httplib::server
             co_return;
         }
 
-        std::array<net::const_buffer, 8> parts {};
-        std::size_t total = 0;
-        for (std::size_t i = 0; i < segments.size(); ++i)
-        {
-            parts[i] = segments[i].data;
-            total += parts[i].size();
-        }
         auto& sr = *response_serializer_;
-        auto& msg = sr.get();
-        msg.body().data = nullptr;
-        msg.body().size = total;
-        msg.body().more = more;
-        msg.body().parts = std::span<net::const_buffer const>(parts.data(), segments.size());
+        httplib::http::body_parts_binding binding(sr.get().body(), segments, more);
         co_await connection_.write_transport_response(sr, ec);
-        msg.body().parts = {};
-        msg.body().data = nullptr;
-        msg.body().size = 0;
         if (ec == httplib::http::error::need_buffer)
         {
             ec = {};

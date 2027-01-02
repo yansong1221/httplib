@@ -1,10 +1,12 @@
 #pragma once
+#include "http/body_segment.hpp"
 #include "http/message.h"
 #include "httplib/forward.hpp"
 #include <array>
 #include <boost/asio/awaitable.hpp>
 #include <boost/asio/buffer.hpp>
 #include <boost/system/error_code.hpp>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <span>
@@ -121,6 +123,47 @@ namespace httplib::http
 
     using request_serializer = serializer<request_message>;
     using response_serializer = serializer<response_message>;
+
+    /// 把一批有序 body 段绑定成消息 body 的 parts 视图（最多 @ref max_parts 段），
+    /// 让 serializer 在一次写出中做 scatter-gather。析构时清空视图，避免悬垂的
+    /// parts 指针留在消息上。段数超过上限时由调用方事先退回逐段写出。
+    class body_parts_binding
+    {
+      public:
+        static constexpr std::size_t max_parts = 8;
+
+        body_parts_binding(buffer_body::value_type& body,
+                           std::span<httplib::http::body_segment const> segments,
+                           bool more) noexcept
+            : body_(body)
+        {
+            assert(segments.size() <= max_parts);
+            std::size_t total = 0;
+            for (std::size_t i = 0; i < segments.size(); ++i)
+            {
+                parts_[i] = segments[i].data;
+                total += parts_[i].size();
+            }
+            body_.data = nullptr;
+            body_.size = total;
+            body_.more = more;
+            body_.parts = std::span<net::const_buffer const>(parts_.data(), segments.size());
+        }
+
+        ~body_parts_binding() noexcept
+        {
+            body_.parts = {};
+            body_.data = nullptr;
+            body_.size = 0;
+        }
+
+        body_parts_binding(body_parts_binding const&) = delete;
+        body_parts_binding& operator=(body_parts_binding const&) = delete;
+
+      private:
+        buffer_body::value_type& body_;
+        std::array<net::const_buffer, max_parts> parts_ {};
+    };
 
     /// 驱动 response_serializer 把头部写完（等价 http::async_write_header）。
     net::awaitable<void> async_write_response_header(http_stream& stream,
