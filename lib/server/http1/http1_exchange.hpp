@@ -20,6 +20,7 @@ namespace httplib::server
     class request;
     class response;
     class http1_session;
+    class server_context;
 
     /**
      * @brief HTTP/1 连接上的单个请求/响应交换。
@@ -32,7 +33,7 @@ namespace httplib::server
     class http1_exchange : public http_exchange
     {
       public:
-        explicit http1_exchange(http1_session& connection) noexcept;
+        http1_exchange(http1_session& connection, server_context const& context) noexcept;
         ~http1_exchange() override;
 
         http1_exchange(http1_exchange const&) = delete;
@@ -94,6 +95,7 @@ namespace httplib::server
         net::awaitable<boost::system::error_code> resume_response_serializer();
 
         http1_session& connection_;
+        server_context const& context_;
 
         /// HTTP/1 前端自己的请求解析器（picohttpparser + 当前请求消息）。
         std::unique_ptr<http::request_parser> parser_;

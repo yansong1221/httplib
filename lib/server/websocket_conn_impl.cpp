@@ -29,11 +29,7 @@ namespace httplib::server
         , write_mutex_(ws_.get_executor())
         , idle_timeout_(server_impl_->websocket_idle_timeout())
     {
-        ws_.set_control_callback(
-            [this](httplib::websocket::stream::control_kind)
-            {
-                note_activity();
-            });
+        ws_.set_control_callback([this](httplib::websocket::stream::control_kind) { note_activity(); });
     }
     websocket_conn_impl::~websocket_conn_impl() { ws_.set_control_callback(); }
 
@@ -162,12 +158,11 @@ namespace httplib::server
                 timer.expires_after(5s);
 
                 boost::system::error_code timer_ec;
-                co_await (ws_.async_close(reason, ec)
-                          || timer.async_wait(util::net_awaitable[timer_ec]));
+                co_await (ws_.async_close(reason, ec) || timer.async_wait(util::net_awaitable[timer_ec]));
 
                 if (ec && ec != net::error::operation_aborted)
                 {
-                    LOG_DEBUG(get_logger(), "websocket async_close failed: {}", ec.message());
+                    LOG_DEBUG(server_impl_->get_logger(), "websocket async_close failed: {}", ec.message());
                 }
 
                 co_await async_abort();
@@ -254,7 +249,7 @@ namespace httplib::server
         }
         idle_stopped_ = true;
         ++idle_timeout_token_;
-        LOG_DEBUG(get_logger(), "websocket idle timeout, closing connection");
+        LOG_DEBUG(server_impl_->get_logger(), "websocket idle timeout, closing connection");
         net::co_spawn(
             ws_.get_executor(),
             [self = std::static_pointer_cast<websocket_conn_impl>(shared_from_this())]() -> net::awaitable<void>
@@ -286,11 +281,14 @@ namespace httplib::server
         ws_.expires_never();
         if (ec)
         {
-            LOG_ERROR(get_logger(), "websocket handshake failed: {}", ec.message());
+            LOG_ERROR(server_impl_->get_logger(), "websocket handshake failed: {}", ec.message());
             co_return;
         }
 
-        LOG_DEBUG(get_logger(), "websocket new connection: [{}:{}]", remote_endp.address().to_string(), remote_endp.port());
+        LOG_DEBUG(server_impl_->get_logger(),
+                  "websocket new connection: [{}:{}]",
+                  remote_endp.address().to_string(),
+                  remote_endp.port());
 
         bool open_failed = false;
         try
@@ -299,7 +297,7 @@ namespace httplib::server
         }
         catch (std::exception const& e)
         {
-            LOG_ERROR(get_logger(), "websocket open handler failed: {}", e.what());
+            LOG_ERROR(server_impl_->get_logger(), "websocket open handler failed: {}", e.what());
             close_ec = net::error::make_error_code(net::error::operation_aborted);
             open_failed = true;
         }
@@ -328,7 +326,7 @@ namespace httplib::server
                         }
                         catch (std::exception const& e)
                         {
-                            LOG_ERROR(get_logger(), "websocket message handler failed: {}", e.what());
+                            LOG_ERROR(server_impl_->get_logger(), "websocket message handler failed: {}", e.what());
                         }
                     }
                     ws_.end_batch();
@@ -350,7 +348,7 @@ namespace httplib::server
                 if (ec)
                 {
                     close_ec = ec;
-                    LOG_DEBUG(get_logger(),
+                    LOG_DEBUG(server_impl_->get_logger(),
                               "websocket disconnect: [{}:{}] what: {}",
                               remote_endp.address().to_string(),
                               remote_endp.port(),
@@ -367,14 +365,8 @@ namespace httplib::server
         }
         catch (std::exception const& e)
         {
-            LOG_ERROR(get_logger(), "websocket close handler failed: {}", e.what());
+            LOG_ERROR(server_impl_->get_logger(), "websocket close handler failed: {}", e.what());
         }
-    }
-
-    spdlog::logger*
-    websocket_conn_impl::get_logger() const
-    {
-        return server_impl_->get_logger();
     }
 
 } // namespace httplib::server

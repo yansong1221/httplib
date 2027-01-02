@@ -7,6 +7,7 @@
 #include "httplib/forward.hpp"
 #include "httplib/util/async_event.hpp"
 #include "server/core/exchange.hpp"
+#include "server/core/server_context.hpp"
 #include "server/core/timeout_scheduler.hpp"
 #include "util/request_arena.hpp"
 #include <algorithm>
@@ -43,9 +44,9 @@ namespace httplib::server
      *   - `data_deferred` / `data_flag_eof`  桥接器响应体拉取的延迟返回值与 EOF 标志。
      *
      * 会话（@tparam Session）对交换暴露同一组方法：scheduler / executor /
-     * read_timeout / write_timeout / submit_response / submit_informational /
-     * resume_response_data / wake_writer / consume_request_data / reset_stream /
-     * cancel_stream / get_trusted_proxies。所有成员只在所属核线程上访问。
+     * submit_response / submit_informational / resume_response_data / wake_writer /
+     * consume_request_data / reset_stream / cancel_stream；读/写超时与可信代理
+     * 均取自 server_context。所有成员只在所属核线程上访问。
      *
      * @tparam Derived  具体交换类型。
      * @tparam Session  拥有本交换的会话类型（http2_session / http3_session）。
@@ -65,6 +66,7 @@ namespace httplib::server
 
       public:
         stream_exchange_base(Session& connection,
+                             server_context const& context,
                              stream_id_t stream_id,
                              std::uint64_t header_limit,
                              std::uint64_t body_limit) noexcept;
@@ -179,6 +181,8 @@ namespace httplib::server
         void handle_timeout(std::uint64_t token, bool is_read);
 
         Session& connection_;
+        /// 读/写超时的权威来源；生命周期由会话持有的 http_server::impl 保证。
+        server_context const& context_;
         stream_id_t stream_id_ = 0;
         std::uint64_t header_limit_ = 0;
         std::uint64_t body_limit_ = 0;
@@ -231,10 +235,12 @@ namespace httplib::server
 
     template <typename Derived, typename Session, typename Traits>
     stream_exchange_base<Derived, Session, Traits>::stream_exchange_base(Session& connection,
+                                                                         server_context const& context,
                                                                          stream_id_t stream_id,
                                                                          std::uint64_t header_limit,
                                                                          std::uint64_t body_limit) noexcept
         : connection_(connection)
+        , context_(context)
         , stream_id_(stream_id)
         , header_limit_(header_limit)
         , body_limit_(body_limit)
@@ -555,7 +561,7 @@ namespace httplib::server
     trusted_proxies const*
     stream_exchange_base<Derived, Session, Traits>::get_trusted_proxies() const
     {
-        return connection_.get_trusted_proxies();
+        return context_.get_trusted_proxies();
     }
 
     template <typename Derived, typename Session, typename Traits>
@@ -639,7 +645,7 @@ namespace httplib::server
             {
                 body_event_.emplace(connection_.executor());
             }
-            auto const timeout = connection_.read_timeout();
+            auto const timeout = context_.read_timeout();
             read_timed_out_ = false;
             arm_timer(read_timer_, read_token_, timeout, true);
             auto const result = co_await body_event_->wait();
@@ -792,7 +798,7 @@ namespace httplib::server
         {
             progress_event_.emplace(connection_.executor());
         }
-        auto const timeout = connection_.write_timeout();
+        auto const timeout = context_.write_timeout();
         write_timed_out_ = false;
         arm_timer(write_timer_, write_token_, timeout, false);
         for (;;)

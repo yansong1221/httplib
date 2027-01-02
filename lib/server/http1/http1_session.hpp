@@ -35,7 +35,6 @@ namespace httplib::server
 
     class websocket_conn_impl;
     class http1_exchange;
-    class trusted_proxies;
 
     /// HTTP/1 连接前端（与 http2_session 平级的前端实现）：只负责 HTTP/1 请求/响应、
     /// WebSocket 升级与 CONNECT 隧道、连接级写超时与请求/响应复用槽位；单个请求/响应的
@@ -115,13 +114,6 @@ namespace httplib::server
         void check_read_idle(std::chrono::steady_clock::time_point now) noexcept;
 
         // ---- 供 http1_exchange 使用（与 http2_session 的提交接口对称）----
-
-        /// 服务端配置的可信代理集合，用于解析客户端真实地址。
-        trusted_proxies const* get_trusted_proxies() const noexcept;
-
-        /// 服务端配置的读 / 写超时。
-        std::chrono::steady_clock::duration read_timeout() const noexcept;
-        std::chrono::steady_clock::duration write_timeout() const noexcept;
 
         /// 当前连接是否处于 HTTP/1 请求处理阶段（状态已切换时为 false）。
         bool is_http_transport_active() const noexcept;

@@ -6,9 +6,9 @@
 #include "httplib/util/misc.hpp"
 #include "httplib/util/use_awaitable.hpp"
 #include "router_impl.h"
+#include "server/core/timeout_scheduler.hpp"
 #include "server_impl.h"
 #include "websocket/stream.hpp"
-#include "server/core/timeout_scheduler.hpp"
 #include <boost/asio/awaitable.hpp>
 #include <chrono>
 #include <memory>
@@ -63,7 +63,6 @@ namespace httplib::server
         net::awaitable<void> run();
 
       private:
-        spdlog::logger* get_logger() const;
         void note_activity();
         static void on_idle_timeout(void* owner, std::uint64_t token);
         void handle_idle_timeout(std::uint64_t token);

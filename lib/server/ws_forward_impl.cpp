@@ -74,7 +74,7 @@ namespace httplib::server::detail
 
         if (ec)
         {
-            LOG_TRACE(get_logger(), "[ws-forward] upstream connect failed: {}", ec.message());
+            LOG_TRACE(ser_->get_logger(), "[ws-forward] upstream connect failed: {}", ec.message());
             if (lease_)
             {
                 lease_->failure(ec);
@@ -108,7 +108,7 @@ namespace httplib::server::detail
         auto result = co_await resolve_upstream(provider_, req, prefix_, true);
         if (result.rc == upstream_resolve_rc::no_target)
         {
-            LOG_WARN(get_logger(), "[ws-forward] provider is null");
+            LOG_WARN(ser_->get_logger(), "[ws-forward] provider is null");
             conn.close("resolver failed");
             co_return false;
         }
@@ -123,14 +123,14 @@ namespace httplib::server::detail
 
         if (result.rc == upstream_resolve_rc::bad_url)
         {
-            LOG_WARN(get_logger(), "[ws-forward] invalid upstream url: {}", result.value.raw_url);
+            LOG_WARN(ser_->get_logger(), "[ws-forward] invalid upstream url: {}", result.value.raw_url);
             conn.close("bad upstream");
             co_return false;
         }
 
         upstream_ = std::move(result.value);
 
-        LOG_DEBUG(get_logger(), "[ws-forward] {} -> {}", req.target(), upstream_.url);
+        LOG_DEBUG(ser_->get_logger(), "[ws-forward] {} -> {}", req.target(), upstream_.url);
 
         // req.base() 只是请求头的借用视图，直接赋值会让 upstream_headers_ 也变成
         // 借用视图，后面 erase/set 就会就地改写下游请求自己的头。要的是独立副本。
@@ -216,12 +216,6 @@ namespace httplib::server::detail
             co_await state->upstream->async_close();
         }
         release_upstream_accounting(state);
-    }
-
-    spdlog::logger*
-    ws_forward_context::get_logger() const
-    {
-        return ser_->get_logger();
     }
 
 } // namespace httplib::server::detail

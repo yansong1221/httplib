@@ -4,6 +4,7 @@
 #include "http1_session.hpp"
 #include "httplib/server/response.hpp"
 #include "server/core/exchange.hpp"
+#include "server/core/server_context.hpp"
 #include "server/response_impl.hpp"
 #include <algorithm>
 #include <boost/asio/this_coro.hpp>
@@ -12,7 +13,11 @@
 
 namespace httplib::server
 {
-    http1_exchange::http1_exchange(http1_session& connection) noexcept : connection_(connection) {}
+    http1_exchange::http1_exchange(http1_session& connection, server_context const& context) noexcept
+        : connection_(connection)
+        , context_(context)
+    {
+    }
 
     http1_exchange::~http1_exchange() = default;
 
@@ -48,7 +53,7 @@ namespace httplib::server
     trusted_proxies const*
     http1_exchange::get_trusted_proxies() const
     {
-        return connection_.get_trusted_proxies();
+        return context_.get_trusted_proxies();
     }
 
     httplib::http::request_message&

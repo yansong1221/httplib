@@ -75,7 +75,6 @@ namespace httplib::server::detail
         /// Create the interceptor, resolve + parse the upstream URL, build the
         /// rewritten path and upstream headers. Closes the connection on failure.
         net::awaitable<bool> prepare_upstream(websocket_conn& conn);
-        spdlog::logger* get_logger() const;
 
       private:
         std::string prefix_;

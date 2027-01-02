@@ -57,9 +57,6 @@ namespace httplib::server
         // ---- 供 http2_exchange 使用 ----
         net::any_io_executor executor() const noexcept;
         timeout_scheduler& scheduler() const noexcept;
-        std::chrono::steady_clock::duration read_timeout() const noexcept;
-        std::chrono::steady_clock::duration write_timeout() const noexcept;
-        trusted_proxies const* get_trusted_proxies() const noexcept;
 
         bool submit_response(std::int32_t stream_id,
                              httplib::http::response_message const& msg,

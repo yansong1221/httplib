@@ -54,24 +54,6 @@ namespace httplib::server
         return server_impl_->scheduler_for(core_index_);
     }
 
-    std::chrono::steady_clock::duration
-    http2_session::read_timeout() const noexcept
-    {
-        return server_impl_->read_timeout();
-    }
-
-    std::chrono::steady_clock::duration
-    http2_session::write_timeout() const noexcept
-    {
-        return server_impl_->write_timeout();
-    }
-
-    trusted_proxies const*
-    http2_session::get_trusted_proxies() const noexcept
-    {
-        return server_impl_->get_trusted_proxies();
-    }
-
     void
     http2_session::wake_writer() noexcept
     {

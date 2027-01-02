@@ -95,7 +95,7 @@ namespace httplib::server
         {
             read_buffer_.append(prebuffer.data(), prebuffer.size());
         }
-        exchange_ = std::make_unique<http1_exchange>(*this);
+        exchange_ = std::make_unique<http1_exchange>(*this, *server_impl_);
     }
 
     http1_session::~http1_session()
@@ -109,12 +109,6 @@ namespace httplib::server
     http1_session::executor() const noexcept
     {
         return server_impl_->workers_.core(core_index_).executor;
-    }
-
-    trusted_proxies const*
-    http1_session::get_trusted_proxies() const noexcept
-    {
-        return server_impl_->get_trusted_proxies();
     }
 
     bool
@@ -218,7 +212,7 @@ namespace httplib::server
             ec = net::error::operation_aborted;
             co_return;
         }
-        timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
+        timeout_scope guard(write_timeout_entry_, write_timeout_token_, server_impl_->write_timeout());
         co_await httplib::http::async_write_response_header(st->stream, sr, ec);
     }
 
@@ -231,7 +225,7 @@ namespace httplib::server
             ec = net::error::operation_aborted;
             co_return;
         }
-        timeout_scope guard(write_timeout_entry_, write_timeout_token_, write_timeout());
+        timeout_scope guard(write_timeout_entry_, write_timeout_token_, server_impl_->write_timeout());
         co_await httplib::http::async_write_response(st->stream, sr, ec);
     }
 
@@ -712,17 +706,6 @@ namespace httplib::server
         (void)self;
         (void)st;
         co_return state_t { std::in_place_type<closed_state> };
-    }
-
-    std::chrono::steady_clock::duration
-    http1_session::read_timeout() const noexcept
-    {
-        return server_impl_->read_timeout();
-    }
-    std::chrono::steady_clock::duration
-    http1_session::write_timeout() const noexcept
-    {
-        return server_impl_->write_timeout();
     }
 
     net::awaitable<void>

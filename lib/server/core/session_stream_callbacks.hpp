@@ -52,6 +52,7 @@ namespace httplib::server
                 return;
             }
             auto exchange = std::make_shared<Exchange>(self,
+                                                       *self.server_impl_,
                                                        stream_id,
                                                        self.server_impl_->header_limit(),
                                                        self.server_impl_->body_limit());

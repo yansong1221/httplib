@@ -1,6 +1,6 @@
 #pragma once
-#include "server/core/stream_exchange_base.hpp"
 #include "http/http3_bridge.hpp"
+#include "server/core/stream_exchange_base.hpp"
 
 namespace httplib::server
 {
@@ -32,10 +32,11 @@ namespace httplib::server
     {
       public:
         http3_exchange(http3_session& connection,
+                       server_context const& context,
                        std::int64_t stream_id,
                        std::uint64_t header_limit,
                        std::uint64_t body_limit) noexcept
-            : stream_exchange_base(connection, stream_id, header_limit, body_limit)
+            : stream_exchange_base(connection, context, stream_id, header_limit, body_limit)
         {
         }
 
