@@ -632,9 +632,10 @@ namespace httplib::detail
             util::async_mutex::guard lock_;
         };
 
-        /// 尝试准备单块合并写；不满足条件（HEAD、已写头、需要分块/压缩、body 为空
-        /// 或超阈值、写锁被占用等）返回 fallback，调用方应回退到通用异步写路径。
-        /// 仅语义响应写路径支持；其他 Task 形态恒返回 fallback。
+        /// 尝试准备单块合并写；不满足条件（已写头、body 为空或超阈值、写锁被占用等）
+        /// 返回 fallback，调用方应回退到通用异步写路径。小 body 即使配置了转换编码也在
+        /// 此同步压缩成单块；HEAD 同样走这里预备分帧（body 不上线），保证与 GET 的
+        /// Content-Length 分帧一致。仅语义响应写路径支持；其他 Task 形态恒返回 fallback。
         prepared_write
         try_prepare_coalesced_write(bool headers_only, boost::system::error_code& ec)
         {
@@ -645,7 +646,7 @@ namespace httplib::detail
             }
             else
             {
-                if (headers_only || !task_ || !write_mutex_ || header_done())
+                if (!task_ || !write_mutex_ || header_done())
                 {
                     return prepared_write();
                 }
@@ -655,6 +656,90 @@ namespace httplib::detail
                     return prepared_write();
                 }
                 prepare_payload();
+                if (transforms_encoding() && source_ && !source_.requires_async_io())
+                {
+                    // 小 body 压缩快路径：同步把整个 body 喂进编码器并冲刷，产物改用
+                    // Content-Length 分帧后与响应头合并成一次写出，省掉 chunked 分帧
+                    // 与逐段异步压缩写。只处理单块形态：已知长度一次取完，未知长度
+                    // 预取首块且必须一次产完，多块/超阈值退回通用路径。
+                    auto const body_length = source_.content_length();
+                    if (body_length && (*body_length == 0 || *body_length > coalesce_limit_))
+                    {
+                        return prepared_write();
+                    }
+                    if (!body_length && !source_.can_prefetch_single_chunk())
+                    {
+                        return prepared_write();
+                    }
+
+                    boost::system::error_code enc_ec = prepare_encoder();
+                    if (enc_ec)
+                    {
+                        msg_.keep_alive(false);
+                        return prepared_write(this, prepared_write::state::failed, enc_ec, std::move(lock));
+                    }
+
+                    net::const_buffer plain {};
+                    if (body_length)
+                    {
+                        auto chunk = source_.next(ec);
+                        if (ec || !chunk || chunk->more)
+                        {
+                            msg_.keep_alive(false);
+                            ec = ec ? ec : invalid_argument();
+                            return prepared_write(this, prepared_write::state::failed, ec, std::move(lock));
+                        }
+                        plain = chunk->data;
+                    }
+                    else
+                    {
+                        auto prefetched = source_.next(ec);
+                        if (ec)
+                        {
+                            msg_.keep_alive(false);
+                            return prepared_write(this, prepared_write::state::failed, ec, std::move(lock));
+                        }
+                        if (!prefetched || prefetched->more || prefetched->data.size() == 0
+                            || prefetched->data.size() > coalesce_limit_)
+                        {
+                            // 未喂入任何字节，编码器保持干净；首块放回后走通用路径。
+                            if (prefetched)
+                            {
+                                source_.prepend_chunk(*prefetched);
+                            }
+                            return prepared_write();
+                        }
+                        plain = prefetched->data;
+                    }
+
+                    encoder_->feed(plain, false, enc_ec);
+                    if (!enc_ec)
+                    {
+                        encoder_->flush(enc_ec);
+                    }
+                    if (enc_ec)
+                    {
+                        msg_.keep_alive(false);
+                        return prepared_write(this, prepared_write::state::failed, enc_ec, std::move(lock));
+                    }
+
+                    auto const out = encoder_->buffer();
+                    msg_.content_length(out.size());
+                    if (headers_only)
+                    {
+                        // HEAD 只发头：分帧（Content-Length）与 GET 保持一致，body 不上线。
+                        msg_.body() = {};
+                    }
+                    else
+                    {
+                        msg_.body().data = out.size() > 0 ? const_cast<void*>(out.data()) : nullptr;
+                        msg_.body().size = out.size();
+                        msg_.body().more = false;
+                        msg_.body().parts = {};
+                    }
+                    reset_serializer();
+                    return prepared_write(this, prepared_write::state::ready, {}, std::move(lock));
+                }
                 if (transforms_encoding() || !source_ || source_.requires_async_io())
                 {
                     return prepared_write();
@@ -684,10 +769,18 @@ namespace httplib::detail
                         return prepared_write();
                     }
                     msg_.content_length(prefetched->data.size());
-                    msg_.body().data = const_cast<void*>(prefetched->data.data());
-                    msg_.body().size = prefetched->data.size();
-                    msg_.body().more = false;
-                    msg_.body().parts = {};
+                    if (headers_only)
+                    {
+                        // HEAD 只发头：分帧与 GET 一致，body 不上线。
+                        msg_.body() = {};
+                    }
+                    else
+                    {
+                        msg_.body().data = const_cast<void*>(prefetched->data.data());
+                        msg_.body().size = prefetched->data.size();
+                        msg_.body().more = false;
+                        msg_.body().parts = {};
+                    }
                     reset_serializer();
                     return prepared_write(this, prepared_write::state::ready, {}, std::move(lock));
                 }
@@ -702,10 +795,18 @@ namespace httplib::detail
                     ec = ec ? ec : invalid_argument();
                     return prepared_write(this, prepared_write::state::failed, ec, std::move(lock));
                 }
-                msg_.body().data = const_cast<void*>(chunk->data.data());
-                msg_.body().size = chunk->data.size();
-                msg_.body().more = false;
-                msg_.body().parts = {};
+                if (headers_only)
+                {
+                    // HEAD 只发头：分帧与 GET 一致，body 不上线。
+                    msg_.body() = {};
+                }
+                else
+                {
+                    msg_.body().data = const_cast<void*>(chunk->data.data());
+                    msg_.body().size = chunk->data.size();
+                    msg_.body().more = false;
+                    msg_.body().parts = {};
+                }
                 reset_serializer();
                 return prepared_write(this, prepared_write::state::ready, {}, std::move(lock));
             }

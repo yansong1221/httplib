@@ -1,3 +1,4 @@
+#include "body/codec.hpp"
 #include "common.hpp"
 #include "compress/compressor.hpp"
 #include "httplib/client/error.hpp"
@@ -1221,7 +1222,8 @@ TEST_CASE("response: empty encoded body writes no bytes past Content-Length: 0",
     REQUIRE(header_end == raw.size());
     REQUIRE(test_common::raw_header(raw, "Content-Encoding") == "gzip");
     REQUIRE(test_common::raw_header(raw, "Content-Length") == "0");
-    // 非空同源 body 仍要正常压缩（走 chunked），别被这个修复顺带改掉。
+    // 非空同源 body 仍要正常压缩，别被这个修复顺带改掉。2000 字节命中压缩小
+    // 响应快路径：改设 Content-Length 分帧，产物可解出原文。
     sc.server.router().set_http_handler<httplib::http::method::get>(
         "/nonempty-encoded",
         [](httplib::server::request&, httplib::server::response& resp)
@@ -1230,8 +1232,12 @@ TEST_CASE("response: empty encoded body writes no bytes past Content-Length: 0",
                                          "GET /nonempty-encoded HTTP/1.1\r\nHost: x\r\n"
                                          "Connection: close\r\nAccept-Encoding: gzip\r\n\r\n");
     REQUIRE(test_common::raw_header(full, "Content-Encoding") == "gzip");
-    REQUIRE(test_common::raw_header(full, "Transfer-Encoding") == "chunked");
-    REQUIRE(full.size() > full.find("\r\n\r\n") + 4);
+    REQUIRE(test_common::raw_header(full, "Transfer-Encoding").empty());
+    REQUIRE_FALSE(test_common::raw_header(full, "Content-Length").empty());
+    auto const full_body = std::string_view(full).substr(full.find("\r\n\r\n") + 4);
+    auto decoded_full = httplib::detail::decode(full_body, "gzip");
+    REQUIRE(decoded_full.has_value());
+    REQUIRE(*decoded_full == std::string(2000, 'a'));
 
     // "空"的另一种形态：只设 Content-Type、不设任何 body —— source_ 是 discard_body() 之后的
     // 空指针（有意状态，HEAD 靠它保住显式 Content-Length），压根没有 content_length() 可问。
@@ -1247,9 +1253,10 @@ TEST_CASE("response: empty encoded body writes no bytes past Content-Length: 0",
     REQUIRE(nobody.find("\r\n\r\n") + 4 == nobody.size());
 }
 
-// 回归：压缩 body 的分帧必须交给 Beast 的 prepare_payload()，它只在 HTTP/1.1 上用 chunked。
-// 旧实现无条件 msg_.chunked(true)，于是 HTTP/1.0 响应也带上 Transfer-Encoding: chunked ——
-// 而 HTTP/1.0 根本没有 chunked 传输编码，严格的 1.0 客户端/代理会直接解析失败。
+// 回归：压缩 body 的分帧必须交给 prepare_payload()/快路径按版本决定。小 body 命中
+// 压缩快路径后改设 Content-Length（1.0 没有 chunked，Content-Length 是唯一合法的
+// 长度定界）；大 body 回退通用路径时 1.1 用 chunked、1.0 只能靠关连接定界——
+// 1.0 响应无论如何都不得出现 Transfer-Encoding: chunked。
 // 这条路径 httplib::client 覆盖不到：client 把版本写死成 1.1，发不出 1.0 请求。
 TEST_CASE("response: compressed HTTP/1.0 response is not chunked", "[response][compression]")
 {
@@ -1258,26 +1265,49 @@ TEST_CASE("response: compressed HTTP/1.0 response is not chunked", "[response][c
     auto handler = [](httplib::server::request&, httplib::server::response& resp)
     { resp.set_string_content(std::string(2000, 'a'), "text/plain"sv); };
     sc.server.router().set_http_handler<httplib::http::method::get>("/text", handler);
+    sc.server.router().set_http_handler<httplib::http::method::get>(
+        "/bigtext",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content(std::string(200000, 'b'), "text/plain"sv); });
     sc.start();
 
-    // HTTP/1.0 + gzip：不得出现 chunked；压缩后长度未知，只能靠关连接定界。
+    // HTTP/1.0 + gzip 小 body：Content-Length 分帧，压缩产物可解出原文。
     auto resp10 = test_common::raw_request(sc.endpoint, "GET /text HTTP/1.0\r\nAccept-Encoding: gzip\r\n\r\n");
     REQUIRE(test_common::raw_version(resp10) == 10);
     REQUIRE(test_common::raw_header(resp10, "Content-Encoding") == "gzip");
     REQUIRE(test_common::raw_header(resp10, "Transfer-Encoding").empty());
-    REQUIRE(test_common::raw_header(resp10, "Content-Length").empty());
-    // 1.0 靠关连接定界，所以 body 一定完整送达。
-    REQUIRE(resp10.size() > resp10.find("\r\n\r\n") + 4);
+    REQUIRE_FALSE(test_common::raw_header(resp10, "Content-Length").empty());
+    auto const body10 = std::string_view(resp10).substr(resp10.find("\r\n\r\n") + 4);
+    auto decoded10 = httplib::detail::decode(body10, "gzip");
+    REQUIRE(decoded10.has_value());
+    REQUIRE(*decoded10 == std::string(2000, 'a'));
 
-    // HTTP/1.1 + gzip：chunked 是正确且预期的，不能被这个修复顺带改掉。
-    // 带 Connection: close，让服务端写完就关，raw_request 才能读到 body 末尾。
+    // HTTP/1.1 + gzip 小 body：同样 Content-Length 分帧，不再 chunked。
     auto resp11 = test_common::raw_request(sc.endpoint,
                                            "GET /text HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
                                            "Accept-Encoding: gzip\r\n\r\n");
     REQUIRE(test_common::raw_version(resp11) == 11);
     REQUIRE(test_common::raw_header(resp11, "Content-Encoding") == "gzip");
-    REQUIRE(test_common::raw_header(resp11, "Transfer-Encoding") == "chunked");
-    REQUIRE(test_common::raw_header(resp11, "Content-Length").empty());
+    REQUIRE(test_common::raw_header(resp11, "Transfer-Encoding").empty());
+    REQUIRE_FALSE(test_common::raw_header(resp11, "Content-Length").empty());
+
+    // 大 body 压缩超过合并阈值：1.0 不得出现 chunked，只能靠关连接定界；
+    // 1.1 走 chunked。
+    auto big10 = test_common::raw_request(sc.endpoint, "GET /bigtext HTTP/1.0\r\nAccept-Encoding: gzip\r\n\r\n");
+    REQUIRE(test_common::raw_version(big10) == 10);
+    REQUIRE(test_common::raw_header(big10, "Content-Encoding") == "gzip");
+    REQUIRE(test_common::raw_header(big10, "Transfer-Encoding").empty());
+    REQUIRE(test_common::raw_header(big10, "Content-Length").empty());
+    // 1.0 靠关连接定界，所以 body 一定完整送达。
+    REQUIRE(big10.size() > big10.find("\r\n\r\n") + 4);
+
+    auto big11 = test_common::raw_request(sc.endpoint,
+                                          "GET /bigtext HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+                                          "Accept-Encoding: gzip\r\n\r\n");
+    REQUIRE(test_common::raw_version(big11) == 11);
+    REQUIRE(test_common::raw_header(big11, "Content-Encoding") == "gzip");
+    REQUIRE(test_common::raw_header(big11, "Transfer-Encoding") == "chunked");
+    REQUIRE(test_common::raw_header(big11, "Content-Length").empty());
 
     // 不压缩的 HTTP/1.0 仍然走明文 Content-Length 分帧。
     auto plain10 = test_common::raw_request(sc.endpoint, "GET /text HTTP/1.0\r\n\r\n");
@@ -1388,12 +1418,71 @@ TEST_CASE("response: small JSON response is sent with Content-Length", "[respons
     auto parsed = boost::json::parse(decoded);
     REQUIRE(parsed.at("items").as_array().size() == 2000);
 
-    // 带压缩协商时仍按原有压缩路径分帧，不受预序列化影响。
+    // 带压缩协商时小 body 同步压缩后仍改设 Content-Length 合并写；gzip 产物可解出原文。
     auto compressed = test_common::raw_request(sc.endpoint,
                                                "GET /json-small HTTP/1.1\r\nHost: x\r\n"
                                                "Connection: close\r\nAccept-Encoding: gzip\r\n\r\n");
     REQUIRE(test_common::raw_header(compressed, "Content-Encoding") == "gzip");
-    REQUIRE(test_common::raw_header(compressed, "Transfer-Encoding") == "chunked");
+    REQUIRE_FALSE(test_common::raw_header(compressed, "Content-Length").empty());
+    REQUIRE(test_common::raw_header(compressed, "Transfer-Encoding").empty());
+    auto const compressed_body = std::string_view(compressed).substr(compressed.find("\r\n\r\n") + 4);
+    auto decoded_body = httplib::detail::decode(compressed_body, "gzip");
+    REQUIRE(decoded_body.has_value());
+    REQUIRE(*decoded_body == R"({"msg":"hi"})");
+
+    // 超过单块容量的大 body 压缩时退回 chunked，多块喂入不丢字节。
+    auto compressed_large = test_common::raw_request(sc.endpoint,
+                                                     "GET /json-large HTTP/1.1\r\nHost: x\r\n"
+                                                     "Connection: close\r\nAccept-Encoding: gzip\r\n\r\n");
+    REQUIRE(test_common::raw_header(compressed_large, "Content-Encoding") == "gzip");
+    REQUIRE(test_common::raw_header(compressed_large, "Transfer-Encoding") == "chunked");
+    auto const large_body = std::string_view(compressed_large).substr(compressed_large.find("\r\n\r\n") + 4);
+    std::string large_wire;
+    std::size_t lpos = 0;
+    for (;;)
+    {
+        auto const eol = large_body.find("\r\n", lpos);
+        REQUIRE(eol != std::string_view::npos);
+        std::size_t chunk_size = 0;
+        for (auto c : large_body.substr(lpos, eol - lpos))
+        {
+            chunk_size = chunk_size * 16 + static_cast<std::size_t>(c >= 'a' ? c - 'a' + 10 : c - '0');
+        }
+        lpos = eol + 2;
+        if (chunk_size == 0)
+        {
+            break;
+        }
+        large_wire.append(large_body.substr(lpos, chunk_size));
+        lpos += chunk_size + 2;
+    }
+    auto decoded_large = httplib::detail::decode(large_wire, "gzip");
+    REQUIRE(decoded_large.has_value());
+    auto parsed_large = boost::json::parse(*decoded_large);
+    REQUIRE(parsed_large.at("items").as_array().size() == 2000);
+}
+
+// 已知长度的小 body（字符串）配置压缩时同样同步压缩成 Content-Length 单块合并写。
+TEST_CASE("response: compressed small string body is sent with Content-Length", "[response][compression]")
+{
+    test_common::test_scaffold sc;
+    sc.server.router().set_http_handler<httplib::http::method::get>(
+        "/text-small",
+        [](httplib::server::request&, httplib::server::response& resp)
+        { resp.set_string_content(std::string(512, 'a'), "text/plain"); });
+    sc.start();
+
+    auto compressed = test_common::raw_request(sc.endpoint,
+                                               "GET /text-small HTTP/1.1\r\nHost: x\r\n"
+                                               "Connection: close\r\nAccept-Encoding: gzip\r\n\r\n");
+    REQUIRE(compressed.compare(9, 3, "200") == 0);
+    REQUIRE(test_common::raw_header(compressed, "Content-Encoding") == "gzip");
+    REQUIRE_FALSE(test_common::raw_header(compressed, "Content-Length").empty());
+    REQUIRE(test_common::raw_header(compressed, "Transfer-Encoding").empty());
+    auto const body = std::string_view(compressed).substr(compressed.find("\r\n\r\n") + 4);
+    auto decoded = httplib::detail::decode(body, "gzip");
+    REQUIRE(decoded.has_value());
+    REQUIRE(*decoded == std::string(512, 'a'));
 }
 
 // 回归：Range 响应不得压缩。206 的 body 就是原始文件的字节区间，Content-Range 描述的
@@ -1461,6 +1550,8 @@ TEST_CASE("response: range response is not compressed", "[response][compression]
 //      那 5 字节就是 body，HEAD 不能有。
 //
 // 现在改为只写头：body 留在 source_ 里不消费，分帧仍按真实 source 算出，于是与 GET 一致。
+// 小 body 命中压缩快路径时 GET 与 HEAD 都改设 Content-Length 分帧，HEAD 的长度取
+// 压缩后的真实长度——分帧依旧与 GET 逐字一致。
 #ifdef HTTPLIB_ENABLED_COMPRESS
 TEST_CASE("response: HEAD headers match GET exactly, with no body", "[response]")
 {
@@ -1478,24 +1569,35 @@ TEST_CASE("response: HEAD headers match GET exactly, with no body", "[response]"
                                         "GET /gzip-head HTTP/1.1\r\nHost: x\r\n"
                                         "Accept-Encoding: gzip\r\nConnection: close\r\n\r\n");
 
-    // 命中压缩：text/* 默认可压缩。
+    // 命中压缩：text/* 默认可压缩；1234 字节小 body 走 Content-Length 分帧。
     REQUIRE(test_common::raw_header(head, "Content-Encoding") == "gzip");
-    // 关键断言：不得退化成 Content-Length: 0（旧行为）。
-    REQUIRE(test_common::raw_header(head, "Content-Length").empty());
-    // HEAD 的分帧必须与 GET 一致：GET 同样是 chunked 且不带 Content-Length。
-    REQUIRE(test_common::raw_header(head, "Transfer-Encoding") == "chunked");
-    REQUIRE(test_common::raw_header(get, "Transfer-Encoding") == "chunked");
-    REQUIRE(test_common::raw_header(get, "Content-Length").empty());
+    auto const get_cl = test_common::raw_header(get, "Content-Length");
+    REQUIRE_FALSE(get_cl.empty());
+    // 关键断言：HEAD 的分帧必须与 GET 一致（同为压缩后的 Content-Length，无 chunked）。
+    REQUIRE(test_common::raw_header(head, "Content-Length") == get_cl);
+    REQUIRE(test_common::raw_header(head, "Transfer-Encoding").empty());
+    REQUIRE(test_common::raw_header(get, "Transfer-Encoding").empty());
 
     // HEAD 不得发 body：头之后必须再无字节——连 chunked 的 "0\r\n\r\n" 终止块也不能有。
     REQUIRE(head.size() == head.find("\r\n\r\n") + 4);
+    // GET 的 body 字节数与 Content-Length 一致，解压后是 1234 个 'a'。
+    auto const get_body = std::string_view(get).substr(get.find("\r\n\r\n") + 4);
+    REQUIRE(get_body.size() == std::stoul(std::string(get_cl)));
+    auto decoded_get = httplib::detail::decode(get_body, "gzip");
+    REQUIRE(decoded_get.has_value());
+    REQUIRE(*decoded_get == std::string(1234, 'a'));
 
-    // HTTP/1.0 没有 chunked 可退，GET 靠关连接定界、不带 Content-Length，
-    // HEAD 就该同样不带。
+    // HTTP/1.0 没有 chunked 可退，GET 与 HEAD 同为 Content-Length 分帧，
+    // HEAD 回显同一压缩长度且头后无字节。
+    auto get10 = test_common::raw_request(sc.endpoint,
+                                          "GET /gzip-head HTTP/1.0\r\nHost: x\r\n"
+                                          "Accept-Encoding: gzip\r\n\r\n");
     auto h10 = test_common::raw_request(sc.endpoint,
                                         "HEAD /gzip-head HTTP/1.0\r\nHost: x\r\n"
                                         "Accept-Encoding: gzip\r\n\r\n");
-    REQUIRE(test_common::raw_header(h10, "Content-Length").empty());
+    auto const get10_cl = test_common::raw_header(get10, "Content-Length");
+    REQUIRE_FALSE(get10_cl.empty());
+    REQUIRE(test_common::raw_header(h10, "Content-Length") == get10_cl);
     REQUIRE(h10.size() == h10.find("\r\n\r\n") + 4);
 }
 #endif
