@@ -96,6 +96,13 @@ namespace httplib::detail
         next(boost::system::error_code& ec)
         {
             ec = {};
+            // 预序列化回退时已提前读出的首块优先吐出，保证序列化器状态不回退。
+            if (pending_)
+            {
+                auto chunk = std::move(*pending_);
+                pending_.reset();
+                return chunk;
+            }
             // serializer::read 的前置条件是 done() == false，不能再对它调用。
             if (done_)
             {
@@ -121,10 +128,18 @@ namespace httplib::detail
             return std::nullopt;
         }
 
+        /// 把预读但未采用的首块放回，下一次 next() 先返回它。
+        void
+        prepend(source_chunk chunk)
+        {
+            pending_ = std::move(chunk);
+        }
+
       private:
         boost::json::value value_;
         json::serializer serializer_;
         std::shared_ptr<json_serializer_buffer> buffer_;
+        source_chunk_t pending_;
         bool done_ = false;
     };
 
@@ -370,6 +385,27 @@ namespace httplib::detail
         reset() noexcept
         {
             value_.emplace<std::monostate>();
+        }
+
+        /// 是否支持先同步预取首块（长度未知但纯内存，目前仅 json_source）。
+        bool
+        can_prefetch_single_chunk() const noexcept
+        {
+            auto const* p = std::get_if<pmr_source_ptr<json_source>>(&value_);
+            return p && *p;
+        }
+
+        /// 把预取但未采用的首块放回 source。
+        void
+        prepend_chunk(source_chunk chunk)
+        {
+            if (auto* p = std::get_if<pmr_source_ptr<json_source>>(&value_))
+            {
+                if (*p)
+                {
+                    (*p)->prepend(std::move(chunk));
+                }
+            }
         }
 
         template <typename T, typename... Args>

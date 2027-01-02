@@ -1320,6 +1320,82 @@ TEST_CASE("response: HTTP/1.0 unknown-length body forces connection close", "[re
     REQUIRE(body == R"({"code":-1,"msg":"bad"})");
 }
 
+// 小 JSON 响应：json_source 长度未知但一次能完整序列化，应改设 Content-Length 走
+// 同步合并写；超过单块容量的 JSON 回退 chunked，且预取的首块不得丢失。
+TEST_CASE("response: small JSON response is sent with Content-Length", "[response]")
+{
+    test_common::test_scaffold sc;
+    sc.server.router().set_http_handler<httplib::http::method::get>(
+        "/json-small",
+        [](httplib::server::request&, httplib::server::response& resp)
+        {
+            resp.set_json_content(boost::json::object {
+                { "msg", "hi" }
+            });
+        });
+    sc.server.router().set_http_handler<httplib::http::method::get>(
+        "/json-large",
+        [](httplib::server::request&, httplib::server::response& resp)
+        {
+            boost::json::array items;
+            for (int i = 0; i < 2000; ++i)
+            {
+                items.push_back(boost::json::value(std::string(32, 'x')));
+            }
+            resp.set_json_content(boost::json::object {
+                { "items", std::move(items) }
+            });
+        });
+    sc.start();
+
+    // 不带 Accept-Encoding：无压缩，小 JSON 预序列化后改设 Content-Length 合并写。
+    auto small = test_common::raw_request(sc.endpoint,
+                                          "GET /json-small HTTP/1.1\r\nHost: x\r\n"
+                                          "Connection: close\r\n\r\n");
+    REQUIRE(small.compare(9, 3, "200") == 0);
+    REQUIRE(test_common::raw_header(small, "Content-Length") == "12");
+    REQUIRE(test_common::raw_header(small, "Transfer-Encoding").empty());
+    REQUIRE(small.substr(small.find("\r\n\r\n") + 4) == R"({"msg":"hi"})");
+
+    // 超过单块容量：回退 chunked，预取的首块与后续块都不得丢失。
+    auto large = test_common::raw_request(sc.endpoint,
+                                          "GET /json-large HTTP/1.1\r\nHost: x\r\n"
+                                          "Connection: close\r\n\r\n");
+    REQUIRE(large.compare(9, 3, "200") == 0);
+    REQUIRE(test_common::raw_header(large, "Content-Length").empty());
+    REQUIRE(test_common::raw_header(large, "Transfer-Encoding") == "chunked");
+
+    std::string decoded;
+    auto const raw_body = std::string_view(large).substr(large.find("\r\n\r\n") + 4);
+    std::size_t pos = 0;
+    for (;;)
+    {
+        auto const eol = raw_body.find("\r\n", pos);
+        REQUIRE(eol != std::string_view::npos);
+        std::size_t chunk_size = 0;
+        for (auto c : raw_body.substr(pos, eol - pos))
+        {
+            chunk_size = chunk_size * 16 + static_cast<std::size_t>(c >= 'a' ? c - 'a' + 10 : c - '0');
+        }
+        pos = eol + 2;
+        if (chunk_size == 0)
+        {
+            break;
+        }
+        decoded.append(raw_body.substr(pos, chunk_size));
+        pos += chunk_size + 2;
+    }
+    auto parsed = boost::json::parse(decoded);
+    REQUIRE(parsed.at("items").as_array().size() == 2000);
+
+    // 带压缩协商时仍按原有压缩路径分帧，不受预序列化影响。
+    auto compressed = test_common::raw_request(sc.endpoint,
+                                               "GET /json-small HTTP/1.1\r\nHost: x\r\n"
+                                               "Connection: close\r\nAccept-Encoding: gzip\r\n\r\n");
+    REQUIRE(test_common::raw_header(compressed, "Content-Encoding") == "gzip");
+    REQUIRE(test_common::raw_header(compressed, "Transfer-Encoding") == "chunked");
+}
+
 // 回归：Range 响应不得压缩。206 的 body 就是原始文件的字节区间，Content-Range 描述的
 // 正是这些原始字节；一旦按 Accept-Encoding 压缩，传输字节与 Content-Range 不再对应，
 // 客户端按区间缓存/拼接会拿到损坏数据。

@@ -655,12 +655,43 @@ namespace httplib::detail
                     return prepared_write();
                 }
                 prepare_payload();
-                if (transforms_encoding() || !source_ || source_.requires_async_io() || msg_.chunked())
+                if (transforms_encoding() || !source_ || source_.requires_async_io())
                 {
                     return prepared_write();
                 }
                 auto const body_length = source_.content_length();
-                if (!body_length || *body_length == 0 || *body_length > coalesce_limit_)
+                if (!body_length)
+                {
+                    // 长度未知的纯内存 source：先同步预序列化首块，一次产出完整且不超
+                    // 阈值时改设 Content-Length 并合并写；否则把首块放回并退回通用路径。
+                    if (!msg_.chunked() || !source_.can_prefetch_single_chunk())
+                    {
+                        return prepared_write();
+                    }
+                    auto prefetched = source_.next(ec);
+                    if (ec)
+                    {
+                        msg_.keep_alive(false);
+                        return prepared_write(this, prepared_write::state::failed, ec, std::move(lock));
+                    }
+                    if (!prefetched || prefetched->more || prefetched->data.size() == 0
+                        || prefetched->data.size() > coalesce_limit_)
+                    {
+                        if (prefetched)
+                        {
+                            source_.prepend_chunk(*prefetched);
+                        }
+                        return prepared_write();
+                    }
+                    msg_.content_length(prefetched->data.size());
+                    msg_.body().data = const_cast<void*>(prefetched->data.data());
+                    msg_.body().size = prefetched->data.size();
+                    msg_.body().more = false;
+                    msg_.body().parts = {};
+                    reset_serializer();
+                    return prepared_write(this, prepared_write::state::ready, {}, std::move(lock));
+                }
+                if (msg_.chunked() || *body_length == 0 || *body_length > coalesce_limit_)
                 {
                     return prepared_write();
                 }

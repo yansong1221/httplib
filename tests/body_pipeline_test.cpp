@@ -362,6 +362,35 @@ TEST_CASE("source: json_source serializes incrementally", "[body_pipeline]")
     REQUIRE(pull(src) == "42");
 }
 
+TEST_CASE("source: json_source prepend replays prefetched first chunk", "[body_pipeline]")
+{
+    json::array items;
+    for (int i = 0; i < 2000; ++i)
+    {
+        items.push_back(json::value(std::string(32, 'x')));
+    }
+    json::value value { std::move(items) };
+
+    std::string expected;
+    {
+        body::json_source reference(value);
+        expected = pull(reference);
+    }
+
+    body::json_source src(value);
+    boost::system::error_code ec;
+    auto first = src.next(ec);
+    REQUIRE_FALSE(ec);
+    REQUIRE(first.has_value());
+    REQUIRE(first->more);
+    std::string const first_bytes(static_cast<char const*>(first->data.data()), first->data.size());
+    src.prepend(std::move(*first));
+
+    auto const all = pull(src);
+    REQUIRE(all == expected);
+    REQUIRE(all.starts_with(first_bytes));
+}
+
 TEST_CASE("source: query_params_source encodes", "[body_pipeline]")
 {
     httplib::query::params params;
