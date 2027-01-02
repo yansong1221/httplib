@@ -3,6 +3,7 @@
 #include "body/boundary.hpp"
 #include "body/source.hpp"
 #include "http/date.hpp"
+#include "http/response_prefix.hpp"
 #include "httplib/server/response.hpp"
 #include "httplib/server/stream_writer.hpp"
 #include "httplib/version.hpp"
@@ -17,36 +18,18 @@
 #include <string_view>
 #include <utility>
 #include <vector>
-#if defined(__linux__)
-#include <time.h>
-#endif
 
 namespace httplib::server
 {
     namespace detail
     {
-        inline std::time_t
-        current_time_seconds() noexcept
-        {
-#if defined(__linux__)
-            // 粗粒度实时时钟走 vDSO 共享页，比 time() 更便宜；精度到毫秒级，
-            // 对只精确到秒的 HTTP Date 足够。
-            timespec ts {};
-            if (::clock_gettime(CLOCK_REALTIME_COARSE, &ts) == 0)
-            {
-                return static_cast<std::time_t>(ts.tv_sec);
-            }
-#endif
-            return ::time(nullptr);
-        }
-
         static std::string const&
         get_current_gmt_date()
         {
             static thread_local std::time_t last_time = 0;
             static thread_local std::string cache;
 
-            auto now = current_time_seconds();
+            auto now = httplib::http::current_coarse_seconds();
             if (last_time != now)
             {
                 cache = httplib::http::format_date(now);

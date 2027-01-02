@@ -579,19 +579,23 @@ namespace httplib::server
             detail::debug_timer total_timer(logger);
 
             detail::endpoint_log_context endpoint_log { &local_endp, &remote_endp };
-            dispatch_log_context dispatcher_log {};
-            dispatcher_log.owner = &endpoint_log;
-            dispatcher_log.format_endpoints = &detail::format_endpoints;
-            auto self_ptr = self.shared_from_this();
-            std::shared_ptr<http_exchange> exchange_ref(self_ptr, self.exchange_.get());
+            std::chrono::milliseconds handler_ms {};
             dispatcher request_dispatcher(*server_impl);
-            auto dispatch_result
-                = co_await request_dispatcher.dispatch(std::move(exchange_ref), req, resp, dispatcher_log);
-            if (dispatch_result.state == dispatcher::status::transport_failed)
+            if (!request_dispatcher.try_dispatch_direct(req, resp))
             {
-                co_return state_t { std::in_place_type<closed_state> };
+                dispatch_log_context dispatcher_log {};
+                dispatcher_log.owner = &endpoint_log;
+                dispatcher_log.format_endpoints = &detail::format_endpoints;
+                auto self_ptr = self.shared_from_this();
+                std::shared_ptr<http_exchange> exchange_ref(self_ptr, self.exchange_.get());
+                auto dispatch_result
+                    = co_await request_dispatcher.dispatch(std::move(exchange_ref), req, resp, dispatcher_log);
+                if (dispatch_result.state == dispatcher::status::transport_failed)
+                {
+                    co_return state_t { std::in_place_type<closed_state> };
+                }
+                handler_ms = dispatch_result.handler_time;
             }
-            auto const handler_ms = dispatch_result.handler_time;
 
             if (req.method() == http::method::connect)
             {

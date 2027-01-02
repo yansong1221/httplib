@@ -272,7 +272,9 @@ namespace httplib::server
             response_serializer_.reset();
             response_serializer_.emplace(msg);
             response_serializer_msg_ = &msg;
+            response_serializer_->wire_prefix(&response_prefix_);
         }
+        response_prefix_.refresh(detail::get_server_string(), httplib::http::current_coarse_seconds());
         return *response_serializer_;
     }
 

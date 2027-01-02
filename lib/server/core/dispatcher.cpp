@@ -15,6 +15,50 @@ namespace httplib::server
 {
     dispatcher::dispatcher(server_context& context) noexcept : context_(&context) {}
 
+    bool
+    dispatcher::try_dispatch_direct(request& req, response& resp)
+    {
+        auto& ctx = *context_;
+        auto& router = ctx.router_backend();
+        if (!router.can_direct_dispatch())
+        {
+            return false;
+        }
+        auto const match = router.pre_routing(req);
+        if (!match.node || match.lazy)
+        {
+            return false;
+        }
+        if (util::iequals(req[http::field::expect], "100-continue"))
+        {
+            return false;
+        }
+        auto const* entry = match.node->find_handler(req.method());
+        if (!entry || !entry->direct || !get_impl(req).try_store_empty_body())
+        {
+            return false;
+        }
+
+        auto* logger = ctx.get_logger();
+        try
+        {
+            entry->direct(req, resp);
+        }
+        catch (std::exception const& e)
+        {
+            LOG_ERROR(logger, "exception in handler for {} {}: {}", req.method_string(), req.target(), e.what());
+            resp.keep_alive(false);
+            resp.set_error_content(http::status::internal_server_error);
+        }
+        catch (...)
+        {
+            LOG_ERROR(logger, "unknown exception in handler for {} {}", req.method_string(), req.target());
+            resp.keep_alive(false);
+            resp.set_error_content(http::status::internal_server_error);
+        }
+        return true;
+    }
+
     net::awaitable<dispatcher::result>
     dispatcher::dispatch(std::shared_ptr<http_exchange> exchange,
                          request& req,

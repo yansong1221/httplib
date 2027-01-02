@@ -1,6 +1,7 @@
 #pragma once
 #include "http/body_segment.hpp"
 #include "http/message.h"
+#include "http/response_prefix.hpp"
 #include "httplib/forward.hpp"
 #include <array>
 #include <boost/asio/awaitable.hpp>
@@ -64,6 +65,14 @@ namespace httplib::http
             split_ = value;
         }
 
+        /// 绑定连接级通用头 wire 前缀（Server / Date）；由协议前端在构造序列化器时
+        /// 设置，指针生命周期必须覆盖本序列化器。未设置时退回逐字段构建。
+        void
+        wire_prefix(response_wire_prefix const* prefix) noexcept
+        {
+            wire_prefix_ = prefix;
+        }
+
         /// 原地重置到下一条消息；保留 header_buf_ 容量供连接级复用。
         void
         reset() noexcept
@@ -97,43 +106,6 @@ namespace httplib::http
             other,
         };
 
-        /// 响应头稳定前缀缓存（起始行 + 前两个字段）；同形态 keep-alive 响应直接
-        /// memcpy 前缀，省去每请求重复的 to_chars 与逐字段拼装。
-        struct response_header_cache
-        {
-            std::pmr::string prefix;
-            std::array<std::pmr::string, 2> names;
-            std::array<std::pmr::string, 2> values;
-            std::size_t count = 0;
-            unsigned version = 0;
-            int result = 0;
-            std::string reason;
-
-            explicit response_header_cache(std::pmr::memory_resource* mr)
-                : prefix(mr)
-                , names { std::pmr::string(mr), std::pmr::string(mr) }
-                , values { std::pmr::string(mr), std::pmr::string(mr) }
-            {
-            }
-        };
-        struct empty_header_cache
-        {
-        };
-
-        static auto
-        init_cache(std::pmr::memory_resource* mr)
-        {
-            if constexpr (std::is_same_v<Message, response_message>)
-            {
-                return response_header_cache(mr);
-            }
-            else
-            {
-                (void)mr;
-                return empty_header_cache {};
-            }
-        }
-
         void ensure_header_built();
         void build_header();
         void add_body_pieces(typename Message::body_value_type& body);
@@ -142,9 +114,7 @@ namespace httplib::http
 
         Message& msg_;
         std::pmr::string header_buf_;
-        [[no_unique_address]] std::conditional_t<std::is_same_v<Message, response_message>,
-                                                 response_header_cache,
-                                                 empty_header_cache> header_cache_;
+        response_wire_prefix const* wire_prefix_ = nullptr;
         std::size_t header_off_ = 0;
         bool header_built_ = false;
         bool header_done_ = false;

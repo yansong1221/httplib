@@ -16,10 +16,8 @@ namespace httplib::http
     } // namespace
 
     template <class Message>
-    serializer<Message>::serializer(Message& msg)
-        : msg_(msg)
-        , header_buf_(msg.resource())
-        , header_cache_(init_cache(msg.resource()))
+    serializer<Message>::serializer(Message& msg) : msg_(msg)
+                                                  , header_buf_(msg.resource())
     {
         // 典型响应头约 150~250 字节：预留一次，避免首个请求在 arena 上多次扩容。
         header_buf_.reserve(256);
@@ -59,35 +57,6 @@ namespace httplib::http
         unsigned const version = msg_.version();
         if constexpr (std::is_same_v<Message, response_message>)
         {
-            auto& cache = header_cache_;
-            int const result = msg_.result_int();
-            std::string_view const reason = msg_.reason();
-            bool const hit = cache.count != 0 && cache.version == version && cache.result == result
-                             && cache.reason == reason && msg_.size() >= cache.count && [&]()
-            {
-                auto it = msg_.begin();
-                for (std::size_t i = 0; i < cache.count; ++i, ++it)
-                {
-                    if (it->name_string() != std::string_view(cache.names[i])
-                        || it->value() != std::string_view(cache.values[i]))
-                    {
-                        return false;
-                    }
-                }
-                return true;
-            }();
-            if (hit)
-            {
-                header_buf_.assign(cache.prefix.data(), cache.prefix.size());
-                auto it = msg_.begin() + static_cast<std::ptrdiff_t>(cache.count);
-                for (auto last = msg_.end(); it != last; ++it)
-                {
-                    append_entry(it->name_string(), it->value());
-                }
-                header_buf_.append(kCrlf, kCrlfLen);
-                return;
-            }
-
             header_buf_.clear();
             if (version == 11)
             {
@@ -101,32 +70,28 @@ namespace httplib::http
                 append_unsigned(version % 10);
                 header_buf_.push_back(' ');
             }
-            append_unsigned(static_cast<unsigned>(result));
+            append_unsigned(static_cast<unsigned>(msg_.result_int()));
             header_buf_.push_back(' ');
+            auto const reason = msg_.reason();
             header_buf_.append(reason.data(), reason.size());
             header_buf_.append(kCrlf, kCrlfLen);
 
-            cache.count = (std::min)(std::size_t { 2 }, msg_.size());
-            cache.version = version;
-            cache.result = result;
-            cache.reason.assign(reason.data(), reason.size());
-            std::size_t prefix_len = header_buf_.size();
-            std::size_t idx = 0;
-            for (auto const& e : msg_)
+            auto it = msg_.begin();
+            auto const last = msg_.end();
+            // 连接级通用头前缀与字段值逐字一致时一次 memcpy 落地 Server/Date；
+            // 用户改写/删除这两个头或秒边界出现偏差时自动退回逐字段构建。
+            if (wire_prefix_ && msg_.size() >= 2 && it->field_ == httplib::http::field::server
+                && (it + 1)->field_ == httplib::http::field::date && it->value() == wire_prefix_->server_value()
+                && (it + 1)->value() == wire_prefix_->date_value())
             {
-                append_entry(e.name_string(), e.value());
-                if (idx < cache.count)
-                {
-                    cache.names[idx].assign(e.name_string());
-                    cache.values[idx].assign(e.value());
-                    if (idx + 1 == cache.count)
-                    {
-                        prefix_len = header_buf_.size();
-                    }
-                }
-                ++idx;
+                auto const prefix = wire_prefix_->view();
+                header_buf_.append(prefix.data(), prefix.size());
+                it += 2;
             }
-            cache.prefix.assign(header_buf_.data(), prefix_len);
+            for (; it != last; ++it)
+            {
+                append_entry(it->name_string(), it->value());
+            }
             header_buf_.append(kCrlf, kCrlfLen);
             return;
         }

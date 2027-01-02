@@ -101,5 +101,8 @@ namespace httplib::server
         /// HTTP/1 前端自己的响应序列化器，惰性绑定到当前 response 消息。
         std::optional<httplib::http::response_serializer> response_serializer_;
         httplib::http::response_message* response_serializer_msg_ = nullptr;
+
+        /// 连接级响应通用头 wire 前缀（Server / Date），Date 每秒最多刷新一次。
+        httplib::http::response_wire_prefix response_prefix_;
     };
 } // namespace httplib::server

@@ -51,6 +51,11 @@ namespace httplib::server
 
         explicit dispatcher(server_context& context) noexcept;
 
+        /// 同步直达快路径：无全局钩子、无 100-continue、空请求体且命中无切面同步
+        /// 处理器时直接执行处理器（异常同样收口为 500），省去每请求协程帧与交换
+        /// 共享所有权构造。返回 true 表示已完整处理；false 表示应走 @ref dispatch。
+        bool try_dispatch_direct(request& req, response& resp);
+
         net::awaitable<result> dispatch(std::shared_ptr<http_exchange> exchange,
                                         request& req,
                                         response& resp,
