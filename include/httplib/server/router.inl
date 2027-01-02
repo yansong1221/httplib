@@ -267,14 +267,37 @@ namespace httplib::server
         return wrap_with_group(std::move(core_handler));
     }
 
+    /// 无切面、根作用域的同步处理器可绕过协程包装，由 dispatcher 直接调用；
+    /// 其余形态仍走完整的 coro_handler 管线。
+    template <typename Func, typename... Aspects>
+    std::function<void(request&, response&)>
+    sub_router::make_direct_http_handler(Func const& handler)
+    {
+        using return_type = typename util::function_traits<Func>::return_type;
+        if constexpr (sizeof...(Aspects) != 0
+                      || util::is_awaitable_v<return_type> || !std::is_copy_constructible_v<Func>)
+        {
+            return {};
+        }
+        else if (!is_root_scope())
+        {
+            return {};
+        }
+        else
+        {
+            return [handler](request& req, response& resp) { (void)std::invoke(handler, req, resp); };
+        }
+    }
+
     template <typename Func, typename... Aspects>
     void
     sub_router::set_http_handler(httplib::http::method method, std::string_view key, Func&& handler, Aspects&&... asps)
     {
         require_backend();
         auto route = join_key(key);
+        auto direct = make_direct_http_handler<std::decay_t<Func>, Aspects...>(handler);
         auto wrapped = make_coro_http_handler(std::forward<Func>(handler), std::forward<Aspects>(asps)...);
-        register_http_handler(method, route, std::move(wrapped), false);
+        register_http_handler(method, route, std::move(wrapped), false, std::move(direct));
     }
 
     template <httplib::http::method... method, typename Func, typename... Aspects>
@@ -387,17 +410,24 @@ namespace httplib::server
     sub_router::set_connect_handler(std::string_view key, Func&& handler, Aspects&&... asps)
     {
         // CONNECT 只是路由表中的一个普通动词：与其它 HTTP 方法共用注册/匹配/中间件管线。
-        set_http_handler(httplib::http::method::connect, key, std::forward<Func>(handler), std::forward<Aspects>(asps)...);
+        set_http_handler(httplib::http::method::connect,
+                         key,
+                         std::forward<Func>(handler),
+                         std::forward<Aspects>(asps)...);
     }
 
     template <typename Func, typename... Aspects>
     void
-    sub_router::set_lazy_http_handler(httplib::http::method method, std::string_view key, Func&& handler, Aspects... asps)
+    sub_router::set_lazy_http_handler(httplib::http::method method,
+                                      std::string_view key,
+                                      Func&& handler,
+                                      Aspects... asps)
     {
         require_backend();
         auto route = join_key(key);
+        auto direct = make_direct_http_handler<std::decay_t<Func>, Aspects...>(handler);
         auto wrapped = make_coro_http_handler(std::forward<Func>(handler), std::forward<Aspects>(asps)...);
-        register_http_handler(method, route, std::move(wrapped), true);
+        register_http_handler(method, route, std::move(wrapped), true, std::move(direct));
     }
 
 } // namespace httplib::server

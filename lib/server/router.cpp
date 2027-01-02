@@ -262,10 +262,11 @@ namespace httplib::server
     sub_router::register_http_handler(httplib::http::method method,
                                       std::string_view route,
                                       coro_http_handler_type handler,
-                                      bool lazy)
+                                      bool lazy,
+                                      std::function<void(request&, response&)> direct)
     {
         auto backend = get_impl(*this).require_backend();
-        backend->set_http_handler_impl(method, route, std::move(handler), lazy);
+        backend->set_http_handler_impl(method, route, std::move(handler), lazy, std::move(direct));
     }
 
     void

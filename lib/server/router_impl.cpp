@@ -277,12 +277,14 @@ namespace httplib::server
     router_impl::set_http_handler_impl(httplib::http::method m,
                                        std::string_view key,
                                        coro_http_handler_type&& handler,
-                                       bool lazy)
+                                       bool lazy,
+                                       std::function<void(request&, response&)> direct)
     {
         auto segments = detail::split_path_segments(key);
         auto node = insert(root_.get(), segments, 0);
         auto& slot = node->handler_slot(m);
         slot.handler = std::move(handler);
+        slot.direct = std::move(direct);
         slot.lazy = lazy;
     }
 
@@ -374,6 +376,13 @@ namespace httplib::server
     }
 
     // ---------------- 请求级派发 ----------------
+    bool
+    router_impl::can_direct_dispatch() const noexcept
+    {
+        return global_before_.empty() && global_after_.empty() && !not_found_handler_ && !post_routing_handler_
+               && !exception_handler_;
+    }
+
     net::awaitable<bool>
     router_impl::dispatch(route_match&& match, request& req, response& resp) const
     {

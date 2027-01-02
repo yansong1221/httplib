@@ -22,6 +22,7 @@
 #include <charconv>
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -98,6 +99,13 @@ namespace httplib::server
 
         /// \brief URL query 参数（已解码），与 body 的 \ref as_form_urlencoded 不同。
         httplib::query::params const& query_params() const;
+
+        /// \brief 零拷贝读取第一个匹配的 query 参数值。
+        /// \param key 键（按原始未编码文本比较）。
+        /// \return 找到时返回值视图；未找到返回 \c std::nullopt 。
+        /// \note 视图指向 \ref target 内部存储，在 request 存活期间有效；若查询串含
+        ///       \c % 转义、\c + 或畸形片段，退回到 \ref query_params 的完整解码语义。
+        std::optional<std::string_view> query_param(std::string_view key) const;
 
         /// \brief 客户端 IP（依 \c trusted_proxies 决定是否采信 X-Forwarded-For）。
         net::ip::address get_client_ip() const;

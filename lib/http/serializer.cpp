@@ -16,8 +16,10 @@ namespace httplib::http
     } // namespace
 
     template <class Message>
-    serializer<Message>::serializer(Message& msg) : msg_(msg)
-                                                  , header_buf_(msg.resource())
+    serializer<Message>::serializer(Message& msg)
+        : msg_(msg)
+        , header_buf_(msg.resource())
+        , header_cache_(init_cache(msg.resource()))
     {
         // 典型响应头约 150~250 字节：预留一次，避免首个请求在 arena 上多次扩容。
         header_buf_.reserve(256);
@@ -40,17 +42,53 @@ namespace httplib::http
     void
     serializer<Message>::build_header()
     {
-        header_buf_.clear();
         char num[16];
         auto append_unsigned = [&](unsigned v)
         {
             auto const r = std::to_chars(num, num + sizeof(num), v);
             header_buf_.append(num, r.ptr);
         };
+        auto append_entry = [&](std::string_view name, std::string_view value)
+        {
+            header_buf_.append(name.data(), name.size());
+            header_buf_.append(": ");
+            header_buf_.append(value.data(), value.size());
+            header_buf_.append(kCrlf, kCrlfLen);
+        };
 
         unsigned const version = msg_.version();
         if constexpr (std::is_same_v<Message, response_message>)
         {
+            auto& cache = header_cache_;
+            int const result = msg_.result_int();
+            std::string_view const reason = msg_.reason();
+            bool const hit = cache.count != 0 && cache.version == version && cache.result == result
+                             && cache.reason == reason && msg_.size() >= cache.count && [&]()
+            {
+                auto it = msg_.begin();
+                for (std::size_t i = 0; i < cache.count; ++i, ++it)
+                {
+                    if (it->name_string() != std::string_view(cache.names[i])
+                        || it->value() != std::string_view(cache.values[i]))
+                    {
+                        return false;
+                    }
+                }
+                return true;
+            }();
+            if (hit)
+            {
+                header_buf_.assign(cache.prefix.data(), cache.prefix.size());
+                auto it = msg_.begin() + static_cast<std::ptrdiff_t>(cache.count);
+                for (auto last = msg_.end(); it != last; ++it)
+                {
+                    append_entry(it->name_string(), it->value());
+                }
+                header_buf_.append(kCrlf, kCrlfLen);
+                return;
+            }
+
+            header_buf_.clear();
             if (version == 11)
             {
                 header_buf_.append("HTTP/1.1 ", 9);
@@ -63,14 +101,38 @@ namespace httplib::http
                 append_unsigned(version % 10);
                 header_buf_.push_back(' ');
             }
-            append_unsigned(msg_.result_int());
+            append_unsigned(static_cast<unsigned>(result));
             header_buf_.push_back(' ');
-            auto const phrase = msg_.reason();
-            header_buf_.append(phrase.data(), phrase.size());
+            header_buf_.append(reason.data(), reason.size());
             header_buf_.append(kCrlf, kCrlfLen);
+
+            cache.count = (std::min)(std::size_t { 2 }, msg_.size());
+            cache.version = version;
+            cache.result = result;
+            cache.reason.assign(reason.data(), reason.size());
+            std::size_t prefix_len = header_buf_.size();
+            std::size_t idx = 0;
+            for (auto const& e : msg_)
+            {
+                append_entry(e.name_string(), e.value());
+                if (idx < cache.count)
+                {
+                    cache.names[idx].assign(e.name_string());
+                    cache.values[idx].assign(e.value());
+                    if (idx + 1 == cache.count)
+                    {
+                        prefix_len = header_buf_.size();
+                    }
+                }
+                ++idx;
+            }
+            cache.prefix.assign(header_buf_.data(), prefix_len);
+            header_buf_.append(kCrlf, kCrlfLen);
+            return;
         }
         else
         {
+            header_buf_.clear();
             auto const method = msg_.method_string();
             header_buf_.append(method.data(), method.size());
             header_buf_.push_back(' ');
@@ -88,18 +150,13 @@ namespace httplib::http
                 append_unsigned(version % 10);
                 header_buf_.append(kCrlf, kCrlfLen);
             }
-        }
 
-        for (auto const& e : msg_)
-        {
-            auto const value = e.value();
-            auto const name = e.name_string();
-            header_buf_.append(name.data(), name.size());
-            header_buf_.append(": ");
-            header_buf_.append(value.data(), value.size());
+            for (auto const& e : msg_)
+            {
+                append_entry(e.name_string(), e.value());
+            }
             header_buf_.append(kCrlf, kCrlfLen);
         }
-        header_buf_.append(kCrlf, kCrlfLen);
     }
 
     template <class Message>

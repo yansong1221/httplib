@@ -235,6 +235,23 @@ namespace httplib::detail
             source_.emplace<httplib::detail::string_source>(arena_, std::move(data));
         }
 
+        /// 同 set_string(std::string_view, ...)，但复用连接上的 string_source 缓冲容量，
+        /// 避免 keep-alive 请求反复构造/析构 body 字符串。
+        void
+        set_string_view(std::string_view data, std::string_view content_type)
+        {
+            if (auto* existing = source_.get_if_string())
+            {
+                reset_serializer();
+                msg_.erase(httplib::http::field::content_length);
+                encoder_dirty_ = true;
+                msg_.set(httplib::http::field::content_type, content_type);
+                existing->assign(data);
+                return;
+            }
+            set_string(std::string(data), content_type);
+        }
+
         void
         set_json(boost::json::value data)
         {

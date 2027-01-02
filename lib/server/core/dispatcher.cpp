@@ -86,10 +86,25 @@ namespace httplib::server
                 }
             }
 
-            // 全局切面、路由处理器（或 404/405）、not-found / post-routing handler
-            // 统一由 dispatch 收口，未命中路由也走同一条管线。
+            // 无全局中间件/钩子且命中无切面同步处理器时直达，省去三层协程帧与
+            // std::function 间接调用；异常仍由本协程的 catch 统一收口成 500。
             detail::debug_timer handler_timer(logger);
-            out.executed = co_await router.dispatch(std::move(match), req, resp);
+            bool direct_executed = false;
+            if (router.can_direct_dispatch() && match.node)
+            {
+                if (auto const* entry = match.node->find_handler(req.method()); entry && entry->direct)
+                {
+                    entry->direct(req, resp);
+                    out.executed = true;
+                    direct_executed = true;
+                }
+            }
+            if (!direct_executed)
+            {
+                // 全局切面、路由处理器（或 404/405）、not-found / post-routing handler
+                // 统一由 dispatch 收口，未命中路由也走同一条管线。
+                out.executed = co_await router.dispatch(std::move(match), req, resp);
+            }
             out.handler_time = handler_timer.stop();
 
             if (!out.executed && resp.result() == httplib::http::status::not_found && !get_impl(resp).header_sent())

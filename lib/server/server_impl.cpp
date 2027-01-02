@@ -758,6 +758,9 @@ namespace httplib::server
         }
         boost::system::error_code opt_ec;
         sock.set_option(net::ip::tcp::no_delay(true), opt_ec);
+        // assign() 接管的 fd 可能继承阻塞标志；连接级投机同步读/写要求非阻塞，
+        // 否则无数据可读时会卡住整个核线程的 reactor。
+        sock.non_blocking(true, opt_ec);
 
         // socket 的构造、注册与 co_spawn 都在核线程完成，会话链表无锁。
         // 注册在 co_spawn 之前，停机排空一定能看到所有已接受会话。

@@ -251,6 +251,9 @@ namespace httplib::server
         template <typename Func, typename... Aspects>
         coro_http_handler_type make_coro_http_handler(Func&& handler, Aspects&&... asps);
 
+        template <typename Func, typename... Aspects>
+        std::function<void(request& req, response& resp)> make_direct_http_handler(Func const& handler);
+
         void register_not_found_handler(coro_http_handler_type handler);
         void register_exception_handler(coro_exception_handler_type handler);
         void register_post_routing_handler(coro_http_handler_type handler);
@@ -281,7 +284,8 @@ namespace httplib::server
         void register_http_handler(httplib::http::method method,
                                    std::string_view route,
                                    coro_http_handler_type handler,
-                                   bool lazy);
+                                   bool lazy,
+                                   std::function<void(request& req, response& resp)> direct = {});
         void register_ws_handler(std::string_view route,
                                  websocket_conn::coro_open_handler_type open_handler,
                                  websocket_conn::coro_message_handler_type message_handler,

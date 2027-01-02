@@ -3,6 +3,7 @@
 #include "httplib/http/enums.hpp"
 #include "httplib/util/misc.hpp"
 #include "request_impl.hpp"
+#include "util/simd.hpp"
 
 namespace httplib::server
 {
@@ -173,6 +174,56 @@ namespace httplib::server
     request::query_params() const
     {
         return impl_->query_params();
+    }
+
+    std::optional<std::string_view>
+    request::query_param(std::string_view key) const
+    {
+        auto const target = impl_->get().target();
+        auto const qpos = target.find('?');
+        if (qpos == std::string_view::npos)
+        {
+            return std::nullopt;
+        }
+        auto query = target.substr(qpos + 1);
+        // 快路径：无转义/空白/多等号时直接返回 target 内的视图，不构造整张参数表。
+        // 其余形态一律回落到 query_params()，与其解码与畸形片段语义完全一致。
+        while (!query.empty())
+        {
+            auto const amp = query.find('&');
+            auto const item = query.substr(0, amp);
+            if (httplib::detail::simd::find_any(item, "%+ \t\r\n\v\f") != std::string_view::npos)
+            {
+                break;
+            }
+            auto const eq = item.find('=');
+            if (eq != std::string_view::npos)
+            {
+                auto const eq2 = item.find('=', eq + 1);
+                if (eq2 != std::string_view::npos && eq2 + 1 < item.size())
+                {
+                    break;
+                }
+            }
+            if (!item.empty() && item.front() != '='
+                && (eq == std::string_view::npos ? item : item.substr(0, eq)) == key)
+            {
+                return eq == std::string_view::npos ? std::string_view {} : item.substr(eq + 1);
+            }
+            if (amp == std::string_view::npos)
+            {
+                return std::nullopt;
+            }
+            query.remove_prefix(amp + 1);
+        }
+        for (auto const& [k, v] : impl_->query_params().entries())
+        {
+            if (k == key)
+            {
+                return std::string_view(v);
+            }
+        }
+        return std::nullopt;
     }
 
     std::string const&

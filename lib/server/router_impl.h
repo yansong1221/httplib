@@ -73,6 +73,9 @@ namespace httplib::server
         struct http_handler_entry
         {
             coro_http_handler_type handler;
+            /// 无切面、根作用域的同步处理器直达入口；dispatcher 在无全局钩子时直接调用，
+            /// 省去协程包装与 router_impl::dispatch 协程帧。
+            std::function<void(request&, response&)> direct;
             bool lazy = false;
 
             explicit
@@ -145,12 +148,15 @@ namespace httplib::server
         route_match pre_routing(request& req) const;
         /// \return 后续 handler 是否被执行（false 表示被全局 before 短路，供 session 侧诊断）。
         net::awaitable<bool> dispatch(route_match&& match, request& req, response& resp) const;
+        /// 不存在任何全局中间件或全局钩子时，无切面同步处理器可由 dispatcher 直达。
+        bool can_direct_dispatch() const noexcept;
         void reset();
 
         void set_http_handler_impl(httplib::http::method m,
                                    std::string_view key,
                                    coro_http_handler_type&& handler,
-                                   bool lazy);
+                                   bool lazy,
+                                   std::function<void(request&, response&)> direct = {});
         void set_not_found_handler_impl(coro_http_handler_type&& handler);
         void set_exception_handler_impl(coro_exception_handler_type&& handler);
         net::awaitable<bool> handle_exception(request& req, response& resp, std::exception_ptr eptr) const;

@@ -129,7 +129,12 @@ namespace httplib::server
                            std::string_view content_type,
                            httplib::http::status status = httplib::http::status::ok)
         {
-            set_string_content(std::string(data), content_type, status);
+            if (header_sent())
+            {
+                return;
+            }
+            this->set_string_view(data, content_type);
+            this->base().result(status);
         }
         void
         set_string_content(std::string&& data,
@@ -326,10 +331,20 @@ namespace httplib::server
             this->reset_header_sent();
             this->base().result(httplib::http::status::not_found);
             this->base().version(version);
-            static_cast<http::fields&>(this->base())
-                .retain_only({ httplib::http::field::server, httplib::http::field::date });
-            this->base().set(httplib::http::field::server, detail::get_server_string());
-            this->base().set(httplib::http::field::date, detail::get_current_gmt_date());
+            auto& hdr = static_cast<http::fields&>(this->base());
+            hdr.retain_only({ httplib::http::field::server, httplib::http::field::date });
+            // 两个默认值在连接级复用时通常逐字不变，跳过 set 可避免每请求一次
+            // Date 字符串拷贝（29 字节超出 SSO，会触发一次 arena 分配）。
+            auto const& server = detail::get_server_string();
+            if (hdr[httplib::http::field::server] != server)
+            {
+                hdr.set(httplib::http::field::server, server);
+            }
+            auto const& date = detail::get_current_gmt_date();
+            if (hdr[httplib::http::field::date] != date)
+            {
+                hdr.set(httplib::http::field::date, date);
+            }
             this->keep_alive(keep_alive);
         }
 

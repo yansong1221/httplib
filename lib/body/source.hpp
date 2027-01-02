@@ -44,6 +44,14 @@ namespace httplib::detail
       public:
         explicit string_source(std::string data) : data_(std::move(data)) {}
 
+        /// 连接级复用：原地覆盖内容并保留缓冲容量，长连接的同尺寸响应零分配。
+        void
+        assign(std::string_view data)
+        {
+            data_.assign(data.data(), data.size());
+            done_ = false;
+        }
+
         source_chunk_t
         next(boost::system::error_code& ec)
         {
@@ -385,6 +393,13 @@ namespace httplib::detail
         reset() noexcept
         {
             value_.emplace<std::monostate>();
+        }
+
+        /// 若当前持有 string_source，返回可变指针供连接级原地复用。
+        string_source*
+        get_if_string() noexcept
+        {
+            return std::get_if<string_source>(&value_);
         }
 
         /// 是否支持先同步预取首块（长度未知但纯内存，目前仅 json_source）。
