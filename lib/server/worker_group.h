@@ -5,6 +5,9 @@
 #include <atomic>
 #include <boost/asio/any_io_executor.hpp>
 #include <boost/asio/executor_work_guard.hpp>
+#ifdef BOOST_ASIO_HAS_IO_URING_AS_DEFAULT
+#include <boost/asio/config.hpp>
+#endif
 #include <boost/asio/io_context.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/steady_timer.hpp>
@@ -167,7 +170,17 @@ namespace httplib::server
         /// 借用模式不存在本对象，owned_ 为空。
         struct owned_core : std::enable_shared_from_this<owned_core>
         {
+#ifdef BOOST_ASIO_HAS_IO_URING_AS_DEFAULT
+            // Asio 默认 16K ring 每个 io_context 约占 1.5MB，多核多实例会放大内存；
+            // 2048 对单核几十条连接的在途 ops 足够，将 ring 内存压到约 1/8。
+            owned_core()
+                : ioc(net::config_from_string { "reactor.io_uring_ring_size=2048" })
+                , work(net::make_work_guard(ioc.get_executor()))
+            {
+            }
+#else
             owned_core() : work(net::make_work_guard(ioc.get_executor())) {}
+#endif
 
             owned_core(owned_core const&) = delete;
             owned_core& operator=(owned_core const&) = delete;
